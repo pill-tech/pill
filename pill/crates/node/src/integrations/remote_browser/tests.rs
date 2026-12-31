@@ -701,17 +701,33 @@ elif command == "eval":
     print("home=" + os.environ["HOME"])
 "#;
 
+/// Whether a held browser's test runs: it is `here`, what it needs. Where it is
+/// not, the test is passed over, or fails if it was `required`.
+#[cfg(target_os = "linux")]
+fn runs_with(here: bool, required: bool, lacking: &str) -> bool {
+    assert!(here || !required, "this machine was to hold a browser, and cannot: {lacking}");
+    if !here {
+        eprintln!("SKIPPED: {lacking}");
+    }
+    here
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_held_browsers_test_is_never_passed_over_where_it_is_required() {
+    assert!(runs_with(true, true, "x") && runs_with(true, false, "x"));
+    assert!(!runs_with(false, false, "x"));
+    assert!(std::panic::catch_unwind(|| runs_with(false, true, "x")).is_err());
+}
+
 /// A runner whose Agent Browser is [`STAND_IN`], with a browser "installed" in
-/// its profile's own home; none where this machine holds no browser.
+/// its profile's own home; none where this machine holds no browser or has no
+/// Python to stand in for one.
 #[cfg(target_os = "linux")]
 fn stood_in(name: &str) -> Option<(Cleared, Runner)> {
-    if !crate::integration_egress::net().is_some_and(held) {
-        assert!(std::env::var_os("PILL_REMOTE_BROWSER_REQUIRED").is_none(), "this machine was to hold a browser, and cannot");
-        eprintln!("SKIPPED: this machine cannot hold a browser for a call from elsewhere");
-        return None;
-    }
-    if !Path::new("/usr/bin/python3").exists() {
-        eprintln!("SKIPPED: no /usr/bin/python3");
+    let required = std::env::var_os("PILL_REMOTE_BROWSER_REQUIRED").is_some();
+    let holds = crate::integration_egress::net().is_some_and(held);
+    if !runs_with(holds, required, "it holds none for a call from elsewhere") || !runs_with(Path::new("/usr/bin/python3").exists(), required, "it has no /usr/bin/python3") {
         return None;
     }
     let dir = scratch(name);

@@ -276,7 +276,7 @@ impl Runner {
         if wipes_of(self, &run.integration_id, &run.profile) != wipes {
             return refused(PROFILE_REMOVED);
         }
-        let ready = || -> Result<(SignIn, Vec<String>), String> {
+        let ready: Result<(SignIn, Vec<String>), String> = async {
             check_run(run)?;
             let secrets = self.secrets_file(&run.integration_id, &run.profile)?;
             let kept = read_secrets(&secrets)?;
@@ -284,11 +284,12 @@ impl Runner {
             let mut hidden: Vec<String> = kept.into_values().collect();
             hidden.push(app.hash.clone());
             let python = self.telegram_python()?;
-            let driver = super::uber_guard::materialize_source(&self.data, &driver_name(), DRIVER_SOURCE, "Telegram's sign-in")?;
+            let driver = super::uber_guard::materialize_source_off_tokio(&self.data, &driver_name(), DRIVER_SOURCE, "Telegram's sign-in").await?;
             let wait = Duration::from_millis(timeout_ms.clamp(1_000, OWNER_STEP_SESSION_MAX_MS));
             Ok((SignIn { python, driver, app, mode: auth.mode, secrets, wait }, hidden))
-        };
-        let (sign_in, hidden) = match ready() {
+        }
+        .await;
+        let (sign_in, hidden) = match ready {
             Ok(ready) => ready,
             Err(why) => return refused(&why),
         };
