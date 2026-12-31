@@ -3142,35 +3142,94 @@ async fn a_replaced_session_is_told_the_first_message_under_a_long_opening() {
     }
 }
 
-/// The replay goes over what it may take by one opening at most: of three
-/// messages each under a long one, the oldest is left out.
-#[tokio::test]
-async fn a_replay_goes_over_its_limit_by_one_opening_at_most() {
-    use Agy::*;
+/// The conversation a session replaced after a refusal is told, of a chat
+/// sent `prompts` in turn: the last but one is refused, the last starts the
+/// fresh session.
+async fn replayed_after_refusal(plan: &'static [Agy], prompts: &[&str]) -> (Vec<(String, String)>, String) {
     const AGY: HarnessId = HarnessId::Antigravity;
     let tmp = tempfile::tempdir().unwrap();
     let dir = data_dir(&tmp);
     let requests: RequestLog = Default::default();
-    let core = assemble_as(&dir, AGY, &requests, &[Completes, Completes, Refused, Completes]);
+    let core = assemble_as(&dir, AGY, &requests, plan);
     pre_title(&core);
-    let under = |words: &str| {
-        format!(
-            "<pill_instructions>\n{}\n</pill_instructions>\n\n{words}",
-            "r".repeat(60_000)
-        )
-    };
-    let sent = [under("ONE"), under("TWO"), under("THREE")];
-    send_turns_on(&core, &dir, AGY, &[&sent[0], &sent[1], &sent[2], "fourth"], 0).await;
-    let fresh = requests.lock().unwrap()[3].clone();
+    send_turns_on(&core, &dir, AGY, prompts, 0).await;
+    let fresh = requests.lock().unwrap()[prompts.len() - 1].clone();
     assert_eq!(fresh.resume, None, "a fresh session");
-    let users: Vec<String> = replayed(&fresh.prompt)
-        .into_iter()
-        .filter(|(role, _)| role == "user")
-        .map(|(_, text)| text)
-        .collect();
-    assert!(users == sent[1..], "the last two whole, and only them");
-    assert!(fresh.prompt.contains("earlier messages omitted for length"));
     core.shutdown().await;
+    (replayed(&fresh.prompt), fresh.prompt)
+}
+
+/// The host's opening as its node writes it: `rules` characters of rules
+/// under a role, and the wiki index.
+fn full_opening(rules: usize, page: &str) -> String {
+    format!(
+        "<pill_instructions>\nPill put this block here.\n\nYour role.\n\nRules:\n{}LAST-RULE\n\nProject wiki:\n- {page}\n</pill_instructions>\n\n",
+        "r".repeat(rules)
+    )
+}
+
+/// itm_01MAM1E12JE3RHFWQE5SKX2K4B, Review 1's P2: the host sends its whole
+/// opening again after a compaction. However long it is, that costs the
+/// replay none of the conversation before it, and it is said once: the
+/// newest.
+#[tokio::test]
+async fn an_opening_sent_again_costs_the_replay_nothing_said_before_it() {
+    use Agy::*;
+    for rules in [11_000, 40_000, 70_000, 85_000] {
+        let (old, new) = (full_opening(rules, "a [v1]"), full_opening(rules, "a [v2]"));
+        let (one, two) = ("1".repeat(6_000), "2".repeat(6_000));
+        let sent = [format!("{old}THE-TASK"), one.clone(), two.clone(), format!("{new}go on"), "refused".into(), "last".into()];
+        let sent: Vec<&str> = sent.iter().map(String::as_str).collect();
+        let (history, prompt) = replayed_after_refusal(&[Completes, Completes, Completes, Completes, Refused, Completes], &sent).await;
+        let said = |role: &str, text: &str| (role.to_owned(), text.to_owned());
+        assert!(
+            history
+                == [
+                    said("user", "THE-TASK"),
+                    said("assistant", "answer 0"),
+                    said("user", &one),
+                    said("assistant", "answer 1"),
+                    said("user", &two),
+                    said("assistant", "answer 2"),
+                    said("user", &format!("{new}go on")),
+                    said("assistant", "answer 3"),
+                    said("user", "refused"),
+                ],
+            "{rules}: {:?}",
+            history.iter().map(|(role, text)| (role, text.len())).collect::<Vec<_>>()
+        );
+        assert!(!prompt.contains("omitted for length"), "{rules}");
+        // The words' budget, and one opening.
+        assert!(prompt.len() < 80_000 + new.len(), "{rules}: {}", prompt.len());
+    }
+}
+
+/// A turn whose wiki index alone changed opens with a block of the same tag
+/// and no role or rules: the full one before it still reaches the fresh
+/// session.
+#[tokio::test]
+async fn a_wiki_only_block_never_replaces_the_full_opening_in_a_replay() {
+    use Agy::*;
+    for rules in [11_000, 85_000] {
+        let task = format!("{}THE-TASK", full_opening(rules, "a [v1]"));
+        let index = "<pill_instructions>\nPill put this block here.\n\nProject wiki:\n- a [v2]\n</pill_instructions>\n\nsecond";
+        let (history, _) = replayed_after_refusal(&[Completes, Completes, Refused, Completes], &[&task, index, "refused", "last"]).await;
+        assert!(history[0] == ("user".into(), task), "{rules}: the role, the rules and the task");
+        assert!(history.contains(&("user".into(), index.into())), "{rules}: the index as it is now");
+    }
+}
+
+/// Openings that differ have a limit of their own: past it the older ones
+/// are left out, and the words under every one still go.
+#[tokio::test]
+async fn openings_past_their_own_limit_leave_their_words_in_the_replay() {
+    use Agy::*;
+    let under = |role: &str, words: &str| format!("<pill_instructions>\n{role}\n{}\n</pill_instructions>\n\n{words}", "r".repeat(60_000));
+    let sent = [under("Plan.", "ONE"), under("Build.", "TWO"), under("Review.", "THREE")];
+    let (history, prompt) = replayed_after_refusal(&[Completes, Completes, Refused, Completes], &[&sent[0], &sent[1], &sent[2], "last"]).await;
+    let users: Vec<&str> = history.iter().filter(|(role, _)| role == "user").map(|(_, text)| text.as_str()).collect();
+    assert!(users == ["ONE", "TWO", sent[2].as_str()], "the newest opening alone, and every message");
+    assert!(!prompt.contains("omitted for length"));
 }
 
 fn rejected_notices(core: &EngineCore) -> usize {

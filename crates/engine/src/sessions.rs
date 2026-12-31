@@ -8039,8 +8039,13 @@ fn session_cwd_matches(session_cwd: &str, cwd: &str) -> bool {
 
 /// Ceiling on the prior conversation replayed into a provider session that
 /// lacks it. Characters of serialized history, not tokens: roughly 20k
-/// tokens, small enough to leave every supported model room to work.
+/// tokens, small enough to leave every supported model room to work. The
+/// host's openings are not counted: [`HISTORY_OPENINGS_CHARS`] is theirs.
 const HISTORY_REPLAY_CHARS: usize = 80_000;
+/// The host's openings ([`HOST_OPENING_TAG`]) one replay carries, newest
+/// first: one more goes only while those after it are under this together
+/// ([`drop_spent_openings`]).
+const HISTORY_OPENINGS_CHARS: usize = HISTORY_REPLAY_CHARS / 2;
 /// One message's replayed text is cut past this, keeping its head. The host's
 /// opening a user message leads with ([`HOST_OPENING_TAG`]) is neither cut
 /// nor counted.
@@ -8258,10 +8263,7 @@ fn clip_chars(text: &str, max: usize) -> String {
 /// the rest cut to its head past [`HISTORY_MESSAGE_CHARS`]. A reply that
 /// writes such a block has none of the host's.
 fn clip_message(role: MessageRole, text: &str) -> String {
-    let (opening, rest) = text.split_at(match role {
-        MessageRole::User => host_opening_len(text),
-        _ => 0,
-    });
+    let (opening, rest) = text.split_at(opening_len(role, text));
     format!("{opening}{}", clip_chars(rest, HISTORY_MESSAGE_CHARS))
 }
 
@@ -8306,11 +8308,6 @@ fn host_history_close(text: &str) -> Option<String> {
         .then(|| format!("</{tag}>"))
 }
 
-/// How long `text` is inside a JSON string, its escapes counted.
-fn json_len(text: &str) -> usize {
-    serde_json::Value::from(text).to_string().len() - "\"\"".len()
-}
-
 /// The length in bytes of the [`HOST_OPENING_TAG`] block `text` leads with,
 /// the blank line after it included; 0 with none, or one never closed.
 fn host_opening_len(text: &str) -> usize {
@@ -8319,6 +8316,49 @@ fn host_opening_len(text: &str) -> usize {
         return 0;
     }
     text.find(&close).map_or(0, |at| at + close.len())
+}
+
+/// How long the host's opening is that a replayed message leads with
+/// ([`host_opening_len`]): a user message's alone, as a reply that writes
+/// such a block has none of the host's.
+fn opening_len(role: MessageRole, text: &str) -> usize {
+    match role {
+        MessageRole::User => host_opening_len(text),
+        _ => 0,
+    }
+}
+
+/// Takes the openings a replay need not carry off `messages`, oldest first,
+/// and leaves the words under them. The host sends its opening again after
+/// each compaction and whenever a role or rule changes, so a chat can hold
+/// many, each as long as all the words a replay may take. Left out:
+///
+/// - One a newer one says again: it starts the same and is at least half as
+///   long. The start is the block's first four lines (its tag, the host's
+///   words on what it is, a blank one, then the first line of what it
+///   holds: the role's). A block with only a wiki index or a note starts
+///   otherwise, so it never stands in for the one with the role and rules.
+/// - Any past [`HISTORY_OPENINGS_CHARS`] of newer ones.
+///
+/// The newest always stays.
+fn drop_spent_openings(messages: &mut Vec<(MessageRole, String, bool)>) {
+    let mut kept: Vec<(String, usize)> = Vec::new();
+    for (role, text, _) in messages.iter_mut().rev() {
+        let len = opening_len(*role, text);
+        if len == 0 {
+            continue;
+        }
+        let start = text[..len].lines().take(4).collect::<Vec<_>>().join("\n");
+        let chars = text[..len].chars().count();
+        let said_again = kept.iter().any(|(newer, long)| *newer == start && long * 2 >= chars);
+        let spent = kept.iter().map(|(_, long)| long).sum::<usize>() >= HISTORY_OPENINGS_CHARS;
+        if said_again || spent {
+            text.drain(..len);
+        } else {
+            kept.push((start, chars));
+        }
+    }
+    messages.retain(|(_, text, _)| !text.is_empty());
 }
 
 /// What [`clip_chars_tail`] puts where it cut.
@@ -8798,29 +8838,19 @@ impl Inner {
                 })?
             }
         };
-        let history: Vec<_> = replay_messages(&entries[..end], edit_entry.as_deref(), prompt)
-            .into_iter()
-            .map(|(role, text, edit)| {
-                // What the host's opening in it takes of the budget.
-                let opening = match role {
-                    MessageRole::User => json_len(&text[..host_opening_len(&text)]),
-                    _ => 0,
-                };
-                (serde_json::json!({ "role": role, "text": text }), edit, opening)
-            })
-            .collect();
+        let mut history = replay_messages(&entries[..end], edit_entry.as_deref(), prompt);
         // Newest messages win the budget: what was just said matters most.
         // The edit's own message is kept whenever the replay reaches it (it
-        // is the oldest after the cut). One whose words fit goes even where
-        // the host's opening before them does not: that spends the budget,
-        // so the replay goes over it by one opening at most.
+        // is the oldest after the cut). Words alone spend it: an opening the
+        // host sent again never pushes out what was said before it.
         let mut budget = HISTORY_REPLAY_CHARS;
         let mut kept = history
             .iter()
             .rev()
-            .take_while(|(message, edit, opening)| {
-                let cost = message.to_string().len();
-                let fits = cost - opening <= budget || *edit;
+            .take_while(|(role, text, edit)| {
+                let words = &text[opening_len(*role, text)..];
+                let cost = serde_json::json!({ "role": role, "text": words }).to_string().len();
+                let fits = cost <= budget || *edit;
                 budget = budget.saturating_sub(cost);
                 fits
             })
@@ -8828,9 +8858,11 @@ impl Inner {
         // A single message over the whole budget still goes out (clipped).
         kept = kept.max(1.min(history.len()));
         let omitted = history.len() - kept;
-        let history: Vec<_> = history[omitted..]
+        history.drain(..omitted);
+        drop_spent_openings(&mut history);
+        let history: Vec<_> = history
             .iter()
-            .map(|(message, ..)| message)
+            .map(|(role, text, _)| serde_json::json!({ "role": role, "text": text }))
             .collect();
         if history.is_empty() {
             return None;
@@ -17468,6 +17500,59 @@ mod tests {
         ] {
             assert_eq!(one(User, &none), clip_chars(&none, HISTORY_MESSAGE_CHARS));
         }
+    }
+
+    /// itm_01MAM1E12JE3RHFWQE5SKX2K4B: of the openings a replay holds, one a
+    /// newer one says again goes, its words staying; a block with only the
+    /// wiki index, or only a turn's rules, never takes the place of the one
+    /// with the role; and those that differ go newest first, up to their own
+    /// limit. A reply's block is no opening.
+    #[test]
+    fn a_replay_says_each_opening_once_and_never_loses_the_role() {
+        use MessageRole::{Assistant, User};
+        let block = |said: &str| format!("<{HOST_OPENING_TAG}>\nPill put this block here.\n\n{said}\n</{HOST_OPENING_TAG}>\n\n");
+        let left = |openings: &[&str]| -> Vec<bool> {
+            let mut messages: Vec<_> = openings
+                .iter()
+                .enumerate()
+                .map(|(n, opening)| (User, format!("{opening}words {n}"), false))
+                .collect();
+            drop_spent_openings(&mut messages);
+            assert_eq!(messages.len(), openings.len());
+            messages
+                .iter()
+                .enumerate()
+                .map(|(n, (_, text, _))| {
+                    let words = format!("words {n}");
+                    assert!(*text == words || *text == format!("{}{words}", openings[n]), "all of it or none");
+                    *text != words
+                })
+                .collect()
+        };
+        let rules = |n: usize| format!("Rules:\n- {}", "r".repeat(n));
+        let full = |role: &str, n: usize, wiki: &str| block(&format!("{role}\n\n{}\n\nProject wiki:\n{wiki}", rules(n)));
+        let wiki = |page: &str| block(&format!("Project wiki:\n{page}"));
+        for n in [100, 11_000, HISTORY_OPENINGS_CHARS, HISTORY_REPLAY_CHARS + 5_000] {
+            let (old, new) = (full("Do the work.", n, "- a [v1]"), full("Do the work.", n + 40, "- a [v2]"));
+            assert_eq!(left(&[&old]), [true], "{n}");
+            assert_eq!(left(&[&old, &old]), [false, true], "{n}: byte for byte");
+            assert_eq!(left(&[&old, "", &new]), [false, false, true], "{n}: a rule and a page changed");
+            assert_eq!(left(&[&new, &wiki("- a [v3]"), &wiki("- a [v4]")]), [true, false, true], "{n}: the index alone, after it");
+            assert_eq!(left(&[&old, &new, &wiki("- a [v3]")]), [false, true, true], "{n}");
+        }
+        // No role: a turn's own rules start as the full block does, and are
+        // too short to be it.
+        let (bare, turns) = (block(&rules(9_000)), block("Rules:\n- one of the turn's"));
+        assert_eq!(left(&[&bare, &turns]), [true, true]);
+        // Another role's: both within the limit, the newest alone past it.
+        assert_eq!(left(&[&full("Review.", 9_000, ""), &full("Do the work.", 9_000, "")]), [true, true]);
+        let long = HISTORY_OPENINGS_CHARS;
+        assert_eq!(left(&[&full("Review.", 50, ""), &full("Plan.", long, ""), &full("Do the work.", long, "")]), [false, false, true]);
+
+        let quoted = full("Do the work.", 100, "");
+        let mut reply = vec![(Assistant, quoted.clone(), false), (User, quoted.clone(), false), (User, format!("{quoted}next"), false)];
+        drop_spent_openings(&mut reply);
+        assert_eq!(reply, [(Assistant, quoted.clone(), false), (User, format!("{quoted}next"), false)], "nothing under it: left out");
     }
 
     /// itm_01MAM1E12JE3RHFWQE5SKX2K4B: an edit's message (a handoff's too)
