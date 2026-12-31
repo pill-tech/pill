@@ -8,7 +8,7 @@
 // did not run never passes. `error_copy_jargon` is a P2, report-only.
 
 import { INTERACTIVE_FLOWS, KEYLESS_FLOWS } from "./catalog.mjs";
-import { errorJargon, installRootCause } from "./probes.mjs";
+import { HUB_GAVE_UP, errorJargon, installRootCause } from "./probes.mjs";
 
 /** Toolchain or system program the sandbox lacks: the environment's, not the manifest's (still reported). */
 const ENV_CAUSES = new Set(["toolchain_missing", "system_binary_absent"]);
@@ -80,7 +80,8 @@ export function verdict(m, r, { os = "linux" } = {}) {
     else if (!inst.ok) {
       installCause = installRootCause(inst.error);
       const env = ENV_CAUSES.has(installCause) || (m.strategy === "system_binary" && installCause !== "asset_404");
-      add(env ? "P2" : "P1", env ? `env_${installCause}` : `install_${installCause}`, `install failed (${m.strategy}): ${String(inst.error ?? "no reason given").slice(0, 300)}`);
+      const gaveUp = String(inst.error ?? "").includes(HUB_GAVE_UP) ? `the hub gave up waiting for it after ${Math.round((inst.ms ?? 0) / 1000)} s: ` : "";
+      add(env ? "P2" : "P1", env ? `env_${installCause}` : `install_${installCause}`, `install failed (${m.strategy}): ${gaveUp}${String(inst.error ?? "no reason given").slice(0, 300)}`);
       const j = errorJargon(inst.error);
       if (j.length) add("P2", "error_copy_jargon", `install error leaks ${j.join(", ")}`);
       if (env) status = "env_missing";

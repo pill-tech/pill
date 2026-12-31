@@ -44,6 +44,7 @@ import { createSandbox } from "./lib/sandbox.mjs";
 import { runCommand, sleep, startProcess } from "./lib/proc.mjs";
 import { DEFAULT_TRACK, heldBack, loadCatalog, planFor, staticAudit, tally, trackOf, INTERACTIVE_FLOWS } from "./lib/integration-matrix/catalog.mjs";
 import { VERSION_TIMEOUT_MS, builtInHelpers, fakeField, fakeSecret, remoteMcpProbe, versionProbe, versionTimeoutOf } from "./lib/integration-matrix/probes.mjs";
+import { diskCheck, diskLine } from "./lib/integration-matrix/disk.mjs";
 import { gateBreaches, needsSignIn, noteLine, secretEchoes, verdict } from "./lib/integration-matrix/verdict.mjs";
 import { renderMarkdown } from "./lib/integration-matrix/render.mjs";
 
@@ -61,10 +62,10 @@ export const OWNER_CONNECTED = ["uber", "zoho-cliq", "imessage", "google-places"
  */
 export const INSTALL_TIMEOUT_S = 600;
 /**
- * The same for a release too large for a machine's usual caps (`large_install`: Lean's 608 MB toolchain, 71 s alone,
- * 249-608 s in full gates on 16 CPUs, the longest on the slowest disk). Past the 17 min 15 s the hub itself waits for a
+ * The same for a release too large for a machine's usual caps (`large_install`: Lean's 608 MB toolchain, about a
+ * minute alone and many times that in a full gate on a slow disk). Past the 17 min 15 s the hub itself waits for a
  * machine's install, so what fails it is Pill's own answer, never this harness giving up on an install Pill would
- * still finish; a hub that never answers is an `install_timeout` as ever.
+ * still finish. Either way out of time, the hub's or this one's, is an `install_timeout`.
  */
 export const LARGE_INSTALL_TIMEOUT_S = 18 * 60;
 export { VERSION_TIMEOUT_MS };
@@ -218,8 +219,9 @@ export async function profileState(hub, id, waits = READ_BACK_WAITS_MS) {
 
 // ------------------------------------------------------------------ one manifest
 
-async function tryOne(ctx, m, acc = { steps: {}, repro: [], synthetic: [] }) {
-  const { call, hub, node, sandbox, opts } = ctx;
+/** Every step of one manifest this OS runs. `ctx.probe` stands in for `versionProbe` in the tests. */
+export async function tryOne(ctx, m, acc = { steps: {}, repro: [], synthetic: [] }) {
+  const { call, hub, node, sandbox, opts, probe = versionProbe } = ctx;
   const t0 = Date.now();
   const steps = acc.steps;
   const local = m.mode !== "remote_mcp";
@@ -289,7 +291,7 @@ async function tryOne(ctx, m, acc = { steps: {}, repro: [], synthetic: [] }) {
   // Run even after a refused install of a program Pill does not ship (Homebrew's, the system's): is it there anyway?
   if (local && m.program && (steps.install?.ok || ["brew_fallback", "system_binary"].includes(m.strategy))) {
     const home = mkdtempSync(join(sandbox.tmp, `v-${m.id}-`));
-    steps.version = await versionProbe({ program: m.program, nodeData: sandbox.nodeData, binDir: hub.bins.dir, env: node.env, home, timeoutMs: versionTimeoutOf(m) });
+    steps.version = await probe({ program: m.program, nodeData: sandbox.nodeData, binDir: hub.bins.dir, env: node.env, home, timeoutMs: versionTimeoutOf(m) });
   }
   // 7. A hosted server's reachability and sign-in discovery.
   if (!local && m.remote_resolved.length) {
@@ -382,6 +384,9 @@ export async function main(argv = process.argv.slice(2)) {
       const hint = missingBinariesHint(bins, { helpers: builtInHelpers(), realNode: true });
       if (hint) throw new Error(hint);
       sandbox = createSandbox({ keep: opts.keep });
+      // Before the hub and its installs share the disk.
+      environment.disk = await diskCheck(sandbox.tmp);
+      console.error(`[matrix] ${diskLine(environment.disk)}`);
       hub = await startHub(sandbox, { bins, extraEnv: { ...trackOf(opts.track).env, ...(opts.healthMs ? { PILL_INTEGRATION_HEALTH_CHECK_MS: String(opts.healthMs) } : {}) } });
       node = await startNode(hub, sandbox);
       const cat = await hub.read("integration.catalog", {});
@@ -473,6 +478,8 @@ export async function main(argv = process.argv.slice(2)) {
   if (opts.markdown) write(opts.markdown, renderMarkdown(report));
   // Each with why: the report itself may not outlive a sandbox whose job failed. Above the totals, which stay the tail.
   for (const b of gate?.breaches ?? []) console.error(`[matrix] breach ${b.id}:${b.kind}: ${noteLine(b.note)}`);
+  // Said again here: the release gate shows only this log's last lines.
+  if (environment.disk) console.error(`[matrix] ${diskLine(environment.disk)}`);
   console.error(`[matrix] ${JSON.stringify(report.totals)}`);
   if (gate?.breaches.length) {
     console.error(`[matrix] GATE FAIL: ${gate.breaches.length} breach(es); first: ${gate.breaches.slice(0, 5).map((b) => `${b.id}:${b.kind}`).join(", ")}`);

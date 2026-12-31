@@ -3,6 +3,7 @@
 // owner's connected built-ins, and the live-auth (Tier 3) candidates.
 
 import { tally } from "./catalog.mjs";
+import { diskLine } from "./disk.mjs";
 
 const esc = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
 const row = (cells) => `| ${cells.map(esc).join(" | ")} |`;
@@ -20,6 +21,7 @@ export function renderMarkdown(report) {
     ["Started", report.started_at],
     ["Took", `${Math.round(report.ms / 1000)} s`],
     ["Host", `${environment.platform}/${environment.arch} · ${environment.os_release ?? ""}`],
+    ["Disk", environment.disk ? diskLine(environment.disk) : "-"],
     ["Toolchains", Object.entries(environment.toolchains ?? {}).map(([k, v]) => `${k} ${v ?? "absent"}`).join(" · ")],
     ["Hub catalog", `${environment.hub_catalog_entries ?? "?"} entries`],
     ["Node", `${environment.node_capabilities ? JSON.stringify(environment.node_capabilities) : "-"}`],
