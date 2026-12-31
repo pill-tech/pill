@@ -2530,7 +2530,7 @@ mod tests {
         if ran_on_its_own("a_stopped_job_never_waits_for_what_it_detached_to_let_go_of_its_output") {
             return;
         }
-        for (prints, by_node) in [("sleep 120", false), ("sleep 120", true), ("while :; do echo tick; echo tock >&2; sleep 0.02; done", false), ("while :; do echo tick; echo tock >&2; sleep 0.02; done", true)] {
+        for (prints, by_node) in [("exec sleep 120", false), ("exec sleep 120", true), ("while :; do echo tick; echo tock >&2; sleep 0.02; done", false), ("while :; do echo tick; echo tock >&2; sleep 0.02; done", true)] {
             let case = format!("{prints:?}, by the node's stop: {by_node}");
             let mut ground = Ground::new();
             let _attached = attach_ledger(&ground.dir);
