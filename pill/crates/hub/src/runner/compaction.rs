@@ -603,7 +603,7 @@ impl Runner {
                     }
                     Box::pin(self.standalone_compaction_over(thread, &compacting, Some(seq))).await;
                     if compacting.pre_expiry && *outcome == TurnOutcome::Failed {
-                        self.pre_expiry_again(thread, error.as_deref().unwrap_or_default());
+                        Box::pin(self.pre_expiry_again(thread, error.as_deref().unwrap_or_default())).await;
                     }
                     return true;
                 }

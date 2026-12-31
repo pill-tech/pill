@@ -183,12 +183,14 @@ pub(crate) fn effective_cache_ttl(harness: &str, seen: Option<pill_proto::Prompt
 pub(crate) const PRE_EXPIRY_AGAIN_AFTER: Duration = Duration::from_secs(3);
 
 /// Whether a pre-expiry compaction that failed with `error` is run once
-/// more: for a limit or an overload ([`retryable`]), or a passing fault of
-/// Pill's own relay or the provider, which are never that
-/// ([`transient_resume_kind`]). Not for a session's history refused: a
-/// second refusal retires the session.
+/// more, whatever its thread signs in through: for a limit or an overload
+/// ([`retryable`]), or a passing fault of Pill's own relay or the provider,
+/// which are never that ([`transient_resume_kind`]). Not for a session's
+/// history refused: a second refusal retires the session. A sign-in refused
+/// is judged by [`Runner::pre_expiry_again`], as it passes only through
+/// Pill's gateway.
 pub(crate) fn pre_expiry_runs_again(error: &str) -> bool {
-    retryable(error) || matches!(transient_resume_kind(error), Some(ResumeKind::GatewayRelay | ResumeKind::GatewayAuth | ResumeKind::Provider))
+    retryable(error) || matches!(transient_resume_kind(error), Some(ResumeKind::GatewayRelay | ResumeKind::Provider))
 }
 
 /// What a pre-expiry idle compaction is judged on, as it is due.
@@ -524,14 +526,31 @@ impl Runner {
     }
 
     /// `thread`'s pre-expiry compaction failed with `error`: a passing fault
-    /// ([`pre_expiry_runs_again`]) has it looked at once more, a little
-    /// after, and judged as the first was ([`Runner::on_pre_expiry_due`]).
-    /// Once for each turn it ran.
-    pub(super) fn pre_expiry_again(&mut self, thread: &ThreadId, error: &str) {
-        if self.idle_compact.mode == pill_proto::IdleCompactMode::Off || !pre_expiry_runs_again(error) {
+    /// ([`pre_expiry_runs_again`]), or a sign-in through Pill's gateway
+    /// refused while it was away ([`gateway_transient_auth_refusal`]), has it
+    /// looked at once more, a little after, and judged as the first was
+    /// ([`Runner::on_pre_expiry_due`]). Once for each turn it ran, and only
+    /// while it is still idle after that turn with nothing to run: a turn
+    /// sent on its way as the compaction ended ([`Runner::dispatch`]) is
+    /// still being prepared here, so its row says so before anything is
+    /// handed.
+    pub(super) async fn pre_expiry_again(&mut self, thread: &ThreadId, error: &str) {
+        if self.idle_compact.mode == pill_proto::IdleCompactMode::Off {
+            return;
+        }
+        let passing = pre_expiry_runs_again(error);
+        if !passing && !gateway_transient_auth_refusal(error) {
             return;
         }
         let Some(last) = self.pre_expiry_tried_at.get(thread).copied() else { return };
+        let Some(row) = self.thread(thread).await else { return };
+        let idle = matches!(row.state, ThreadState::Warm | ThreadState::Asleep) && row.queued.is_empty() && row.last_turn.as_ref().is_some_and(|turn| turn.at == last);
+        if !idle || self.compaction_in_flight(thread) {
+            return;
+        }
+        if !passing && !self.thread_uses_gateway(thread, Some(&row)).await {
+            return;
+        }
         if self.pre_expiry_again_at.insert(thread.clone(), last) == Some(last) {
             return;
         }
@@ -647,12 +666,14 @@ mod tests {
         }
     }
 
-    /// A pre-expiry compaction is run again for a passing fault alone, of
-    /// Pill's own relay too, which is no limit to wait out.
+    /// A pre-expiry compaction is run again for a passing fault alone, a
+    /// connection the gateway dropped too, which is no limit to wait out. A
+    /// sign-in refused is none by its words: only its thread's sign-in says.
     #[test]
     fn a_pre_expiry_compaction_is_run_again_for_a_passing_fault_alone() {
         const DROPPED: &str = "Error running remote compact task: unexpected status 502 Bad Gateway: the gateway did not answer: client error (SendRequest): error writing a body to connection: Broken pipe (os error 32), url: http://127.0.0.1:41234/v1/responses";
-        assert!(!retryable(DROPPED), "a relay's fault is no limit");
+        assert!(!retryable(DROPPED), "a dropped connection is no limit");
+        assert_eq!(transient_resume_kind(DROPPED), Some(ResumeKind::Provider), "read by its `502 Bad Gateway`, as a provider's passing fault");
         for passing in [DROPPED, "Error running remote compact task: unexpected status 503 Service Unavailable: overloaded"] {
             assert!(pre_expiry_runs_again(passing), "{passing}");
         }
@@ -664,6 +685,7 @@ mod tests {
         ] {
             assert!(!pre_expiry_runs_again(lasting), "{lasting}");
         }
+        assert!(gateway_transient_auth_refusal("Error running remote compact task: unexpected status 401 Unauthorized: invalid api key"), "one that passes through Pill's gateway");
     }
 
     /// A wiki review's discussion is compacted warm only where the next
