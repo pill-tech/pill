@@ -15,7 +15,7 @@ use std::time::Duration;
 use common::{Hub, NodeProcess, Scratch, free_port, write_executable};
 use pill_proto::ThreadId;
 use pill_proto::transcript::EntryBody;
-use pill_proto::wire::{Applied, HarnessOrder, HarnessSettings, HubFrame, InstallState, Settings};
+use pill_proto::wire::{Applied, HarnessOrder, HarnessSettings, HubFrame, InstallState, LookAround, Settings};
 use serde_json::json;
 
 const SOON: Duration = Duration::from_secs(60);
@@ -554,5 +554,39 @@ async fn a_shipped_harness_is_installed_where_the_node_looks() {
         let carried = hub.wait("Pi carried", SOON, |seen| seen.carries.last().and_then(|carries| carries.harnesses.iter().find(|harness| harness.name == "pi" && harness.installed).cloned())).await;
         assert_eq!(carried.version.as_deref(), Some("pi 1.99.0"), "{at}: the engine finds it too");
         node.stop();
+    }
+}
+
+/// A shipped harness its rule passes versions over for (OpenCode, Pi), with
+/// one ruled out where its settings look and one they take where only the
+/// engine did: the node finds the one the engine runs, says that one is
+/// here, and the first turn runs it. Nothing is installed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_runs_the_build_the_engine_finds_and_installs_none() {
+    for (name, ruled_out) in [("opencode", "2.3.0"), ("pi", "0.90.1")] {
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../harnesses/{name}.json"))).unwrap();
+        let shipped: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut table: HarnessSettings = serde_json::from_value(json!({ "harness": name, "setup": shipped["setup"] })).unwrap();
+        table.setup.as_mut().unwrap().install.as_mut().unwrap().run = noted("exit 7");
+        let settings = Settings { id: format!("settings-{name}"), harnesses: vec![table], ..settings("", None) };
+        let machine = Machine::with(&format!("fresh-engine-{name}"), settings).await;
+        // Newer than any this machine may have of its own.
+        let taken = machine.home.join(format!(".npm-global/bin/{name}"));
+        for (at, version) in [(machine.home.join(format!(".local/bin/{name}")), ruled_out), (taken.clone(), "90.2.0")] {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            write_executable(&at, format!("#!/bin/sh\necho '{name} v{version}'\n"));
+        }
+        let look = LookAround { id: format!("look-{name}"), ..LookAround::default() };
+        assert!(machine.hub.order(&look.id, &HubFrame::LookAround(look.clone())).await.ok);
+        let found = machine.hub.wait("what setup finds", SOON, |seen| seen.found.get(&look.id).cloned()).await;
+        let found = found.harnesses.iter().find(|harness| harness.harness == name).unwrap();
+        let version = format!("{name} v90.2.0");
+        assert_eq!((found.installed, found.version.as_deref(), found.path.as_deref(), &found.error), (true, Some(version.as_str()), taken.to_str(), &None), "{name}");
+        let thread = machine.hub.create("The first message", name).await;
+        let (id, frame) = machine.hub.turn_frame(&thread, "hello", None);
+        let turn = machine.hub.order(&id, &frame).await;
+        assert!(turn.ok, "{name}: {:?}\n{}", turn.error, machine.node.log_tail());
+        assert_eq!(machine.installs(), 0, "{name}: the one here is run");
+        machine.end();
     }
 }

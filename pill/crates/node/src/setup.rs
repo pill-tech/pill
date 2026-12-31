@@ -191,7 +191,8 @@ async fn signed_in(path: &Path, check: &SignedInCheck, home: &std::collections::
 
 /// Where a harness's command is: in the node's managed commands, on its
 /// `PATH` and the login shell's (a macOS app started by Finder has the
-/// system's folders alone), in its places, then where the Node version
+/// system's folders alone), in its places, in the folders its engine driver
+/// looks in besides ([`engine_places`]), then where the Node version
 /// managers put theirs: everywhere the engine looks, in its order. Of
 /// several, the newest by the version it says (the first found of equals),
 /// passing over versions its settings say its runs no longer take; the first
@@ -229,6 +230,21 @@ impl Pick {
     }
 }
 
+/// The folders the engine's driver of a harness with versions its runs no
+/// longer take (`setup.unsupported`) looks for `command` in after every
+/// `PATH`, in its order (`opencode_install_paths` and Pi's
+/// `resolve_executable` in `crates/harness`). One of them left out here is a
+/// build the engine runs and the node does not see: with an earlier one in a
+/// place it does see, that one is said to be here, and a first turn
+/// installs the harness again over the build that would have run.
+fn engine_places(command: &str) -> &'static [&'static str] {
+    match command {
+        "opencode" => &["~/.opencode/bin", "~/.local/bin", "~/.bun/bin", "~/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"],
+        "pi" => &["~/.local/bin", "~/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"],
+        _ => &[],
+    }
+}
+
 /// [`pick`], with the node's managed commands' folder (`managed`, where
 /// `pill-node install-harness` puts them) looked in before `PATH`.
 fn pick_in(setup: &HarnessSetup, managed: Option<PathBuf>) -> Option<Pick> {
@@ -244,6 +260,7 @@ fn pick_in(setup: &HarnessSetup, managed: Option<PathBuf>) -> Option<Pick> {
         .into_iter()
         .chain(zeron_harness::search_path_dirs())
         .chain(setup.places.iter().map(|place| expand(place)))
+        .chain(engine_places(command).iter().map(|place| expand(place)))
         .chain(zeron_harness::node_manager_bins(&|name: &str| std::env::var_os(name)))
         .filter_map(|dir| runnable_harness_as(dir.join(command)))
         .filter(|candidate| seen.insert(candidate.canonicalize().unwrap_or_else(|_| candidate.clone())))
