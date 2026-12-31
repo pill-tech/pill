@@ -617,23 +617,25 @@ async function begin(c: Config, mode: "ink" | "paper") {
       woken: (name: string) => woken[name] ?? 0,
     };
     // A stand-in fleet (`fleet/fixture.ts`, its own chunk): the update fields, `fleet.status`, the commands sent to it.
+    const fixture = () => import("./fleet/fixture");
     const fleet = {
-      fixture: async (opts: Record<string, unknown> = {}) => (await import("./fleet/fixture")).install(opts),
-      finish: async () => (await import("./fleet/fixture")).finish(),
-      clear: async () => (await import("./fleet/fixture")).remove(),
-      held: async () => (await import("./fleet/fixture")).held(),
-      answer: async (n?: number, fail?: boolean) => (await import("./fleet/fixture")).answer(n, fail),
+      fixture: async (opts: Record<string, unknown> = {}) => (await fixture()).install(opts),
+      finish: async () => (await fixture()).finish(),
+      clear: async () => (await fixture()).remove(),
+      held: async () => (await fixture()).held(),
+      answer: async (n?: number, fail?: boolean) => (await fixture()).answer(n, fail),
       sent: () => fleetSent,
       reads: () => fleetReads.n,
     };
     // Cloud sandboxes' live job counts, stood in (`settings/Sandboxes.tsx`): two more providers, jobs waiting, budgets
     // (or, given, each provider's counts in order: threads and jobs running for the rows' pictures);
     // and the words a provider's jobs line and the cap note say for given counts.
+    const sandboxes = () => import("./settings/Sandboxes");
     const sandboxJobs = {
-      fixture: async (counts?: import("@pill/sync").Row[]) => (await import("./settings/Sandboxes")).standInJobs(true, counts),
-      clear: async () => (await import("./settings/Sandboxes")).standInJobs(false),
-      line: async (j: import("@pill/sync").Row, overflows = false) => (await import("./settings/Sandboxes")).jobsLine(j, overflows),
-      note: async (now: import("./settings/Sandboxes").JobsNow) => (await import("./settings/Sandboxes")).capNote(now),
+      fixture: async (counts?: import("@pill/sync").Row[]) => (await sandboxes()).standInJobs(true, counts),
+      clear: async () => (await sandboxes()).standInJobs(false),
+      line: async (j: import("@pill/sync").Row, overflows = false) => (await sandboxes()).jobsLine(j, overflows),
+      note: async (now: import("./settings/Sandboxes").JobsNow) => (await sandboxes()).capNote(now),
     };
     // What's New: opened by hand (a stand-in feed or the hub's), closed, and the decision on load for a stand-in feed.
     // Its sheet and the setup guide are chunks of their own: at once when they are in, else as they come.
