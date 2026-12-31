@@ -385,16 +385,21 @@ impl DocHost {
             .collect()
     }
 
-    /// Whether this chat's outbox has other words than `payload`'s under the
-    /// message id it is sent under. One that failed counts: its person's retry
-    /// sends it still, and it would run with the other's words shown for it.
+    /// Whether this chat's outbox has a message under the id an agent sends
+    /// `payload` under that isn't its own, sent again. One that failed counts:
+    /// its person's retry sends it still, and it would run with the other's
+    /// words shown for it.
     pub(super) fn held_under_id(&self, chat_id: &str, payload: &SessionCommandPayload) -> Result<bool, EngineError> {
         let (Some(id), Some(words)) = (payload.message_id(), payload.message_text()) else {
             return Ok(false);
         };
         // A row's message has the row's id, and so the outbox's.
         Ok(self.inner.store.held_sends_for(chat_id)?.iter().any(|send| {
-            send.payload.message_id().unwrap_or(&send.id) == id && send.payload.prompt() != words
+            let said = send.payload.prompt();
+            // An agent's own, sent again, goes ([`id_taken`]).
+            let agents = matches!(send.payload.body, HeldBody::Command { by_agent: true, .. })
+                || zeron_proto::agent_messages::agent_message_sender(&said).is_some();
+            send.payload.message_id().unwrap_or(&send.id) == id && (said != words || !agents)
         }))
     }
 

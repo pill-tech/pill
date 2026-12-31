@@ -1051,6 +1051,9 @@ async fn an_agents_words_never_go_under_the_id_of_a_held_send() {
     for id in ["m2", row.as_str(), "m3"] {
         refused(id);
     }
+    // Nor in the very words of someone else's.
+    let why = agents(&row, "a queued one").expect_err("the row's").to_string();
+    assert!(why.contains("already has another message"), "{why}");
     // Its own, again, is the one shown.
     agents("m3", "mine").unwrap();
     assert!(commands(&core).is_empty());

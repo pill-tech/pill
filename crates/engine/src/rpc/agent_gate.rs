@@ -35,8 +35,9 @@
 //!   chat, built here; a header in the text can't claim another chat. Its
 //!   answer to a question names that chat too, for the turn it begins where
 //!   the run that asked is gone.
-//! - The id it gives a message is a new one, or that message's sent again:
-//!   other words under an id the chat has would be acted on and never shown.
+//! - The id it gives a message is a new one, or its own message's sent again
+//!   as it was: under any other the chat has it would be acted on and never
+//!   shown, or taken for the one it repeats.
 //!   Checked where the message is queued (`DocHost::queue_agent_command`) and
 //!   as the chat's host runs it, which has the whole transcript and is told
 //!   the command is an agent's (`byAgent`; an older engine that sends it on
@@ -537,8 +538,9 @@ mod tests {
             matches!(answer, Err(RpcError::Failed(why)) if why.contains("already has another message"))
         };
         for caller in [agent("careful"), agent("other"), Caller::Agent { chat: None }] {
-            for id in ["theirs", row.as_str()] {
-                for call in [run(id, "Unseen"), steer(id, "Unseen")] {
+            // In the same words too: they are not its own, sent again.
+            for (id, theirs) in [("theirs", "What the person said"), (row.as_str(), "What waits")] {
+                for call in [run(id, "Unseen"), steer(id, "Unseen"), run(id, theirs), steer(id, theirs)] {
                     let answer = with_caller(caller.clone(), rpc.handle(methods::QUEUE_COMMAND, call.clone())).await;
                     assert!(taken(answer), "{caller:?} {call}");
                 }
