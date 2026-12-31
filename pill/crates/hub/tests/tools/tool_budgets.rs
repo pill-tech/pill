@@ -501,7 +501,11 @@ mod budget {
         // 2026-12-30 (itm_01MB3PPRXEVZ8NVAKD2G753N3D): `if_allowed`, a
         // boolean and one line (+89 B); its other words cut, to keep a
         // writer's core within its quota.
-        ("job_start", 4608), // 4604
+        // 2026-12-31 (itm_01MAW8Q06985C9KXBSBP5HPR7Z): the most a `pull`
+        // brings back and what to do past it, and that a cloud thread's
+        // `folder` is persistent (+86 B); its sandbox's other words cut by
+        // as much. Was 4608 (4604).
+        ("job_start", 4608), // 4601
         // TP-3 (2026-12-17, boat.dev): tools now, measured as first
         // offered. `api_provider_add` carries a model's caps
         // (`ModelCapsPatch`) per model; the member's UI and notification
