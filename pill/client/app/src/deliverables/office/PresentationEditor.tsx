@@ -654,6 +654,8 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     cancelGesture();
     draftNow = editorText(shape.text);
     setDraft(draftNow);
+    const s = slide();
+    editOpened = s ? { ref: refOf(s.slide_id, shape), text: draftNow, staged: false } : null;
     editingNow = true;
     setEditing(true);
     const focusEditor = () => {
@@ -668,6 +670,8 @@ export default function PresentationEditor(props: OfficeEditorProps) {
 
   /** The text box commit being staged: a flush or a second commit waits for it rather than racing it. */
   let commitRun: Promise<void> = Promise.resolve();
+  /** The open text box's shape and the words it held as it opened; `staged`: a pause saved newer ones (Escape puts these back). */
+  let editOpened: { ref: ShapeRef; text: string; staged: boolean } | null = null;
   /** A closed box's commit (text box or notes) still being staged: the draft flag stays up until it lands (`#48240` m-a). */
   const commits = commitChain(() => syncDraft());
   function commit(): Promise<void> {
@@ -676,6 +680,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     const s0 = slide();
     const ref = untrack(sel);
     editingNow = false;
+    editOpened = null;
     setEditing(false);
     const after = draftNow;
     if (!s0 || !ref) {
@@ -709,11 +714,27 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     return commitRun;
   }
 
-  /** Escape in the text box, or its shape deleted: it closes and its words go, their pause-save too, and the view is told it holds none. */
-  function dropEdit(): void {
+  /**
+   * Escape in the text box, or its shape deleted (`restore` false): it closes and its words go, their pause-save too, and
+   * the view is told it holds none. On Escape, words a pause had saved are written back to what the shape held as the
+   * box opened: one undo step, behind that save if it is still being applied.
+   */
+  function dropEdit(restore = true): void {
     boxStage.cancel();
+    const opened = editOpened;
     editingNow = false;
+    editOpened = null;
     setEditing(false);
+    if (restore && opened?.staged) {
+      commitRun = commits.after<void>(commitRun, () => {
+        const s = freshSlide(opened.ref.slideId);
+        const shape = s ? resolveRef(s, opened.ref) : null;
+        // The save was refused, or the shape is gone: nothing to put back.
+        if (!s || !shape || opened.text === editorText(shape.text)) return;
+        const ops = textCommitOps(s.slide_index, s.slide_id, shapeById(shape.shape_id, shape.shape_index), shape.text, opened.text, undefined);
+        return stage("Edit text", ops).then(() => undefined);
+      });
+    }
     syncDraft();
   }
 
@@ -815,7 +836,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     const s = slide();
     const gone = picked().filter((h) => h.deletable);
     if (!s || !gone.length || !can("deletable")) return;
-    if (editingNow) dropEdit();
+    if (editingNow) dropEdit(false);
     const ops = deleteShapesOps(
       s.slide_index,
       s.slide_id,
@@ -834,7 +855,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     const s = slide();
     const shape = selShape();
     if (!s || !shape || !can("deletable")) return;
-    if (editingNow) dropEdit();
+    if (editingNow) dropEdit(false);
     void stage("Delete shape", deleteShapeOps(s.slide_index, s.slide_id, shapeById(shape.shape_id, shape.shape_index))).then((ok) => {
       // A refusal (an animated shape, one a connector holds) keeps it picked; the surface says why.
       if (!ok) return;
@@ -1545,6 +1566,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
           // The first words of a shape holding back a look wait for the box's own commit, which writes both.
           if (heldLook(shape, untrack(pending)[pendingKeyOf(s.slide_id, shape)])) return;
           const ops = textCommitOps(s.slide_index, s.slide_id, shapeById(shape.shape_id, shape.shape_index), shape.text, after, undefined);
+          if (editOpened) editOpened.staged = true;
           return stage("Edit text", ops).then(() => syncDraft());
         });
       commitRun = run;

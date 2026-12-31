@@ -10,6 +10,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
+import { closureOfAll } from "./office-closure.mjs";
+import { rooted, S as Idle } from "./office-commit-race.mjs";
 
 const [D, O] = await loadMany(["deliverables/office/deckModel", "deliverables/office/officeOps"]);
 
@@ -860,4 +862,206 @@ test("m1: driven, an unchanged-view save landing never re-opens the deck; a new 
   api.changed(viewOf(2));
   assert.deepEqual(memoOpens, [1, 2], "a new view is opened once");
   dispose();
+});
+
+// Escape in a slide's text box (itm_01MAP5AB92HABNJ6TWPT471DCC): the words go even once a pause had saved them. The
+// editor's own lines run here (its open, commit, pause, Escape and Delete), on a deck of plain text shapes.
+
+const PAUSE = 15;
+const settle = (ms = PAUSE * 5) => new Promise((r) => setTimeout(r, ms));
+
+function textBox({ text = "Before", held, refuse = () => false } = {}) {
+  const shapes = [shape({ shape_id: 7, shape_index: 0, text }), shape({ shape_id: 8, shape_index: 1, text: "Other" })];
+  const deck = { slide_id: 256, slide_index: 0, shapes };
+  /** What was staged, in order; `gate.held` keeps each on its way until `land`. */
+  const staged = [];
+  const gate = { held: false, waiting: [], land: async () => (gate.waiting.shift()(), await settle(0)) };
+  const at = { ref: null };
+  const env = {
+    props: { api: { busy: () => false, draft: (on) => (env.draftOpen = on) } },
+    draftOpen: false,
+    stage: async (label, ops) => {
+      if (gate.held) await new Promise((r) => gate.waiting.push(r));
+      if (refuse(ops)) return false;
+      staged.push(label);
+      for (const op of ops) {
+        const i = shapes.findIndex((s) => s.shape_id === op.shape.id);
+        if (op.op === "delete") shapes.splice(i, 1);
+        else {
+          assert.equal(op.expect_text, shapes[i].text, "written over the words the shape holds");
+          shapes[i] = { ...shapes[i], text: op.new_text };
+        }
+      }
+      return true;
+    },
+    commitChain: Idle.commitChain,
+    idleStage: (o) => rooted(() => Idle.idleStage({ ...o, ms: PAUSE })).out,
+    untrack: (f) => f(),
+    editingNow: false,
+    draftNow: "",
+    notesDraft: null,
+    formatting: 0,
+    setEditing: () => undefined,
+    setDraft: () => undefined,
+    releaseHold: () => undefined,
+    cancelGesture: () => undefined,
+    editable: () => true,
+    pick: (s) => {
+      if (env.editingNow) void box.commit();
+      at.ref = env.refOf(deck.slide_id, s);
+    },
+    stageEl: null,
+    requestAnimationFrame: () => 0,
+    slide: () => deck,
+    slides: () => [deck],
+    freshSlide: (id) => (id === deck.slide_id ? deck : null),
+    sel: () => at.ref,
+    selShape: () => shapes.find((s) => s.shape_id === at.ref?.shapeId) ?? null,
+    refOf: (slideId, s) => ({ slideId, shapeId: s.shape_id, shapeIndex: s.shape_index }),
+    resolveRef: (s, ref) => s.shapes.find((x) => x.shape_id === ref.shapeId) ?? null,
+    editorText: D.editorText,
+    textCommitOps: D.textCommitOps,
+    shapeById: O.shapeById,
+    shapeKey: () => "k",
+    pendingKeyOf: () => "k",
+    pending: () => ({}),
+    heldLook: (s) => (s.text === "" ? held : undefined),
+    runLook: () => ({}),
+    setFormats: () => undefined,
+    dropPending: () => undefined,
+    multi: () => false,
+    can: () => true,
+    setSel: () => undefined,
+    rootEl: null,
+    deleteShapeOps: (_i, _id, sel) => [{ op: "delete", shape: sel }],
+  };
+  const box = closureOfAll(
+    "PresentationEditor.tsx",
+    [
+      ["const startEdit = (shape: ShapeSummary) => {", "/** Of a style, the parts a shape takes"],
+      ["const deleteShape = () => {", "/** Duplicates the slide at"],
+      ["const boxStage = idleStage({", "/** The same for speaker notes being typed"],
+    ],
+    env,
+    ["startEdit", "commit", "dropEdit", "syncDraft", "boxStage", "deleteShape"],
+  );
+  const words = (id = 7) => shapes.find((s) => s.shape_id === id)?.text;
+  return {
+    box,
+    env,
+    gate,
+    staged,
+    words,
+    open: (id = 7) => box.startEdit(shapes.find((s) => s.shape_id === id)),
+    type: (v) => {
+      env.draftNow = v;
+      box.syncDraft();
+      box.boxStage.poke();
+    },
+  };
+}
+
+test("Escape after a pause saved puts back what the shape held as its box opened, in one step", async () => {
+  const d = textBox({ text: "Before\r\nit" });
+  d.open();
+  for (const v of ["Before\nit, one", "Before\nit, one two"]) {
+    d.type(v);
+    await settle();
+    assert.equal(d.words(), v, "the pause saved, the box still open");
+  }
+  assert.equal(d.staged.length, 2);
+  d.type("Before\nit, one two three");
+  d.box.dropEdit();
+  assert.deepEqual([d.env.editingNow, d.env.draftOpen], [false, true], "closed; a draft until what it held is back");
+  await d.box.commit();
+  assert.equal(d.words(), "Before\nit", "a flush waits for it");
+  await settle();
+  assert.deepEqual([d.words(), d.staged.length, d.env.draftOpen], ["Before\nit", 3, false]);
+});
+
+test("Escape before any pause saved, or with nothing left to put back, stages nothing", async () => {
+  const quick = textBox();
+  quick.open();
+  quick.type("Before, more");
+  quick.box.dropEdit();
+  assert.equal(quick.env.draftOpen, false);
+  await settle();
+  assert.deepEqual([quick.words(), quick.staged], ["Before", []]);
+
+  const refused = textBox({ refuse: () => true });
+  refused.open();
+  refused.type("Refused");
+  await settle();
+  refused.box.dropEdit();
+  await settle();
+  assert.deepEqual([refused.words(), refused.staged, refused.env.draftOpen], ["Before", [], false], "the pause's save was refused");
+
+  const held = textBox({ text: "", held: { bold: true } });
+  held.open();
+  held.type("First");
+  await settle();
+  held.box.dropEdit();
+  await settle();
+  assert.deepEqual([held.words(), held.staged], ["", []], "first words waiting for the box's own commit");
+
+  // Committed, then opened again with nothing typed: the words kept stay.
+  const kept = textBox();
+  kept.open();
+  kept.type("Kept");
+  await settle();
+  await kept.box.commit();
+  kept.open();
+  kept.box.dropEdit();
+  await settle();
+  assert.deepEqual([kept.words(), kept.staged.length], ["Kept", 1]);
+});
+
+test("Escape while the pause's save is still being applied waits for it, then puts the words back", async () => {
+  const d = textBox();
+  d.gate.held = true;
+  d.open();
+  d.type("Saving");
+  await settle();
+  assert.equal(d.gate.waiting.length, 1, "on its way");
+  d.box.dropEdit();
+  await settle(0);
+  assert.equal(d.gate.waiting.length, 1, "never raced");
+  await d.gate.land();
+  assert.deepEqual([d.words(), d.env.draftOpen, d.gate.waiting.length], ["Saving", true, 1]);
+  await d.gate.land();
+  await settle(0);
+  assert.deepEqual([d.words(), d.staged.length, d.env.draftOpen], ["Before", 2, false]);
+});
+
+test("a save still queued behind another box's commit as Escape closes its own never lands", async () => {
+  const d = textBox();
+  d.gate.held = true;
+  d.open(8);
+  d.type("Other, more");
+  // Straight from one box to the next: the first one's commit is on its way, this one's save (the page hidden) behind it.
+  d.open();
+  d.type("Dropped");
+  const queued = d.box.boxStage.now();
+  await settle(0);
+  assert.equal(d.gate.waiting.length, 1, "the other box's commit alone is on its way");
+  d.box.dropEdit();
+  // Only the commit already on its way is held: a save that did land would show, not wait.
+  d.gate.held = false;
+  await d.gate.land();
+  await queued;
+  await settle();
+  assert.deepEqual([d.words(), d.words(8), d.staged], ["Before", "Other, more", ["Edit text"]]);
+});
+
+test("a shape deleted with its box open is not written back first", async () => {
+  const d = textBox();
+  d.open();
+  d.type("Typed");
+  await settle();
+  d.box.deleteShape();
+  await settle();
+  assert.deepEqual([d.words(), d.staged], [undefined, ["Edit text", "Delete shape"]]);
+  const src = SRC("PresentationEditor.tsx");
+  assert.equal(src.match(/if \(editingNow\) dropEdit\(false\);/g)?.length, 2, "one shape's Delete and several's");
+  assert.match(src, /if \(e\.key === "Escape"\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*dropEdit\(\);/);
 });

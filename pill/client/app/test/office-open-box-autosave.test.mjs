@@ -131,6 +131,8 @@ describe("Office: an open box saves itself and stays open (#43660 Design Read A)
       await click(hit, 2);
       await app.until(`document.activeElement?.classList.contains("dlv-od-edit")`, 8_000);
       await app.run(`(() => { const t = document.activeElement; window.__box = t; window.__blurs = 0; t.addEventListener("blur", () => window.__blurs++); return true; })()`);
+      // What the shape reads before anything is typed: Escape must put exactly this back.
+      const slideBefore = await app.run(`document.activeElement.value`);
       await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "End", code: "End", windowsVirtualKeyCode: 35, modifiers: 2 });
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "End", code: "End", windowsVirtualKeyCode: 35, modifiers: 2 });
       const deckWord = ` Slide${Date.now() % 10_000}`;
@@ -143,6 +145,23 @@ describe("Office: an open box saves itself and stays open (#43660 Design Read A)
       assert.ok(deckBox.value.endsWith(deckWord), `its words kept: ${J(deckBox)}`);
       await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      // Escape after the pause saved: the shape goes back to what it held before its box opened (itm_01MAP5AB92HABNJ6TWPT471DCC),
+      // read from its box opened again, here and in the file opened anew.
+      const slideReads = async () => {
+        await click(await at(`${MAIN} .dlv-od-hit`, 0), 2);
+        await app.until(`document.activeElement?.classList.contains("dlv-od-edit")`, 8_000);
+        const text = await app.run(`document.activeElement.value`);
+        await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        return text;
+      };
+      await sleep(400);
+      await app.until(`(() => { const e = new Event("beforeunload", { cancelable: true }); dispatchEvent(e); return !e.defaultPrevented; })()`, 15_000);
+      assert.equal(await app.run(`!!document.querySelector(${J(`${MAIN} .dlv-od-edit`)})`), false, "Escape closed the box");
+      assert.equal(await slideReads(), slideBefore, "Escape put back what the slide held before editing");
+      await open("pptx");
+      assert.equal(await slideReads(), slideBefore, "and the file opened again holds it");
+      assert.equal(await notices(), "", "nothing refused, nothing to restore");
       await sleep(800);
 
       // ---- A sheet's cell: double-clicked open, typed into (no formula), never left.
