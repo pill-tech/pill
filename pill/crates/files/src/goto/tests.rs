@@ -617,3 +617,41 @@ fn a_link_inside_a_threads_own_folder_is_found_but_never_one_to_another_threads(
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&state);
 }
+
+/// Walks that cannot tell what is mounted, where the planner can (too many files
+/// open, on and off), are started again after a pause, never one upon another;
+/// and once they can, what was asked for is found.
+#[test]
+fn a_walk_that_cannot_tell_what_is_mounted_is_started_again_after_a_pause() {
+    let home = scratch("blind", line!());
+    write(&home.join("needle.txt"), "x");
+    let index = index_of(&home, None, 1_000);
+    let (blind, walks) = (&index.shared.blind.0, &index.shared.blind.1);
+    blind.store(true, Ordering::Release);
+    // Asked fresh: so each walk that cannot be made asks for another.
+    index.note(&[], true);
+    let began = Instant::now();
+    std::thread::sleep(TICK * 5 / 2);
+    let (tried, ticks) = (walks.load(Ordering::Acquire), began.elapsed().as_secs() as usize);
+    assert!(tried >= 2, "tried again: {tried}");
+    assert!(tried <= ticks + 2, "one a tick at most: {tried} in {ticks} s");
+    assert!(names(&ask(&index, "needle")).is_empty());
+    blind.store(false, Ordering::Release);
+    assert!(index.settle(Duration::from_secs(10)), "walked once it can be");
+    assert_eq!(names(&ask(&index, "needle")), ["needle.txt"]);
+    // Let go in the pause, it ends with its threads.
+    blind.store(true, Ordering::Release);
+    index.note(&[], true);
+    let shared = Arc::downgrade(&index.shared);
+    let before = walks.load(Ordering::Acquire);
+    while walks.load(Ordering::Acquire) == before {
+        assert!(began.elapsed() < Duration::from_secs(30), "walked again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(index);
+    while shared.strong_count() > 0 {
+        assert!(began.elapsed() < Duration::from_secs(30), "let go");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}

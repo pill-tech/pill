@@ -141,7 +141,19 @@ jobs:
           set -euo pipefail
           bash scripts/boat-rust-tools.sh
           echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      # As in rust-node: pill-files' tests of what is mounted elsewhere
+      # (crates/files/src/tests.rs) make mount namespaces of their own.
+      - name: Let the tests make mounts of their own
+        run: |
+          set -euo pipefail
+          limit=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -r "$limit" ] && [ "$(cat "$limit")" = 1 ]; then
+            sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Tests
+        env:
+          # Failed, never passed over, where none can be made.
+          PILL_REQUIRE_MOUNT_TESTS: "1"
         run: cargo nextest run --locked --profile boat
       - name: Doc tests
         run: cargo test --doc --locked

@@ -1127,6 +1127,24 @@ impl Whereabouts {
         }
     }
 
+    /// Each path something is mounted on that is in a folder `named` so by that
+    /// path, or by where what is mounted there lies: with [`Whereabouts::all_names`]
+    /// of each, wherever such a folder is that a mount leads into.
+    pub fn mounts_named(&self, named: impl Fn(&std::ffi::OsStr) -> bool) -> Vec<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            let mounts = &self.look.mounts;
+            let is = |path: &Path| path.iter().any(&named);
+            let from = |disk: &String, root: &Path| is(root) || mounts.aliases(&(disk.clone(), root.to_path_buf())).iter().any(|(_, at)| is(at));
+            mounts.seen().iter().flat_map(|(disk, seen)| seen.iter().filter(move |(on, root)| is(on) || from(disk, root))).map(|(on, _)| on.clone()).collect()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = named;
+            Vec::new()
+        }
+    }
+
     /// Where this folder, or one in it, is mounted, by any path: what is found
     /// there is moved from under it with this one. So too of each disk mounted
     /// in it, and of an overlay with a layer in it. But not where the whole
@@ -1485,6 +1503,9 @@ struct Known {
     found: std::sync::Mutex<std::collections::HashMap<PathBuf, (PathBuf, bool)>>,
     /// [`Mounts::layers`], once each layer was looked for and answered.
     layers: std::sync::OnceLock<Arc<Layers>>,
+    /// [`Mounts::layers`], where all that was not answered is not for this user to
+    /// look at, and when: gone by for [`DENIED_KEPT`].
+    denied: std::sync::Mutex<Option<(Instant, Arc<Layers>)>>,
     /// [`Mounts::seen`], once asked for, and those of its paths that are in
     /// nothing mounted but `/`.
     seen: std::sync::OnceLock<(Seen, std::collections::HashSet<PathBuf>)>,
@@ -1624,6 +1645,35 @@ struct Given {
     /// It is there by that very name, and no link.
     sure: bool,
 }
+
+/// How looks for overlays' layers were answered: of several, as the worst was.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Answer {
+    /// It is there, or is not.
+    Told,
+    /// It is not for this user to look at, until someone lets him.
+    Denied,
+    /// It failed for now: the next look may not.
+    Failed,
+}
+
+#[cfg(target_os = "linux")]
+impl Answer {
+    fn of(err: &std::io::Error) -> Answer {
+        match err.kind() {
+            std::io::ErrorKind::NotFound => Answer::Told,
+            std::io::ErrorKind::PermissionDenied => Answer::Denied,
+            _ => Answer::Failed,
+        }
+    }
+}
+
+/// How long layers this user may not look at are gone by before they are looked
+/// for again: a node that is not root's, beside root's containers, has hundreds,
+/// and would look for each of them at every order.
+#[cfg(target_os = "linux")]
+const DENIED_KEPT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How many overlays, each a layer of the next, a place is followed through:
 /// Linux stacks two.
@@ -1766,18 +1816,34 @@ impl Mounts {
     /// path of a layer leads nowhere but into the container's own `/`. But for
     /// those found where the machine's first `/` was moved to ([`Mounts::moved`]).
     fn layers(&self) -> &Arc<Layers> {
-        self.layers.get_or_init(|| {
-            if let Some(known) = self.known.layers.get() {
-                return known.clone();
-            }
-            let (layers, answered) = self.layers_looked_for(|path| canonical(path).inspect_err(|err| self.spent.set(self.spent.get().or(spent(err)))));
-            let layers = Arc::new(layers);
-            // (Where a look failed for now, it is made again by the next order.)
-            if answered { self.known.layers.get_or_init(|| layers).clone() } else { layers }
-        })
+        self.layers.get_or_init(|| self.layers_kept(|path| canonical(path).inspect_err(|err| self.spent.set(self.spent.get().or(spent(err))))))
     }
 
-    /// [`Mounts::layers`], each found by `resolve`, and whether every look was
+    /// [`Mounts::layers`], as they are kept for the orders that find the same
+    /// mounts, or each found by `resolve`.
+    fn layers_kept(&self, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> Arc<Layers> {
+        if let Some(known) = self.known.layers.get() {
+            return known.clone();
+        }
+        let denied = || self.known.denied.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let kept = denied().as_ref().filter(|(at, _)| at.elapsed() < DENIED_KEPT).map(|(_, layers)| layers.clone());
+        if let Some(layers) = kept {
+            return layers;
+        }
+        let (layers, answer) = self.layers_looked_for(resolve);
+        let layers = Arc::new(layers);
+        match answer {
+            Answer::Told => self.known.layers.get_or_init(|| layers).clone(),
+            Answer::Denied => {
+                *denied() = Some((Instant::now(), layers.clone()));
+                layers
+            }
+            // (It is made again by the next order.)
+            Answer::Failed => layers,
+        }
+    }
+
+    /// [`Mounts::layers`], each found by `resolve`, and how the looks were
     /// answered.
     ///
     /// Each place that may be a layer is one, however many answer to a name:
@@ -1786,26 +1852,26 @@ impl Mounts {
     /// nowhere else, is `sure`, and lets anything through ([`Mounts::spans`]): a
     /// folder in the `/` that was moved, or what a link leads to, may be of
     /// anyone's making.
-    fn layers_looked_for(&self, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Layers, bool) {
-        let (mut layers, mut answered) = (Layers::default(), true);
+    fn layers_looked_for(&self, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Layers, Answer) {
+        let (mut layers, mut answer) = (Layers::default(), Answer::Told);
         let below = std::cell::OnceCell::new();
         for mount in self.known.on.values().flatten().filter(|mount| !mount.layers.is_empty()) {
             let Some(overlay) = mount.disk.as_ref().filter(|disk| !layers.all.of.contains_key(*disk)) else { continue };
             let mut named: Vec<Given> = Vec::new();
             for layer in &mount.layers {
-                let (layer, sure) = self.given(layer, overlay, &resolve);
-                answered &= sure;
+                let (layer, said) = self.given(layer, overlay, &resolve);
+                answer = answer.max(said);
                 named.push(layer);
             }
             let moved: Vec<&Path> = named.iter().filter(|layer| layer.moved).map(|layer| layer.name.as_path()).collect();
-            let (first, sure) = if moved.is_empty() { (Vec::new(), true) } else { self.moved(&moved, overlay, below.get_or_init(|| self.mounted_below()), &resolve) };
-            answered &= sure;
+            let (first, said) = if moved.is_empty() { (Vec::new(), Answer::Told) } else { self.moved(&moved, overlay, below.get_or_init(|| self.mounted_below()), &resolve) };
+            answer = answer.max(said);
             let (mut all, mut certain): (Vec<Lies>, Vec<Lies>) = (Vec::new(), Vec::new());
             for layer in &named {
                 let before = all.len();
                 for old in &first {
-                    let (at, sure) = self.lies_there(old, &layer.name, overlay, &resolve);
-                    answered &= sure;
+                    let (at, said) = self.lies_there(old, &layer.name, overlay, &resolve);
+                    answer = answer.max(said);
                     all.extend(at);
                 }
                 let (Some(here), there) = (&layer.here, all.len() > before) else { continue };
@@ -1823,12 +1889,12 @@ impl Mounts {
             layers.all.add(overlay, each_once(all));
             layers.sure.add(overlay, each_once(certain));
         }
-        (layers, answered)
+        (layers, answer)
     }
 
     /// The layer of `overlay` it was given as `layer`, and what is at that name
-    /// here; and whether the look was answered.
-    fn given(&self, layer: &Path, overlay: &String, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Given, bool) {
+    /// here; and how the look was answered.
+    fn given(&self, layer: &Path, overlay: &String, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Given, Answer) {
         let name = without_dots(layer);
         let passed = self.passed(&name);
         let far = passed.last().is_some_and(|(_, mount)| mount.far);
@@ -1838,48 +1904,49 @@ impl Mounts {
         let twice = name.strip_prefix("/").ok().filter(|rest| !rest.as_os_str().is_empty()).map(|rest| name.join(rest));
         let inside = twice.is_some_and(|twice| self.known.on.contains_key(&twice) && self.is_another(&twice, overlay));
         if !through {
-            let ((found, there), answered) = self.found(layer, resolve);
+            let ((found, there), answer) = self.found(layer, resolve);
             let here = self.lies(&found);
-            return (Given { here, moved: inside, gone: false, sure: there && !inside && found == name, name }, answered);
+            return (Given { here, moved: inside, gone: false, sure: there && !inside && found == name, name }, answer);
         }
         // A name that goes through the overlay itself is read as it is written: a
         // link there is one that whoever may write in the overlay may have made.
         let here = self.lies(&name).filter(|(disk, _)| disk != overlay);
-        let (there, answered) = match &here {
+        let (there, answer) = match &here {
             // On a disk mounted there, only if it is there: that may have been
             // mounted since (a new `/run`).
             Some(_) if !far => match resolve(&name) {
-                Ok(real) => (real == name, true),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => (false, true),
+                Ok(real) => (real == name, Answer::Told),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => (false, Answer::Told),
                 // (Not for this user to look at: taken for there.)
-                Err(err) => (true, err.kind() == std::io::ErrorKind::PermissionDenied),
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => (true, Answer::Told),
+                Err(_) => (true, Answer::Failed),
             },
-            _ => (true, true),
+            _ => (true, Answer::Told),
         };
-        (Given { here, moved: true, gone: !there, sure: there && !inside, name }, answered)
+        (Given { here, moved: true, gone: !there, sure: there && !inside, name }, answer)
     }
 
     /// The folder a layer named `layer` is, links followed, with whether it is
-    /// there, and whether that was answered: looked for once ([`Mounts::now`]), and as it is named where it
+    /// there, and how that was answered: looked for once ([`Mounts::now`]), and as it is named where it
     /// is not there (a container is told its layers by the host's paths), or
     /// where it is another machine's, which may never answer. A look that failed
     /// for any other reason may not the next time: it is not kept. (What was not
     /// looked at, or not for this user to, is taken for there.)
-    fn found(&self, layer: &Path, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> ((PathBuf, bool), bool) {
+    fn found(&self, layer: &Path, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> ((PathBuf, bool), Answer) {
         let named = without_dots(layer);
         if self.passed(&named).last().is_some_and(|(_, mount)| mount.far) {
-            return ((named, true), true);
+            return ((named, true), Answer::Told);
         }
         let known = || self.known.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(found) = known().get(layer) {
-            return (found.clone(), true);
+            return (found.clone(), Answer::Told);
         }
         let real = match resolve(layer) {
             Ok(real) => (real, true),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => (named, false),
-            Err(_) => return ((named, true), false),
+            Err(err) => return ((named, true), Answer::of(&err)),
         };
-        (known().entry(layer.to_path_buf()).or_insert(real).clone(), true)
+        (known().entry(layer.to_path_buf()).or_insert(real).clone(), Answer::Told)
     }
 
     /// Each mount in another that is not at `/`, by its path from that one (as
@@ -1904,7 +1971,7 @@ impl Mounts {
 
     /// Where the `/` that `overlay` was made in is now, when a `pivot_root` made
     /// the overlay `/` and moved the first to a folder (`/rom`, `/oldroot`), and
-    /// whether each look was answered: where one of `layers`, as it was given
+    /// how the looks were answered: where one of `layers`, as it was given
     /// them, is found by its name from there, on a disk that is mounted there
     /// just as it was, whatever is at that name here (`below`,
     /// [`Mounts::mounted_below`]). A mount is what tells: a plain folder of the
@@ -1921,20 +1988,20 @@ impl Mounts {
     ///   the host's root disk: nothing is mounted at them there, and by name
     ///   `/host/var/lib/docker/...` is any folder;
     /// - those named by way of a link, in the first `/` or in the overlay.
-    fn moved(&self, layers: &[&Path], overlay: &str, below: &std::collections::HashMap<PathBuf, Vec<PathBuf>>, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Vec<PathBuf>, bool) {
-        let (mut first, mut answered) = (Vec::new(), true);
+    fn moved(&self, layers: &[&Path], overlay: &str, below: &std::collections::HashMap<PathBuf, Vec<PathBuf>>, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Vec<PathBuf>, Answer) {
+        let (mut first, mut answer) = (Vec::new(), Answer::Told);
         for (name, mounted) in layers.iter().flat_map(|name| name.ancestors().filter(|above| above.parent().is_some()).map(move |above| (name, above))) {
             for old in below.get(mounted).into_iter().flatten() {
                 let on = old.join(mounted.strip_prefix("/").unwrap_or(mounted));
                 if !self.is_another(old, overlay) || !self.is_another(&on, overlay) {
                     continue;
                 }
-                let (at, sure) = self.lies_there(old, name, overlay, &resolve);
-                answered &= sure;
+                let (at, said) = self.lies_there(old, name, overlay, &resolve);
+                answer = answer.max(said);
                 first.extend(at.map(|_| old.clone()));
             }
         }
-        (each_once(first), answered)
+        (each_once(first), answer)
     }
 
     /// Whether `path` lies on a disk that is not `overlay`, nor a program's, nor
@@ -1944,17 +2011,17 @@ impl Mounts {
     }
 
     /// Where the layer of `overlay` named `name` in the `/` that is at `old` now
-    /// lies, and whether the look was answered: none where it is not there, or is
+    /// lies, and how the look was answered: none where it is not there, or is
     /// only by way of a link. That may lead up to the top of its disk, and all of
     /// it would then pass for the layer.
-    fn lies_there(&self, old: &Path, name: &Path, overlay: &str, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Option<Lies>, bool) {
+    fn lies_there(&self, old: &Path, name: &Path, overlay: &str, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Option<Lies>, Answer) {
         let there = joined(old, name.strip_prefix("/").unwrap_or(name));
         if !self.is_another(&there, overlay) {
-            return (None, true);
+            return (None, Answer::Told);
         }
         match resolve(&there) {
-            Ok(real) => (self.lies(&there).filter(|_| real == there), true),
-            Err(err) => (None, err.kind() == std::io::ErrorKind::NotFound),
+            Ok(real) => (self.lies(&there).filter(|_| real == there), Answer::Told),
+            Err(err) => (None, Answer::of(&err)),
         }
     }
 
@@ -4759,20 +4826,7 @@ fn search_inner(order: &SearchFiles, own: Option<&Path>, threads: Option<&Path>,
     if order.index && order.what == SearchWhat::Names && walls.is_none() && glob.is_none() {
         match index::names(&folder, order) {
             Ok((via, paths)) => {
-                for path in paths {
-                    if tally.stopping(stop) {
-                        break;
-                    }
-                    if never(&path) {
-                        continue;
-                    }
-                    tally.files.fetch_add(1, Ordering::Relaxed);
-                    let Some(relative) = relative(&folder, &path) else { continue };
-                    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                    if query.names.is_match(&name) && tally.take(stop) {
-                        let _ = found.send(FileMatch { path: relative, ..FileMatch::default() });
-                    }
-                }
+                say_indexed(&folder, paths, &query, &tally, stop, &found, &never, passed);
                 return Ok(with_folder(end_of(via, None, &tally)));
             }
             Err(why) => fell_back = Some(why),
@@ -4843,6 +4897,31 @@ fn search_inner(order: &SearchFiles, own: Option<&Path>, threads: Option<&Path>,
         });
     }
     Ok(with_folder(end_of("walk", fell_back, &tally)))
+}
+
+/// What a name search says of `paths`, as the system's index has them: held to
+/// what a walk that came to each is, so none that is `never` read, no file that
+/// `passed` says, and nothing that is no longer there.
+#[allow(clippy::too_many_arguments)]
+fn say_indexed(folder: &Path, paths: Vec<PathBuf>, query: &Query, tally: &Tally, stop: &AtomicBool, found: &Sender<FileMatch>, never: &dyn Fn(&Path) -> bool, passed: &Passed<'_>) {
+    for path in paths {
+        if tally.stopping(stop) {
+            break;
+        }
+        if never(&path) {
+            continue;
+        }
+        tally.files.fetch_add(1, Ordering::Relaxed);
+        let Some(relative) = relative(folder, &path) else { continue };
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if !query.names.is_match(&name) {
+            continue;
+        }
+        let said = std::fs::symlink_metadata(&path).is_ok_and(|meta| !(meta.is_file() && passed(&path, &meta)));
+        if said && tally.take(stop) {
+            let _ = found.send(FileMatch { path: relative, ..FileMatch::default() });
+        }
+    }
 }
 
 /// One search, by whose threads its places are looked at: each thread with
@@ -5268,8 +5347,8 @@ mod whereabouts_tests {
     /// The place `path`, by `mounts`, whose layers are found by `resolve`.
     #[cfg(target_os = "linux")]
     fn at(mut mounts: Mounts, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>, path: &str) -> Whereabouts {
-        let (layers, answered) = mounts.layers_looked_for(resolve);
-        assert!(answered);
+        let (layers, answer) = mounts.layers_looked_for(resolve);
+        assert_eq!(answer, Answer::Told);
         mounts.layers = Arc::new(layers).into();
         Whereabouts::seen(Path::new(path), Rc::new(Beside { mounts, ..Beside::default() }))
     }
@@ -5279,8 +5358,8 @@ mod whereabouts_tests {
     #[cfg(target_os = "linux")]
     fn layers_where(mountinfo: &str, there: &[&str]) -> [Vec<String>; 2] {
         let resolve = |path: &Path| if there.iter().any(|there| Path::new(there) == path) { Ok(path.to_path_buf()) } else { Err(std::io::ErrorKind::NotFound.into()) };
-        let (layers, answered) = Mounts::read(mountinfo.as_bytes()).layers_looked_for(resolve);
-        assert!(answered);
+        let (layers, answer) = Mounts::read(mountinfo.as_bytes()).layers_looked_for(resolve);
+        assert_eq!(answer, Answer::Told);
         [&layers.all, &layers.sure].map(|links| {
             let mut named: Vec<String> = links.of["0:40"].iter().map(|(disk, at)| format!("{disk} {}", at.display())).collect();
             named.sort();
@@ -5595,10 +5674,10 @@ mod whereabouts_tests {
         std::fs::create_dir_all(dir.join("then")).unwrap();
         let gone = dir.join("gone");
         let mounts = Mounts::read(b"30 1 8:1 / / rw - ext4 /dev/a rw\n");
-        assert_eq!(mounts.found(&gone, canonical), ((gone.clone(), false), true));
+        assert_eq!(mounts.found(&gone, canonical), ((gone.clone(), false), Answer::Told));
         std::os::unix::fs::symlink(dir.join("then"), &gone).unwrap();
-        assert_eq!(mounts.found(&gone, canonical), ((gone.clone(), false), true));
-        assert_eq!(Mounts::read(b"30 1 8:1 / / rw - ext4 /dev/a rw\n").found(&gone, canonical), ((dir.join("then"), true), true));
+        assert_eq!(mounts.found(&gone, canonical), ((gone.clone(), false), Answer::Told));
+        assert_eq!(Mounts::read(b"30 1 8:1 / / rw - ext4 /dev/a rw\n").found(&gone, canonical), ((dir.join("then"), true), Answer::Told));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5621,21 +5700,66 @@ mod whereabouts_tests {
                 if path == Path::new("/link") { said.map(PathBuf::from).map_err(std::io::Error::from) } else { Ok(path.to_path_buf()) }
             }
         };
-        for failed in [ErrorKind::PermissionDenied, ErrorKind::TimedOut, ErrorKind::Other] {
+        for (failed, answer) in [(ErrorKind::PermissionDenied, Answer::Denied), (ErrorKind::TimedOut, Answer::Failed), (ErrorKind::Other, Answer::Failed)] {
             let before = looks.get();
-            assert_eq!(mounts.found(Path::new("/link"), said(Err(failed))), ((PathBuf::from("/link"), true), false), "{failed:?}");
-            assert!(!mounts.layers_looked_for(said(Err(failed))).1, "{failed:?}");
+            assert_eq!(mounts.found(Path::new("/link"), said(Err(failed))), ((PathBuf::from("/link"), true), answer), "{failed:?}");
+            assert_eq!(mounts.layers_looked_for(said(Err(failed))).1, answer, "{failed:?}");
             assert!(looks.get() >= before + 2, "{failed:?}: looked for each time");
         }
-        let (layers, answered) = mounts.layers_looked_for(said(Ok("/vol/low")));
-        assert!(answered && layers.all.on["8:2"].contains_key(Path::new("/low")), "found once it answers");
+        let (layers, answer) = mounts.layers_looked_for(said(Ok("/vol/low")));
+        assert!(answer == Answer::Told && layers.all.on["8:2"].contains_key(Path::new("/low")), "found once it answers");
         let before = looks.get();
-        assert_eq!(mounts.found(Path::new("/link"), said(Err(ErrorKind::Other))), ((PathBuf::from("/vol/low"), true), true));
+        assert_eq!(mounts.found(Path::new("/link"), said(Err(ErrorKind::Other))), ((PathBuf::from("/vol/low"), true), Answer::Told));
         assert_eq!(looks.get(), before, "and kept then");
 
         let gone = Mounts::read(MOUNTS.as_bytes());
-        assert_eq!(gone.found(Path::new("/link"), said(Err(ErrorKind::NotFound))), ((PathBuf::from("/link"), false), true));
-        assert_eq!(gone.found(Path::new("/link"), said(Ok("/vol/low"))), ((PathBuf::from("/link"), false), true), "not there: kept");
+        assert_eq!(gone.found(Path::new("/link"), said(Err(ErrorKind::NotFound))), ((PathBuf::from("/link"), false), Answer::Told));
+        assert_eq!(gone.found(Path::new("/link"), said(Ok("/vol/low"))), ((PathBuf::from("/link"), false), Answer::Told), "not there: kept");
+    }
+
+    /// Layers that are not for this user to look at are gone by for a moment, by
+    /// every order that finds the same mounts, and held as what they may be; then
+    /// they are looked for again. Not so where any look failed for now.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn layers_that_may_not_be_looked_at_are_looked_for_again_after_a_moment() {
+        use std::io::ErrorKind;
+        const MOUNTS: &str = "30 1 8:1 / / rw - ext4 /dev/a rw\n\
+             32 30 0:60 / /ov rw - overlay overlay rw,lowerdir=/kept/low,upperdir=/kept/up\n";
+        let looks = std::cell::Cell::new(0);
+        let said = |low: Option<ErrorKind>, up: Option<ErrorKind>| {
+            let looks = &looks;
+            move |path: &Path| {
+                looks.set(looks.get() + 1);
+                let failed = if path.ends_with("low") { low } else { up };
+                failed.map_or_else(|| Ok(path.to_path_buf()), |failed| Err(failed.into()))
+            }
+        };
+        let denied = Some(ErrorKind::PermissionDenied);
+        let first = Mounts::read(MOUNTS.as_bytes());
+        // Another order, that finds the same mounts.
+        let order = || Mounts { known: first.known.clone(), ..Mounts::default() };
+        let layers = order().layers_kept(said(denied, denied));
+        assert!(["/kept/low", "/kept/up"].iter().all(|layer| layers.all.on["8:1"].contains_key(Path::new(layer))), "held by their names");
+        let before = looks.get();
+        assert!(before > 0);
+        assert!(Arc::ptr_eq(&layers, &order().layers_kept(said(denied, denied))));
+        assert_eq!(looks.get(), before, "gone by");
+        let past = || {
+            let mut kept = first.known.denied.lock().unwrap();
+            let (at, _) = kept.as_mut().unwrap();
+            *at = at.checked_sub(DENIED_KEPT).unwrap();
+        };
+        past();
+        // One that failed for now is not kept, whatever the other said.
+        let failed = order().layers_kept(said(denied, Some(ErrorKind::TimedOut)));
+        assert!(looks.get() > before && !Arc::ptr_eq(&layers, &failed));
+        let before = looks.get();
+        let again = order().layers_kept(said(None, denied));
+        assert!(looks.get() > before && !Arc::ptr_eq(&failed, &again));
+        past();
+        let told = order().layers_kept(said(None, None));
+        assert!(!Arc::ptr_eq(&again, &told) && Arc::ptr_eq(&told, &order().layers_kept(said(denied, denied))), "kept once each is answered");
     }
 
     /// Overlays' layers are looked for once for all the orders that find the
