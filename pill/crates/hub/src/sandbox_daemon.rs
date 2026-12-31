@@ -199,9 +199,10 @@ struct Hung {
 }
 
 impl DaemonPool {
-    /// That of a hub whose bulk uploads `bulk` bounds.
-    pub(crate) fn with_bulk_uploads(bulk: Arc<BulkUploadLimiter>) -> DaemonPool {
-        DaemonPool { bulk: Some(bulk), ..DaemonPool::default() }
+    /// As that of a hub whose bulk uploads `bulk` bounds.
+    pub(crate) fn with_bulk_uploads(mut self, bulk: Arc<BulkUploadLimiter>) -> DaemonPool {
+        self.bulk = Some(bulk);
+        self
     }
 
     #[cfg(all(test, target_os = "linux"))] // as the tests that use it
@@ -283,10 +284,15 @@ pub(crate) fn takes(provider: &str, program: &Path, secrets: &[(String, String)]
 
 /// The bound on the bulk uploads of the hub a provider's plugin was last
 /// noted by ([`DaemonPool::note`]), whether it keeps a daemon or not: a job
-/// knows its provider's program and secret, never its hub. None where none
-/// noted it so.
+/// knows its provider's program and secret, never its hub. By another secret
+/// where that one was replaced since, as the job goes on with the one it
+/// began with. None where none noted it, or it was let go of.
 pub(crate) fn bulk_uploads(provider: &str, program: &Path, secrets: &[(String, String)]) -> Option<Arc<BulkUploadLimiter>> {
-    route_of(&Key::of(provider, program, secrets)).and_then(|(pool, _)| pool.bulk.clone())
+    let pool = match route_of(&Key::of(provider, program, secrets)) {
+        Some((pool, _)) => pool,
+        None => held(&ROUTES).iter().filter(|(k, _)| k.provider == provider && k.program == program).find_map(|(_, route)| route.pool.upgrade())?,
+    };
+    pool.bulk.clone()
 }
 
 /// Whose daemons a provider's are, and what its plugin takes, as last noted.
@@ -2160,6 +2166,33 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
         lab.note(Takes { daemon: false, upload_tar: true });
         let _ = send().await.unwrap();
         assert_eq!(lab.lines("cli"), [format!("upload-tar -- sb-1 --dest {dest} --compression gzip --file {}", archive.display())]);
+    }
+
+    /// A job that began with a secret replaced since is still one of its
+    /// hub's bulk uploads, though it is asked nothing whole any more; not
+    /// once its provider is let go of, nor for another program or provider.
+    #[test]
+    fn a_job_keeps_its_hubs_bulk_bound_past_its_secret() {
+        let bulk = Arc::new(BulkUploadLimiter::new(2));
+        let pool = Arc::new(DaemonPool::default().with_bulk_uploads(Arc::clone(&bulk)));
+        let (provider, program) = (format!("sbx-rotated-{}", std::process::id()), Path::new("/opt/mock/pill-sandbox-rotated"));
+        let (old, new) = (secret_env(&[], "old-key"), secret_env(&[], "new-key"));
+        let all = Takes { daemon: true, upload_tar: true };
+        let bound = |provider: &str, program: &Path, secrets: &[(String, String)]| bulk_uploads(provider, program, secrets).is_some_and(|of| Arc::ptr_eq(&of, &bulk));
+        assert!(!bound(&provider, program, &old), "noted by none");
+        pool.note(&provider, program, &old, all);
+        assert!(bound(&provider, program, &old));
+
+        pool.note(&provider, program, &new, all);
+        assert!(bound(&provider, program, &new) && bound(&provider, program, &old));
+        assert!(!takes(&provider, program, &old).upload_tar, "its own route is gone");
+        assert!(!bound(&provider, Path::new("/opt/mock/pill-sandbox-another"), &old) && !bound("sbx-another", program, &old));
+
+        pool.forget(&provider);
+        assert!(!bound(&provider, program, &old) && !bound(&provider, program, &new));
+        pool.note(&provider, program, &new, all);
+        pool.leave(&provider);
+        assert!(!bound(&provider, program, &old) && !bound(&provider, program, &new));
     }
 
     /// A provider whose `upload_tar` hung is sent no archive for a while,

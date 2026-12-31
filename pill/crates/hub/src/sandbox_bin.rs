@@ -1377,6 +1377,18 @@ pub const PUSH_NO_TURN: &str = "no turn to push pill-node into this provider's s
 /// [`PUSH_NO_TURN`] is.
 pub const PUSH_BREAKER_SAID: &str = "pushes of pill-node into this provider's sandboxes";
 
+/// What a push with no turn says besides where the hub's bulk uploads
+/// ([`crate::sandboxes::BulkUploadLimiter`]) had no place for it at any
+/// provider: another would keep it waiting as long.
+pub const PUSH_HUB_BUSY: &str = "hub bulk upload limit";
+
+/// Whether `why` is a push's wait for the hub's bulk uploads over all
+/// providers ([`PUSH_HUB_BUSY`]), wherever in it: neither its provider's
+/// doing nor its sandbox's.
+pub(crate) fn is_hub_bulk_wait(why: &str) -> bool {
+    is_push_limiter_wait(why) && why.contains(PUSH_HUB_BUSY)
+}
+
 /// Whether `why` is the hub's own wait to push ([`PUSH_NO_TURN`],
 /// [`PUSH_BREAKER_SAID`]), wherever in it: nothing was asked of the
 /// sandbox, so it says nothing against it, nor against the warm base it
@@ -1613,7 +1625,7 @@ impl PushLimiter {
     /// tries the way again.
     pub async fn acquire(&self, provider: &SandboxProviderId) -> Result<PushPermit, EnsureError> {
         let lane = self.lane(provider);
-        self.acquire_in(&lane, &lane.sem, self.limit()).await
+        self.acquire_in(provider, &lane, &lane.sem, self.limit()).await
     }
 
     /// [`PushLimiter::acquire`], for a push into a warm base's staging
@@ -1622,7 +1634,7 @@ impl PushLimiter {
     /// the same breaker, and waited for as long at most.
     pub async fn acquire_warm(&self, provider: &SandboxProviderId) -> Result<PushPermit, EnsureError> {
         let lane = self.lane(provider);
-        self.acquire_in(&lane, &lane.warm_sem, 1).await
+        self.acquire_in(provider, &lane, &lane.warm_sem, 1).await
     }
 
     /// [`PushLimiter::acquire`], never waiting: a permit free now, else
@@ -1640,7 +1652,7 @@ impl PushLimiter {
             tokio::sync::TryAcquireError::Closed => Self::closed(),
         })?;
         let bulk = match &self.bulk {
-            Some(bulk) => Some(bulk.try_acquire_opportunistic().ok_or_else(|| Self::no_turn(format!("right now (hub bulk upload limit of {} busy)", bulk.limit())))?),
+            Some(bulk) => Some(bulk.try_acquire_opportunistic(provider.as_str()).ok_or_else(|| Self::no_turn(format!("right now ({PUSH_HUB_BUSY} of {} busy)", bulk.limit())))?),
             None => None,
         };
         self.begin(&lane, permit, bulk)
@@ -1650,7 +1662,7 @@ impl PushLimiter {
     pub fn can_try_now(&self, provider: &SandboxProviderId) -> bool {
         let lane = self.per.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(provider).cloned();
         let turn = lane.is_none_or(|lane| lane.sem.available_permits() > 0 && Self::refused(&lane.breaker(), tokio::time::Instant::now()).is_none());
-        turn && self.bulk.as_ref().is_none_or(|bulk| bulk.has_opportunistic_slot())
+        turn && self.bulk.as_ref().is_none_or(|bulk| bulk.has_opportunistic_slot(provider.as_str()))
     }
 
     /// A push's permit by its `turn`.
@@ -1674,14 +1686,22 @@ impl PushLimiter {
     /// [`PushLimiter::acquire`], of `sem`'s permits, `at_once` in all: then
     /// its place among the hub's bulk uploads, within the one wait. Let go
     /// before it has both, it was never begun: nothing is counted against
-    /// the provider.
-    async fn acquire_in(&self, lane: &Arc<Lane>, sem: &Arc<tokio::sync::Semaphore>, at_once: usize) -> Result<PushPermit, EnsureError> {
+    /// the provider. Late for that place, it says whether the hub had none
+    /// for any provider ([`PUSH_HUB_BUSY`]), or this one its whole share of
+    /// them while another had room.
+    async fn acquire_in(&self, provider: &SandboxProviderId, lane: &Arc<Lane>, sem: &Arc<tokio::sync::Semaphore>, at_once: usize) -> Result<PushPermit, EnsureError> {
         let wait = self.permit_wait();
         let deadline = tokio::time::Instant::now() + wait;
         let late = |of: String| Self::no_turn(format!("came within {} s ({of})", secs(wait)));
         let permit = Self::unless_tripped(lane, deadline, sem.clone().acquire_owned(), || late(format!("{at_once} at once already"))).await?.map_err(|_| Self::closed())?;
         let bulk = match &self.bulk {
-            Some(bulk) => Some(Self::unless_tripped(lane, deadline, bulk.acquire(), || late(format!("hub bulk upload limit of {} busy", bulk.limit()))).await?),
+            Some(bulk) => {
+                let busy = || match bulk.available() {
+                    0 => format!("{PUSH_HUB_BUSY} of {} busy", bulk.limit()),
+                    _ => format!("{} of the hub's bulk uploads its own already", bulk.provider_limit()),
+                };
+                Some(Self::unless_tripped(lane, deadline, bulk.acquire(provider.as_str()), || late(busy())).await?)
+            }
             None => None,
         };
         self.begin(lane, permit, bulk)
@@ -1726,7 +1746,7 @@ impl PushLimiter {
                 breaker.epoch
             })
         };
-        Ok(PushPermit { _permit: permit, _bulk: bulk, lane: Arc::clone(lane), probe, threshold: self.threshold.load(Ordering::Relaxed).max(1), cooldown: self.cooldown() })
+        Ok(PushPermit { _bulk: bulk, _permit: permit, lane: Arc::clone(lane), probe, threshold: self.threshold.load(Ordering::Relaxed).max(1), cooldown: self.cooldown() })
     }
 
     /// The permits free now for `provider`'s threads' sandboxes.
@@ -1741,9 +1761,10 @@ impl PushLimiter {
 /// (while its epoch is the breaker's still) and nothing is counted against
 /// the provider.
 pub struct PushPermit {
-    _permit: tokio::sync::OwnedSemaphorePermit,
-    /// Its place among the hub's bulk uploads, where they are bounded.
+    /// Its place among the hub's bulk uploads, where they are bounded: taken
+    /// after its permit, so given back before it.
     _bulk: Option<BulkUploadPermit>,
+    _permit: tokio::sync::OwnedSemaphorePermit,
     lane: Arc<Lane>,
     probe: Option<u64>,
     threshold: usize,
@@ -3852,7 +3873,7 @@ mod tests {
         for _ in 0..3 {
             let none = limiter.try_acquire(&a).err().expect("the last is left");
             assert_eq!((none.kind, none.code.as_deref(), none.transient), (EnsureErrorKind::Transport, Some("timeout"), true), "{none}");
-            assert!(none.message.starts_with(PUSH_NO_TURN) && none.message.contains("hub bulk upload limit of 3 busy") && is_push_limiter_wait(&none.message), "{none}");
+            assert!(none.message.starts_with(PUSH_NO_TURN) && none.message.contains("hub bulk upload limit of 3 busy") && is_push_limiter_wait(&none.message) && is_hub_bulk_wait(&none.message), "{none}");
             assert!(crate::runner::sandbox_says_transient(&none.message.to_lowercase()), "{none}");
         }
         assert_eq!(begun.elapsed(), Duration::ZERO, "never waited");
@@ -3886,7 +3907,7 @@ mod tests {
             // the rest on the hub's.
             let lane = limiter.lane(&a);
             let theirs = if warm { lane.warm_sem.clone().acquire_owned().await } else { lane.sem.clone().acquire_many_owned(2).await }.unwrap();
-            let elsewhere = bulk.try_acquire().unwrap();
+            let elsewhere = bulk.try_acquire("elsewhere").unwrap();
             let begun = tokio::time::Instant::now();
             let (late, ()) = tokio::join!(turn(), async {
                 tokio::time::sleep(Duration::from_secs(3)).await;
@@ -3895,7 +3916,7 @@ mod tests {
             let late = late.err().expect("no place came");
             assert!((Duration::from_secs(5)..Duration::from_secs(6)).contains(&begun.elapsed()), "warm {warm}: {:?}", begun.elapsed());
             assert_eq!((late.kind, late.code.as_deref(), late.transient), (EnsureErrorKind::Transport, Some("timeout"), true), "{late}");
-            assert!(late.message.starts_with(PUSH_NO_TURN) && late.message.contains("within 5 s (hub bulk upload limit of 1 busy)") && is_push_limiter_wait(&late.message), "{late}");
+            assert!(late.message.starts_with(PUSH_NO_TURN) && late.message.contains("within 5 s (hub bulk upload limit of 1 busy)") && is_push_limiter_wait(&late.message) && is_hub_bulk_wait(&late.message), "{late}");
             assert!(crate::runner::sandbox_says_transient(&late.message.to_lowercase()), "{late}");
             let counted = {
                 let breaker = lane.breaker();
@@ -3928,6 +3949,32 @@ mod tests {
         }
     }
 
+    /// A push that waited out its provider's own share of the hub's bulk
+    /// uploads, while another provider had room, says so: its provider is what
+    /// kept it, not the hub, and another's push goes at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_late_for_its_providers_share_is_not_said_to_wait_for_the_hub() {
+        let (limiter, bulk) = hub_wide(PushLimiter::default().with_permit_wait(Duration::from_secs(5)), 3);
+        let (a, b) = (provider_id(1), provider_id(2));
+        let own: Vec<_> = (0..bulk.provider_limit()).map(|_| bulk.try_acquire(a.as_str()).unwrap()).collect();
+        for warm in [false, true] {
+            let late = if warm { limiter.acquire_warm(&a).await } else { limiter.acquire(&a).await }.err().expect("its share is taken");
+            assert!(late.message.starts_with(PUSH_NO_TURN) && late.message.contains("within 5 s (2 of the hub's bulk uploads its own already)"), "{late}");
+            assert!(is_push_limiter_wait(&late.message) && !is_hub_bulk_wait(&late.message), "{late}");
+            assert!(crate::runner::sandbox_says_transient(&late.message.to_lowercase()), "{late}");
+        }
+        let begun = tokio::time::Instant::now();
+        let other = limiter.acquire(&b).await.expect("another's");
+        assert_eq!(begun.elapsed(), Duration::ZERO);
+
+        // The hub's last taken too: no provider would have done better.
+        let late = limiter.acquire(&a).await.err().expect("still taken");
+        assert!(is_hub_bulk_wait(&late.message), "{late}");
+        drop((own, other));
+        assert_eq!((bulk.available(), limiter.available(&a), limiter.available(&b)), (3, limiter.limit(), limiter.limit()));
+        assert!(!is_hub_bulk_wait("hub bulk upload limit of 4 busy"), "only as a push says it");
+    }
+
     /// Whether a push would have a turn now is what taking one says: not
     /// while its provider's are all taken, its breaker is open or tried
     /// again, or the hub has but one bulk upload left.
@@ -3954,7 +4001,7 @@ mod tests {
         probe.settle(None);
         assert!(agrees(&a));
 
-        let mut elsewhere: Vec<_> = (0..3).map(|_| bulk.try_acquire().unwrap()).collect();
+        let mut elsewhere: Vec<_> = (0..3).map(|_| bulk.try_acquire("elsewhere").unwrap()).collect();
         assert!(!agrees(&a) && !agrees(&b), "one left, for those that wait");
         elsewhere.pop();
         assert!(agrees(&a) && agrees(&b));

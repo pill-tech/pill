@@ -380,22 +380,29 @@ pub fn hub_max_bulk_uploads(said: Option<&str>) -> usize {
 /// those call with their permit held: one upload would wait for its own.
 /// Always after a provider's push permit, and before the slots of an
 /// upload's own pieces, so no two uploads ever wait for each other.
+///
+/// No one provider has them all ([`BulkUploadLimiter::provider_limit`]): one
+/// whose sandboxes hang holds up its own uploads, never every other's. An
+/// upload takes its place in its provider's share first, then the hub's.
 pub struct BulkUploadLimiter {
     limit: usize,
     sem: Arc<tokio::sync::Semaphore>,
+    /// Each provider's share, by its id, from its first upload.
+    per_provider: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
 }
 
 /// One bulk upload's place among the hub's ([`BulkUploadLimiter`]), held
-/// until dropped.
+/// until dropped: the hub's given back first, as it was taken last.
 pub struct BulkUploadPermit {
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    _global: tokio::sync::OwnedSemaphorePermit,
+    _provider: tokio::sync::OwnedSemaphorePermit,
 }
 
 impl BulkUploadLimiter {
     /// At most `limit` at once (one at the least).
     pub fn new(limit: usize) -> BulkUploadLimiter {
         let limit = limit.max(1);
-        BulkUploadLimiter { limit, sem: Arc::new(tokio::sync::Semaphore::new(limit)) }
+        BulkUploadLimiter { limit, sem: Arc::new(tokio::sync::Semaphore::new(limit)), per_provider: Mutex::default() }
     }
 
     /// As many at once as [`HUB_MAX_BULK_UPLOADS_ENV`] says
@@ -408,37 +415,56 @@ impl BulkUploadLimiter {
         self.limit
     }
 
-    /// The places free now.
+    /// How many of them one provider has at most: all but one, left to the
+    /// others. Where the hub has one in all, that one.
+    pub fn provider_limit(&self) -> usize {
+        (self.limit - 1).max(1)
+    }
+
+    /// The places free now, over all providers.
     pub fn available(&self) -> usize {
         self.sem.available_permits()
     }
 
-    /// Whether an upload that can do without would have a place now
-    /// ([`BulkUploadLimiter::try_acquire_opportunistic`]).
-    pub fn has_opportunistic_slot(&self) -> bool {
-        self.available() >= self.limit.min(2)
+    fn per_provider(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<tokio::sync::Semaphore>>> {
+        self.per_provider.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// A place free now, never waited for.
-    pub fn try_acquire(&self) -> Option<BulkUploadPermit> {
-        self.sem.clone().try_acquire_owned().ok().map(|permit| BulkUploadPermit { _permit: permit })
+    fn share(&self, provider: &str) -> Arc<tokio::sync::Semaphore> {
+        self.per_provider().entry(provider.to_owned()).or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(self.provider_limit()))).clone()
+    }
+
+    /// Whether an upload to `provider` that can do without would have a place
+    /// now ([`BulkUploadLimiter::try_acquire_opportunistic`]).
+    pub fn has_opportunistic_slot(&self, provider: &str) -> bool {
+        self.per_provider().get(provider).is_none_or(|share| share.available_permits() > 0) && self.available() >= self.limit.min(2)
+    }
+
+    /// A place free now for an upload to `provider`, never waited for.
+    pub fn try_acquire(&self, provider: &str) -> Option<BulkUploadPermit> {
+        let share = self.share(provider).try_acquire_owned().ok()?;
+        Some(BulkUploadPermit { _global: self.sem.clone().try_acquire_owned().ok()?, _provider: share })
     }
 
     /// A place free now for an upload that can do without it, never the last
     /// one: that is left to those something waits on. Two are taken as one
     /// and one given straight back, so two such uploads never both see the
     /// last but one free. Where the hub has one place in all, that one.
-    pub fn try_acquire_opportunistic(&self) -> Option<BulkUploadPermit> {
+    pub fn try_acquire_opportunistic(&self, provider: &str) -> Option<BulkUploadPermit> {
         if self.limit < 2 {
-            return self.try_acquire();
+            return self.try_acquire(provider);
         }
+        let share = self.share(provider).try_acquire_owned().ok()?;
         let mut both = self.sem.clone().try_acquire_many_owned(2).ok()?;
-        both.split(1).map(|permit| BulkUploadPermit { _permit: permit })
+        both.split(1).map(|permit| BulkUploadPermit { _global: permit, _provider: share })
     }
 
-    /// A place, waited for in turn.
-    pub async fn acquire(&self) -> BulkUploadPermit {
-        BulkUploadPermit { _permit: self.sem.clone().acquire_owned().await.expect("never closed") }
+    /// A place for an upload to `provider`, waited for in turn: among its
+    /// provider's own, then among the hub's. Let go of as it waits, it keeps
+    /// neither.
+    pub async fn acquire(&self, provider: &str) -> BulkUploadPermit {
+        let share = self.share(provider).acquire_owned().await.expect("never closed");
+        BulkUploadPermit { _global: self.sem.clone().acquire_owned().await.expect("never closed"), _provider: share }
     }
 }
 
@@ -1830,7 +1856,7 @@ impl Sandboxes {
             paused: Mutex::default(),
             unpaused: tokio::sync::watch::Sender::new(HashMap::new()),
             pause_ttl: PROVIDER_PAUSE_TTL,
-            daemons: Arc::new(crate::sandbox_daemon::DaemonPool::with_bulk_uploads(Arc::clone(&bulk_uploads))),
+            daemons: Arc::new(crate::sandbox_daemon::DaemonPool::default().with_bulk_uploads(Arc::clone(&bulk_uploads))),
             bulk_uploads,
         }
     }
@@ -9660,18 +9686,23 @@ fn status_pause(look_every: Duration, blips: u32) -> Duration {
 /// A job's place among the hub's bulk uploads ([`BulkUploadLimiter`]) for
 /// its folder, waited for until the job is stopped or out of its own time
 /// (`until`), never only its upload's: that is made longer by the wait, which
-/// is said on stderr once. None where its provider's plugin was noted by no
-/// hub ([`crate::sandbox_daemon::bulk_uploads`]).
-async fn acquire_bulk_upload(run: &JobRun, stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &mut UploadPace<'_>) -> Result<Option<BulkUploadPermit>, Came> {
+/// is said on stderr once. None for a folder of one piece (`size`, where
+/// known), which is no bulk upload and never waits behind those; nor where
+/// its provider's plugin was noted by no hub
+/// ([`crate::sandbox_daemon::bulk_uploads`]).
+async fn acquire_bulk_upload(run: &JobRun, size: Option<u64>, stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &mut UploadPace<'_>) -> Result<Option<BulkUploadPermit>, Came> {
+    if size.is_some_and(|size| size <= UPLOAD_PIECE as u64) {
+        return Ok(None);
+    }
     let Some(bulk) = crate::sandbox_daemon::bulk_uploads(&run.provider_id, &run.program, &run.env) else { return Ok(None) };
-    if let Some(permit) = bulk.try_acquire() {
+    if let Some(permit) = bulk.try_acquire(&run.provider_id) {
         return Ok(Some(permit));
     }
     if !std::mem::replace(&mut pace.wait_said, true) {
         (pace.printed)(pill_proto::wire::JobStream::Stderr, "sandbox: waiting for an outbound upload slot\n".into());
     }
     let began = tokio::time::Instant::now();
-    let permit = halting(bulk.acquire(), stop, until).await.map_err(Came::Halted)?;
+    let permit = halting(bulk.acquire(&run.provider_id), stop, until).await.map_err(Came::Halted)?;
     pace.extend_for_hub_wait(began.elapsed(), until);
     Ok(Some(permit))
 }
@@ -9686,7 +9717,8 @@ async fn send_upload(run: &JobRun, id: &str, folder: &Path, sent: &str, prune: O
     use pill_proto::wire::JobStream;
     let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
     let file = tokio::fs::File::open(folder).await.map_err(|err| Came::Unsent(format!("the folder's archive could not be read: {err}")))?;
-    let _bulk = acquire_bulk_upload(run, stop, until, pace).await?;
+    let size = file.metadata().await.ok().map(|meta| meta.len());
+    let _bulk = acquire_bulk_upload(run, size, stop, until, pace).await?;
     let pace = &*pace;
     // When it last said how far it got, and at how many bytes.
     let (mut said_at, mut said_when) = (0u64, tokio::time::Instant::now());
@@ -9789,7 +9821,12 @@ async fn send_tar(run: &JobRun, id: &str, folder: &Path, size: Option<u64>, uplo
     let mut tries = 1u32;
     loop {
         // Before its time is counted: the wait is none of it.
-        let bulk = acquire_bulk_upload(run, stop, until, pace).await?;
+        let bulk = acquire_bulk_upload(run, Some(size), stop, until, pace).await?;
+        // Another's may have hung meanwhile: in pieces then, as if it had
+        // before this one came.
+        if !crate::sandbox_daemon::takes(&run.provider_id, &run.program, &run.env).upload_tar {
+            return Ok(None);
+        }
         let seen = pace.now().retries;
         let within = pace.ends.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1));
         let called = paced(crate::sandbox_daemon::upload_tar(&run.provider_id, &run.program, &run.env, id, &tar, within), WHAT, stop, until, pace).await?;
@@ -18308,6 +18345,17 @@ esac
         archive
     }
 
+    /// A folder's archive of more than one piece: a bulk upload
+    /// ([`acquire_bulk_upload`]), there once [`BULK_THERE`] says so.
+    #[cfg(target_os = "linux")]
+    fn bulk_archive(dir: &Path) -> PathBuf {
+        noisy_archive(dir, "bulk", UPLOAD_PIECE + 64 * 1024)
+    }
+
+    /// Prints `hello` where [`bulk_archive`]'s folder is.
+    #[cfg(target_os = "linux")]
+    const BULK_THERE: &str = "test -s big.bin && echo hello";
+
     /// An upload's deadline grows with its folder, within bounds.
     #[test]
     fn an_uploads_time_grows_with_its_folder_within_bounds() {
@@ -20975,6 +21023,9 @@ esac
     #[cfg(target_os = "linux")]
     const WAITS: &str = "sandbox: waiting for an outbound upload slot\n";
 
+    /// Another provider, whose uploads have a place.
+    const ELSEWHERE: &str = "sbx_elsewhere";
+
     /// The hub's bulk uploads at once are the number its environment says,
     /// within bounds, else its own.
     #[test]
@@ -20995,23 +21046,54 @@ esac
         let bulk = BulkUploadLimiter::new(4);
         let mut held = Vec::new();
         for free in [3, 2, 1] {
-            assert!(bulk.has_opportunistic_slot());
-            held.push(bulk.try_acquire_opportunistic().expect("two free or more"));
+            assert!(bulk.has_opportunistic_slot("a"));
+            held.push(bulk.try_acquire_opportunistic("a").expect("two free or more"));
             assert_eq!(bulk.available(), free, "one taken, not two");
         }
-        assert!(!bulk.has_opportunistic_slot() && bulk.try_acquire_opportunistic().is_none());
+        assert!(!bulk.has_opportunistic_slot("b") && bulk.try_acquire_opportunistic("b").is_none());
         assert_eq!(bulk.available(), 1);
-        held.push(bulk.try_acquire().expect("the last, for one that must"));
-        assert!(bulk.try_acquire().is_none() && bulk.try_acquire_opportunistic().is_none());
+        held.push(bulk.try_acquire("b").expect("the last, for one that must"));
+        assert!(bulk.try_acquire("c").is_none() && bulk.try_acquire_opportunistic("c").is_none());
         held.clear();
         assert_eq!(bulk.available(), 4);
 
         let one = BulkUploadLimiter::new(1);
-        assert!(one.has_opportunistic_slot());
-        let held = one.try_acquire_opportunistic().expect("the only one there is");
-        assert!(!one.has_opportunistic_slot() && one.try_acquire_opportunistic().is_none());
+        assert!(one.has_opportunistic_slot("a"));
+        let held = one.try_acquire_opportunistic("a").expect("the only one there is");
+        assert!(["a", "b"].iter().all(|p| !one.has_opportunistic_slot(p) && one.try_acquire_opportunistic(p).is_none()));
         drop(held);
         assert_eq!(one.available(), 1);
+    }
+
+    /// One provider's uploads never have every place, where the hub has more
+    /// than one: the last is another's, whether taken at once or waited for.
+    /// One let go of as it waits, for its provider's share or the hub's,
+    /// keeps neither.
+    #[tokio::test(start_paused = true)]
+    async fn no_provider_has_every_one_of_the_hubs_bulk_uploads() {
+        use futures_util::FutureExt as _;
+        for (limit, share) in [(1, 1), (2, 1), (4, 3), (32, 31)] {
+            let bulk = BulkUploadLimiter::new(limit);
+            assert_eq!(bulk.provider_limit(), share);
+            let mut held: Vec<_> = (0..share).map(|_| bulk.try_acquire("a").expect("within its share")).collect();
+            assert!(bulk.try_acquire("a").is_none() && bulk.try_acquire_opportunistic("a").is_none() && !bulk.has_opportunistic_slot("a"), "{limit}: its share is spent");
+            if limit > 1 {
+                assert_eq!(bulk.available(), 1, "nothing kept by what was refused");
+                held.push(bulk.acquire("b").now_or_never().expect("another's, at once"));
+            }
+            assert_eq!(bulk.available(), 0);
+
+            // Let go of as they wait: `a` for its share, `c` for the hub's.
+            let short = Duration::from_secs(1);
+            for provider in ["a", "c"] {
+                assert!(tokio::time::timeout(short, bulk.acquire(provider)).await.is_err(), "{limit}: {provider}");
+            }
+            held.clear();
+            assert_eq!(bulk.available(), limit);
+            for provider in ["a", "b", "c"] {
+                assert_eq!(bulk.share(provider).available_permits(), share, "{limit}: {provider}'s share is whole again");
+            }
+        }
     }
 
     /// However many ask at once, no more than the bound have a place, and
@@ -21024,7 +21106,7 @@ esac
         futures_util::future::join_all((0..12).map(|n| {
             let (bulk, now, most, order) = (&bulk, &now, &most, &order);
             async move {
-                let _permit = bulk.acquire().await;
+                let _permit = bulk.acquire(["a", "b", "c"][n % 3]).await;
                 order.lock().unwrap().push(n);
                 most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -21043,12 +21125,13 @@ esac
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn folders_sent_whole_share_the_hubs_bulk_uploads() {
         for daemon in [true, false] {
-            let (dir, _, sandboxes, provider) = bounded_lab(daemon, true, 2).await;
-            let archive = small_archive(&dir.0);
+            // Two for the one provider, the last left to others.
+            let (dir, _, sandboxes, provider) = bounded_lab(daemon, true, 3).await;
+            let archive = bulk_archive(&dir.0);
             std::fs::write(dir.0.join("tar-slow"), "").unwrap();
             let mut runs = Vec::new();
             for _ in 0..5 {
-                let mut run = lab_job(&sandboxes, &provider, "cat hello.txt", pill_proto::JobSandbox::default()).await;
+                let mut run = lab_job(&sandboxes, &provider, BULK_THERE, pill_proto::JobSandbox::default()).await;
                 run.folder = Some(archive.clone());
                 runs.push((run, Seen::default()));
             }
@@ -21057,7 +21140,7 @@ esac
             let lifted = async {
                 until("two are sent and three wait", || tars() == 2 && waiting() == 3).await;
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                assert_eq!((tars(), waiting(), sandboxes.bulk_uploads().available()), (2, 3, 0), "daemon {daemon}: no more");
+                assert_eq!((tars(), waiting(), sandboxes.bulk_uploads().available()), (2, 3, 1), "daemon {daemon}: no more");
                 std::fs::remove_file(dir.0.join("tar-slow")).unwrap();
             };
             let (ends, ()) = tokio::join!(futures_util::future::join_all(runs.iter().map(|(run, seen)| run_into(run, no_stop(), None, seen))), lifted);
@@ -21065,7 +21148,7 @@ esac
                 assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "hello\n"), "{end:?} {}", seen.all());
                 assert!(seen.text(Stderr).matches(WAITS).count() <= 1, "said once: {}", seen.all());
             }
-            assert_eq!((tars(), sandboxes.bulk_uploads().available()), (5, 2), "daemon {daemon}: each whole, every place back");
+            assert_eq!((tars(), sandboxes.bulk_uploads().available()), (5, 3), "daemon {daemon}: each whole, every place back");
         }
     }
 
@@ -21084,7 +21167,7 @@ esac
         pace.extend_for_hub_wait(Duration::from_secs(50), until);
         assert_eq!(pace.ends, until, "never past the job's");
         // Its provider noted by no hub: bounded by none.
-        assert!(matches!(acquire_bulk_upload(&run, &mut no_stop(), until, &mut pace).await, Ok(None)));
+        assert!(matches!(acquire_bulk_upload(&run, None, &mut no_stop(), until, &mut pace).await, Ok(None)));
     }
 
     /// A job that waits for the hub's other bulk uploads longer than its own
@@ -21096,9 +21179,9 @@ esac
     async fn a_job_that_waits_for_the_hubs_other_uploads_is_never_said_stalled() {
         for whole in [true, false] {
             let (dir, _, sandboxes, provider) = bounded_lab(true, whole, 1).await;
-            let archive = small_archive(&dir.0);
-            let held = sandboxes.bulk_uploads().try_acquire().unwrap();
-            let mut run = lab_job(&sandboxes, &provider, "cat hello.txt", pill_proto::JobSandbox::default()).await;
+            let archive = bulk_archive(&dir.0);
+            let held = sandboxes.bulk_uploads().try_acquire(ELSEWHERE).unwrap();
+            let mut run = lab_job(&sandboxes, &provider, BULK_THERE, pill_proto::JobSandbox::default()).await;
             run.folder = Some(archive.clone());
             UPLOAD_WITHIN_FOR.lock().unwrap().push((run.job.clone(), Duration::from_secs(4)));
             let seen = Seen::default();
@@ -21114,7 +21197,7 @@ esac
             assert_eq!(sandboxes.bulk_uploads().available(), 1);
 
             // Out of the job's own time as it waits.
-            let _held = sandboxes.bulk_uploads().try_acquire().unwrap();
+            let _held = sandboxes.bulk_uploads().try_acquire(ELSEWHERE).unwrap();
             let asked = pill_proto::JobSandbox { timeout_s: Some(4), ..pill_proto::JobSandbox::default() };
             let mut run = lab_job(&sandboxes, &provider, "echo never", asked).await;
             run.folder = Some(archive.clone());
@@ -21147,15 +21230,15 @@ esac
     async fn a_folder_that_waits_to_be_sent_again_holds_no_bulk_upload() {
         let (dir, _, sandboxes, provider) = bounded_lab(true, true, 1).await;
         std::fs::write(dir.0.join("tar-says"), "sandbox_unresponsive").unwrap();
-        let mut run = lab_job(&sandboxes, &provider, "cat hello.txt", pill_proto::JobSandbox::default()).await;
-        run.folder = Some(small_archive(&dir.0));
+        let mut run = lab_job(&sandboxes, &provider, BULK_THERE, pill_proto::JobSandbox::default()).await;
+        run.folder = Some(bulk_archive(&dir.0));
         // Two seconds before it is sent again.
         run.look_every = Duration::from_secs(1);
         let seen = Seen::default();
         let tars = || lines(&dir.0.join("tars")).len();
         let taken = async {
             until("it is to be sent again", || seen.text(Stderr).contains("; trying again (2 of 3)\n")).await;
-            let held = sandboxes.bulk_uploads().try_acquire().expect("free while it waits");
+            let held = sandboxes.bulk_uploads().try_acquire(ELSEWHERE).expect("free while it waits");
             std::fs::remove_file(dir.0.join("tar-says")).unwrap();
             until("it waits for its place", || seen.text(Stderr).contains(WAITS)).await;
             assert_eq!(tars(), 1, "not sent again without one");
@@ -21164,6 +21247,91 @@ esac
         let (end, ()) = tokio::join!(run_into(&run, no_stop(), None, &seen), taken);
         assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "hello\n"), "{end:?} {}", seen.all());
         assert_eq!((tars(), sandboxes.bulk_uploads().available()), (2, 1));
+    }
+
+    /// A provider whose sandboxes hang holds up its own jobs alone: with its
+    /// share of the hub's bulk uploads taken by folders that never arrive,
+    /// another's job and its push of `pill-node` go at once.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_provider_that_hangs_holds_up_no_others_uploads() {
+        let (dir, _, sandboxes, hangs) = lab(true, true).await;
+        let (there, plugin) = script("pill-sandbox-lab", crate::sandbox_daemon::tests::PLUGIN);
+        std::fs::copy(dir.0.join("describes"), there.0.join("describes")).unwrap();
+        let healthy = SandboxProvider { id: SandboxProviderId::parse("sbx_01JD0000000000000000000004").unwrap(), plugin: plugin.display().to_string(), ..hangs.clone() };
+        sandboxes.describe_provider(&healthy).await.unwrap();
+        let (bulk, archive) = (sandboxes.bulk_uploads(), bulk_archive(&dir.0));
+        std::fs::write(dir.0.join("tar-slow"), "").unwrap();
+        let mut stuck = Vec::new();
+        for _ in 0..bulk.limit() {
+            let mut run = lab_job(&sandboxes, &hangs, BULK_THERE, pill_proto::JobSandbox::default()).await;
+            run.folder = Some(archive.clone());
+            stuck.push((run, Seen::default()));
+        }
+        let mut run = lab_job(&sandboxes, &healthy, BULK_THERE, pill_proto::JobSandbox::default()).await;
+        (run.provider_id, run.folder) = (healthy.id.to_string(), Some(archive.clone()));
+        let beside = async {
+            let waiting = || stuck.iter().filter(|(_, seen)| seen.text(Stderr).contains(WAITS)).count();
+            until("its share is taken", || lines(&dir.0.join("tars")).len() == bulk.provider_limit() && waiting() == 1).await;
+            assert_eq!(bulk.available(), 1, "one left, though another of its own waits");
+            let (end, seen) = run_seen(&run, no_stop(), None).await;
+            assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "hello\n"), "{end:?} {}", seen.all());
+            assert!(!seen.text(Stderr).contains(WAITS), "{}", seen.all());
+            let pushed = tokio::time::timeout(Duration::from_secs(5), sandboxes.push_limiter().acquire(&healthy.id)).await;
+            assert!(pushed.expect("waited for nothing").is_ok());
+            assert_eq!((lines(&dir.0.join("tars")).len(), waiting()), (bulk.provider_limit(), 1), "the others stuck all along");
+            std::fs::remove_file(dir.0.join("tar-slow")).unwrap();
+        };
+        let (ends, ()) = tokio::join!(futures_util::future::join_all(stuck.iter().map(|(run, seen)| run_into(run, no_stop(), None, seen))), beside);
+        assert!(ends.iter().all(|end| end.state == JobState::Done), "{ends:?}");
+        assert_eq!(bulk.available(), bulk.limit());
+    }
+
+    /// A folder that waited for its place while another's upload was found to
+    /// hang is sent in pieces: that call is not asked again for it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_folder_that_waited_as_anothers_upload_hung_goes_in_pieces() {
+        let (dir, _, mut sandboxes, provider) = bounded_lab(true, true, 1).await;
+        let quick = crate::sandbox_daemon::Times { tar_least: Duration::ZERO, ..Default::default() };
+        sandboxes.daemons = Arc::new(crate::sandbox_daemon::DaemonPool::with_times(quick).with_bulk_uploads(Arc::clone(&sandboxes.bulk_uploads)));
+        let archive = bulk_archive(&dir.0);
+        std::fs::write(dir.0.join("tar-slow"), "").unwrap();
+        let mut runs = Vec::new();
+        for _ in 0..2 {
+            let mut run = lab_job(&sandboxes, &provider, BULK_THERE, pill_proto::JobSandbox::default()).await;
+            run.folder = Some(archive.clone());
+            runs.push(run);
+        }
+        UPLOAD_WITHIN_FOR.lock().unwrap().push((runs[0].job.clone(), Duration::from_secs(4)));
+        let tars = || lines(&dir.0.join("tars")).len();
+        let after = async {
+            until("the first is sent", || tars() == 1).await;
+            assert!(crate::sandbox_daemon::takes(&runs[1].provider_id, &runs[1].program, &runs[1].env).upload_tar, "not known to hang as the next begins");
+            run_seen(&runs[1], no_stop(), None).await
+        };
+        let ((hung, _), (end, seen)) = tokio::join!(run_seen(&runs[0], no_stop(), None), after);
+        assert_eq!(hung.state, JobState::Failed, "{hung:?}");
+        assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "hello\n"), "{end:?} {}", seen.all());
+        assert_eq!(seen.text(Stderr).matches(WAITS).count(), 1, "{}", seen.all());
+        assert_eq!((tars(), sandboxes.bulk_uploads().available()), (1, 1), "whole but once");
+    }
+
+    /// A folder of one piece never waits behind the hub's bulk uploads, sent
+    /// whole or as that piece.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_of_one_piece_waits_for_no_bulk_upload() {
+        for whole in [true, false] {
+            let (dir, _, sandboxes, provider) = bounded_lab(true, whole, 1).await;
+            let _held = sandboxes.bulk_uploads().try_acquire(ELSEWHERE).unwrap();
+            let mut run = lab_job(&sandboxes, &provider, "cat hello.txt", pill_proto::JobSandbox::default()).await;
+            run.folder = Some(small_archive(&dir.0));
+            let (end, seen) = run_seen(&run, no_stop(), None).await;
+            assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "hello\n"), "whole {whole}: {end:?} {}", seen.all());
+            assert!(!seen.text(Stderr).contains(WAITS), "whole {whole}: {}", seen.all());
+            assert_eq!(lines(&dir.0.join("tars")).len(), usize::from(whole));
+        }
     }
 
     /// A folder sent in pieces is one of the hub's bulk uploads from its

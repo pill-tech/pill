@@ -61,7 +61,7 @@ use crate::nodes::{Line, Nodes, Socket, StreamProgress};
 use crate::outbox::Outbox;
 use crate::placement::{Scheduler, ThreadCap, ThreadSlot, ThreadWait, Turn};
 use crate::runner::Msg;
-use crate::sandbox_bin::{is_push_limiter_wait, EnsureError, EnsureErrorKind, MayReplace, Push, PushTurn};
+use crate::sandbox_bin::{is_hub_bulk_wait, is_push_limiter_wait, EnsureError, EnsureErrorKind, MayReplace, Push, PushTurn};
 use crate::sandbox_git::{Phase, SeedTimes};
 use crate::sandboxes::{redact_token, ResumeOutcome, SandboxEndpoint, Sandboxes, StopOutcome, ThreadSandbox};
 use crate::transcripts::{Host, Meta, Transcripts};
@@ -3207,9 +3207,12 @@ impl SandboxLinks {
     /// [`SandboxLinks::put_in_for`], by a push whose turn is free now alone.
     /// With none, `release`'s may be there already (an upgrade cut short
     /// once it was put in, or its answer lost): then it is only to be
-    /// started, where `may_replace` says so.
+    /// started, where `may_replace` says so. Not looked for where only the
+    /// hub's bulk uploads were busy, with no push into this provider's
+    /// sandboxes under way: its sandbox serves as it is, asked nothing.
     async fn put_in_now(&self, b: &Binding, provider: &SandboxProvider, release: &str, had: Option<&str>, may_replace: MayReplace<'_>) -> Result<String, EnsureError> {
         match self.put_in_for(b, provider, release, had, Push { turn: PushTurn::Now, may_replace: Some(may_replace) }).await {
+            Err(busy) if is_hub_bulk_wait(&busy.message) && self.sandboxes().push_limiter().available(&provider.id) == self.sandboxes().push_limiter().limit() => Err(busy),
             Err(busy) if is_push_limiter_wait(&busy.message) => match crate::sandbox_bin::version_in_place(self.sandboxes(), provider, &b.sandbox_id).await {
                 Some(there) if node_release(&there, release) == NodeRelease::Same => {
                     if !may_replace().await {
@@ -5735,7 +5738,9 @@ impl SandboxLinks {
         // go at once, never left billed, and never the one the thread
         // starts in half seeded: the sandbox failing, the next provider
         // tried; the hub, the forge or the settings failing (as they would
-        // anywhere), said at once.
+        // anywhere), said at once. Only its sandbox's own failure is held
+        // against the warm base it came from ([`Making::unseeded`]): never a
+        // wait for the hub's bulk uploads.
         *fails = "seed_failed";
         let reached = match (seeded, reached) {
             (Ok(()), Some(reached)) => reached,
@@ -5746,8 +5751,8 @@ impl SandboxLinks {
                 eprintln!("pill-hub: thread {thread}'s fresh sandbox at {} was let go, its repository not seeded: {why}", provider.name);
                 making.unseeded.store(fail.kind == crate::sandbox_git::SeedFailKind::Sandbox, Ordering::Relaxed);
                 return Err(match fail.kind {
-                    crate::sandbox_git::SeedFailKind::Sandbox => Unmade { why, failover: next, base: BaseFault::None },
-                    crate::sandbox_git::SeedFailKind::Hub => Unmade::here(why),
+                    crate::sandbox_git::SeedFailKind::Sandbox | crate::sandbox_git::SeedFailKind::ShareBusy => Unmade { why, failover: next, base: BaseFault::None },
+                    crate::sandbox_git::SeedFailKind::Hub | crate::sandbox_git::SeedFailKind::HubBusy => Unmade::here(why),
                 });
             }
         };
@@ -5755,9 +5760,10 @@ impl SandboxLinks {
         match reached {
             Ok(link) => Ok(link),
             // It runs, seeded, and only the hub's own pushes had no turn for
-            // it, with no other provider to try: kept, and reached at the
+            // it, with no other provider to try, or none that would have one
+            // sooner (the hub's bulk uploads busy): kept, and reached at the
             // turn's next try, never made and seeded all over again.
-            Err(why) if !next && is_push_limiter_wait(&why) => {
+            Err(why) if (!next && is_push_limiter_wait(&why)) || is_hub_bulk_wait(&why) => {
                 eprintln!("pill-hub: thread {thread}'s fresh sandbox {} at {} is kept until a push of pill-node has a turn: {why}", b.sandbox_id, provider.name);
                 self.store.set_state(&b.thread, BindingState::Running);
                 self.store.touch(&b.thread, self.clock.now());
@@ -10914,6 +10920,39 @@ esac
                 self.hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == name).expect("the provider")
             }
 
+            /// A project of the member's with one repository, `acme/site`: what
+            /// a thread of it has its sandbox made with.
+            async fn project_with_a_repo(&mut self) -> EnsureOpts {
+                let made = |out: pill_proto::Output| match out {
+                    pill_proto::Output::Created { row } => row.id.to_string(),
+                    other => panic!("{other:?}"),
+                };
+                self.links().keys.put_secret("git:repo-key", "a-key-of-no-forge", 1).unwrap();
+                let account = made(self.said("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:repo-key" } })).await);
+                let project = made(self.said("project.create", json!({ "name": "Site" })).await);
+                self.said("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] })).await;
+                EnsureOpts { project: Some(project), ..EnsureOpts::default() }
+            }
+
+            /// Every one of the hub's bulk uploads taken, by providers this
+            /// world has not, until this is dropped.
+            fn bulk_taken(&self) -> Vec<crate::sandboxes::BulkUploadPermit> {
+                let bulk = self.links().sandboxes().bulk_uploads();
+                let mut held: Vec<_> = (0..bulk.provider_limit()).map(|_| bulk.try_acquire("elsewhere").unwrap()).collect();
+                held.extend(bulk.try_acquire("another"));
+                assert_eq!(bulk.available(), 0);
+                held
+            }
+
+            /// `provider`'s own share of the hub's bulk uploads taken, one left
+            /// to others, until this is dropped.
+            fn share_taken(&self, provider: &SandboxProvider) -> Vec<crate::sandboxes::BulkUploadPermit> {
+                let bulk = self.links().sandboxes().bulk_uploads();
+                let held = (0..bulk.provider_limit()).map(|_| bulk.try_acquire(provider.id.as_str()).unwrap()).collect();
+                assert_eq!(bulk.available(), 1);
+                held
+            }
+
             /// Every turn `provider`'s pushes have at once, held until this is
             /// dropped: a release rolling out to all its sandboxes.
             async fn rollout(&self, provider: &SandboxProvider) -> Vec<crate::sandbox_bin::PushPermit> {
@@ -12148,7 +12187,7 @@ esac
             let at = [w.provider.clone()];
             w.tell("version", "0.0.1");
             let bulk = Arc::clone(w.links().sandboxes().bulk_uploads());
-            let elsewhere: Vec<_> = (1..bulk.limit()).map(|_| bulk.try_acquire().unwrap()).collect();
+            let elsewhere: Vec<_> = (1..bulk.limit()).map(|_| bulk.try_acquire("elsewhere").unwrap()).collect();
             let limiter = w.links().sandboxes().push_limiter();
             assert!(limiter.available(&at[0].id) == limiter.limit() && !limiter.can_try_now(&at[0].id));
             let thread = w.thread("Build").await;
@@ -12160,6 +12199,34 @@ esac
             assert_eq!(w.ready(&thread, &at).await.as_ref(), Ok(&link));
             assert_eq!((w.serves(&thread).as_str(), w.noted("pushes").len()), (crate::config::VERSION, 1));
             assert_eq!(bulk.available(), bulk.limit());
+        }
+
+        /// A live older server serves its turn asked nothing where only the
+        /// hub's bulk uploads kept it from its upgrade: whether what is to be
+        /// sent is there already is looked for only where a push into its
+        /// provider's sandboxes is under way, which may be one cut short.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_live_older_server_is_asked_nothing_while_the_hubs_bulk_uploads_are_busy() {
+            let mut w = World::start("bulk-busy-live").await;
+            let at = [w.provider.clone()];
+            w.tell("version", "0.0.1");
+            let bulk = Arc::clone(w.links().sandboxes().bulk_uploads());
+            let _elsewhere: Vec<_> = (1..bulk.limit()).map(|_| bulk.try_acquire("elsewhere").unwrap()).collect();
+            let thread = w.thread("Build").await;
+            let link = w.ready(&thread, &at).await.expect("served as it is");
+            // Put in by an upgrade cut short: only to be started.
+            w.tell("in-place", crate::config::VERSION);
+            let asked = w.noted("execs").len();
+            for _ in 0..3 {
+                assert_eq!(w.ready(&thread, &at).await.as_ref(), Ok(&link));
+                assert_eq!((w.serves(&thread).as_str(), w.noted("execs").len()), ("0.0.1", asked), "nothing asked of its sandbox");
+            }
+
+            let limiter = w.links().sandboxes().push_limiter();
+            let _pushing = limiter.acquire(&at[0].id).await.unwrap();
+            assert_eq!(w.ready(&thread, &at).await.as_ref(), Ok(&link));
+            assert_eq!((w.serves(&thread).as_str(), w.noted("pushes").len()), (crate::config::VERSION, 0), "found there, and started");
+            assert!(w.noted("execs").len() > asked);
         }
 
         /// What begins over a live link while the push that upgrades it runs
@@ -12545,15 +12612,7 @@ esac
             crate::sandbox_git::tests::exec_ready_script(&git, "#!/bin/sh\nwhile [ -f \"$(dirname \"$0\")/held\" ]; do sleep 0.02; done\necho 'remote: Repository not found.' >&2\nexit 128\n");
             let program = git.display().to_string();
             let mut w = World::start_with("overlapped-unseeded", clock.clone(), clock, |config| config.sandbox_seed.git = program).await;
-            let made = |out: pill_proto::Output| match out {
-                pill_proto::Output::Created { row } => row.id.to_string(),
-                other => panic!("{other:?}"),
-            };
-            w.links().keys.put_secret("git:repo-key", "a-key-of-no-forge", 1).unwrap();
-            let account = made(w.said("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:repo-key" } })).await);
-            let project = made(w.said("project.create", json!({ "name": "Site" })).await);
-            w.said("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] })).await;
-            let opts = EnsureOpts { project: Some(project), ..EnsureOpts::default() };
+            let opts = w.project_with_a_repo().await;
             let other = w.another_provider("Other Cloud", false).await;
             let at = [w.provider.clone(), other];
             w.tell("workspace", "/work/here\n");
@@ -12774,6 +12833,87 @@ esac
             assert_eq!(w.links().binding(&alone).unwrap().sandbox_id, kept);
             assert_eq!(w.noted("created").len(), 3, "never made again");
             assert_eq!(w.links().start_of(&w.links().binding(&alone).unwrap()), Start::Running, "welcomed since");
+        }
+
+        /// A fresh sandbox whose push waited out the hub's bulk uploads is
+        /// kept whatever other provider there is, as its push would wait there
+        /// too, with all of it to be sent again first. One its own provider's
+        /// share of them kept waiting is let go for one that has room.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_fresh_sandbox_the_hubs_bulk_uploads_kept_waiting_is_never_failed_over() {
+            let mut w = World::start("kept-for-bulk").await;
+            let other = w.another_provider("Other Cloud", false).await;
+            let at = [w.provider.clone(), other.clone()];
+            w.links().sandboxes().push_limiter().set_permit_wait(Duration::from_millis(200));
+            w.tell("node-missing", "");
+            let taken = w.bulk_taken();
+            let thread = w.thread("Build").await;
+            let why = w.ready(&thread, &at).await.unwrap_err();
+            assert!(is_hub_bulk_wait(&why) && crate::runner::sandbox_says_transient(&why.to_lowercase()), "{why}");
+            let kept = w.links().binding(&thread).expect("its sandbox is kept");
+            assert_eq!((kept.state, kept.provider.clone()), (BindingState::Running, at[0].id.clone()));
+            assert_eq!((w.noted("created").len(), w.noted("destroyed").len()), (1, 0), "no other tried");
+            drop(taken);
+
+            let taken = w.share_taken(&at[0]);
+            let next = w.thread("Elsewhere").await;
+            w.ready(&next, &at).await.expect("made at the next provider");
+            assert_eq!(w.links().binding(&next).unwrap().provider, other.id);
+            assert_eq!((w.noted("created").len(), w.noted("destroyed").len()), (3, 1), "the one at the first let go");
+            drop(taken);
+
+            w.ready(&thread, &at).await.expect("reached at the next try");
+            assert_eq!((w.links().binding(&thread).unwrap().sandbox_id, w.noted("created").len()), (kept.sandbox_id, 3), "never made again");
+        }
+
+        /// A clone that waited out its seeding for the hub's bulk uploads is
+        /// held against nothing: no other provider is tried, as it would wait
+        /// there too, and the warm base of its repositories is kept, and booted
+        /// from at the next try. Where its provider's own share of them was
+        /// what it waited for, another provider is tried, the base kept too.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_clone_the_hubs_bulk_uploads_kept_waiting_is_held_against_no_warm_base() {
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let forge = crate::sandbox_git::tests::Remote::new("bulk-clone");
+            // More than one piece, so it takes a place.
+            forge.commit_noise(crate::sandbox_git::PIECE + 1);
+            let limits = crate::sandbox_git::SeedLimits { total: Duration::from_secs(10), ..forge.limits.clone() };
+            let mut w = World::start_with("bulk-clone", clock.clone(), clock, |config| config.sandbox_seed = limits).await;
+            let opts = w.project_with_a_repo().await;
+            let warm = w.warm_provider().await;
+            let other = w.another_provider("Other Cloud", false).await;
+            let at = [warm.clone(), other.clone()];
+            w.tell("workspace", "/work/here\n");
+            let links = w.links().clone();
+
+            let first = w.thread("First").await;
+            links.ensure_ready(&first, &at, opts.clone()).await.unwrap();
+            until("the base of its repositories is made", || !links.warm().repos_pending_at(&warm.id)).await;
+            let seeds = links.plan_workspace(&first, &warm, &opts).await.unwrap();
+            let scope = crate::sandbox_git::repo_scope(&opts.owners_project().unwrap(), &seeds).unwrap();
+            let repos = || links.warm().repo_base(&warm.id, links.warm().base(), &scope);
+            let base = repos().expect("made for the first");
+
+            let taken = w.bulk_taken();
+            let thread = w.thread("Queued").await;
+            let (created, booted) = (w.noted("created").len(), w.noted("from-base").len());
+            let why = links.ensure_ready(&thread, &at, opts.clone()).await.unwrap_err();
+            assert!(why.contains("could not be seeded") && crate::runner::sandbox_says_transient(&why.to_lowercase()), "{why}");
+            assert_eq!((w.noted("created").len(), w.noted("from-base").len()), (created + 1, booted + 1), "no other tried");
+            assert!(links.binding(&thread).is_none());
+            assert_eq!(repos().as_ref(), Some(&base), "its base kept");
+            drop(taken);
+
+            let taken = w.share_taken(&warm);
+            links.ensure_ready(&thread, &at, opts.clone()).await.expect("made at the next provider");
+            assert_eq!(links.binding(&thread).unwrap().provider, other.id);
+            assert_eq!(repos().as_ref(), Some(&base), "its base kept");
+            drop(taken);
+
+            let last = w.thread("Last").await;
+            links.ensure_ready(&last, &at, opts).await.unwrap();
+            assert_eq!((links.binding(&last).unwrap().provider, w.noted("from-base").len()), (warm.id.clone(), booted + 3), "booted from again");
+            assert_eq!(repos().as_ref(), Some(&base));
         }
 
         /// A bootstrap its plugin stopped past its time says so to the turn
