@@ -577,7 +577,6 @@ test("Snooze beside the list opens the next ask of another thread, the list afte
     const order = await app.run(`[...document.querySelectorAll('.main.akn li[data-ask-id]')].map((l) => l.dataset.askId)`);
     assert.equal(order[2], other, `the newest first, the other thread's last: ${J(order)}`);
     const label = (id) => `${VIEW(id)}?.querySelector('.akv-sz')?.getAttribute('aria-label')`;
-    const under = [];
     const menu = async (id, pick) => {
       await app.until(`!!${VIEW(id)}?.querySelector('.akv-sz')`, 15_000);
       // The ask has taken the focus it takes as it opens, and a toast that stepped aside for the last menu is back: what
@@ -586,18 +585,9 @@ test("Snooze beside the list opens the next ask of another thread, the list afte
       // go while the deck is still unseen, and the press then meets a toast that was not there when looked for.
       await app.until(`!!document.activeElement?.closest?.('.main.akv') && !document.querySelector('.u-toast-stack:is([data-back], [data-yield])') && !document.querySelector('.u-toast-stack')?.getAnimations().length`, 10_000);
       const at = await app.run(`(() => { const b = ${VIEW(id)}.querySelector('.akv-sz'), r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, e = document.elementFromPoint(x, y); return { x, y, clear: b.contains(e), toast: !!e?.closest('.u-toast-item') }; })()`);
-      if (at.clear) {
-        for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
-      } else {
-        // The last snooze's toast stands in the corner, over the title's row: opened from the keyboard, as it is reached
-        // while the toast is up (as test/instant-asks.test.mjs opens More). Nothing else may stand there.
-        assert.ok(at.toast, `only a toast over Snooze: ${J(at)}`);
-        under.push(id);
-        await app.run(`(${VIEW(id)}.querySelector('.akv-sz').focus(), true)`);
-        const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
-        await app.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...enter });
-        await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
-      }
+      // The last snooze's toast is at the ask's foot (kit/toastFoot.ts), so the next one is pressed with it up.
+      assert.ok(at.clear, `nothing over Snooze: ${J(at)}`);
+      for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
       await app.until(`!!document.querySelector('.snz .mi')`, 5_000).catch(async (e) => {
         const now = await app.run(`(() => { const b = ${VIEW(id)}?.querySelector('.akv-sz'), r = b?.getBoundingClientRect(), e = r && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), d = document.activeElement, s = document.querySelector('.u-toast-stack'); return { snooze: r && [r.left, r.top, r.width, r.height], open: b?.getAttribute('aria-expanded'), over: e && e.tagName + '.' + e.getAttribute('class'), focus: d && d.tagName + '.' + d.getAttribute('class'), stack: s && { ...s.dataset }, toasts: [...document.querySelectorAll('.u-toast-item')].map((t) => [t.textContent.slice(0, 60), 'leaving' in t.dataset]), hash: location.hash }; })()`);
         throw new Error(`${e.message}: ${J({ id, at, now })}`);
@@ -611,12 +601,11 @@ test("Snooze beside the list opens the next ask of another thread, the list afte
     await app.run(`${FACE(order[0])}.click()`);
     await app.until(`${label(order[0])} === 'Snooze'`, 15_000);
     await menu(order[0], preset);
-    assert.deepEqual(under, [], "nothing over the first one's Snooze");
     await app.until(`!!${VIEW(other)}?.querySelector('.akv-x') && !${VIEW(order[0])} && ${ROW(other)}?.classList.contains('akr-op')`, 10_000);
     await shot(app, "snooze-next");
-    // The last one: the list alone.
+    // The last one, with the first's toast still up, in its answer bar: the list alone.
+    await app.until(`document.querySelector('.u-toast-item[data-toast^="snooze:"]:not([data-leaving])')?.dataset.dock === 'bar'`, 5_000);
     await menu(other, preset);
-    assert.deepEqual(under, [other], "the first snooze's toast stands over the next ask's Snooze");
     await app.until(`!document.querySelector('.main.akv') && !!${LIST}`, 10_000);
 
     // Opened from Snoozed: it says until when, another time keeps it open, and Unsnooze brings it back in place.
