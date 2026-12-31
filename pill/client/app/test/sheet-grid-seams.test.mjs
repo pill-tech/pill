@@ -12,7 +12,13 @@
 //            noted cell's ring stands inside its borders, thin or medium; an open one keeps its frame; a note's marker
 //            stands 1px or more inside the ring, with borders or without; a range is tinted on a filled cell as on a plain.
 //   handle   whole in a frozen cell, its list button free; by touch a noted cell's marker answers all over its face, the
-//            handle past the cell's foot and end, and the cell below on the rest of its height.
+//            handle past the cell's foot and end, and the cell below on the rest of its height; so with notes in the cells
+//            beside and below it, none of them frozen or all: every badge in sight is its own, and so is the handle's square.
+//            Off that square a tap, a slip of 3px and a double tap are the cell's under the finger; a drag fills from all of
+//            it, and all of it is there however the page round the sheet scrolls. A long press or a right-click there opens
+//            the menu for the cell under it, on the square for what is picked, and letting go changes neither.
+//   density  moved to a display of another density at the same size, the frozen panes' lines and the ring's white one are
+//            measured again.
 //   edges    the first row's and first column's own borders are in sight beside the heads.
 //   notes    a noted cell's Notes are up and drawn, their rise over: a phone's in Dark and in Light.
 //   thumb    the paper's scrollbar is drawn in the paper's ink in Dark and in Light, white paper and Dim.
@@ -68,6 +74,8 @@ const WHITE = [0xff, 0xff, 0xff];
 
 // ------------------------------------------------------------------------------------------------------ the workbooks
 
+/** The noted cells of the `touching` workbooks. */
+const TOUCHING = ["A1", "B1", "A2", "B2", "A4", "A5", "C4", "D4", "C5", "D5", "F4", "G4", "F5"];
 const REGIONS = ["Gulf", "Levant", "Maghreb", "Europe", "Egypt", "Jordan", "Iraq", "Yemen"];
 /** 60 rows by 16 columns of figures under a header, dressed by `ops`, written by the app's own engine. */
 async function book(name, style) {
@@ -164,14 +172,29 @@ async function startDemo() {
   // A number at the end of a cell in the frozen row, and of one in the frozen column.
   const year = (s, cell) => ({ op: "xlsx_set_cell_value", sheet: s, cell, value: { type: "number", value: 1052 } });
   keep("years", "Weekly figures by year.xlsx", await book("Regions", (s) => [year(s, "B1"), year(s, "A5"), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }]));
-  // Notes on words, numbers and cells with a list, in a plain sheet and with the first row and column frozen; no two side by
-  // side in the panes, where a marker's area reaches 5px into the cell beside it.
+  // Notes on words, numbers and cells with a list, in a plain sheet and with the first row and column frozen; A1's and B1's
+  // alone side by side (`touching`, below, has them all round a cell).
   const noted = async (panes) =>
     withXml(await book("Regions", (s) => [...["F1", "A7"].map((cell) => year(s, cell)), { op: "xlsx_set_cell_value", sheet: s, cell: "C6", value: { type: "text", value: "Review" } }, { op: "xlsx_set_cell_value", sheet: s, cell: "B6", value: { type: "text", value: "Open" } }, ...(panes ? [{ op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }] : [])]),
       '<dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="B6 C8 D1 A10"><formula1>"Open,Held,Closed"</formula1></dataValidation></dataValidations>');
   const told = ["A1", "B1", "D1", "F1", "A5", "A7", "A10", "C4", "C6", "B6", "C8"];
   keep("noted", "Weekly notes.xlsx", await noted(false), told);
   keep("noted-held", "Weekly notes, frozen.xlsx", await noted(true), told);
+  // Notes in cells that touch, words and numbers, with nothing frozen, the first row and column, and two of each: a word over
+  // a word (A4, A5), one beside a number and over a word (C4), one beside a word (F4), and the four cells of the panes' corner.
+  const beside = [["C4", "Review"], ["C5", "Hold"], ["F4", "Late"], ["G4", "Sent"], ["F5", "Paid"]];
+  const touching = (panes) => book("Regions", (s) => [year(s, "B1"), ...beside.map(([cell, value]) => ({ op: "xlsx_set_cell_value", sheet: s, cell, value: { type: "text", value } })), ...(panes ? [{ op: "xlsx_set_freeze_panes", sheet: s, rows: panes, cols: panes }] : [])]);
+  for (const panes of [0, 1, 2]) keep(`touching-${panes}`, `Weekly notes, side by side, ${panes} frozen.xlsx`, await touching(panes), TOUCHING);
+  // Figures in every column, the first a narrow one; each engine and view has its own, for these are filled and typed in.
+  for (const panes of [0, 1, 2]) {
+    const bytes = await book("Regions", (s) => [...Array.from({ length: 59 }, (_, i) => ({ op: "xlsx_set_cell_value", sheet: s, cell: `A${i + 2}`, value: { type: "number", value: 11 + i } })), year(s, "B1"), ...(panes ? [{ op: "xlsx_set_freeze_panes", sheet: s, rows: panes, cols: panes }] : [])]);
+    for (const e of ENGINES) for (const v of VIEWS.filter((v) => v.coarse)) keep(`digits-${panes}-${e}-${v.id}`, `Weekly figures, ${panes} frozen, ${e} ${v.id}.xlsx`, bytes);
+  }
+  // A first row 200px tall, in a notice whose words put it past the foot of a phone.
+  keep("tall", "Weekly plan.xlsx", await book("Regions", (s) => [{ op: "xlsx_set_row_height", sheet: s, row: 1, height: 150 }]));
+  const lines = Array.from({ length: 14 }, (_, i) => `Week ${i + 1}: the figures for every region are in, and each was checked against the ledger.`).join("\n\n");
+  live.notice = J(cmd(hub, "notice.post", { project, thread, text: `The weekly plan is ready\n\n${lines}`, key: "tall-plan" }, thread)).match(/ntc_[0-9A-HJKMNP-TV-Z]{26}/)[0];
+  cmd(hub, "deliverable.pin", { notice: live.notice, deliverables: [{ deliverable: live.files.tall }] });
   keep("bordered", "Weekly regions.xlsx", filtered(await book("Regions", bordered)), ["C4", "A5", "E7", "F8"]);
   keep("frozen", "Weekly regions, frozen.xlsx", await book("Regions", (s) => [...bordered(s), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }]));
 }
@@ -215,7 +238,7 @@ async function openPage(browser, view, scheme) {
     await run(`(__pill.go({ project: ${J(live.project)}, screen: { kind: "deliverable", id: ${J(live.files[id])} } }), true)`);
     await until(`!!document.querySelector(${J(`${SEC} .dlv-grid tr[data-r="3"]>td`)})`, 90_000);
     await until(`(() => { const b = document.querySelector(${J(`${SEC} .dlv-formula input.dlv-input`)}); return !!b && !b.readOnly; })()`, 45_000);
-    if (["frozen", "held", "corner", "headed", "underlined", "ruled", "titled", "choice-row", "choice-column", "choice-both", "years", "noted-held"].includes(id)) await until(`[...${WRAP}.querySelectorAll('style')].some((s) => /position:sticky;(?:top|left):/.test(s.textContent))`);
+    if (["frozen", "held", "corner", "headed", "underlined", "ruled", "titled", "choice-row", "choice-column", "choice-both", "years", "noted-held", "touching-1", "touching-2"].includes(id) || /^digits-[12]/.test(id)) await until(`[...${WRAP}.querySelectorAll('style')].some((s) => /position:sticky;(?:top|left):/.test(s.textContent))`);
     await run(STILL);
     await sleep(500);
   };
@@ -526,24 +549,29 @@ const closeUp = async (p, name) => {
 
 /** The noted cells: in the first row and column (frozen in `noted-held`), and past them. */
 const NOTED = [["0:0", "word"], ["0:1", "word"], ["0:3", "word, list"], ["0:5", "number"], ["4:0", "word"], ["6:0", "number"], ["9:0", "word, list"], ["3:2", "number"], ["5:2", "word"], ["5:1", "word, list"], ["7:2", "number, list"]];
-/** Picks a noted cell by its words' side: past its marker's touch area, where a press selects the cell. */
+/** Picks a noted cell by its words' side: well past its marker's touch area (a press may land on the px beside), where a press selects the cell. */
 async function pickNoted(p, rc) {
   await scrollTo(p, 0, 0);
   // With the row below it in sight too.
   if (!rc.startsWith("0:")) await p.run(`(${TD(rc)}.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }), true)`);
   else await p.run(`(${TD(rc)}.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }), true)`);
+  // The middle of a low grid may be under its frozen rows, which no scroll into view knows of: just below them, then.
+  await p.run(`(() => { const w = ${WRAP}, td = ${TD(rc)}, held = (e) => getComputedStyle(e).position === 'sticky' && getComputedStyle(e).top !== 'auto'; if (held(td)) return true; const foot = Math.max(...[w.querySelector('.dlv-corner'), ...[...w.querySelectorAll('td[data-cell$=":0"]')].filter(held)].map((e) => e.getBoundingClientRect().bottom)), top = td.getBoundingClientRect().top; if (top < foot) w.scrollBy({ top: top - foot, behavior: 'instant' }); return true; })()`);
   await settle(p);
-  const at = await p.run(`(() => { const td = ${TD(rc)}, b = td.getBoundingClientRect(); for (const j of [0.5, 0.3, 0.7]) for (let x = b.left + 3; x < b.right - 3; x += 2) { const y = b.top + b.height * j, e = document.elementFromPoint(x, y); if (e?.closest('td') === td && !e.closest('.dlv-marker,.dlv-list-btn,.dlv-fill-handle')) return [x, y]; } return null; })()`);
-  assert.ok(at, `${rc}: somewhere to press it`);
+  const at = await p.run(`(() => { const td = ${TD(rc)}, b = td.getBoundingClientRect(); for (const j of [0.5, 0.3, 0.7]) for (let x = b.left + 3; x < b.right - 3; x += 2) { const y = b.top + b.height * j; if ([-2, 0, 2].every((d) => { const e = document.elementFromPoint(x + d, y); return e?.closest('td') === td && !e.closest('.dlv-marker,.dlv-list-btn,.dlv-fill-handle,.dlv-fill-area'); })) return [x, y]; } return null; })()`);
+  assert.ok(at, `${rc}: somewhere to press it: ${at ? "" : J(await p.run(`(() => { const td = ${TD(rc)}, b = td.getBoundingClientRect(), w = ${WRAP}, W = w.getBoundingClientRect(), n = (v) => Math.round(v); return { cell: [b.left, b.top, b.right, b.bottom].map(n), grid: [W.left, W.top, W.right, W.bottom].map(n), scrolled: [w.scrollLeft, w.scrollTop].map(n), window: [innerWidth, innerHeight], there: [0.1, 0.3, 0.5, 0.7, 0.9].map((k) => { const e = document.elementFromPoint(b.left + b.width * k, b.top + b.height / 2); return e ? e.tagName + '.' + e.className + ' ' + (e.closest('td')?.dataset.cell ?? '') : null; }) }; })()`))}`);
+  const noted = `${TD(rc)}.classList.contains('is-noted')`, before = await p.run(noted);
   await p.page.mouse.click(...at);
   await p.until(`${TD(rc)}.getAttribute('aria-selected') === 'true' && !!${TD(rc)}.querySelector('.dlv-fill-handle') && !!${TD(rc)}.querySelector('.dlv-marker')`, 8000);
   await settle(p);
+  assert.equal(await p.run(noted), before, `${rc}: a press by its words picks it, and opens no note`);
 }
 /** Whose a tap is about a picked noted cell's corner: over its marker's round face, the handle's area, the cell below, the list button. */
 const TOUCHED = `(td, wrap) => {
   const m = td.querySelector('.dlv-marker'), f = td.querySelector('.dlv-fill-handle'), btn = td.querySelector('.dlv-list-btn'), w = wrap.getBoundingClientRect(), rtl = getComputedStyle(td).direction === 'rtl';
   const [mb, fb, cb, bb] = [m, f, td, btn].map((e) => e?.getBoundingClientRect()), out = rtl ? -1 : 1, end = rtl ? cb.left : cb.right, [cx, cy] = [(fb.left + fb.right) / 2, (fb.top + fb.bottom) / 2];
-  const whose = (x, y) => { const e = document.elementFromPoint(x, y); return !e ? 'none' : m.contains(e) ? 'marker' : f.contains(e) ? 'handle' : btn?.contains(e) ? 'button' : e.closest('td')?.dataset.cell ?? e.tagName + '.' + e.className; };
+  const seen = (o, x, y) => { const b = o?.getBoundingClientRect(); return !!b && x > b.left && x < b.right && y > b.top && y < b.bottom; };
+  const whose = (x, y) => { const e = document.elementFromPoint(x, y); return !e ? 'none' : m.contains(e) ? 'marker' : f.contains(e) || e.matches('.dlv-fill-area') ? 'handle' : btn?.contains(e) ? 'button' : seen(e.closest('.dlv-marker'), x, y) ? 'badge' : e.closest('td')?.dataset.cell ?? e.tagName + '.' + e.className; };
   // Its box is on part px: the px beside it may be either's.
   const onHandle = (x, y) => x >= fb.left - 1 && x <= fb.right + 1 && y >= fb.top - 1 && y <= fb.bottom + 1;
   const r = mb.height / 2, taken = [];
@@ -565,6 +593,57 @@ const TOUCHED = `(td, wrap) => {
     button: bb ? [[0.5, 0.5], [0.5, 0.15], [0.5, 0.85], [0.15, 0.5], [0.85, 0.5]].map(([i, j]) => whose(bb.left + bb.width * i, bb.top + bb.height * j)) : null,
   };
 }`;
+
+/**
+ * Whose a tap is about the picked cell's handle, with notes in the cells round it, read px by px: each badge near it by its
+ * cell, how much of its round face answers for it (but where the handle is drawn over it); of the handle's own square, how
+ * much is the handle's; and the handle's whole reach, in px².
+ */
+const AMONG = `(td, wrap) => {
+  const f = td.querySelector('.dlv-fill-handle'), fb = f.getBoundingClientRect(), [cx, cy] = [(fb.left + fb.right) / 2, (fb.top + fb.bottom) / 2], w = wrap.getBoundingClientRect();
+  const at = (x, y) => document.elementFromPoint(x, y), held = (e) => !!e && (f.contains(e) || e.matches('.dlv-fill-area'));
+  const inside = (x, y) => x > Math.max(w.left, 0) && x < Math.min(w.right, innerWidth) && y > w.top && y < Math.min(w.bottom, innerHeight);
+  const badges = {}, stuck = [...wrap.querySelectorAll('td')].filter((e) => getComputedStyle(e).position === 'sticky').map((e) => e.getBoundingClientRect());
+  for (const m of wrap.querySelectorAll('.dlv-marker')) {
+    const b = m.getBoundingClientRect(), r = b.height / 2, [mx, my] = [(b.left + b.right) / 2, (b.top + b.bottom) / 2];
+    if (Math.abs(mx - cx) > 46 || Math.abs(my - cy) > 46) continue;
+    let face = 0, answers = 0, taken = 0;
+    // What of it is under the panes is not seen.
+    const over = getComputedStyle(m.closest('td')).position === 'sticky' ? [] : stuck, under = (x, y) => over.some((s) => x > s.left && x < s.right && y > s.top && y < s.bottom);
+    for (let y = b.top + 0.5; y < b.bottom; y++) for (let x = b.left + 0.5; x < b.right; x++) {
+      if (under(x, y) || Math.hypot(Math.max(b.left + r - x, x - (b.right - r), 0), y - my) > r - 0.5 || !inside(x, y)) continue;
+      if (x >= fb.left - 1 && x <= fb.right + 1 && y >= fb.top - 1 && y <= fb.bottom + 1) continue;
+      face++;
+      if (m.contains(at(x, y))) answers++;
+      else if (held(at(x, y))) taken++;
+    }
+    if (face) badges[m.closest('td').dataset.cell] = { face, answers, taken, middle: m.contains(at(mx, my)), x: mx, y: my };
+  }
+  let square = 0, own = 0, reach = 0;
+  for (let y = fb.top + 0.5; y < fb.bottom; y++) for (let x = fb.left + 0.5; x < fb.right; x++) if (inside(x, y)) square++, held(at(x, y)) && own++;
+  for (let y = cy - 25.5; y < cy + 26; y++) for (let x = cx - 25.5; x < cx + 26; x++) if (inside(x, y) && held(at(x, y))) reach++;
+  return { badges, square, own, reach, middle: held(at(cx, cy)), x: cx, y: cy };
+}`;
+/**
+ * Drags from a point to another, by a finger where the browser lets one be driven; what is marked to be filled as it is held
+ * there. Let go there with `drop` false.
+ */
+async function fillFrom(p, engine, from, to, drop = true) {
+  const steps = Array.from({ length: 8 }, (_, i) => [from[0] + ((to[0] - from[0]) * (i + 1)) / 8, from[1] + ((to[1] - from[1]) * (i + 1)) / 8]);
+  const cdp = engine === "chromium" ? await p.ctx.newCDPSession(p.page) : null;
+  const touch = (type, at) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: at ? [{ x: at[0], y: at[1], id: 1 }] : [] });
+  if (cdp) await touch("touchStart", from);
+  else await p.page.mouse.move(...from), await p.page.mouse.down();
+  for (const at of steps) await (cdp ? touch("touchMove", at) : p.page.mouse.move(...at)), await sleep(16);
+  await settle(p);
+  const marked = await p.run(`[...${WRAP}.querySelectorAll('td.is-fill-preview')].map((e) => e.dataset.cell)`);
+  // Dropped unfilled: the sheet stays as it was for the next one.
+  if (drop) await p.page.keyboard.press("Escape");
+  if (cdp) await touch("touchEnd"), await cdp.detach();
+  else await p.page.mouse.up();
+  await settle(p);
+  return marked;
+}
 
 // ------------------------------------------------------------------------------------------------------------ the tests
 
@@ -949,7 +1028,7 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
         await scrollTo(p, 0, 0);
         const why = `${at} ${file} ${rc} ${dir}`, list = file.startsWith("choice");
         const got = await p.run(`(() => { const td = ${TD(rc)}, f = td.querySelector('.dlv-fill-handle'), b = f.getBoundingClientRect(), l = f.clientLeft, btn = td.querySelector('.dlv-list-btn'), q = btn?.getBoundingClientRect();
-          return { x: b.left + l, y: b.top + l, w: f.clientWidth, h: f.clientHeight, own: f.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)),
+          return { x: b.left + l, y: b.top + l, w: f.clientWidth, h: f.clientHeight, own: ((e) => f.contains(e) || !!e?.matches('.dlv-fill-area'))(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)),
             btn: q ? [[0.5, 0.5], [0.5, 0.15], [0.5, 0.85], [0.15, 0.5], [0.85, 0.5]].map(([i, j]) => document.elementFromPoint(q.left + q.width * i, q.top + q.height * j)).map((e) => btn.contains(e) || String(e?.className)) : null }; })()`);
         assert.deepEqual([got.w, got.h], [6, 6], `${why}: its size`);
         assert.ok(got.own, `${why}: it takes a press at its middle`);
@@ -993,7 +1072,7 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
   });
 
   // itm_01MB1SQFMAQ77FATQ3BAJVNHS5: the handle's 44px area lay over the marker in the same corner, its middle too: a tap there
-  // took hold of the handle. In the panes the next frozen cell lies over one way out of the cell; the other stays the handle's.
+  // took hold of the handle. Few of these cells touch; notes all round one, and inside the panes, are `touching`'s, below.
   on("by touch a noted cell's marker answers all over its face, its fill handle past the cell, and the cell below it, frozen or not, right to left too", async (p, at) => {
     const seen = [];
     for (const file of ["noted", "noted-held"]) {
@@ -1004,20 +1083,24 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
         await settle(p);
         for (const [rc, what] of NOTED) {
           await pickNoted(p, rc);
-          const [r, c] = rc.split(":").map(Number), held = file === "noted-held", why = `${at} ${file} ${rc} (${what}) ${dir}`;
+          const [r, c] = rc.split(":").map(Number), why = `${at} ${file} ${rc} (${what}) ${dir}`;
           const got = await p.run(`(${TOUCHED})(${TD(rc)}, ${WRAP})`);
           seen.push(`${file} ${rc} ${dir} ${got.answers}/${got.face}`);
           assert.equal(got.middle, "marker", `${why}: a tap on the marker's middle`);
           assert.deepEqual(got.taken, [], `${why}: its face, but where the handle is drawn over it: ${got.answers} of ${got.face} px answer`);
           assert.ok(got.answers >= got.face * 0.95, `${why}: ${got.answers} of the face's ${got.face} px answer`);
           assert.equal(got.own, "handle", `${why}: the handle's own middle`);
-          // Down out of the cell, unless a frozen cell stands under it; past its end, unless one stands beside it.
-          if (!held || r === 0) assert.deepEqual(got.foot, Array(3).fill("handle"), `${why}: under the cell's foot`);
-          if (!held || c === 0) assert.deepEqual(got.end, Array(got.end.length).fill("handle"), `${why}: past the cell's end`);
+          // Down out of the cell and past its end, over a frozen cell there too.
+          assert.deepEqual(got.foot, Array(3).fill("handle"), `${why}: under the cell's foot`);
+          // Another cell's badge seen by its end is that cell's (right to left, B1's by A1 and B6's by A5).
+          const end = got.end.filter((whose) => whose !== "badge");
+          assert.ok(end.length >= Math.min(got.end.length, 2), `${why}: past the cell's end: ${J(got.end)}`);
+          assert.deepEqual(end, Array(end.length).fill("handle"), `${why}: past the cell's end`);
           assert.deepEqual(got.below, Array(3).fill(`${r + 1}:${c}`), `${why}: the cell below, on the rest of its height`);
           assert.deepEqual(got.button, what.includes("list") ? Array(5).fill("button") : null, `${why}: the list button`);
-          // A number's marker is at the cell's left: left to right, the handle keeps its whole area.
-          if (what === "number" && dir === "ltr") assert.equal(got.quarter, "handle", `${why}: the handle's area inside the cell`);
+          // A number's marker is at the cell's left, and right to left an English word's at its right: at the other end of the
+          // cell from the handle, which keeps its whole area.
+          if ((what === "number" && dir === "ltr") || (what === "word" && dir === "rtl")) assert.equal(got.quarter, "handle", `${why}: the handle's area inside the cell`);
         }
       }
     }
@@ -1044,6 +1127,318 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     await p.page.mouse.up();
     assert.ok(filling.includes("6:2") && filling.includes("7:2"), `${at}: the handle held under the cell and drawn down two rows: ${J(filling)}`);
   }, VIEWS.filter((v) => v.coarse));
+
+  // itm_01MB3FVYWSJAKZE0DWMPYS5F0C: the handle's area lay over the next cell's marker (a tap on that note took hold of the
+  // handle), or in the panes that marker's area over the handle's middle, and two frozen cells over all but a corner of its reach.
+  on("by touch, with notes in the cells beside and below, every badge answers for its own note and the fill handle for itself, frozen or not, right to left too", async (p, at, engine) => {
+    const told = [], wrong = [];
+    // Never the handle's anywhere on its face; a sliver at its edge may be the next badge's, whose own area reaches there.
+    const badgesIn = (got, why) => {
+      for (const [k, b] of Object.entries(got.badges)) if (!b.middle || b.taken || b.answers < b.face * 0.95) wrong.push(`${why}: ${k}'s badge answers on ${b.answers} of ${b.face} px, the handle on ${b.taken}, its middle ${b.middle}`);
+    };
+    const picked = async (file, dir, rc, [x, y] = [0, 0]) => {
+      await pickNoted(p, rc);
+      // Its neighbours in sight too, clear of the screen's edge.
+      await p.run(`(() => { const w = ${WRAP}, b = ${TD(rc)}.getBoundingClientRect(), W = w.getBoundingClientRect(); if (!${x || y ? 1 : 0}) w.scrollBy({ left: ${J(dir)} === 'ltr' ? Math.max(0, b.right + 50 - Math.min(W.right, innerWidth)) : Math.min(0, b.left - 50 - W.left), behavior: 'instant' }); else w.scrollTo({ left: ${x}, top: ${y}, behavior: 'instant' }); return true; })()`);
+      await settle(p);
+      return p.run(`(${AMONG})(${TD(rc)}, ${WRAP})`);
+    };
+    for (const panes of [0, 1, 2]) {
+      const file = `touching-${panes}`;
+      await p.open(file);
+      await p.until(`${WRAP}.querySelectorAll('td.has-note>.dlv-marker').length >= ${TOUCHING.length}`, 30_000);
+      for (const dir of ["ltr", "rtl"]) {
+        await p.run(`(${WRAP}.setAttribute('dir', ${J(dir)}), true)`);
+        await settle(p);
+        // The cell picked, and one whose badge is by its handle that way.
+        for (const [rc, by] of [["3:0", "4:0"], ["3:2", dir === "ltr" ? "3:3" : null], ["3:5", dir === "rtl" ? "3:6" : "4:5"], ["0:0", dir === "ltr" ? "1:0" : null], ["0:1", null], ["1:0", null]]) {
+          const got = await picked(file, dir, rc), why = `${file} ${rc} ${dir}`;
+          told.push(`${why} reach ${got.reach} square ${got.own}/${got.square} ${Object.entries(got.badges).map(([k, b]) => `${k} ${b.answers}/${b.face}`).join(" ")}`);
+          // Right to left an English word stands left, its handle's side: the word below has its badge at the other end.
+          if (by && !(dir === "rtl" && by[0] !== rc[0]) && !got.badges[by]) wrong.push(`${why}: ${by}'s badge is not by the handle`);
+          badgesIn(got, why);
+          if (!got.middle || got.own < got.square * 0.95) wrong.push(`${why}: the handle's square answers on ${got.own} of ${got.square} px, its middle ${got.middle}`);
+          // Its square is 64px² in the panes, 169 out of them.
+          if (got.reach < 380) wrong.push(`${why}: the handle's reach is ${got.reach}px²`);
+          // Right to left, a word that stands left has its badge at the right: the handle keeps the cell's own quarter.
+          if (dir === "rtl" && ["3:0", "3:5", "0:0", "1:0"].includes(rc) && (await p.run(`(() => { const e = document.elementFromPoint(${got.x} + 12, ${got.y} - 8); return !!e && !!e.closest('.dlv-fill-area,.dlv-fill-handle'); })()`)) !== true) wrong.push(`${why}: the cell's own quarter is not the handle's`);
+        }
+      }
+      // Scrolled, other cells stand by a frozen one: their badges are their own there too.
+      if (panes === 1) {
+        await p.run(`(${WRAP}.setAttribute('dir', 'ltr'), true)`);
+        const across = await p.run(`Math.round(${TD("3:3")}.getBoundingClientRect().left - ${TD("3:0")}.getBoundingClientRect().right + ${WRAP}.scrollLeft)`);
+        const got = await picked(file, "ltr", "3:0", [across, 0]);
+        told.push(`${file} 3:0 scrolled reach ${got.reach} ${J(Object.fromEntries(Object.entries(got.badges).map(([k, b]) => [k, `${b.answers}/${b.face}`])))}`);
+        if (!got.badges["3:3"]) wrong.push(`${file}: D4's badge beside A4 once scrolled: ${J(Object.keys(got.badges))}`);
+        badgesIn(got, `${file} 3:0 scrolled`);
+      }
+    }
+    console.log(`  ${at}, notes side by side:\n    ${told.join("\n    ")}`);
+    assert.deepEqual(wrong, [], at);
+    // A finger's own taps on the next cell's note, and the handle held at its middle and out over the next cell, drawn down.
+    for (const [file, dir, rc, note] of [["touching-0", "ltr", "3:0", "4:0"], ["touching-0", "ltr", "3:2", "3:3"], ["touching-0", "rtl", "3:5", "3:6"], ["touching-1", "ltr", "3:0", "4:0"], ["touching-2", "ltr", "0:0", "0:1"], ["touching-2", "ltr", "0:0", "1:0"]]) {
+      await p.open(file);
+      await p.run(`(${WRAP}.setAttribute('dir', ${J(dir)}), true)`);
+      await settle(p);
+      const got = await picked(file, dir, rc), b = got.badges[note], why = `${at} ${file} ${rc} ${dir}`;
+      assert.ok(b, `${why}: ${note}'s badge by the handle: ${J(Object.keys(got.badges))}`);
+      const [r, c] = rc.split(":").map(Number), foot = await p.run(`(() => { const b = ${TD(`${r + 2}:${c}`)}.getBoundingClientRect(); return b.top + b.height / 2; })()`);
+      const out = dir === "ltr" ? 2 : -2;
+      for (const [from, what] of [[[got.x, got.y], "its middle"], [[got.x + out, got.y + 16], "below the cell"]]) {
+        const marked = await fillFrom(p, engine, from, [got.x - out * 4, foot]);
+        assert.ok(marked.includes(`${r + 1}:${c}`) && marked.includes(`${r + 2}:${c}`), `${why}: the handle held at ${what} and drawn down two rows: ${J(marked)}`);
+      }
+      await p.page.touchscreen.tap(b.x, b.y);
+      await p.until(`${TD(note)}.classList.contains('is-noted')`, 8000).catch(() => assert.fail(`${why}: a tap on ${note}'s marker did not open its note`));
+    }
+  }, VIEWS.filter((v) => v.coarse));
+
+  // A number's digits stand at its cell's end, where the handle of the cell over it reaches: a tap there did nothing, a slip
+  // of 3px wrote over that number and a double tap over the rest of its column (#95178).
+  on("by touch, on the digits of the number below the picked cell: a tap, a slip and a double tap are that cell's, a drag fills", async (p, at, engine) => {
+    const wrong = [], told = [], off = () => p.run(`document.activeElement?.blur?.(), true`);
+    for (const panes of [0, 1, 2]) {
+      await p.open(`digits-${panes}-${engine}-${p.view.id}`);
+      for (const [r, c] of [[3, 3], ...(panes ? [[3, 0]] : []), ...(panes === 2 ? [[0, 1]] : [])]) {
+        const [rc, next] = [`${r}:${c}`, `${r + 1}:${c}`], why = `${at} ${panes} frozen, ${rc}`;
+        const column = () => p.run(`Array.from({ length: 24 }, (_, i) => ${WRAP}.querySelector('td[data-cell="' + i + ':${c}"] .dlv-cell-v')?.textContent ?? null)`);
+        const pickedNow = () => p.run(`[...${WRAP}.querySelectorAll('td[aria-selected=true]')].map((e) => e.dataset.cell).join(' ')`);
+        const values = await column();
+        assert.ok(/\d/.test(values[r + 1]) && values[r] !== values[r + 1], `${why}: two numbers, not alike: ${J(values.slice(r, r + 2))}`);
+        // The point of the digits furthest down that the handle's area answers for, clear of its edges.
+        const digits = () => p.run(`(() => { const v = ${TD(next)}.querySelector('.dlv-cell-v'), g = document.createRange(); g.selectNodeContents(v); const b = g.getBoundingClientRect(), on = (x, y) => !!document.elementFromPoint(x, y)?.matches('.dlv-fill-area'); for (let y = b.bottom - 3; y > b.top + 2; y--) for (let x = b.right - 2; x > b.left + 1; x--) if ([[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]].every(([i, j]) => on(x + i, y + j))) return [x, y]; return null; })()`);
+        const pick = async () => {
+          // From the top: a fill down the column scrolls there, and a cell brought back stops under the heads.
+          await p.run(`(${WRAP}.scrollTop = 0, true)`);
+          await press(p, rc);
+          assert.equal(await pickedNow(), rc, `${why}: the cell alone is picked; so far: ${J(wrong)}`);
+          await p.until(`${WRAP}.querySelector('.dlv-fill-area')?.hidden === false`, 8000).catch(() => assert.fail(`${why}: the handle has no area; so far: ${J(wrong)}`));
+          await settle(p);
+          const spot = await digits();
+          assert.ok(spot, `${why}: the handle's area is over digits of ${next}`);
+          return spot;
+        };
+        // A fill picks what it filled last of all, after its values are drawn, and scrolls to it: the next press waits for that.
+        const filled = async (what) => {
+          await p.until(`[0, 1, 2].every((n) => ${WRAP}.querySelector('td[data-cell="' + (${r} + n) + ':${c}"]')?.getAttribute('aria-selected') === 'true')`, 8000).catch(async () => wrong.push(`${why}, ${what}: the fill picks ${await pickedNow()}`));
+          await sleep(400);
+        };
+        const is = async (what, cell) => {
+          await p.until(`${TD(cell)}.getAttribute('aria-selected') === 'true'`, 3000).catch(() => {});
+          await sleep(400);
+          const [now, held] = [await column(), await pickedNow()];
+          if (held !== cell) wrong.push(`${why}, ${what}: picks ${held}, not ${cell}`);
+          if (J(now) !== J(values)) wrong.push(`${why}, ${what}: the values are ${J(now)}, not ${J(values)}`);
+        };
+        const spot = await pick();
+        told.push(`${panes} frozen ${rc}: ${next}'s digits at ${spot.map(Math.round)}`);
+        await p.page.touchscreen.tap(...spot);
+        await is("a tap", next);
+
+        const from = await pick();
+        const marked = await fillFrom(p, engine, from, [from[0] - 2, from[1] + 2.2], false);
+        if (marked.length) wrong.push(`${why}, a slip of 3px: marks ${J(marked)}`);
+        await is("a slip of 3px", next);
+
+        // By two taps, and by a double press the browser itself calls one (WebKit's taps here never are).
+        for (const twice of ["taps", "press"]) {
+          const two = await pick();
+          if (twice === "press") await p.page.mouse.dblclick(...two);
+          else await p.page.touchscreen.tap(...two), await sleep(60), await p.page.touchscreen.tap(...two);
+          if (twice === "press") await p.until(`!!${TD(next)}.querySelector('input.dlv-cell-input')`, 5000).catch(() => wrong.push(`${why}, a double press: ${next}'s editor does not open`));
+          await sleep(400);
+          await p.page.keyboard.press("Escape");
+          await p.until(`!${WRAP}.querySelector('input.dlv-cell-input')`, 5000);
+          await is(`a double ${twice}`, next);
+        }
+
+        // While a formula is typed in the bar, the cell is its reference.
+        await pick();
+        const bar = `document.querySelector(${J(`${SEC} .dlv-formula input.dlv-input`)})`;
+        await p.run(`(${bar}.focus(), ${bar}.select(), true)`);
+        await p.page.keyboard.type("=");
+        await settle(p);
+        const ref = await digits();
+        assert.ok(ref, `${why}: the handle's area is over digits of ${next} as a formula is typed`);
+        await p.page.touchscreen.tap(...ref);
+        const name = `=${String.fromCharCode(65 + c)}${r + 2}`;
+        await p.until(`${bar}.value === ${J(name)}`, 5000).catch(async () => wrong.push(`${why}, a formula's reference: the bar says ${await p.run(`${bar}.value`)}, not ${name}`));
+        await p.page.keyboard.press("Escape");
+        await off();
+        await is("a formula put away", rc);
+
+        // Held on its square, and 14px below it over the next cell, and drawn down two rows.
+        for (const below of [0, 14]) {
+          await pick();
+          const [h, foot] = [await p.run(`(() => { const b = ${WRAP}.querySelector('.dlv-fill-handle').getBoundingClientRect(); return [(b.left + b.right) / 2, (b.top + b.bottom) / 2]; })()`), await p.run(`(() => { const b = ${TD(`${r + 2}:${c}`)}.getBoundingClientRect(); return b.top + b.height / 2; })()`)];
+          const cells = await fillFrom(p, engine, [h[0], h[1] + below], [h[0] - 6, foot]);
+          if (J(cells) !== J([next, `${r + 2}:${c}`])) wrong.push(`${why}, a drag from ${below}px below the square: marks ${J(cells)}`);
+        }
+        // Let go, it fills.
+        await pick();
+        const end = await p.run(`(() => { const h = ${WRAP}.querySelector('.dlv-fill-handle').getBoundingClientRect(), b = ${TD(`${r + 2}:${c}`)}.getBoundingClientRect(); return [(h.left + h.right) / 2, (h.top + h.bottom) / 2 + 14, b.top + b.height / 2]; })()`);
+        await fillFrom(p, engine, [end[0], end[1]], [end[0] - 6, end[2]], false);
+        await p.until(`[1, 2].every((n) => ${WRAP}.querySelector('td[data-cell="' + (${r} + n) + ':${c}"] .dlv-cell-v').textContent === ${J(values[r])})`, 8000).catch(async () => wrong.push(`${why}, a drag from 14px below the square, let go: ${J((await column()).slice(r, r + 4))}`));
+        await filled("a drag let go");
+        // Twice on the square itself: down to where the column ends.
+        await press(p, rc);
+        await settle(p);
+        const square = await p.run(`(() => { const b = ${WRAP}.querySelector('.dlv-fill-handle').getBoundingClientRect(); return [(b.left + b.right) / 2, (b.top + b.bottom) / 2]; })()`);
+        await p.page.mouse.dblclick(...square);
+        await p.until(`${WRAP}.querySelector('td[data-cell="20:${c}"] .dlv-cell-v').textContent === ${J(values[r])}`, 8000).catch(async () => wrong.push(`${why}, a double press on the square: ${J((await column()).slice(r, r + 4))}`));
+        await filled("a double press on the square");
+      }
+    }
+    console.log(`  ${at}, on the digits:\n    ${told.join("\n    ")}`);
+    assert.deepEqual(wrong, [], at);
+  }, VIEWS.filter((v) => v.coarse));
+
+  // Let go after a long press had opened the menu, the press passed on to the cell under it picked that cell alone: held at a
+  // range's corner, the menu's Clear values was for one cell of four (#97333). After the digits' test: these are cleared.
+  on("by touch, a long press or a right-click by the fill handle opens the menu for the cell under it, or the range it is in, and letting go leaves that picked", async (p, at, engine) => {
+    const wrong = [], ctx = `document.querySelector('.dlv-ctx-pop')`;
+    const pickedNow = () => p.run(`[...${WRAP}.querySelectorAll('td[aria-selected=true]')].map((e) => e.dataset.cell).join(' ')`);
+    const valuesOf = (cells) => p.run(`${J(cells)}.map((rc) => ${WRAP}.querySelector('td[data-cell="' + rc + '"] .dlv-cell-v')?.textContent ?? '')`);
+    // A point the area answers for, 2px clear of its edges and of the square: over a cell, or on the square itself.
+    const spotOn = (rc) => p.run(`(() => { const s = ${WRAP}.querySelector('.dlv-fill-handle').getBoundingClientRect(), on = (x, y) => !!document.elementFromPoint(x, y)?.matches('.dlv-fill-area');
+      if (${!rc}) return on((s.left + s.right) / 2, (s.top + s.bottom) / 2) ? [(s.left + s.right) / 2, (s.top + s.bottom) / 2] : null;
+      const b = ${TD(rc ?? "0:0")}.getBoundingClientRect(), off = (x, y) => x < s.left - 2 || x > s.right + 2 || y < s.top - 2 || y > s.bottom + 2;
+      for (let y = b.bottom - 3; y > b.top + 2; y--) for (let x = b.right - 3; x > b.left + 2; x--) if (off(x, y) && [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]].every(([i, j]) => on(x + i, y + j))) return [x, y];
+      return null; })()`);
+    for (const panes of [0, 1, 2]) {
+      await p.open(`digits-${panes}-${engine}-${p.view.id}`);
+      const range = "2:2 2:3 3:2 3:3";
+      const pick = async (rc) => {
+        await p.run(`(${WRAP}.scrollTop = 0, true)`);
+        if (rc === range) await press(p, "2:2"), await press(p, "3:3", true);
+        else await press(p, rc);
+        assert.equal(await pickedNow(), rc, `${at} ${panes} frozen: picked; so far: ${J(wrong)}`);
+        await p.until(`${WRAP}.querySelector('.dlv-fill-area')?.hidden === false`, 8000);
+        await settle(p);
+      };
+      const menu = async (what, cells, rows) => {
+        const said = await p.run(`${ctx}?.checkVisibility() ? ${ctx}.innerText : null`), held = await pickedNow();
+        if (held !== cells) wrong.push(`${what}: picks ${held}, not ${cells}`);
+        if (!said?.includes(rows)) wrong.push(`${what}: the menu has no ${rows}: ${J(said)}`);
+      };
+      const shut = async () => {
+        await p.page.keyboard.press("Escape");
+        await p.until(`!${ctx}?.checkVisibility()`, 5000);
+        await settle(p);
+      };
+      // What is picked, where it is pressed (null: the square), and what the menu is for.
+      const cases = [["3:3", "4:3", "4:3", "Delete row 5"], ["3:3", null, "3:3", "Delete row 4"], ...(panes ? [["3:0", "4:0", "4:0", "Delete row 5"]] : []), [range, null, range, "Delete rows 3 – 4"], [range, "4:3", "4:3", "Delete row 5"], [range, "3:3", range, "Delete rows 3 – 4"]];
+      for (const how of ["right-click", "long press"]) {
+        for (const [from, over, cells, rows] of cases) {
+          const why = `${panes} frozen, ${from} picked, a ${how} ${over ? `over ${over}` : "on the square"}`;
+          await pick(from);
+          const spot = await spotOn(over);
+          assert.ok(spot, `${at} ${why}: the handle's area answers there; so far: ${J(wrong)}`);
+          if (how === "right-click") {
+            await p.page.mouse.click(...spot, { button: "right" });
+            await p.until(`${ctx}?.checkVisibility()`, 5000).catch(() => {});
+            await sleep(300);
+            await menu(why, cells, rows);
+            await shut();
+            continue;
+          }
+          // No browser here opens a menu on a held finger: the event an Android phone sends is sent by hand.
+          const cdp = engine === "chromium" ? await p.ctx.newCDPSession(p.page) : null;
+          if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: spot[0], y: spot[1], id: 1 }] });
+          else await p.page.mouse.move(...spot), await p.page.mouse.down();
+          await sleep(600);
+          await p.run(`(document.elementFromPoint(${spot}).dispatchEvent(new PointerEvent('contextmenu', { bubbles: true, cancelable: true, composed: true, pointerType: 'touch', clientX: ${spot[0]}, clientY: ${spot[1]} })), true)`);
+          await p.until(`${ctx}?.checkVisibility()`, 5000).catch(() => {});
+          await sleep(300);
+          await menu(`${why}, held`, cells, rows);
+          if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }), await cdp.detach();
+          else await p.page.mouse.up();
+          await sleep(500);
+          await menu(`${why}, let go`, cells, rows);
+          if (from !== range || over !== "3:3") {
+            await shut();
+            continue;
+          }
+          // What the menu does is for all four, and for no cell more.
+          const four = range.split(" "), was = await valuesOf([...four, "4:3"]);
+          assert.ok(was.every(Boolean), `${at} ${why}: each has a value: ${J(was)}`);
+          await p.page.locator(".dlv-ctx-pop [role^=menuitem]", { hasText: "Clear values" }).click({ timeout: 5000 });
+          await p.until(`${J(four)}.every((rc) => !${WRAP}.querySelector('td[data-cell="' + rc + '"] .dlv-cell-v')?.textContent)`, 8000).catch(() => {});
+          const now = await valuesOf([...four, "4:3"]);
+          if (J(now) !== J(["", "", "", "", was[4]])) wrong.push(`${why}, Clear values: ${J(was)} are ${J(now)}`);
+        }
+      }
+    }
+    assert.deepEqual(wrong, [], at);
+  }, VIEWS.filter((v) => v.coarse));
+
+  // The page round a sheet scrolls and the grid does not: the area was cut to the window as the cell was picked, and stayed so
+  // (#94946): 169px² of 1936 in a row 200px tall.
+  on("by touch, a tall cell picked at the window's foot: its handle has its whole 44px once the page is scrolled to it", async (p, at) => {
+    await p.page.goto(`${live.base}/?mode=ink`, { timeout: 120_000 });
+    await p.until(`typeof __pill !== 'undefined' && !!document.querySelector('.app.r27')`, 60_000);
+    await p.run(`(__pill.go({ project: ${J(live.project)}, screen: { kind: "needs", notice: ${J(live.notice)} } }), true)`);
+    const grid = `[...document.querySelectorAll('.dlv-grid-wrap')].find((e) => e.checkVisibility())`, cell = `${grid}.querySelector('td[data-cell="0:1"]')`;
+    await p.until(`!!${grid}?.querySelector('tr[data-r="3"]>td')`, 90_000).catch(async () => assert.fail(`${at}: no sheet in the notice: ${await p.run(`document.querySelector('.main')?.innerText.slice(0, 600)`)}`));
+    await p.run(STILL);
+    await sleep(500);
+    // What scrolls the page: the nearest thing round the grid that does.
+    const page = `(() => { for (let e = ${grid}.parentElement; e; e = e.parentElement) if (e.scrollHeight > e.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(e).overflowY)) return e; return document.scrollingElement; })()`;
+    const by = async (px) => (await p.run(`(${page}.scrollBy({ top: ${px}, behavior: 'instant' }), true)`), await settle(p));
+    // Its top 40px over the lowest of it that a finger gets to: the phone's bar and the notice's own stand over the foot.
+    await by(await p.run(`${cell}.getBoundingClientRect().bottom - innerHeight`));
+    const foot = await p.run(`(() => { const e = ${cell}, b = e.getBoundingClientRect(), x = b.left + b.width / 2; for (let y = innerHeight - 1; y > b.top; y--) if (e.contains(document.elementFromPoint(x, y))) return y; return 0; })()`);
+    await by(await p.run(`${cell}.getBoundingClientRect().top - ${foot - 40}`));
+    const spot = await p.run(`(() => { const b = ${cell}.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + 20, tall: b.height, under: b.bottom - innerHeight, own: ${cell}.contains(document.elementFromPoint(b.left + b.width / 2, b.top + 20)), on: document.elementFromPoint(b.left + b.width / 2, b.top + 20)?.className }; })()`);
+    assert.ok(spot.tall > 190 && spot.under > 40 && spot.own, `${at}: a tall cell past the window's foot, its top in sight: ${J({ foot, ...spot })}`);
+    await p.page.touchscreen.tap(spot.x, spot.y);
+    await p.until(`${cell}.getAttribute('aria-selected') === 'true' && !!${cell}.querySelector('.dlv-fill-handle')`, 15_000);
+    await settle(p);
+    await sleep(500);
+    const middle = `(() => { const b = ${cell}.querySelector('.dlv-fill-handle').getBoundingClientRect(); return (b.top + b.bottom) / 2; })()`;
+    const before = await p.run(middle);
+    await by(before - 420);
+    const got = await p.run(`(${AMONG})(${cell}, ${grid})`), still = await p.run(`[${grid}.scrollLeft, ${grid}.scrollTop, ${middle}]`);
+    console.log(`  ${at}: the handle ${Math.round(before)}px down as picked, ${Math.round(still[2])}px once scrolled to: reach ${got.reach}, square ${got.own}/${got.square}`);
+    assert.deepEqual(still.slice(0, 2), [0, 0], `${at}: the grid itself is not scrolled`);
+    assert.ok(got.middle && got.own === got.square && got.reach >= 1840, `${at}: the handle's reach is ${got.reach}px² of 1936: ${J(got)}`);
+  }, VIEWS.filter((v) => v.id === "phone"));
+
+  // itm_01MB3FVZD7P7P739GM4KYH0Q42: the lines were measured on a zoom, a resize or another sheet alone. Chromium alone lets a
+  // test change a page's density.
+  on("moved to a display of another density at the same size, the lines of the panes and the ring's white one are measured again", async (p, at) => {
+    const cdp = await p.ctx.newCDPSession(p.page);
+    const density = async (dsf) => {
+      // An override's density alone is told to no media query until the page is laid out at another size: a px less, and back.
+      for (const less of [1, 0]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: p.view.width, height: p.view.height - less, deviceScaleFactor: dsf, mobile: false });
+        await p.until(`devicePixelRatio === ${dsf} && innerHeight === ${p.view.height - less}`, 8000);
+        await settle(p);
+      }
+    };
+    const drawn = () => p.run(`(() => { const t = ${WRAP}.querySelector('.dlv-grid'), s = getComputedStyle(t), css = [...${WRAP}.querySelectorAll('style')].map((e) => e.textContent).join(''); return { rim: s.getPropertyValue('--_rm') || '1px', line: s.getPropertyValue('--_ln'), medium: s.getPropertyValue('--_md'), rule: /background-size:([\\d.]+)px/.exec(css)?.[1] ?? null }; })()`);
+    for (const [file, pct] of [["plain", 90], ["corner", 75]]) {
+      await density(2);
+      await p.open(file);
+      await zoomTo(p, pct);
+      const at2 = await drawn();
+      await density(1);
+      const at1 = await drawn();
+      await density(2);
+      const back = await drawn();
+      // Zoomed afresh there, as the lines were always measured.
+      await density(1);
+      await zoomTo(p, 100);
+      await zoomTo(p, pct);
+      const fresh = await drawn();
+      console.log(`  ${at} ${file} ${pct}%: 2x ${J(at2)}, moved to 1x ${J(at1)}, back ${J(back)}`);
+      assert.notDeepEqual(at1, at2, `${at} ${file}: another density, other lines`);
+      assert.deepEqual(at1, fresh, `${at} ${file}: moved to 1x, as measured afresh there`);
+      assert.deepEqual(back, at2, `${at} ${file}: and back`);
+    }
+    await cdp.detach();
+  }, VIEWS.filter((v) => v.id === "desktop"), "dark", ENGINES.filter((e) => e === "chromium"));
 
   // The active cell of a range has its own thinner lines, and the range's in its ::after.
   on("in High Contrast every side of the ring is drawn in the text's own colour, a copied cell's too", async (p, at) => {
@@ -1152,6 +1547,22 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
               await shot(p, name(`${file}-${what}-${dir}`));
               await about(`${file}-${what}-${dir}`, rc);
             }
+          }
+        }
+      // Notes in cells that touch, the cell between them picked.
+      if (view.id !== "desktop1x")
+        for (const panes of [0, 1, 2]) {
+          await p.open(`touching-${panes}`);
+          await p.until(`${WRAP}.querySelectorAll('td.has-note>.dlv-marker').length >= ${TOUCHING.length}`, 30_000);
+          for (const [dir, rc, a, b] of [["ltr", ...(panes === 2 ? ["0:0", "0:0", "1:1"] : ["3:0", "3:0", "4:1"])], ["ltr", "3:2", "3:2", "4:3"], ["rtl", ...(panes === 2 ? ["0:0", "0:0", "1:1"] : ["3:5", "3:5", "4:6"])]]) {
+            await p.run(`(${WRAP}.setAttribute('dir', ${J(dir)}), true)`);
+            await settle(p);
+            await pickNoted(p, rc);
+            await p.run(`(${TD(b)}.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }), true)`);
+            await settle(p);
+            const what = `touching-${panes}-${rc.replace(":", "_")}-${dir}`;
+            await shot(p, name(what));
+            await about(what, a, b, 24);
           }
         }
       if (view.coarse) return;

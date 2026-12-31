@@ -406,6 +406,67 @@ function clearOffset(el: HTMLElement, table: HTMLElement | null | undefined, fro
   return { x: on.across ? 0 : by.x, y: on.down ? 0 : by.y };
 }
 
+/** How far a finger goes on the fill handle before it is a drag, not a tap. */
+const FILL_SLOP_PX = 8;
+/** How far a finger's hold on the fill handle reaches each way from its middle: 44px across, at the zoom. */
+const FILL_REACH = 22;
+/**
+ * Where a finger takes hold of the fill handle, in the viewport's px: `box`, and `rects` in it, never over each other. All
+ * of its reach round the handle's middle (`x`, `y`) inside `room`, but for what is seen there and pressed for itself: a
+ * badge or a list button of another cell (`others`), and of its own cell's quarter all, where one of that cell's stands in
+ * it (`own`): what is left there is a sliver. The handle's own square (`square`) is its own whatever reaches over it. Null
+ * where its middle is out of `room`: scrolled under the panes or the heads.
+ */
+function fillReach(o: { x: number; y: number; z: number; square: Edges; cell: Edges; room: Edges; own: readonly Edges[]; others: readonly Edges[] }): { box: Edges; rects: Edges[] } | null {
+  const { x, y, room } = o, by = FILL_REACH * o.z;
+  if (x < room.left - 1 || x > room.right + 1 || y < room.top - 1 || y > room.bottom + 1) return null;
+  const within = (a: Edges, b: Edges): Edges => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
+  const some = (a: Edges) => a.right > a.left && a.bottom > a.top;
+  const box = within({ left: x - by, top: y - by, right: x + by, bottom: y + by }, room);
+  if (!some(box)) return null;
+  // The handle is at the cell's end: its right, or right to left its left.
+  const atRight = (o.cell.left + o.cell.right) / 2 < x;
+  const quarter = { left: atRight ? x - by : x, top: y - by, right: atRight ? x : x + by, bottom: y };
+  const holes = [...o.others, ...(o.own.some((b) => some(within(b, quarter))) ? [quarter] : [])].map((b) => within(b, box)).filter(some);
+  const square = within(o.square, box);
+  const cuts = (a: "left" | "top", b: "right" | "bottom") => [...new Set([box, square, ...holes].flatMap((e) => [e[a], e[b]]))].sort((m, n) => m - n);
+  const [xs, ys] = [cuts("left", "right"), cuts("top", "bottom")];
+  const rects: Edges[] = [];
+  for (let j = 0; j + 1 < ys.length; j++) {
+    let run: Edges | null = null;
+    for (let i = 0; i + 1 < xs.length; i++) {
+      const [cx, cy] = [(xs[i]! + xs[i + 1]!) / 2, (ys[j]! + ys[j + 1]!) / 2];
+      const on = (e: Edges) => cx > e.left && cx < e.right && cy > e.top && cy < e.bottom;
+      if (!on(square) && holes.some(on)) run = null;
+      else if (run) run.right = xs[i + 1]!;
+      else rects.push((run = { left: xs[i]!, top: ys[j]!, right: xs[i + 1]!, bottom: ys[j + 1]! }));
+    }
+  }
+  return { box, rects };
+}
+
+/**
+ * Calls `then` each time the screen's density changes (the window dragged to another display, no size of its own changed),
+ * until the function returned is called. A query answers for one density alone: each change asks anew.
+ */
+function watchDensity(then: () => void): () => void {
+  let query: MediaQueryList | null = null;
+  const changed = () => {
+    ask();
+    then();
+  };
+  const ask = () => {
+    query?.removeEventListener?.("change", changed);
+    query = typeof window.matchMedia === "function" ? window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`) : null;
+    query?.addEventListener?.("change", changed);
+  };
+  ask();
+  return () => {
+    query?.removeEventListener?.("change", changed);
+    query = null;
+  };
+}
+
 /** Whether any of `cell` shows in the grid's `clearRoom` (along an axis it sticks on, it always does). */
 function showsClear(cell: HTMLElement | null, table: HTMLElement | null | undefined, frozen: { rows: number; cols: number }): boolean {
   const k = boxScale(table);
@@ -2136,6 +2197,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
    * and filling happens on release. The target is kept in a plain variable (the signal only draws it): a release in
    * the same tick as the last move still fills (Solid 2 hands a signal's new value back only after the flush). Escape
    * drops it.
+   * On the finger's area (`.dlv-fill-area`) a press is a tap until it has gone `FILL_SLOP_PX`: a finger slips a few px, and
+   * the next cell's words stand under it. A tap off the square that is drawn is a press on the cell under it.
    */
   function startFill(e: PointerEvent) {
     const from = range();
@@ -2146,11 +2209,17 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     // listeners, never two fills on one release.
     fillDrag?.();
     // No cell drag goes on under the fill's (one whose button came up outside the grid picked stray cells as the fill
-    // drag passed over them), and no text the browser selected stays.
+    // drag passed over them), and no text the browser selected stays: under a finger's tap it does, for the caret of a
+    // formula being typed is that too, and the tap puts its reference there.
     dragFrom = null;
     refDrag = null;
-    window.getSelection?.()?.removeAllRanges?.();
     const handle = e.currentTarget as HTMLElement;
+    const finger = handle === fillArea;
+    let going = !finger;
+    const unselect = () => {
+      if (going) window.getSelection?.()?.removeAllRanges?.();
+    };
+    unselect();
     const wrap = grid?.parentElement ?? null;
     const id = e.pointerId;
     let live: Sel | null = null;
@@ -2185,19 +2254,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       const bottom = Math.min(w.bottom, t.bottom) - 1;
       return { x: right < left ? x : Math.min(Math.max(x, left), right), y: bottom < top ? y : Math.min(Math.max(y, top), bottom) };
     };
-    // The cell under a point, never the handle: a finger's 44px touch area round it would answer for the cells beside
-    // the corner, and they would read as the source's own.
-    const cellUnder = (x: number, y: number): HTMLElement | null => {
-      const stack = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [document.elementFromPoint(x, y)];
-      for (const el of stack) {
-        if (!el || el.closest(".dlv-fill-handle")) continue;
-        const td = el.closest("td[data-cell]") as HTMLElement | null;
-        if (!td || !grid?.contains(td)) continue;
-        const b = boxOf(td, grid);
-        if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return td;
-      }
-      return null;
-    };
+    // A long press that has opened the menu is no tap: let go, what the menu is for stays picked.
+    let menuOpened = false;
+    const opened = () => (menuOpened = true);
+    if (finger) {
+      fillTaps = [fillTaps[1], { of: sel(), onSquare: onFillSquare(e.clientX, e.clientY), cell: cellUnder(e.clientX, e.clientY)?.dataset.cell }];
+      handle.addEventListener("contextmenu", opened);
+    }
     const aim = (x: number, y: number) => {
       const p = inCells(x, y);
       const at = cellUnder(p.x, p.y)?.dataset.cell?.split(":").map(Number);
@@ -2227,6 +2290,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       // A mouse whose button is up again (released over another window, a dialog or the OS) ends the drag unfilled.
       if (ev.pointerType === "mouse" && !(ev.buttons & 1)) return abort();
       ev.preventDefault();
+      if (!going && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < FILL_SLOP_PX) return;
+      if (!going) {
+        going = true;
+        unselect();
+      }
       last = { x: ev.clientX, y: ev.clientY };
       aim(ev.clientX, ev.clientY);
       if (!frame) frame = requestAnimationFrame(tick);
@@ -2239,17 +2307,21 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       window.removeEventListener("blur", abort);
       document.removeEventListener("visibilitychange", abort);
       handle.removeEventListener("lostpointercapture", lost);
+      handle.removeEventListener("contextmenu", opened);
       if (fillDrag === stop) fillDrag = null;
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
+      placeFillSoon();
       setFillPreview(null);
-      window.getSelection?.()?.removeAllRanges?.();
+      unselect();
     };
     const drop = (ev: PointerEvent) => {
       if (ev.pointerId === id) stop();
     };
     const up = (ev: PointerEvent) => {
-      if (ev.pointerId === id) end(ev);
+      if (ev.pointerId !== id) return;
+      end(ev);
+      if (!going && !menuOpened && !fillTaps[1]?.onSquare) passTap(e, "mousedown", "mouseup");
     };
     // Dropped unfilled: nothing is written and the release that follows does nothing.
     const abort = () => {
@@ -2296,6 +2368,49 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** The fill drag under way, ended if the editor goes mid-drag (its window key listener with it). */
   let fillDrag: (() => void) | null = null;
   onCleanup(() => fillDrag?.());
+
+  /**
+   * The cell under a point, never the handle: a finger's 44px touch area round it would answer for the cells beside the
+   * corner, and they would read as the source's own.
+   */
+  function cellUnder(x: number, y: number): HTMLElement | null {
+    const stack = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [document.elementFromPoint(x, y)];
+    for (const el of stack) {
+      if (!el || el.closest(".dlv-fill-handle")) continue;
+      const td = el.closest("td[data-cell]") as HTMLElement | null;
+      if (!td || !grid?.contains(td)) continue;
+      const b = boxOf(td, grid);
+      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return td;
+    }
+    return null;
+  }
+  /** Whether a point is on the fill handle's square as it is drawn, not in the finger's area round it. */
+  function onFillSquare(x: number, y: number): boolean {
+    const drawn = grid?.querySelector(".dlv-fill-handle");
+    const b = drawn && boxOf(drawn, grid);
+    return !!b && x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+  }
+
+  /**
+   * The last two presses on the finger's area: what was picked then, whether it was on the square that is drawn, and the
+   * cell under it.
+   */
+  let fillTaps: ({ of: Sel | null; onSquare: boolean; cell: string | undefined } | undefined)[] = [];
+  /** The last of them, as a mouse's events on that cell: it answers as for any press (picked, or a formula's reference). */
+  function passTap(at: MouseEvent, ...types: ("mousedown" | "mouseup" | "dblclick")[]) {
+    const cell = fillTaps[1]?.cell;
+    const td = cell ? grid?.querySelector(`[data-cell="${cell}"]`) : null;
+    for (const type of types) td?.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: at.clientX, clientY: at.clientY, shiftKey: at.shiftKey, buttons: type === "mousedown" ? 1 : 0, detail: type === "dblclick" ? 2 : 1 }));
+  }
+  /**
+   * A double tap on the finger's area: the fill handle's own where both were on its square, of one pick (the first may have
+   * picked the cell whose square the second is on); else the cell's under it.
+   */
+  function areaTwice(e: MouseEvent) {
+    const [a, b] = fillTaps;
+    if (a?.onSquare && b?.onSquare && a.of === b.of) void fillToEnd();
+    else passTap(e, "dblclick");
+  }
 
   /** A double-click on the fill handle fills down to where the neighbouring data ends. */
   async function fillToEnd() {
@@ -3652,6 +3767,107 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       };
     },
   );
+  // Measured again on another display: a line's device px are others there, and the table's size may be the same.
+  createEffect(
+    () => gridEl(),
+    (el) => (el ? watchDensity(measureFreeze) : undefined),
+  );
+  // What a finger takes the fill handle by (`.dlv-fill-area`, sheet-po2b.css): a layer of its own over the grid, unseen, its
+  // shape cut round every badge and list button in sight there (`fillReach`). In the cell it could not be told from them: a
+  // frozen cell and all in it is one layer, so either the handle's area lay over the next cell's marker or that marker's
+  // over the handle. Placed after the page is drawn, and as the grid scrolls: a frozen cell stands still over the others.
+  let fillArea: HTMLElement | undefined;
+  const touch = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : null;
+  const placeFillArea = () => {
+    const [area, table, wrap] = [fillArea, grid, grid?.parentElement];
+    // Left as it is while a drag goes on, which may be the finger's on it (`stop` in `startFill` asks again).
+    if (!area?.isConnected || fillDrag) return;
+    const at = touch?.matches ? untrack(fillCorner) : null;
+    const cell = at && cellEl(at.r, at.c);
+    const handle = cell?.querySelector(".dlv-fill-handle");
+    const port = clientBox(wrap);
+    if (!table || !wrap || !port || !cell || !handle) return void (area.hidden = true);
+    const k = boxScale(table);
+    const box = (el: Element) => scaledBox(el.getBoundingClientRect(), k);
+    const square = box(handle);
+    const [x, y] = [(square.left + square.right) / 2, (square.top + square.bottom) / 2];
+    const f = untrack(frozen);
+    // Where a cell shows: clear of the heads, and of the panes on an axis it does not stick along. A head stands at the side
+    // of the handle it is found on: right to left, its row's is at the right. In the grid's scroller, whatever of that the
+    // window shows: the page round it scrolls too, and nothing here hears of it.
+    const roomFor = (el: Element): Edges => {
+      const on = sticksAlong(el);
+      const room = { left: port.left, top: port.top, right: port.right, bottom: port.bottom };
+      const heads = ["thead th.dlv-corner", ...(on.down ? [] : Array.from({ length: f.rows }, (_, r) => `tbody tr[data-r="${r}"]>th`)), ...(on.across ? [] : Array.from({ length: f.cols }, (_, c) => `thead th[data-col="${c}"]`))];
+      for (const head of heads) {
+        const el = table.querySelector(head);
+        const b = el && box(el);
+        if (!b?.width || !b.height) continue;
+        room.top = Math.max(room.top, b.bottom);
+        if ((b.left + b.right) / 2 < x) room.left = Math.max(room.left, b.right);
+        else room.right = Math.min(room.right, b.left);
+      }
+      return room;
+    };
+    const by = FILL_REACH * (untrack(zoom) / 100) + 1;
+    const [own, others]: [Edges[], Edges[]] = [[], []];
+    for (const el of table.querySelectorAll(".dlv-marker,.dlv-list-btn")) {
+      const b = box(el);
+      if (b.right < x - by || b.left > x + by || b.bottom < y - by || b.top > y + by) continue;
+      const td = el.closest("td");
+      if (td === cell) own.push(b);
+      else if (td) {
+        // As much of it as is not under the panes.
+        const r = roomFor(td);
+        others.push({ left: Math.max(b.left, r.left), top: Math.max(b.top, r.top), right: Math.min(b.right, r.right), bottom: Math.min(b.bottom, r.bottom) });
+      }
+    }
+    const got = fillReach({ x, y, z: untrack(zoom) / 100, square, cell: box(cell), room: roomFor(cell), own, others });
+    if (!got) return void (area.hidden = true);
+    const px = (v: number) => +v.toFixed(2);
+    const { left, top, right, bottom } = got.box;
+    const style = {
+      left: `${px(left - port.left + wrap.scrollLeft)}px`,
+      top: `${px(top - port.top + wrap.scrollTop)}px`,
+      width: `${px(right - left)}px`,
+      height: `${px(bottom - top)}px`,
+      // Each a hair over the next, so no line between two is anyone else's.
+      clipPath: `path("${got.rects.map((r) => `M${px(r.left - left)} ${px(r.top - top)}H${px(r.right - left + 0.05)}V${px(r.bottom - top + 0.05)}H${px(r.left - left)}Z`).join("")}")`,
+    };
+    for (const [name, v] of Object.entries(style) as [keyof typeof style, string][]) if (area.style[name] !== v) area.style[name] = v;
+    area.hidden = false;
+  };
+  let fillFrame = 0;
+  const placeFillSoon = () => {
+    if (fillFrame || (!touch?.matches && fillArea?.hidden !== false)) return;
+    fillFrame = requestAnimationFrame(() => {
+      fillFrame = 0;
+      placeFillArea();
+    });
+  };
+  createEffect(
+    () => [fillCorner(), markers(), mergeGrid(), sheetSizes(), zoom(), rows(), extent(), drawnRows(), rule(), frozen(), freezeAt(), gridEl()] as const,
+    () => placeFillSoon(),
+  );
+  createEffect(
+    () => gridEl(),
+    (el) => {
+      const wrap = el?.parentElement;
+      if (!el || !wrap) return;
+      const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(placeFillSoon);
+      ro?.observe(el);
+      ro?.observe(wrap);
+      wrap.addEventListener("scroll", placeFillSoon, { passive: true });
+      touch?.addEventListener?.("change", placeFillSoon);
+      return () => {
+        ro?.disconnect();
+        wrap.removeEventListener("scroll", placeFillSoon);
+        touch?.removeEventListener?.("change", placeFillSoon);
+        cancelAnimationFrame(fillFrame);
+        fillFrame = 0;
+      };
+    },
+  );
   // Scrolled at all, across or down (`data-scrolled-x`, `-y` on the table): the lines the panes leave clear at rest for a
   // border of the cells past them close then (`freezeCss`), or what goes by under the panes shows through that 1px. An
   // attribute, written as it changes alone, never a signal: no cell's bindings run as the grid scrolls.
@@ -4404,6 +4620,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
 
   /** What a right-click (or a long press, or Shift+F10) is on: the press's target when recent, else the focus. */
   let lastPress: { el: EventTarget | null; at: number } = { el: null, at: 0 };
+  /** On the finger's area (`.dlv-fill-area`) it is on the cell under the point; on the square that is drawn, on what is picked. */
+  const notePress = (e: MouseEvent) => {
+    const around = !!fillArea && e.target === fillArea && !onFillSquare(e.clientX, e.clientY);
+    lastPress = { el: around ? cellUnder(e.clientX, e.clientY) : e.target, at: Date.now() };
+  };
   function aimContext() {
     const t = Date.now() - lastPress.at < 1500 ? lastPress.el : document.activeElement;
     const el = t instanceof Element ? t : null;
@@ -5428,8 +5649,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             class="dlv-paper dlv-grid-wrap"
             data-paper={props.dimPaper ? "dim" : "white"}
             disabled={!tooled()}
-            onPointerDown={(e: PointerEvent) => (lastPress = { el: e.target, at: Date.now() })}
-            onContextMenu={(e: MouseEvent) => (lastPress = { el: e.target, at: Date.now() })}
+            onPointerDown={notePress}
+            onContextMenu={notePress}
           >
           <Show when={sizeCss()}>
             <style>{sizeCss()}</style>
@@ -5738,6 +5959,20 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               </For>
             </tbody>
           </table>
+          {/* A finger's hold on the fill handle (`placeFillArea`). A drag on it is its own, never the swipe back's. */}
+          <Show when={editable()}>
+            <div class="dlv-fill-area" hidden aria-hidden="true" data-no-swipe-back ref={(el: HTMLElement) => {
+              fillArea = el;
+              nativePress(el, startFill);
+              placeFillSoon();
+            }} onMouseDown={(e: MouseEvent) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }} onDblClick={(e: MouseEvent) => {
+              e.stopPropagation();
+              areaTwice(e);
+            }} />
+          </Show>
           </MenuContextTrigger>
           <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-ctx-pop" collisionPadding={8} aria-label={shape() === "col" ? tr("deliverables.sheet.columns") : shape() === "row" ? tr("deliverables.sheet.rows") : tr("deliverables.ed.cells")}>
             {menuBody(contextMenu(shape(), range()))}
