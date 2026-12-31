@@ -619,8 +619,9 @@ fn a_link_inside_a_threads_own_folder_is_found_but_never_one_to_another_threads(
 }
 
 /// Walks that cannot tell what is mounted, where the planner can (too many files
-/// open, on and off), are started again after a pause, never one upon another;
-/// and once they can, what was asked for is found.
+/// open, on and off), are started again after a pause, never one upon another,
+/// however often it is asked meanwhile; and once they can, what was asked for is
+/// found. An index let go of meanwhile ends.
 #[test]
 fn a_walk_that_cannot_tell_what_is_mounted_is_started_again_after_a_pause() {
     let home = scratch("blind", line!());
@@ -628,10 +629,12 @@ fn a_walk_that_cannot_tell_what_is_mounted_is_started_again_after_a_pause() {
     let index = index_of(&home, None, 1_000);
     let (blind, walks) = (&index.shared.blind.0, &index.shared.blind.1);
     blind.store(true, Ordering::Release);
-    // Asked fresh: so each walk that cannot be made asks for another.
-    index.note(&[], true);
     let began = Instant::now();
-    std::thread::sleep(TICK * 5 / 2);
+    while began.elapsed() < TICK * 5 / 2 {
+        // Asked fresh: so each walk that cannot be made asks for another too.
+        index.note(&[], true);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let (tried, ticks) = (walks.load(Ordering::Acquire), began.elapsed().as_secs() as usize);
     assert!(tried >= 2, "tried again: {tried}");
     assert!(tried <= ticks + 2, "one a tick at most: {tried} in {ticks} s");
