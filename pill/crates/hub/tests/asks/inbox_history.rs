@@ -201,7 +201,7 @@ async fn a_notice_no_thread_posted_is_its_threads_projects() {
     assert!(entry(&all, &homes)["project"].is_null(), "about a Home thread: Home's");
     let launch = ids(&read(&mut w.member, json!({ "kind": "notices", "project": w.launch })));
     assert!(launch.contains(&hubs) && launch.contains(&members), "{launch:?}");
-    assert_eq!(ids(&read(&mut w.member, json!({ "kind": "notices", "home_only": true }))), [homes.clone()]);
+    assert_eq!(ids(&read(&mut w.member, json!({ "kind": "notices", "home_only": true }))), std::slice::from_ref(&homes));
 
     // The thread removed since: History keeps them in its project (`filed_in`), where the Inbox's lists read Home.
     w.member.done("thread.remove", json!({ "thread": w.launch_thread }));
