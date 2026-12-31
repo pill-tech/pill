@@ -266,11 +266,20 @@ async fn a_job_frame_waiting_on_the_record_holds_up_nothing_behind_it() {
     hub.stop().await;
 }
 
-/// A folder pack's frames are only handed to the pack that waits for them:
-/// the connection's reader takes them itself, never behind the jobs lane.
-/// With a job's start held there by the record, a pack's start and end
-/// still get through at once: the pack ends, and the hub has the node
-/// clean it up right away.
+/// More of a job's frames than its connection's jobs lane holds (1024) while
+/// its start waits on the record: the reader itself is held up on the first
+/// with no room, those behind it read ahead.
+#[cfg(unix)]
+fn past_a_full_lane(job: &JobId) -> impl Iterator<Item = NodeFrame> + '_ {
+    (0..1024 + 8).map(|n| NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Printed { stream: pill_proto::wire::JobStream::Stdout, text: format!("{n}\n") } }))
+}
+
+/// A folder pack's frames are only handed to the pack that waits for them,
+/// as the connection's reader reads them: never behind the jobs lane, nor
+/// behind a frame the reader is held up on. With a job's start held there by
+/// the record and the lane full behind it, a pack's start and end still get
+/// through at once: the pack ends, and the hub has the node clean it up
+/// right away.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_packs_frames_are_taken_at_once_while_the_jobs_lane_waits() {
@@ -297,8 +306,11 @@ async fn a_packs_frames_are_taken_at_once_while_the_jobs_lane_waits() {
 
     let held = Held::every_reader(&s.hub).await;
     let mut stops = 0;
-    // The job's start waits in the jobs lane on the record...
+    // The job's start waits in the jobs lane on the record, which fills...
     s.node.send(&NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+    for frame in past_a_full_lane(&job) {
+        s.node.send(&frame).await;
+    }
     // ...and the pack, right behind it, starts and fails.
     s.node.send(&NodeFrame::JobOut(JobOut { job: pack.clone(), out: JobOutKind::Started })).await;
     s.node.send(&NodeFrame::JobOut(JobOut { job: pack.clone(), out: JobOutKind::Ended { exit_code: Some(1), stopped: false } })).await;
@@ -311,7 +323,7 @@ async fn a_packs_frames_are_taken_at_once_while_the_jobs_lane_waits() {
         }),
     )
     .await
-    .expect("a pack's start and end are taken at once, while the jobs lane waits on the record");
+    .expect("a pack's start and end are taken at once, while the full jobs lane holds the reader up");
 
     // The record reads again: the job's start, then its end, are taken.
     held.release().await;
@@ -400,8 +412,8 @@ async fn link_until<T>(link: &mut Link, what: &str, mut wanted: impl FnMut(&HubF
 
 /// As [`a_packs_frames_are_taken_at_once_while_the_jobs_lane_waits`], of a
 /// thread in a cloud sandbox, over the link the hub dialled: with its usage
-/// and a job's start held in the link's lanes by the record, the start and
-/// end of its folder's pack still get through at once. Before, the link's
+/// and a job's start held in the link's lanes by the record, the jobs lane
+/// full, the start and end of its folder's pack still get through at once. Before, the link's
 /// one reader waited on the record, and the pack was given up ("The folder
 /// could not be sent: Its machine did not start it").
 #[cfg(unix)]
@@ -448,6 +460,9 @@ async fn a_packs_frames_are_taken_at_once_over_a_sandboxs_link_while_its_lanes_w
     let (first, _) = usage_frames(&me);
     link_send(&mut link, &NodeFrame::Usage(first.clone())).await;
     link_send(&mut link, &NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+    for frame in past_a_full_lane(&job) {
+        link_send(&mut link, &frame).await;
+    }
     link_send(&mut link, &NodeFrame::JobOut(JobOut { job: pack.clone(), out: JobOutKind::Started })).await;
     link_send(&mut link, &NodeFrame::JobOut(JobOut { job: pack.clone(), out: JobOutKind::Ended { exit_code: Some(1), stopped: false } })).await;
     let known = [job.clone(), sandboxed, pack];
@@ -459,7 +474,7 @@ async fn a_packs_frames_are_taken_at_once_over_a_sandboxs_link_while_its_lanes_w
         }),
     )
     .await
-    .expect("a pack's start and end are taken at once, while the link's lanes wait on the record");
+    .expect("a pack's start and end are taken at once, while the link's full lane holds its reader up");
 
     // The record reads again: what waited in the lanes is taken.
     held.release().await;
