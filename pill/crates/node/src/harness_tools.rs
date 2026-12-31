@@ -3224,9 +3224,14 @@ const EXCLUDE_MAX_BYTES: u64 = 1 << 20;
 /// by what runs there, so the way is opened from that folder held open, a
 /// part at a time, never through a link nor a `..` (a folder not there
 /// made, as git would): a `.git/info` that is a link is never followed.
-/// Elsewhere (the checkout a worktree was made from) its git folder is
-/// opened as it is, and its `info` made there if it is not (a checkout
-/// made from a template with none, say), never through a link (#1640 R1).
+/// Elsewhere (the checkout a worktree was made from) it is the same: another
+/// thread's Isolated VM may work in that checkout itself, and make its `.git`
+/// or the `info` in it a link to anywhere on this machine. So its git folder
+/// is opened where it really is, never through a link put there since it was
+/// vouched for, and its `info` from that, made if it is not there (a checkout
+/// made from a template with none, say: #1640 R1). An `info` that is a link,
+/// the member's own too, is left as it is: nothing is written where it leads,
+/// and the skills may show in `git status`, which is said.
 fn exclude_dir(said: &Path, owned: &Owned, made: Option<&MadeWorktree>) -> Result<(Dir, OsString), String> {
     let (Some(dir), Some(name)) = (said.parent(), said.file_name()) else {
         return Err(format!("git named {} for its exclude file", said.display()));
@@ -3250,19 +3255,18 @@ fn exclude_dir(said: &Path, owned: &Owned, made: Option<&MadeWorktree>) -> Resul
     if inside.is_none() && !common_dir_vouched(&whole, owned, made) {
         return Err(format!("{}: not the git folder this thread's worktree was made from; left as it is", whole.display()));
     }
+    race_point("exclude: vouched");
     let held = match inside {
         Some(rest) => at::open_under(&owned.top, rest, true),
         None => match (whole.parent(), whole.file_name()) {
-            (Some(git), Some(info)) => at::open_path(git).and_then(|git| match at::open_under(&git, Path::new(info), true) {
-                // A checkout of the member's whose `info` is a link of
-                // theirs: opened as it was before.
-                Err(err) if sealed_root::is_link_or_not_dir(&err) => at::open_path(&whole),
-                opened => opened,
-            }),
-            _ => at::open_path(&whole),
+            (Some(git), Some(info)) => at::open_root(git).and_then(|git| at::open_under(&git, Path::new(info), true)),
+            _ => return Err(format!("{}: not a git folder's `info`; left as it is", whole.display())),
         },
     };
-    let held = held.map_err(|err| format!("{}: {err}; left as it is", whole.display()))?;
+    let held = held.map_err(|err| match sealed_root::is_link_or_not_dir(&err) {
+        true => format!("{}: it, or a folder on the way to it, is a link or not a folder; left as it is", whole.display()),
+        false => format!("{}: {err}; left as it is", whole.display()),
+    })?;
     Ok((held, name.to_owned()))
 }
 
@@ -8847,8 +8851,7 @@ pub(crate) mod tests {
 
     /// #1640 R1: the checkout a worktree was made from may have no `info`
     /// folder (made from a template with none, say): it is made, and the
-    /// links are named in its exclude file as in any other. One whose `info`
-    /// is a link of the member's is written where it leads, as before.
+    /// links are named in its exclude file as in any other.
     #[cfg(unix)]
     #[test]
     fn a_checkout_with_no_info_folder_is_given_one_for_its_exclude_file() {
@@ -8864,14 +8867,107 @@ pub(crate) mod tests {
         assert_eq!(exclude, format!("{EXCLUDE_START}\n/.agents/skills/review-kit\n{EXCLUDE_END}\n"));
         assert_eq!(git(&tree, &["status", "--porcelain", "--untracked-files=all"]), "", "the worktree stays clean");
         assert_eq!(git(&repo, &["status", "--porcelain", "--untracked-files=all"]), "", "and the checkout");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
-        let theirs = dir.join("their-info");
-        std::fs::create_dir_all(&theirs).unwrap();
-        std::fs::remove_dir_all(repo.join(".git/info")).unwrap();
-        std::os::unix::fs::symlink(&theirs, repo.join(".git/info")).unwrap();
-        assert_eq!(put(), 1);
-        assert!(std::fs::read_to_string(theirs.join("exclude")).unwrap().contains("/.agents/skills/review-kit\n"));
+    /// What runs in the checkout a worktree was made from (another thread's
+    /// Isolated VM, say) may make its `.git/info` a link to anywhere on this
+    /// machine: no exclude file is made, read nor changed where it leads, by
+    /// a project's skills or the hub's, which are laid out all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_info_in_the_checkout_a_worktree_was_made_from_is_never_followed() {
+        let dir = scratch("exclude-linked-info");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let settings = Settings { skills: vec![for_a("review-kit", skill_folder(&dir.join("src"), "review-kit"))], harnesses: vec![harness_h()], ..Default::default() };
+        let (repo, tree) = repo_and_tree(&dir, &paths, "thr_t");
+        let made = made_of(&repo, &tree);
+        let (known, active, notes) = (shipped_dirs(), PathBuf::from(".claude/skills"), hub_skill(&dir, "notes", "v1"));
+        let put = || {
+            // As on a turn that lays out anew: each names what it laid out.
+            let _ = std::fs::remove_dir_all(tree.join(".agents"));
+            let _ = std::fs::remove_dir_all(tree.join(".claude"));
+            assert_eq!(put_project_skills(&settings, &harness_h(), &tree, &["thr_t"], Some(&project(PRJ_A)), &paths, Some(&made)).unwrap(), 1);
+            assert!(tree.join(".agents/skills/review-kit").is_symlink(), "linked all the same");
+            let laid = put_hub_skills(&HubLayout { made: Some(&made), ..layout(std::slice::from_ref(&notes), &active, &known) }, &tree, &["thr_t"], false, &paths).unwrap();
+            assert_eq!((laid.slugs, laid.changed), (vec!["notes".to_owned()], true), "laid out all the same");
+        };
+        let refused = || {
+            let owned = open_owned(&paths, &tree, &["thr_t"]).unwrap();
+            let (exclude, _) = exclude_of(&tree).unwrap().unwrap();
+            let why = exclude_dir(&exclude, &owned, Some(&made)).map(drop).unwrap_err();
+            assert!(why.contains("is a link or not a folder; left as it is"), "{why}");
+        };
+        let info = repo.join(".git/info");
+        let away = dir.join("away");
+        std::fs::create_dir_all(&away).unwrap();
+        let link_to = |to: &Path| {
+            std::fs::remove_dir_all(&info).or_else(|_| std::fs::remove_file(&info)).unwrap();
+            std::os::unix::fs::symlink(to, &info).unwrap();
+        };
+
+        // A folder outside, with no exclude file: none is made.
+        link_to(&away);
+        put();
+        refused();
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 0, "nothing made where it leads");
+
+        // One with an exclude file: not changed.
+        std::fs::write(away.join("exclude"), "# another's\n").unwrap();
+        put();
+        assert_eq!(std::fs::read_to_string(away.join("exclude")).unwrap(), "# another's\n");
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 1, "nothing beside it either");
+
+        // A folder in the git folder itself, by a relative link: a link still.
+        std::fs::create_dir_all(repo.join(".git/other")).unwrap();
+        link_to(Path::new("other"));
+        put();
+        refused();
+        assert_eq!(std::fs::read_dir(repo.join(".git/other")).unwrap().count(), 0);
+
+        // One that leads nowhere: what it names is not made.
+        link_to(&dir.join("nowhere"));
+        put();
+        refused();
+        assert!(dir.join("nowhere").symlink_metadata().is_err(), "not made");
+        assert!(info.is_symlink(), "left as it is");
+
+        // A folder of its own again: written as ever.
+        std::fs::remove_file(&info).unwrap();
+        put();
+        let exclude = std::fs::read_to_string(info.join("exclude")).unwrap();
+        assert!(exclude.contains("/.agents/skills/review-kit\n") && exclude.contains("/.claude/skills/notes\n"), "{exclude}");
         assert_eq!(git(&tree, &["status", "--porcelain", "--untracked-files=all"]), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The git folder itself made a link once it was vouched for, before it
+    /// is opened: not followed either.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_folder_made_a_link_once_vouched_for_is_never_followed() {
+        let dir = scratch("exclude-swapped-git");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let (repo, tree) = repo_and_tree(&dir, &paths, "thr_t");
+        let made = made_of(&repo, &tree);
+        let away = dir.join("away");
+        std::fs::create_dir_all(away.join("info")).unwrap();
+        let owned = open_owned(&paths, &tree, &["thr_t"]).unwrap();
+        let (exclude, _) = exclude_of(&tree).unwrap().unwrap();
+        assert!(exclude_dir(&exclude, &owned, Some(&made)).is_ok());
+        let fired = at_race("exclude: vouched", {
+            let (git, away) = (repo.join(".git"), away.clone());
+            move || {
+                std::fs::rename(&git, git.with_file_name("moved")).unwrap();
+                std::os::unix::fs::symlink(&away, &git).unwrap();
+            }
+        });
+        let linked = BTreeSet::from(["review-kit".to_owned()]);
+        let why = keep_out_of_git(&tree, &owned, Some(&made), Path::new(".agents/skills"), &linked, &BTreeSet::new()).unwrap_err();
+        no_race();
+        assert!(fired.get());
+        assert!(why.contains("is a link or not a folder; left as it is"), "{why}");
+        assert_eq!(std::fs::read_dir(away.join("info")).unwrap().count(), 0, "nothing made where it leads");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
