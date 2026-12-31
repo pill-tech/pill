@@ -17,6 +17,7 @@ import { openApp } from "./browser.mjs";
 import { bareControls } from "./controls.mjs";
 import { ENDS, ROUND } from "./pill-ends.mjs";
 import { load } from "./ts.mjs";
+import { inViewFrames as askViewFrames } from "./view-frames.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
@@ -195,24 +196,9 @@ const fullGeometry = (full) => `(() => {
     inside: !!f.closest('.sheet, .rbk-ci, .akv-a, .rbk-html'), overflowX: document.documentElement.scrollWidth > innerWidth + 1 };
 })()`;
 
-/** Runs `expression` in every sandboxed view page open now: Chrome draws each in a process of its own, a target apart. */
-const viewSessions = new Map();
+/** What every view's frame open now said of `expression`: at least one took it. */
 async function inViewFrames(app, expression) {
-  const out = [];
-  const { targetInfos } = await app.cdp("Target.getTargets", {});
-  for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
-    try {
-      let session = viewSessions.get(t.targetId);
-      if (!session) {
-        ({ sessionId: session } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true }));
-        viewSessions.set(t.targetId, session);
-      }
-      const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
-      out.push(r.result?.value);
-    } catch {
-      // A page that has gone since it was listed.
-    }
-  }
+  const out = await askViewFrames(app, expression);
   assert.ok(out.some(Boolean), `no view page took it: ${J(out)}`);
   return out;
 }
