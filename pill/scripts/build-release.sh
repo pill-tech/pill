@@ -1173,7 +1173,8 @@ packed_node_app() { # tarball: its PillNode.app checked as unpacked, or say why 
   return "$rc"
 }
 
-# A macOS tarball that fails a check is removed, so no later
+# A tarball that package.sh fails on (it writes straight to the final name, so
+# half of one may be there) or that fails a check is removed, so no later
 # `pill-redpill-release --dist` takes it; and with it those packed before it
 # whose dictation workers are still to be run (below), as they never will be.
 workers=() unrun=()
@@ -1183,7 +1184,7 @@ refuse_tarballs() { # <tarball>...: removed, with those in unrun, and the build 
 }
 for a in "${arches[@]}"; do
   tarball="$out/dist/pill-v$version-$os-$a.tar.gz"
-  bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
+  bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist" || refuse_tarballs "$tarball"
   if [ "$os" = macos ] && [ -d "$out/bin/$a/PillNode.app" ]; then
     packed_node_app "$tarball" || refuse_tarballs "$tarball"
   fi

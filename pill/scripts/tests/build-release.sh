@@ -986,6 +986,32 @@ check "build-release.sh runs it on each macOS tarball, after package.sh" grep -q
 pack_at="$(grep -nF 'bash "$here/package.sh" "$version" "$os" "$a"' "$script" | cut -d: -f1)"
 check_at="$(grep -nF 'packed_node_app "$tarball" ||' "$script" | cut -d: -f1)"
 check "  ... right after it, in the loop that packs" test -n "$pack_at" -a -n "$check_at" -a "$((${check_at:-0} - ${pack_at:-0}))" -gt 0 -a "$((${check_at:-0} - ${pack_at:-0}))" -le 3
+# The loop itself, taken out of build-release.sh as it is, for the systems
+# that share it with macOS: package.sh failing stops the build and leaves no
+# half of a tarball, and nothing else in dist is touched.
+sed -n '/^workers=() unrun=()$/,/^done$/p' "$script" >"$tmp/pack-loop.sh"
+exits "the loop that packs, taken out of build-release.sh, is a shell script" 0 bash -n "$tmp/pack-loop.sh"
+check "  ... whole" grep -qF 'bash "$here/package.sh"' "$tmp/pack-loop.sh"
+mkdir -p "$tmp/pack"
+cat >"$tmp/pack/package.sh" <<'FAKE'
+echo half >"$6/pill-v$1-$2-$3.tar.gz"
+[ -z "${FAKE_PACK_BAD:-}" ] || { echo "package.sh: no space left" >&2; exit 3; }
+FAKE
+pack_loop() { # <os> [VAR=value...]: the loop for it, one arch, in $tmp/pack/out; "went on" past it
+  local pack_os="$1"; shift
+  rm -rf "$tmp/pack/out"; mkdir -p "$tmp/pack/out/dist"; echo other >"$tmp/pack/out/dist/other"
+  env "$@" here="$tmp/pack" out="$tmp/pack/out" os="$pack_os" version=1.2.3 app_dist="$tmp/app" \
+    bash -euo pipefail -c 'arches=(x86_64); . "$1"; echo "went on"' _ "$tmp/pack-loop.sh"
+}
+for o in linux windows; do
+  exits "$o: a tarball packed" 0 pack_loop "$o"
+  says_text "  ... and the build goes on" "$tmp/out" "went on"
+  check "  ... the tarball left" test -f "$tmp/pack/out/dist/pill-v1.2.3-$o-x86_64.tar.gz"
+  exits "$o: package.sh failing stops the build" 1 pack_loop "$o" FAKE_PACK_BAD=1
+  says_text "  ... saying why" "$tmp/err" "package.sh: no space left"
+  ps_not "  ... going no further" "$tmp/out" "went on"
+  check "  ... no half of a tarball left, and nothing else removed" test "$(ls "$tmp/pack/out/dist")" = other
+done
 pn="$tmp/pn"
 mkdir -p "$pn/bin/cua" "$pn/bin/lib" "$pn/scratch"
 stub() { mkdir -p "$(dirname "$1")"; printf '\317\372\355\376stand-in' >"$1"; chmod 755 "$1"; }

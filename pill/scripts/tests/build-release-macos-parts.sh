@@ -19,8 +19,9 @@
 #     libkrun too, hardened, timestamped, with their own entitlements; and
 #     check-macos-signatures.sh stops a build whose packed tarball holds one
 #     that is not, inside PillNode.app or out;
-#   - a tarball that fails a check of it is removed, and with it every one
-#     whose dictation worker that run was for, or was still to be run;
+#   - a tarball that package.sh fails on, or that fails a check of it, is
+#     removed, and with it every one whose dictation worker that run was for,
+#     or was still to be run;
 #   - an identity or a timestamp for the VM's helpers that the check would
 #     refuse stops the build before anything is compiled;
 #   - a tool whose --version or -v goes on long past the line looked for is
@@ -337,6 +338,14 @@ checkout "$tmp/mispacked"
 exits "a tarball that packs PillNode.app wrong stops the build" 1 br mispacked "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-mispacked"
 has "  ... saying which" "$tmp/err" "pill-v$version-macos-x86_64.tar.gz packs PillNode.app wrong"
 is "  ... and neither it nor the one before it is left" "$(packed "$tmp/o-mispacked")" ""
+# (In a checkout of its own, whose package.sh stops halfway through x86_64's.)
+checkout "$tmp/unpacked"
+{ printf 'if [ "$3" = x86_64 ]; then echo half >"$6/pill-v$1-$2-$3.tar.gz"; echo "package.sh: no space left" >&2; exit 3; fi\n'; cat "$here/package.sh"; } >"$tmp/unpacked/pill/scripts/package.sh"
+exits "a tarball that package.sh fails on stops the build" 1 br unpacked "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-unpacked"
+has "  ... the one before it had passed" "$tmp/out" "check-macos-signatures.sh: pill-v$version-macos-aarch64: "
+has "  ... saying why" "$tmp/err" "package.sh: no space left"
+is "  ... before any dictation worker is run" "$(worked)" ""
+is "  ... and neither the half of it nor the one before it is left" "$(packed "$tmp/o-unpacked")" ""
 # One arch's Redpill build: its dictation worker is held to that arch alone.
 for a in aarch64 x86_64; do
   fast=(PILL_RELEASE_MODE=fast PILL_MACOS_ARCHES=$a)
