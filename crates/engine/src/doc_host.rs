@@ -11872,6 +11872,13 @@ mod sent_message_tests {
             )
         }
 
+        /// The queue delivers nothing from here on: nor does the drain at the
+        /// end of the turn before, which may have looked already.
+        async fn pause(&self) {
+            let _no_drain = self.handle.drain_lock.lock().await;
+            self.handle.queue_paused.store(true, Ordering::Release);
+        }
+
         fn marked(&self, command: &str) -> bool {
             self.core.sessions.cancelled_with_command(&self.handle.chat_id, command).is_some()
         }
@@ -12342,7 +12349,7 @@ mod sent_message_tests {
             let what = format!("{at:?}, the row there first: {waits}");
             let rig = Rig::new();
             rig.says("by row", "c-0", "m-0", "before").await;
-            rig.handle.queue_paused.store(true, Ordering::Release);
+            rig.pause().await;
             let theirs = || Rig::row("m-1", "THEIRS", &[]);
             if waits {
                 rig.handle.doc.push_queued(&theirs()).unwrap();
@@ -12522,7 +12529,7 @@ mod sent_message_tests {
                     }));
                 }
                 "in the queue" => {
-                    rig.handle.queue_paused.store(true, Ordering::Release);
+                    rig.pause().await;
                     rig.handle.doc.push_queued(&Rig::row("m-1", "hold: THEIRS", &[])).unwrap();
                     cancelled(rig.host());
                     rig.core.doc_host.inner.store.mark_processed("c-2").unwrap();
@@ -12744,7 +12751,7 @@ mod sent_message_tests {
         assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
         let taken = || id_taken(&rig.handle, &lock(&rig.handle.under_way), Some("c-2"), &agents("c-2").payload).unwrap();
         assert!(!taken(), "its own, again");
-        rig.handle.queue_paused.store(true, Ordering::Release);
+        rig.pause().await;
         rig.handle.doc.push_queued(&Rig::row("m-1", "look", &["/tmp/a.png"])).unwrap();
         assert!(taken());
         rig.close().await;
