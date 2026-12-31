@@ -187,12 +187,15 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
   // Said there, and drawn by a later screen alone: the page's own tokens for what a late sheet draws; an area's heading;
   // and names the first screen only looks for (what its motion leaves alone, a word of the assistant's).
   const FINE = /^html(\[[^\]]+\])?$|^#upd-h|^\.vf-in|^textarea\.vf-in|^\.um-int-tabs|^\.ntc$|:is\(\.vt-lk, \.vf-card\[data-mode\]/;
+  const drawn = (r) => parts(r.selector.replace(/\s+/g, " ")).some((p) => !CARD.test(p) && could(p));
+  // A rule nested in another draws only where that one does: `&` is what the rule round it matches.
+  const round = (r) => (!r.parent || r.parent.type === "root" ? [] : [...(r.parent.type === "rule" ? [r.parent] : []), ...round(r.parent)]);
   const met = [];
   for (const sheet of late)
     postcss.parse(readFileSync(join(SRC, sheet), "utf8")).walkRules((r) => {
       if (r.parent.type === "atrule" && /keyframes/.test(r.parent.name)) return;
       const sel = r.selector.replace(/\s+/g, " ");
-      if (!FINE.test(sel) && parts(sel).some((p) => !CARD.test(p) && could(p))) met.push(`${sheet}: ${sel}`);
+      if (!FINE.test(sel) && [r, ...round(r)].every(drawn)) met.push(`${sheet}: ${sel}`);
     });
   assert.deepEqual(met, [], "drawn on the first screen: its rule belongs in a sheet of main.tsx's");
 });
