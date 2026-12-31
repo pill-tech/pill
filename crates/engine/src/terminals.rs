@@ -2385,6 +2385,13 @@ mod initial_command_tests {
                 .filter(|comm| names.iter().any(|name| name == comm.trim_end()))
                 .count()
         }
+        /// Whether `pid` is the `sleep 600` typed below. A login shell
+        /// first runs the programs of the machine's `/etc/profile`, each in
+        /// the foreground for a moment; and a program is its shell's copy
+        /// until its exec.
+        fn is_the_sleep(pid: u32) -> bool {
+            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line == b"sleep\x00600\x00")
+        }
 
         let root = tempfile::tempdir().unwrap();
         let terminals = Terminals::new();
@@ -2394,7 +2401,7 @@ mod initial_command_tests {
         terminals.write(&stuck.id, "trap '' HUP; sleep 600\n").unwrap();
         let program = tokio::time::timeout(AT_MOST, async {
             loop {
-                if let Some(pid) = terminals.foreground_process(&stuck.id).unwrap() {
+                if let Some(pid) = terminals.foreground_process(&stuck.id).unwrap().filter(|pid| is_the_sleep(*pid)) {
                     return pid;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
