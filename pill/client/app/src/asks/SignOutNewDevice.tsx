@@ -10,7 +10,7 @@ import { plainWords } from "../shell/refusals";
 import { Confirm } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
 import { str } from "../ui";
-import { cannotDismissNewDevice, newDeviceOf } from "./newDevice";
+import { cannotDismissNewDevice, newDeviceOf, seenName } from "./newDevice";
 import { isPastNotice } from "./noticeRow";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
@@ -33,12 +33,14 @@ export function SignOutNewDevice(props: { notice: Row | null | undefined; class:
     const d = device();
     return !!d && d.revoked !== true && str(d.id) !== selfDevice() && str(d.member) === str(status()?.member);
   };
+  /** What it is called, as its notice says it: "Unnamed device" where its name is none. */
+  const called = () => seenName(str(device()?.name)) || t("inbox.notice.unnamedDevice");
   const [asking, setAsking] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [why, setWhy] = createSignal("");
   const signOut = async () => {
     const id = str(device()?.id);
-    const name = str(device()?.name);
+    const name = called();
     const notice = str(props.notice?.id);
     setBusy(true);
     const failed = await send("device.revoke", { device: id }).answer.then(
@@ -61,7 +63,7 @@ export function SignOutNewDevice(props: { notice: Row | null | undefined; class:
       </button>
       <Confirm
         open={asking()}
-        title={t("inbox.notice.signOutName", { name: str(device()?.name) })}
+        title={t("inbox.notice.signOutName", { name: called() })}
         lead={t("inbox.notice.signOutLead")}
         ok={t("inbox.notice.signOut")}
         danger

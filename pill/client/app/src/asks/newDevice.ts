@@ -9,6 +9,11 @@ export function newDeviceOf(notice: Row | null | undefined): string | null {
   return from?.kind === "hub" && typeof key === "string" && key.startsWith(NEW_DEVICE) ? key.slice(NEW_DEVICE.length) : null;
 }
 
+/** The device's name, or "" where it has none to be seen: blank, or of characters drawn as nothing. */
+export function seenName(name: string): string {
+  return /[^\s\p{C}\p{Default_Ignorable_Code_Point}]/u.test(name) ? name.trim() : "";
+}
+
 /**
  * Whether the hub refuses `self` (this screen's device) putting `notice` away, as the record weighs it
  * (`new_device_refused`): while a device paired before the new one is signed in, only such a one dismisses its notice.

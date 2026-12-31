@@ -105,6 +105,9 @@ test("a new device is signed out from its notice, at every size", { timeout: 480
         await press(OPEN, "Sign out device");
         await app.until(`document.querySelector('${CONFIRM}')?.textContent.includes(${J(`Sign out ${name}?`)})`, 10_000);
         assert.equal(rows(app.hub, "device").find((d) => d.id === device).revoked, false, "asked first");
+        // The question at the kit's own width, from the wide sheet too; a phone's is the screen's.
+        const wide = await app.run(`document.querySelector('${CONFIRM}').getBoundingClientRect().width`);
+        assert.equal(Math.round(wide), size.phone ? size.width : 480, `${as}: the question's width`);
         await shot(`${as}-3-confirm`);
         await press(CONFIRM, "Sign out");
         await app.until(`!document.querySelector(${J(OPEN)}) && !document.querySelector('${CONFIRM}') && !${face}`, 15_000);
@@ -138,6 +141,11 @@ test("on the new device its notice has no Dismiss, and Clear all leaves it", { t
     await app.send("Storage.clearDataForOrigin", { origin: `http://127.0.0.1:${app.port}`, storageTypes: "all" });
     await app.send("Fetch.enable", { patterns: [{ urlPattern: "*/pill.json*" }] });
 
+    // Where why there is no Dismiss stands from the words it is about, and whether a foot with nothing in it is drawn.
+    const why = () => app.run(`(() => {
+      const at = document.querySelector(${J(OPEN)}), line = at.querySelector('.mbi-kept, .akn-kept').getBoundingClientRect(), words = at.querySelector('.mbi-words, .akn-words').getBoundingClientRect(), foot = at.querySelector('.akn-foot');
+      return { under: Math.round(line.top - words.bottom), start: Math.round(line.left - words.left), foot: !!foot && foot.getClientRects().length > 0 };
+    })()`);
     for (const size of SIZES) {
       for (const mode of MODES) {
         const as = `${size.name}-${mode === "paper" ? "light" : "dark"}`;
@@ -151,7 +159,17 @@ test("on the new device its notice has no Dismiss, and Clear all leaves it", { t
         await app.until(`document.querySelector(${J(OPEN)})?.textContent.includes(${J(EARLIER)})`, 10_000);
         assert.equal(await app.run(`!!${button(OPEN, "Dismiss")} || !!${button(OPEN, "Sign out device")}`), false, "nor signed out from here");
         await fits(`${as}: the notice on the new device`);
+        assert.deepEqual(await why(), { under: 12, start: 0, foot: false }, `${as}: why, under its words`);
         await shot(`${as}-6-new-device-notice`);
+        if (size.phone) {
+          // By its address (a notification pressed) a phone has it as a page: said the same, no empty foot under it.
+          await inbox(app, size, mode);
+          await app.run(`(window.__pill.go({ project: null, screen: { kind: "needs", notice: ${J(notice)} } }), true)`);
+          await app.until(`document.querySelector('.main.akv[data-notice]')?.textContent.includes(${J(EARLIER)})`, 10_000);
+          await fits(`${as}: its page on the new device`);
+          assert.deepEqual(await why(), { under: 12, start: 0, foot: false }, `${as}: why, under its words on its page`);
+          await shot(`${as}-7-new-device-page`);
+        }
         await inbox(app, size, mode);
         await app.until(`!!${face} && !!${crossOf(other)}`, 20_000);
         await press(".main.akn", "Clear all");

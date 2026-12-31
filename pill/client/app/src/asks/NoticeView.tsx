@@ -700,8 +700,10 @@ export function NoticeView(props: { id: string }): JSX.Element {
    * (`here`).
    */
   const replies = () => !past() && !!fromThread();
-  /** `line`: the notice's own foot, where the reply is a line that is always there; else a file's foot over the window. */
+  /** The hub's notice of a new device, on that device or one paired since: no Dismiss, and why in a line under its words. */
   const notDismissable = useNotDismissable();
+  const kept = () => !past() && notDismissable(notice());
+  /** `line`: the notice's own foot, where the reply is a line that is always there; else a file's foot over the window. */
   const actions = (here: boolean, line = false) => (
     <>
       <Show when={here && line && replies() && fromThread()}>
@@ -726,7 +728,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
         </Show>
         {/* A past notice (dismissed, withdrawn or superseded, opened from Inbox History) is read only: nothing to dismiss. */}
         <Show when={!past()}>
-          <Show when={!notDismissable(notice())} fallback={<p class="akn-kept">{t("inbox.notice.earlierDevice")}</p>}>
+          <Show when={!kept()}>
             <button type="button" class={sendsBack() || primary() || (line && !!comment.draft().trim()) ? "btn" : "btn pri"} onClick={dismiss}>
               {t("asks.w.dismiss")}
             </button>
@@ -910,6 +912,9 @@ export function NoticeView(props: { id: string }): JSX.Element {
                     <Words text={body()} id={`akn-${props.id}-w`} class="akm" hubImages project={str(n().project) || undefined} noteTo={picturesNoteTo()} />
                   </div>
                 )}
+              </Show>
+              <Show when={kept()}>
+                <p class="akn-kept">{t("inbox.notice.earlierDevice")}</p>
               </Show>
               <Show when={links().length > 0}>
                 <section class="akn-links" aria-label={t("asks.not.links")}>

@@ -198,6 +198,7 @@ export const inbox = english("inbox", {
   "notice.earlierDevice": "Only a device paired earlier can dismiss this.",
   "notice.signOutDevice": "Sign out device",
   "notice.signOutName": "Sign out {name}?",
+  "notice.unnamedDevice": "Unnamed device",
   "notice.signOutLead": "It has to be paired again to sign in.",
   "notice.signOut": "Sign out",
   "notice.signedOut": "{name} signed out",

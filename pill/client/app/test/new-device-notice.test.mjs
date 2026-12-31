@@ -20,6 +20,16 @@ test("only the hub's own notice names a new device", async () => {
   assert.equal(newDeviceOf(null), null);
 });
 
+test("a device with no name to be seen is asked about as its notice calls it", async () => {
+  const { seenName } = await load("asks/newDevice");
+  assert.equal(seenName(" Sam's phone "), "Sam's phone");
+  assert.equal(seenName("手机"), "手机");
+  for (const none of ["", "  ", "\u200b\u200d", "\u202e", "\u3164", "\ufe0f"]) assert.equal(seenName(none), "", JSON.stringify(none));
+  const out = read("asks/SignOutNewDevice.tsx");
+  assert.match(out, /const called = \(\) => seenName\(str\(device\(\)\?\.name\)\) \|\| t\("inbox\.notice\.unnamedDevice"\);/);
+  assert.match(out, /title=\{t\("inbox\.notice\.signOutName", \{ name: called\(\) \}\)\}/);
+});
+
 test("a new device's notice is dismissed on a device paired before it, while one is signed in", async () => {
   const { cannotDismissNewDevice } = await load("asks/newDevice");
   const device = (id, created_rev, revoked = false) => ({ id, created_rev, revoked });

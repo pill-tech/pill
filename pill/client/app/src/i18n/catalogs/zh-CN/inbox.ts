@@ -199,6 +199,7 @@ export const inbox: Translated<typeof en> = {
   "notice.earlierDevice": "只有更早配对的设备才能忽略此通知。",
   "notice.signOutDevice": "让设备退出登录",
   "notice.signOutName": "让{name}退出登录？",
+  "notice.unnamedDevice": "未命名设备",
   "notice.signOutLead": "再次登录需要重新配对。",
   "notice.signOut": "退出登录",
   "notice.signedOut": "{name}已退出登录",
