@@ -229,6 +229,7 @@ test("another relay is asked about before any line is opened, and once", async (
   const raw = `https://relay.harbour.example/pair/${RELAY_HUB.hub}#k=${RELAY_HUB.k}&t=pd_x`;
   p.start({ k: RELAY_HUB.k, t: "pd_x", raw }, "https://relay.harbour.example");
   await answered(p);
+  await tick(20); // Time for a line opened after the question to show: a slow machine can miss one, never fail without one.
   assert.deepEqual(p.stage(), { at: "confirm", relay: { relay: "https://relay.harbour.example", hub: RELAY_HUB.hub } });
   assert.deepEqual([seen.lines, seen.fetched], [[], []], "nothing is sent");
   p.confirm();
