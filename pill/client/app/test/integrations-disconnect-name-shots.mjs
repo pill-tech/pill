@@ -6,12 +6,13 @@
 //               be the only browser; done: Chrome disconnected
 //   2-alone     the same page with no other browser connected: Your Browser goes, as before
 //   3-plugin    confirm: a plugin's Approve before the machines have come, Runs on begun as the values beside it;
-//               details: the same with Technical details open; settled: the machines come, its machine by name
+//               details: the same with Technical details open (a Machine row is a hosted plugin's alone: unit tests hold it);
+//               settled: the machines come, its machine by name
 //
 //   CHROME=… node test/integrations-disconnect-name-shots.mjs <folder>     SHOTS_VIEWS=desktop,tablet,phone SHOTS_ONLY=1,3
 
 import { resolve } from "node:path";
-import { DIALOGS, J, browser, connect, conns, dia, letGo, pageOf, press, profs, signIn, sleep, until } from "./integrations-browser-minors-lib.mjs";
+import { DIALOGS, J, browser, connect, conns, dia, letGo, pageOf, press, profs, signIn, sleep } from "./integrations-browser-minors-lib.mjs";
 import { DIALOG, PAGE, TOASTS, gallery } from "./integrations-gallery.mjs";
 
 const { scene, shot, finish } = gallery(resolve(process.argv[2] ?? "integrations-disconnect-name-shots"));
@@ -79,9 +80,7 @@ await scene("3", {
     await shot(app, "3-plugin-confirm", tag, `${said("Its machine")} && !/Runs on\\s+its machine/.test(${DIALOG})`);
     await press(app, DIALOGS, /^Technical details$/);
     await sleep(400);
-    await until(() => app.run(`/Machine\\s+Its machine/.test(${DIALOG})`), 5_000);
-    await app.run(`(() => { const k = [...document.querySelectorAll('[role=dialog] *, [role=alertdialog] *')].filter((e) => !e.children.length && e.textContent.trim() === 'Machine' && e.getClientRects().length).at(-1); k?.scrollIntoView({ block: 'center' }); return true; })()`);
-    await shot(app, "3-plugin-details", tag, `/Machine\\s+Its machine/.test(${DIALOG})`);
+    await shot(app, "3-plugin-details", tag, `${said("Its machine")} && /What it runs/.test(${DIALOG})`);
     await press(app, DIALOGS, /^Cancel$/);
     await letGo(app);
     await app.until(`/Studio server/.test(${PAGE})`, 10_000);
