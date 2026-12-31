@@ -43,6 +43,7 @@ use serde_json::{json, Value};
 
 use crate::calendar::AsOf;
 use crate::past::{origin_of, Held, Past};
+use crate::recall::ask_sight;
 use crate::record::Record;
 use pill_record::{CuratedHit, CuratedReach, DEVICE_ONLY};
 use crate::transcripts::said::{self, SaidHit};
@@ -1002,6 +1003,30 @@ impl CuratedFound {
         self.snippet = self.source.prefix(&cut(&format!("{note} {}: {}", self.title, self.text), CURATED_SNIPPET_MOST));
         self.superseded_by = Some(by.to_owned());
     }
+
+    /// Superseded by nothing the caller is told of: the field empty, and its
+    /// snippet its own words alone, as [`curated_found`] first gives them.
+    fn mark_in_force(&mut self) {
+        self.snippet = self.source.prefix(&cut(&format!("{}: {}", self.title, self.text), CURATED_SNIPPET_MOST));
+        self.superseded_by = None;
+    }
+}
+
+/// The answered asks and outcomes found, each marked with what `superseded`
+/// (keyed `<kind>:<id>`, [`superseded_keys`]) says replaced it now, and one
+/// it says nothing of with nothing: what replaced it as it was found may
+/// have been kept from the caller since, behind a wall raised while a
+/// planner chose, and its id and its title are told no more.
+fn mark_replaced(superseded: &HashMap<String, pill_record::Superseded>, asks: &mut [CuratedFound], outcomes: &mut [CuratedFound]) {
+    for (kind, list) in [("ask", asks), ("outcome", outcomes)] {
+        for hit in list {
+            match superseded.get(&format!("{kind}:{}", hit.id)) {
+                Some(by) => hit.mark_superseded(&by.by, &by.by_title, by.by_at),
+                None if hit.superseded_by.is_some() => hit.mark_in_force(),
+                None => {}
+            }
+        }
+    }
 }
 
 /// A page Memory found (`r_page`): its chunks that say the words most,
@@ -1767,11 +1792,12 @@ fn curated_found(hit: &CuratedHit, names: &HashMap<ProjectId, String>) -> Curate
     found
 }
 
-/// The answered asks and outcomes with `words` that `reach` lets in, said
-/// within `range`, at most `limit` of each, best first. One that cannot be
-/// searched is left out (and said in the hub's log), never the search.
+/// The answered asks and outcomes with `words` that `reach` lets in, each
+/// ask one its thread sees ([`ask_sight`]), said within `range`, at most
+/// `limit` of each, best first. One that cannot be searched is left out
+/// (and said in the hub's log), never the search.
 fn curated_asks_outcomes(store: &pill_record::SqliteStore, reach: &CuratedReach, words: &str, range: &TimeRange, limit: u32) -> (Vec<CuratedFound>, Vec<CuratedFound>) {
-    let hits = match store.curated_search(reach, words, &["ask", "outcome"], range.after, range.before, limit.saturating_mul(2)) {
+    let hits = match ask_sight::search(store, reach, words, &["ask", "outcome"], range.after, range.before, limit.saturating_mul(2)) {
         Ok(hits) => hits,
         Err(why) => {
             eprintln!("pill-hub: Memory could not search its curated tier: {why}");
@@ -2747,9 +2773,10 @@ pub async fn search_in(record: &Record, with: &ReadWith<'_>, actor: &Actor, word
 /// The wiki pages, answered asks and outcomes a search found that a newer
 /// document supersedes, each marked with the newest document along its
 /// chain the caller reaches (`A -> B -> C`: `C`), as Memory's answer marks
-/// them: every hop read under `reach`, so none names a document the caller
-/// could not find. One that cannot be read leaves the hits as they were
-/// (and is said in the hub's log).
+/// them: every hop read under `reach`, and an ask only where its thread sees
+/// it ([`ask_sight`]), so none names a document the caller could not find,
+/// nor one it no longer could ([`mark_replaced`]). Where they cannot be
+/// read, the hits are left as they were (and it is said in the hub's log).
 async fn mark_chain_heads(record: &Record, reach: &CuratedReach, found: &mut Found) {
     if found.wiki.is_empty() && found.asks.is_empty() && found.outcomes.is_empty() {
         return;
@@ -2757,20 +2784,14 @@ async fn mark_chain_heads(record: &Record, reach: &CuratedReach, found: &mut Fou
     let reach = reach.clone();
     let doc_ids: Vec<String> = found.asks.iter().map(|h| format!("ask:{}", h.id)).chain(found.outcomes.iter().map(|h| format!("outcome:{}", h.id))).collect();
     let pages: Vec<(ProjectId, String)> = found.wiki.iter().filter_map(|h| Some((h.project.clone()?, h.slug.clone()))).collect();
-    let superseded = match record.read(move |store| store.curated_superseded_for(&reach, &doc_ids, &pages)).await {
+    let superseded = match record.read(move |store| ask_sight::superseded_for(store, &reach, &doc_ids, &pages)).await {
         Ok(read) => superseded_keys(read),
         Err(why) => {
             eprintln!("pill-hub: Memory could not read what is superseded: {why}");
             return;
         }
     };
-    for (kind, list) in [("ask", &mut found.asks), ("outcome", &mut found.outcomes)] {
-        for hit in list.iter_mut() {
-            if let Some(by) = superseded.get(&format!("{kind}:{}", hit.id)) {
-                hit.mark_superseded(&by.by, &by.by_title, by.by_at);
-            }
-        }
-    }
+    mark_replaced(&superseded, &mut found.asks, &mut found.outcomes);
     for hit in &mut found.wiki {
         let Some(project) = &hit.project else { continue };
         if let Some(by) = superseded.get(&format!("wiki:{}:{}", project, hit.slug)) {
@@ -4416,20 +4437,20 @@ pub async fn ask(record: &Record, with: &ReadWith<'_>, actor: &Actor, question: 
         let reach = prep.reach.clone();
         let doc_ids: Vec<String> = asks.iter().map(|h| format!("ask:{}", h.id)).chain(outcomes.iter().map(|h| format!("outcome:{}", h.id))).collect();
         let pages: Vec<(ProjectId, String)> = wiki.iter().filter_map(|h| Some((h.project.clone()?, h.slug.clone()))).collect();
-        let read = record.read(move |store| store.curated_superseded_for(&reach, &doc_ids, &pages)).await;
-        superseded_keys(read.unwrap_or_else(|why| {
-            eprintln!("pill-hub: Memory could not read what is superseded: {why}");
-            Vec::new()
-        }))
-    };
-    // An ask's or an outcome's hit says what replaced it, as its evidence does.
-    for (kind, list) in [("ask", &mut asks), ("outcome", &mut outcomes)] {
-        for hit in list.iter_mut() {
-            if let Some(by) = superseded.get(&format!("{kind}:{}", hit.id)) {
-                hit.mark_superseded(&by.by, &by.by_title, by.by_at);
+        match record.read(move |store| ask_sight::superseded_for(store, &reach, &doc_ids, &pages)).await {
+            Ok(read) => {
+                let superseded = superseded_keys(read);
+                // An ask's or an outcome's hit says what replaced it, as its
+                // evidence does.
+                mark_replaced(&superseded, &mut asks, &mut outcomes);
+                superseded
+            }
+            Err(why) => {
+                eprintln!("pill-hub: Memory could not read what is superseded: {why}");
+                HashMap::new()
             }
         }
-    }
+    };
     if mode == AsOf::Current && !superseded.is_empty() {
         let found_keys = wiki
             .iter()
@@ -5702,7 +5723,7 @@ async fn any_in_force(record: &Record, reach: &CuratedReach, keys: &[String]) ->
         .collect();
     let doc_ids: Vec<String> = keys.iter().filter(|key| !key.starts_with("wiki:")).cloned().collect();
     let held = reach.clone();
-    match record.read(move |store| store.curated_superseded_for(&held, &doc_ids, &pages)).await {
+    match record.read(move |store| ask_sight::superseded_for(store, &held, &doc_ids, &pages)).await {
         Ok(found) => {
             let superseded = superseded_keys(found);
             keys.iter().any(|key| !superseded.contains_key(key))
@@ -5990,10 +6011,11 @@ const CURATED_SWEEP_MOST: u32 = 30;
 
 /// The curated tier searched once for any of `words` (`curated_fts`,
 /// BM25, titles, headings and aliases first), held to what the caller
-/// reads in SQL ([`curated_reach`]) and to `range`: wiki pages, board
-/// posts, answered asks and outcomes, each as its store's own search
-/// gives it. Rules and roles are read whole by their own search. Nothing,
-/// never an error, where it cannot be read (said in the hub's log).
+/// reads in SQL ([`curated_reach`]), an ask to what its thread sees
+/// ([`ask_sight`]), and to `range`: wiki pages, board posts, answered asks
+/// and outcomes, each as its store's own search gives it. Rules and roles
+/// are read whole by their own search. Nothing, never an error, where it
+/// cannot be read (said in the hub's log).
 async fn curated_sweep(record: &Record, reach: &CuratedReach, words: &str, range: &TimeRange) -> Swept {
     let (reach, words, within) = (reach.clone(), words.to_owned(), *range);
     let read = record
@@ -6001,7 +6023,7 @@ async fn curated_sweep(record: &Record, reach: &CuratedReach, words: &str, range
             if reach.is_empty() {
                 return Ok(Swept::default());
             }
-            let hits = store.curated_search(&reach, &words, &["wiki", "board", "ask", "outcome"], within.after, within.before, CURATED_SWEEP_MOST)?;
+            let hits = ask_sight::search(store, &reach, &words, &["wiki", "board", "ask", "outcome"], within.after, within.before, CURATED_SWEEP_MOST)?;
             swept_of(store, &reach, &hits)
         })
         .await;
@@ -6017,7 +6039,7 @@ const BY_IDS_KINDS: &[&str] = &["rule", "wiki", "board", "ask", "outcome"];
 
 /// The curated documents named by `ids` (three at most), each read only
 /// where the caller's reach lets it in, in SQL, as [`curated_sweep`] holds
-/// what it finds (`SqliteStore::curated_get_by_ids`), within `range`: an
+/// what it finds ([`ask_sight::by_ids`]), within `range`: an
 /// id from a model's answer never reads what the caller could not have
 /// found. Nothing, never an error, where they cannot be read.
 async fn curated_by_ids(record: &Record, reach: &CuratedReach, ids: &[String], range: &TimeRange) -> Swept {
@@ -6027,7 +6049,7 @@ async fn curated_by_ids(record: &Record, reach: &CuratedReach, ids: &[String], r
     let (reach, ids, within) = (reach.clone(), ids.to_vec(), *range);
     let read = record
         .read(move |store| {
-            let hits = store.curated_get_by_ids(&reach, &ids, BY_IDS_KINDS, within.after, within.before)?;
+            let hits = ask_sight::by_ids(store, &reach, &ids, BY_IDS_KINDS, within.after, within.before)?;
             swept_of(store, &reach, &hits)
         })
         .await;

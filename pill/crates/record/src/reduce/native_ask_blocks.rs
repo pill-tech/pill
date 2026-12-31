@@ -545,6 +545,8 @@ mod tests {
             stale_at: None,
             needs_review: false,
             review_paths: vec![],
+            review_commits: vec![],
+            review_paths_cut: false,
             archived: false,
             updated_by: Actor::Hub,
             rev: Revision::ZERO,

@@ -470,6 +470,28 @@ pub(crate) const ITEM_PROJECT_STATE_REV: &str = "ifnull(project, ''), state, rev
 /// threads not archived, and each archived one's row opened to be told so.
 pub(crate) const THREAD_PROJECT_REV: &str = "ifnull(project, ''), rev";
 
+/// A thread no member named whose title begins as what the hub tells one
+/// (`hub::TOLD_HEAD`), as one value (`1`, else NULL), indexed: the few that
+/// `registry::unquote_told` may have a name to take out of, on every open,
+/// are found without reading every thread. An index, not a mark of how far
+/// an open has looked: an older build keeps it as it writes a row, though it
+/// knows nothing of it, so a name one of those writes is found the next
+/// time. A query writes `({THREAD_TOLD_TITLE}) = 1` exactly so. An
+/// expression of its own and alone in its index, as [`ITEM_OPEN_LIVE`] is.
+/// Made on an existing record as it is opened: no new version. Its words
+/// stand in every record's file: others need an index of their own.
+pub(crate) const THREAD_TOLD_TITLE: &str =
+    "CASE WHEN instr(json_extract(body, '$.title'), 'What happened:') = 1 AND json_extract(body, '$.named_by') IS NOT 'member' THEN 1 END";
+
+/// The revisions of a registration the hub wrote that may quote what it
+/// told the thread, or the asks a worker's opening does (`hub::TOLD_HEAD`,
+/// `hub::JOB_NOT_STARTED`, `hub::CHANGE_NOT_MADE`, `hub::APPROVED_HEAD`):
+/// what `idx_treg_hist_told` holds, for `registry::unquote_told` as
+/// [`THREAD_TOLD_TITLE`] is, and as fixed. A query writes it exactly so.
+pub(crate) const REG_HISTORY_TOLD: &str = "WHERE by_json = '{\"kind\":\"hub\"}' AND (instr(title, 'What happened:') = 1 \
+     OR (seq = 1 AND (instr(short_desc, 'What happened:') = 1 OR instr(short_desc, 'The job you asked for (`') = 1 \
+     OR instr(short_desc, 'Your change (`') = 1 OR instr(short_desc, 'Approved (its gated action may go ahead, within any note):') > 0)))";
+
 /// The indexes a kind needs on what is inside its JSON, as expressions.
 /// Made on an existing record too, when it is opened.
 fn json_indexes(kind: RowKind) -> &'static [&'static str] {
@@ -478,7 +500,7 @@ fn json_indexes(kind: RowKind) -> &'static [&'static str] {
         // Appended only: an index is known by its place (`_j{n}`), so one
         // put before another would leave a record's own on the wrong
         // expression, refused by `verify` as it opens.
-        RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT, THREAD_IMPORTED_FROM, THREAD_PROJECT_REV, THREAD_WAITS_ON_HELPERS],
+        RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT, THREAD_IMPORTED_FROM, THREAD_PROJECT_REV, THREAD_WAITS_ON_HELPERS, THREAD_TOLD_TITLE],
         RowKind::Item => &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE, ITEM_HOLD_WAITS, ITEM_PROJECT_STATE_REV, ITEM_LAST_CLAIM_ENDED],
         RowKind::BoardPost => &[BOARD_TASK_FOR_THREAD],
         RowKind::Run => &[RUN_ROUTINE_STARTED],
@@ -858,6 +880,7 @@ pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps, check: bool) -> r
     create_composer(conn)?;
     create_job_columns(conn)?;
     ensure_rollback_tables(conn)?;
+    ensure_job_key_scrub(conn)?;
     mark_view_consent(conn)?;
     mark_fractional_ram_gb(conn)?;
     #[cfg(feature = "next-schema")]
@@ -911,6 +934,17 @@ pub(crate) fn ensure_rollback_tables(conn: &Connection) -> rusqlite::Result<()> 
         "CREATE TABLE IF NOT EXISTS board_seq_floor (project TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;\n\
          CREATE TABLE IF NOT EXISTS rollback_reconciled (rollback_id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;\n\
          CREATE TABLE IF NOT EXISTS rollback_rev_gaps (rollback_id TEXT PRIMARY KEY, restored_rev INTEGER NOT NULL, floor_rev INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;",
+    )
+}
+
+/// How far the jobs and their events are cut of links' keys, one row
+/// (`reduce::upkeep::scrub_job_keys`, which a hub's start runs); none until
+/// a start has read them all. Made on every open and no step of its own, as
+/// [`ensure_rollback_tables`]'s are: a build before may open the record all
+/// the same, leaves the row as it is, and what it writes is past it.
+pub(crate) fn ensure_job_key_scrub(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS job_key_scrub (id INTEGER PRIMARY KEY CHECK (id = 1), rules_version INTEGER NOT NULL, job_rev INTEGER NOT NULL, event_seq INTEGER NOT NULL);",
     )
 }
 
@@ -979,6 +1013,7 @@ pub(crate) fn create_first(conn: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS wait_edge_on ON wait_edge(on_kind, on_id);\n",
     );
     ddl.push_str(REGISTRY);
+    ddl.push_str(&format!("CREATE INDEX IF NOT EXISTS idx_treg_hist_told ON thread_registry_history(thread_id) {REG_HISTORY_TOLD};\n"));
     ddl.push_str(BOARD);
     conn.execute_batch(&ddl)
 }
@@ -1693,6 +1728,7 @@ const CORE_TABLES: &[(&str, &[(&str, &str)])] = &[
     ("board_seq_floor", &[("project", "TEXT"), ("seq", "INTEGER")]),
     ("rollback_reconciled", &[("rollback_id", "TEXT"), ("at", "INTEGER")]),
     ("rollback_rev_gaps", &[("rollback_id", "TEXT"), ("restored_rev", "INTEGER"), ("floor_rev", "INTEGER"), ("at", "INTEGER")]),
+    ("job_key_scrub", &[("id", "INTEGER"), ("rules_version", "INTEGER"), ("job_rev", "INTEGER"), ("event_seq", "INTEGER")]),
 ];
 
 /// The indexes beside the rows, with their columns.
@@ -1715,6 +1751,7 @@ const CORE_INDEXES: &[(&str, &[&str])] = &[
     ),
     ("idx_treg_updated", &["updated_at", "thread_id"]),
     ("idx_treg_hist_project_at", &["project_id", "at"]),
+    ("idx_treg_hist_told", &["thread_id"]),
     ("r_thread_handle", &["handle"]),
     ("r_board_channel_path", &["project", "path"]),
     ("r_board_post_seq", &["project", "seq"]),
@@ -1747,6 +1784,7 @@ const PARTIAL_INDEXES: &[(&str, &str)] = &[
     ("r_wiki_asset_contact_live", "WHERE gone = 0 AND contact IS NOT NULL"),
     ("idx_snippet_scope_slug", "(COALESCE(project, ''), slug) WHERE gone = 0 AND slug != ''"),
     ("idx_composer_draft_thread", "WHERE thread IS NOT NULL"),
+    ("idx_treg_hist_told", REG_HISTORY_TOLD),
 ];
 
 /// A table's columns and their declared types, as SQLite has them.
@@ -4441,6 +4479,7 @@ mod tests {
             ("feed::JOBS_PAST_HELD", crate::feed::JOBS_PAST_HELD.to_owned(), Some("SEARCH r_job USING INDEX r_job_j0 (<expr>=? AND <expr>>?)")),
             ("job::pushed_out", list(&crate::reduce::job::pushed_out()), None),
             ("job::KEPT_SANDBOX", list(crate::reduce::job::KEPT_SANDBOX), None),
+            ("job::KEPT_FOR_SCREENS", list(crate::reduce::job::KEPT_FOR_SCREENS), None),
             ("run::OPEN_JOBS_OF_A_THREAD", list(crate::reduce::run::OPEN_JOBS_OF_A_THREAD), None),
             ("its count", format!("SELECT COUNT(*) FROM r_job WHERE gone = 0 AND ({})", crate::reduce::run::OPEN_JOBS_OF_A_THREAD), None),
             ("auto_settle::active_jobs_held_sql", crate::reduce::auto_settle::active_jobs_held_sql(), Some(by_active)),
@@ -4472,6 +4511,7 @@ mod tests {
         let own = [
             ("job::pushed_out", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
             ("job::KEPT_SANDBOX", "SEARCH r_job USING INDEX r_job_j1 (<expr>=?)"),
+            ("job::KEPT_FOR_SCREENS", "SEARCH r_job USING INDEX r_job_j1 (<expr>>?)"),
             ("run::OPEN_JOBS_OF_A_THREAD", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
             ("its count", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
             ("check_in_ops::live_job_of_thread_sql", by_active),
@@ -4498,6 +4538,44 @@ mod tests {
             // own order.
             let pushed = plan(conn, &list(&crate::reduce::job::pushed_out()));
             assert!(pushed.contains("INDEX r_job_j0") && !pushed.contains("TEMP B-TREE"), "{when}: {pushed}");
+        });
+    }
+
+    /// A start's cut of the links' keys kept in jobs reads what is new since
+    /// the last one alone: the jobs down `r_job_rev` from a revision, their
+    /// events by number from one, and where each ends, whatever the jobs and
+    /// with statistics or none. Only with no mark does it read every job, in
+    /// the table's own order.
+    #[test]
+    fn a_starts_cut_of_the_jobs_keys_reads_only_what_is_new() {
+        use crate::reduce::upkeep::{job_events_that_may_hold_a_key_sql, jobs_that_may_hold_a_key_sql, NEWEST_EVENT_REV, NEWEST_EVENT_SEQ, NEWEST_JOB_REV};
+        use rusqlite::types::Value;
+        let events = "INSERT INTO events (seq, rev, at, actor, kind, row_kind, row_id, detail) \
+             WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 4000) \
+             SELECT n, n, n, '{}', CASE n % 4 WHEN 0 THEN 'job.asked' WHEN 1 THEN 'job.ended' ELSE 'thread.renamed' END, \
+             CASE WHEN n % 4 < 2 THEN 'job' ELSE 'thread' END, 'row_' || (n / 4), json_object('command', 'make') FROM n";
+        on_records_of_jobs(|conn, when| {
+            conn.execute_batch("SAVEPOINT events").unwrap();
+            conn.execute_batch(events).unwrap();
+            if when.contains("analyzed") {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            let jobs = jobs_that_may_hold_a_key_sql(true);
+            let told = job_events_that_may_hold_a_key_sql(true);
+            // Bound to nothing, and as a start binds them: near the end.
+            for at in [Value::Null, Value::Integer(2_990)] {
+                assert_eq!(bound_steps(conn, &jobs, vec![at]), ["SEARCH r_job USING INDEX r_job_rev (rev>?)"], "{when}");
+            }
+            for at in [Value::Null, Value::Integer(3_990)] {
+                let params = vec![Value::Text("job".into()), Value::Text("job.asked".into()), Value::Text("job.ended".into()), at];
+                assert_eq!(bound_steps(conn, &told, params), ["SEARCH events USING INTEGER PRIMARY KEY (rowid>?)"], "{when}");
+            }
+            assert_eq!(plan(conn, NEWEST_JOB_REV), "SEARCH r_job USING COVERING INDEX r_job_rev", "{when}");
+            assert_eq!(plan(conn, NEWEST_EVENT_REV), "SEARCH events USING COVERING INDEX events_rev", "{when}");
+            assert_eq!(plan(conn, NEWEST_EVENT_SEQ), "SEARCH events", "{when}");
+            assert_eq!(plan(conn, &jobs_that_may_hold_a_key_sql(false)), "SCAN r_job", "{when}");
+            assert!(!plan(conn, &job_events_that_may_hold_a_key_sql(false)).contains("rowid>"), "{when}");
+            conn.execute_batch("ROLLBACK TO events; RELEASE events").unwrap();
         });
     }
 

@@ -64,7 +64,7 @@ fn helper_of(w: &mut World, root: &ThreadId, project: Option<&ProjectId>, title:
 
 /// A job of `thread`, started by the member.
 fn job_of(w: &mut World, thread: &ThreadId) -> Runner {
-    let started = w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None }));
+    let started = w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false }));
     let job: JobId = made(&started);
     assert!(w.store.find::<Job>(job.as_str()).unwrap().is_some_and(|row| &row.thread == thread), "the job is {thread}'s");
     Runner::Job { job }

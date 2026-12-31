@@ -485,7 +485,7 @@ pub const GATEWAY_UNHEALTHY_GRACE: Duration = Duration::from_secs(10);
 
 /// The programs a swap puts in the install folder. Anything else in a
 /// release's folder (`LICENSE`, `README.md`) is left out.
-pub const BINARIES: &[&str] = &["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"];
+pub const BINARIES: &[&str] = &["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-dictation-worker", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"];
 /// The folders a release carries beside its programs. The app and the
 /// plugins go where `PILL_HUB_APP` and `PILL_HUB_PLUGINS` say, when set
 /// ([`OVERRIDES`]), else where the hub would look for them first
@@ -3656,66 +3656,30 @@ impl Ended {
     }
 }
 
-/// What a self-check says on its standard output, for [`version_of`]. As with
-/// the hub's status pipe, the program's end is no sure end of it: what it
-/// started may hold it open and live on, which is never waited for.
+/// The last line of JSON a self-check said on `out`, once it has ended, for
+/// [`version_of`]. As with the hub's status pipe, the program's end is no
+/// sure end of its output: what it started may hold it open and live on,
+/// which is never waited for ([`LAST_LINES`] at most).
 #[cfg(unix)]
-struct CheckOutput(std::process::ChildStdout);
-
-#[cfg(unix)]
-impl CheckOutput {
-    fn of(out: std::process::ChildStdout) -> CheckOutput {
-        CheckOutput(out)
-    }
-
-    /// The last line of JSON it said, once it has ended ([`LAST_LINES`] at
-    /// most).
-    fn finish(self) -> Option<Vec<u8>> {
-        let mut last = None;
-        read_lines(self.0, None, &OnceLock::from(Instant::now() + LAST_LINES), |line| keep_json(&mut last, line));
-        last
-    }
+fn self_check_said(out: std::process::ChildStdout) -> Option<Vec<u8>> {
+    let mut last = None;
+    read_lines(out, None, &OnceLock::from(Instant::now() + LAST_LINES), |line| keep_json(&mut last, line));
+    last
 }
 
-/// On Windows, where a read cannot be given up, it is read by a thread, left
-/// behind while something else still holds the output.
+/// On Windows, where a read cannot be given up, only what is on the pipe by
+/// now is read. That is all the program said: it has ended, and nothing it
+/// wrote was still on its way. As on Unix, one that says more than a pipe
+/// holds does not end, and is given up on.
 #[cfg(windows)]
-struct CheckOutput(std::sync::mpsc::Receiver<Vec<u8>>);
-
-#[cfg(windows)]
-impl CheckOutput {
-    /// How long the last of it is waited for: longer than [`LAST_LINES`], as
-    /// the thread that reads it may yet have to run.
-    const WAIT: Duration = Duration::from_secs(2);
-
-    fn of(out: std::process::ChildStdout) -> CheckOutput {
-        let (says, said) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(out).split(b'\n') {
-                let Ok(line) = line else { break };
-                if says.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        CheckOutput(said)
+fn self_check_said(mut out: std::process::ChildStdout) -> Option<Vec<u8>> {
+    let mut said = vec![0; windows::waiting_in(&out).ok()?];
+    out.read_exact(&mut said).ok()?;
+    let mut last = None;
+    for line in said.split(|byte| *byte == b'\n') {
+        keep_json(&mut last, line);
     }
-
-    /// The last line of JSON it said, once it has ended ([`Self::WAIT`] at
-    /// most).
-    fn finish(self) -> Option<Vec<u8>> {
-        use std::sync::mpsc::RecvTimeoutError;
-        let mut last = None;
-        let until = Instant::now() + Self::WAIT;
-        while !stopping() && Instant::now() < until {
-            match self.0.recv_timeout(Duration::from_millis(20)) {
-                Ok(line) => keep_json(&mut last, &line),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        last
-    }
+    last
 }
 
 /// Keeps `line` as the `last` one when it is a JSON object's.
@@ -3733,7 +3697,7 @@ fn keep_json(last: &mut Option<Vec<u8>>, line: &[u8]) {
 /// not its build's.
 pub fn version_of(program: &Path) -> Option<String> {
     let mut child = Command::new(program).arg("self-check").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let out = child.stdout.take().map(CheckOutput::of);
+    let out = child.stdout.take();
     let until = Instant::now() + Duration::from_secs(30);
     loop {
         match child.try_wait() {
@@ -3746,7 +3710,7 @@ pub fn version_of(program: &Path) -> Option<String> {
             }
         }
     }
-    let said: Value = serde_json::from_slice(&out?.finish()?).ok()?;
+    let said: Value = serde_json::from_slice(&self_check_said(out?)?).ok()?;
     said["version"].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
 }
 
@@ -5275,6 +5239,37 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The same on Windows, where what it left running holds the output open
+    /// for longer than the test: a last line with no end to it is heard, and
+    /// nothing is waited for.
+    #[cfg(windows)]
+    #[test]
+    fn what_a_self_check_said_is_heard_at_once_while_its_output_is_held() {
+        use std::os::windows::io::AsHandle;
+        let dir = scratch("self-check-left");
+        let hub = dir.join("pill-hub.cmd");
+        fs::write(&hub, "@echo off\r\nstart /b cmd /c \"ping -n 30 127.0.0.1 >nul\"\r\ntype \"%~dp0said\"\r\n").unwrap();
+        // (what it says, the line heard)
+        for (said, heard) in [
+            ("{\"version\":\"0.0.1\"}\n{\"version\":\"1.2.3\"}\ndone\n", Some("{\"version\":\"1.2.3\"}")),
+            ("{\"version\":\"1.2.4\"}", Some("{\"version\":\"1.2.4\"}")),
+            ("no version", None),
+        ] {
+            fs::write(dir.join("said"), said).unwrap();
+            let mut child = Command::new(&hub).arg("self-check").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+            let out = child.stdout.take().unwrap();
+            let same = out.as_handle().try_clone_to_owned().unwrap();
+            assert!(child.wait().unwrap().success(), "{said}");
+            let began = Instant::now();
+            let last = self_check_said(out);
+            let took = began.elapsed();
+            assert!(windows::waiting_in(&same).is_ok(), "the output was held all the while");
+            assert_eq!(last.as_deref(), heard.map(str::as_bytes), "{said}");
+            assert!(took < Duration::from_secs(1), "{said}: {took:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_swap_keeps_the_old_files_and_unswaps_back() {
         let dir = scratch("swap");
@@ -5335,7 +5330,7 @@ mod tests {
         fs::write(dir.join("share/pill/app/index.html"), "old app").unwrap();
         fs::write(staged.join("app/index.html"), "new app").unwrap();
         fs::create_dir_all(staged.join("plugins")).unwrap();
-        for name in ["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph", "pill-hub.exe"] {
+        for name in ["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-dictation-worker", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph", "pill-hub.exe"] {
             fs::write(staged.join(name), name).unwrap();
         }
         for name in ["LICENSE", "README.md", "notes"] {
@@ -5345,8 +5340,8 @@ mod tests {
         let plan = plan_with_overrides(&install, &staged, None, None, None).unwrap();
         let planned: Vec<String> = plan.iter().map(|(_, to)| to.clone()).collect();
         assert!(!planned.iter().any(|to| to.contains("LICENSE") || to.contains("README") || to == "notes"), "{planned:?}");
-        // Every sandbox provider's program goes beside the hub, which runs it from there.
-        for program in ["pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"] {
+        // The dictation worker and every sandbox provider's program go beside the hub, which runs them from there.
+        for program in ["pill-dictation-worker", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"] {
             assert!(planned.iter().any(|to| to == program), "{program}: {planned:?}");
         }
         assert!(planned.contains(&"../share/pill/app".to_owned()) && planned.contains(&"../share/pill/plugins".to_owned()), "{planned:?}");

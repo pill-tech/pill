@@ -4,7 +4,7 @@
 //! install it, with no Disconnect and Connect again.
 //!
 //! - **What.** Strictly the hub's own built-in catalog
-//!   ([`super::catalog`]), never the owner's plugins: a connection kept and
+//!   ([`super::catalog()`]), never the owner's plugins: a connection kept and
 //!   enabled (never one paused, never an integration not connected), of a
 //!   built-in (`built_in`, never `custom`) that Pill installs at a pinned
 //!   version into its own folder ([`MANAGED`]: a release, npm, uv or cargo).

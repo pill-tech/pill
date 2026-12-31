@@ -4335,8 +4335,13 @@ async fn a_detached_server_outlives_node_restarts_until_its_thread_ends() {
         .output()
         .expect("a detached server");
     let server: u32 = String::from_utf8_lossy(&said.stdout).trim().parse().expect("its pid");
-    // What no thread started (a job's leftover, say): stopped at each start.
-    let spawn_worker = || std::process::Command::new("sleep").arg("600").env("PILL_NODE_RUN", &mark).env_remove(pill_node::process::THREAD).spawn().expect("a worker");
+    // What neither a thread nor a job started: stopped at each start. This
+    // test may itself run in one, whose mark it must not carry.
+    let spawn_worker = || {
+        let mut worker = std::process::Command::new("sleep");
+        worker.arg("600").env("PILL_NODE_RUN", &mark).env_remove(pill_node::process::THREAD).env_remove(pill_node::process::JOB);
+        worker.spawn().expect("a worker")
+    };
     let shown = |pids: &[u32]| {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !pids.iter().all(|pid| marked(&mark).contains(pid)) {
@@ -4380,6 +4385,112 @@ async fn a_detached_server_outlives_node_restarts_until_its_thread_ends() {
         assert!(Instant::now() < until, "ending the thread ends its detached server");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    hub.seen(|seen| assert!(seen.faults.is_empty(), "{:?}", seen.faults));
+    node.stop();
+}
+
+/// What a job detached (`setsid`) outlives the node's restarts, a clean one
+/// and a crash alike, whether its job had ended or not. What a job that had
+/// not ended still ran goes with it, in its process group and in one of its
+/// own (`timeout`): by the node's stop on a clean one, and after a crash by
+/// the next start.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jobs_detached_script_outlives_node_restarts_and_an_unfinished_job_does_not() {
+    /// Ends what the test left running, however it ends.
+    struct Ends(Vec<u32>);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            for pid in &self.0 {
+                // SAFETY: a signal to a process this test's jobs started.
+                unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+            }
+        }
+    }
+    let (own_session, own_group) = if cfg!(target_os = "linux") {
+        ("setsid", "timeout 600")
+    } else {
+        ("perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'", "perl -MPOSIX -e 'POSIX::setpgid(0, 0); exec @ARGV'")
+    };
+    let scratch = Scratch::new("restart-keeps-a-jobs-detached");
+    let files = scratch.dir.join("pids");
+    std::fs::create_dir_all(&files).unwrap();
+    let ledgers = |node: &NodeProcess| std::fs::read_dir(node.data.join(pill_node::jobs::LEDGER_DIR)).map(|dir| dir.count()).unwrap_or(0);
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("A thread whose jobs leave a script running", STAND_IN).await;
+    let run = |command: String| {
+        let job: pill_proto::JobId = IdGen::new().id(now_ms());
+        let order = pill_proto::wire::RunJob { job: job.clone(), thread: thread.clone(), command, isolated: false, env: Default::default(), folder: None, remote: false };
+        assert!(hub.send(&HubFrame::RunJob(order)));
+        job
+    };
+    // A `sleep` run under `by`, its pid in `name`, its output nowhere.
+    let sleeps = |by: &str, name: &str| format!("{by} sh -c 'echo $$ > \"{}\"; exec sleep 600' >/dev/null 2>&1 </dev/null", files.join(name).display());
+    let detaches = |name: &str| format!("({} &)", sleeps(own_session, name));
+    let mut ends = Ends(Vec::new());
+    let mut pid = |name: &str| {
+        let deadline = Instant::now() + SOON;
+        loop {
+            if let Some(pid) = std::fs::read_to_string(files.join(name)).ok().and_then(|said| said.trim().parse::<u32>().ok()) {
+                ends.0.push(pid);
+                return pid;
+            }
+            assert!(Instant::now() < deadline, "no pid in {name}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // Runs on until it is stopped: the script it detaches, and what it still
+    // runs in its own group and in another, both in the node's session.
+    let unfinished = |n: u8| format!("{}; {} & {} & wait", detaches(&format!("detached{n}")), sleeps("", &format!("grouped{n}")), sleeps(own_group, &format!("moved{n}")));
+    let gone = |pids: &[u32]| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Some(pid) = pids.iter().find(|pid| alive(**pid)) {
+            assert!(Instant::now() < deadline, "{pid} outlived its job");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // One job that ends, and one that does not.
+    let ended = run(detaches("detached0"));
+    hub.wait("the first job's end", SOON, |seen| {
+        seen.job_out.iter().any(|out| out.job == ended && matches!(out.out, pill_proto::wire::JobOutKind::Ended { exit_code: Some(0), .. })).then_some(())
+    })
+    .await;
+    run(unfinished(1));
+    let mut detached = vec![pid("detached0"), pid("detached1")];
+    let cut = [pid("grouped1"), pid("moved1")];
+    assert!(cut.iter().chain(&detached).all(|pid| alive(*pid)));
+    assert_eq!(ledgers(&node), 1);
+
+    // A clean restart: the stop itself ends what the job still ran.
+    node.stop();
+    assert!(!cut.iter().any(|pid| alive(*pid)), "the node's stop left what a job still ran: {}", node.log_tail());
+    assert_eq!(ledgers(&node), 0);
+    node.start_again(&[]);
+    hub.hellos(2, SOON).await;
+    assert!(detached.iter().all(|pid| alive(*pid)), "a clean restart stopped a job's detached script: {}", node.log_tail());
+
+    // A crash: what the job still ran is there until the next start.
+    run(unfinished(2));
+    detached.push(pid("detached2"));
+    let cut = [pid("grouped2"), pid("moved2")];
+    node.kill();
+    assert!(cut.iter().chain(&detached).all(|pid| alive(*pid)), "the crash itself ended them: nothing is shown");
+    assert_eq!(ledgers(&node), 1);
+    node.start_again(&[]);
+    hub.hellos(3, SOON).await;
+    gone(&cut);
+    assert_eq!(ledgers(&node), 0);
+    assert!(node.log().contains("stopped processes left by an earlier run"), "{}", node.log_tail());
+    assert!(detached.iter().all(|pid| alive(*pid)), "a crash and restart stopped a job's detached script: {}", node.log_tail());
+
+    // And once more, with nothing of a job left to stop.
+    node.stop();
+    node.start_again(&[]);
+    hub.hellos(4, SOON).await;
+    assert!(detached.iter().all(|pid| alive(*pid)), "a second clean restart stopped a job's detached script: {}", node.log_tail());
     hub.seen(|seen| assert!(seen.faults.is_empty(), "{:?}", seen.faults));
     node.stop();
 }

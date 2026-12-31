@@ -35,7 +35,7 @@
   "binary_name": "qpdf",
   "install": {
     "strategy": "brew_fallback",
-    "version": "12.4.3",
+    "version": "12.4.4",
     "package_spec": "qpdf",
     "no_auto_update": true
   },

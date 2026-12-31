@@ -7,7 +7,7 @@
 // Per View, 8 2x PNGs (`<niche>-<slug>-<device>-<mode>[-detail].png`): Desktop 1440×900 and Tablet 834×1194 (coarse)
 // Dark and Light, and Phone 390×844 (coarse) list and detail Dark and Light; the detail is the first row of its split
 // pane opened. Each is taken once the View said `pill.ready()`. Held per View, each miss said as CHECK (the run exits 1
-// when any is): its manifest's closed keys; the kit's lint (`lintPage`, every rule) on its bundle; no sideways overflow
+// when any is): its manifest's closed keys; the kit's lint (`lintPage`, every rule, under its manifest's kit) on its bundle; no sideways overflow
 // in the app or its frame; no table cell over another, no status dot, no h1, no orange outside the logo, no raw id, no retired word. With
 // TASTE_SKILL and IMPECCABLE_SKILL naming those skills' folders, `taste lint`, `taste inspect --app` and `impeccable
 // detect --json` also run on each View's frame as drawn (their results said, never held: the kit's own rules are).
@@ -70,13 +70,17 @@ async function main() {
     const who = p.manifest.template_id;
     const keys = Object.keys(p.manifest).sort();
     if (J(keys) !== J(MANIFEST_KEYS)) check(who, `manifest keys ${J(keys)}, not ${J(MANIFEST_KEYS)}`);
-    const lint = lintPage(p.html);
+    const lint = lintPage(p.html, { kit: p.manifest.kit });
     for (const l of lint) check(who, `lint ${l.rule ?? l.id ?? ""}: ${l.message ?? J(l)}`);
     console.log(`${who}: lint ${lint.length ? `${lint.length} issue(s)` : "clean"}`);
   }
 
   const manifest = [];
-  const app = await openApp({ width: 1440, height: 900, realistic: true });
+  // The hub offers kit 3 whatever its release says, or it refuses a kit 3 View's publish.
+  const hubEnv = JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}");
+  process.env.PILL_DEMO_HUB_ENV = J({ ...hubEnv, PILL_HUB_FEATURES: [hubEnv.PILL_HUB_FEATURES, "views_kit_3"].filter(Boolean).join(",") });
+  // A phone's and a tablet's scrollbar lies over the page: a desktop's would take 10px of each.
+  const app = await openApp({ width: 1440, height: 900, realistic: true, chrome: ["--hide-scrollbars"] });
   await app.listen();
   try {
     const hub = app.hub;
@@ -119,7 +123,7 @@ async function main() {
         stage: document.querySelector(".vw-stage")?.getAttribute("data-state") ?? null }; })()`;
     // The first row of its split pane, opened as a finger would.
     // In order of preference (a row, never a group's heading): the first selector that finds one wins.
-    const OPEN_FIRST = `(() => { for (const s of ['.u-split-list [role="option"]', '.u-split-list tbody tr[data-key]', '.u-split-list [data-id]', '.u-split-list li']) { const r = document.querySelector(s); if (r) { r.click(); return true; } } return false; })()`;
+    const OPEN_FIRST = `(() => { for (const s of ['.u-split-list .u-wrow[data-key]', '.u-split-list [role="option"]', '.u-split-list tbody tr[data-key]', '.u-split-list [data-id]', '.u-split-list li']) { const r = document.querySelector(s); if (r) { r.click(); return true; } } return false; })()`;
 
     for (const device of DEVICES) {
       for (const mode of ["dark", "light"]) {

@@ -336,7 +336,8 @@
     "port-escape",
     "unlabelled-control",
     "status-dot",
-    "drag-only"
+    "drag-only",
+    "customize"
   ],
   "kit2": [
     {
@@ -766,6 +767,761 @@
         ]
       ],
       "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n  <p><pill-icon label=\"a > b\" title=\"set name=foo\" name=\"check\"></pill-icon> Passed</p>\n</main>\n<script>\n  pill.ready();\n</script>"
+    }
+  ],
+  "customize": [
+    {
+      "rule": "customize",
+      "name": "no JSON",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "not JSON"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a trailing comma",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[],}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "not JSON"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "nothing in it",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\"></script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "not JSON"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a list",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">[]</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "not an object"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "no version",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"controls\":[]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a version there is not",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":2,\"controls\":[]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "live in words",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"live\":\"yes\",\"controls\":[]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`live` is true or false"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "values of its own, which Pill puts in",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[],\"values\":{\"start\":\"all\"}}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "no key `values` in a block"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "no controls",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`controls` is a list"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "thirteen controls",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"c0\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c1\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c2\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c3\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c4\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c5\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c6\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c7\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c8\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c9\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c10\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c11\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false},{\"id\":\"c12\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"On\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "13 controls, over 12"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "over 16 KiB",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "17140 bytes, over 16384"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a tag inside",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"<b>Opens</b>\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`<` inside the block"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a close of its own inside",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1}</script x></script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`<` inside the block"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "never closed",
+      "html": "<!doctype html>\n<main class=\"u-page\"><h2>Rows</h2></main>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}",
+      "line": 3,
+      "found": [
+        "the block is not closed"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "its tag spelled another way",
+      "html": "<!doctype html>\n<script id=\"pill-customize\" type=\"application/json\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "not the block's own tag"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a script that would run",
+      "html": "<!doctype html>\n<script id=\"pill-customize\">var a = 1;</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "not the block's own tag"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "another element of its id",
+      "html": "<!doctype html>\n<main class=\"u-page\" id=\"pill-customize\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "not the block's own tag"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "after the page's script",
+      "html": "<!doctype html>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>",
+      "line": 6,
+      "found": [
+        "after the page's first script"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a second block",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 3,
+      "found": [
+        "a second block"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a control that is none",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[\"start\"]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "control 1: not an object"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "no id",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "control 1: `id` is not [a-z][a-z0-9_]{0,31}"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an id in capitals",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"Start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "control 1: `id` is not [a-z][a-z0-9_]{0,31}"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an id of 33 characters",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "control 1: `id` is not [a-z][a-z0-9_]{0,31}"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an id that starts with a digit",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"9lives\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "control 1: `id` is not [a-z][a-z0-9_]{0,31}"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an id twice",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"},{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Again\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: an `id` twice"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a key there is not",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\",\"help\":\"What it does\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: no key `help`"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "live on a control",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\",\"live\":true}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: no key `live`"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an earlier id in words",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\",\"was\":\"tab\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `was` lists earlier ids"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an earlier id that is none",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\",\"was\":[\"Tab\"]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `was` lists earlier ids"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "its own id among the earlier",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\",\"was\":[\"start\"]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `was` names `start`, an id taken"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an earlier id another control has",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\",\"was\":[\"tab\"]},{\"id\":\"tab\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"Tabs\",\"default\":true}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "tab: an `id` twice"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an earlier id two controls had",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\",\"was\":[\"tab\"]},{\"id\":\"tabs\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"Tabs\",\"default\":true,\"was\":[\"tab\"]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "tabs: `was` names `tab`, an id taken"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a place there is not",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"top\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `at` is show, layout or badge"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "no place",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `at` is show, layout or badge"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "no label",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `label` is 1 to 40 characters"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a blank label",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"  \",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `label` is 1 to 40 characters"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a label of 41 characters",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"ééééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `label` is 1 to 40 characters"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a label of two lines",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens\\non\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `label` is 1 to 40 characters"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a type there is not",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"radio\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `type` is choice, set, toggle, number or text"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "no type",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `type` is choice, set, toggle, number or text"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "no options",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `options` or `from`, one of them"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "options and from",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\",\"from\":{\"slot\":\"matrix\",\"field\":\"owner\"}}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `options` or `from`, one of them"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an empty list of options",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: 1 to 24 `options`"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "25 options",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"o0\",\"O 0\"],[\"o1\",\"O 1\"],[\"o2\",\"O 2\"],[\"o3\",\"O 3\"],[\"o4\",\"O 4\"],[\"o5\",\"O 5\"],[\"o6\",\"O 6\"],[\"o7\",\"O 7\"],[\"o8\",\"O 8\"],[\"o9\",\"O 9\"],[\"o10\",\"O 10\"],[\"o11\",\"O 11\"],[\"o12\",\"O 12\"],[\"o13\",\"O 13\"],[\"o14\",\"O 14\"],[\"o15\",\"O 15\"],[\"o16\",\"O 16\"],[\"o17\",\"O 17\"],[\"o18\",\"O 18\"],[\"o19\",\"O 19\"],[\"o20\",\"O 20\"],[\"o21\",\"O 21\"],[\"o22\",\"O 22\"],[\"o23\",\"O 23\"],[\"o24\",\"O 24\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: 1 to 24 `options`"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "options with no labels",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[\"all\",\"proof\"],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: an option is [value, label], both text"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an option's value a number",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[1,\"One\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: an option is [value, label], both text"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "an option's value twice",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"all\",\"Every\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: an option's value twice"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "from nowhere",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"owners\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Owners\",\"from\":{\"field\":\"owner\"},\"default\":[]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "owners: `from` is {slot, field} or {dataset, field}"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "from two places",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"owners\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Owners\",\"from\":{\"slot\":\"matrix\",\"dataset\":\"prs\",\"field\":\"owner\"},\"default\":[]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "owners: `from` is {slot, field} or {dataset, field}"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "from no field",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"owners\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Owners\",\"from\":{\"slot\":\"matrix\"},\"default\":[]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "owners: `from` is {slot, field} or {dataset, field}"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "from a slot no slot is named",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"owners\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Owners\",\"from\":{\"slot\":\"Matrix\",\"field\":\"owner\"},\"default\":[]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "owners: `from` is {slot, field} or {dataset, field}"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "from more than it says",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"owners\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Owners\",\"from\":{\"slot\":\"matrix\",\"field\":\"owner\",\"sort\":true},\"default\":[]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "owners: `from` is {slot, field} or {dataset, field}"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "options on a toggle",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"toggle\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":true}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: no `options` on a toggle"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "order on a choice",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\",\"order\":true}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: no `order` on a choice"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a unit on text",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"note\",\"at\":\"badge\",\"type\":\"text\",\"label\":\"Note\",\"unit\":\"days\",\"default\":\"\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "note: no `unit` on a text"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "order in words",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":[],\"order\":\"yes\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `order` is true or false"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bound in words",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"stale_days\",\"at\":\"show\",\"type\":\"number\",\"label\":\"Stale after\",\"min\":\"1\",\"default\":1}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "stale_days: `min` is a number"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "bounds the wrong way round",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"stale_days\",\"at\":\"show\",\"type\":\"number\",\"label\":\"Stale after\",\"min\":9,\"max\":1,\"default\":5}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "stale_days: `min` is over `max`"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a blank unit",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"stale_days\",\"at\":\"show\",\"type\":\"number\",\"label\":\"Stale after\",\"unit\":\"\",\"default\":5}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "stale_days: `unit` is 1 to 40 characters"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "no default",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: no `default`"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a default of nothing",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":null}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `default` is no value of it"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a default that is no option",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"late\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `default` is no value of it"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a set's default that is no list",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `default` is no value of it"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a set's default with one twice",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":[\"all\",\"all\"]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `default` is no value of it"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a default past its bounds",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"stale_days\",\"at\":\"show\",\"type\":\"number\",\"label\":\"Stale after\",\"min\":1,\"max\":90,\"default\":91}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "stale_days: `default` is no value of it"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a toggle's default in words",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense\",\"default\":\"true\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "dense: `default` is no value of it"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "two controls wrong, each told",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"start\",\"at\":\"top\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"},{\"id\":\"stale_days\",\"at\":\"show\",\"type\":\"number\",\"label\":\"Stale after\",\"default\":\"5\"},{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense\",\"default\":true}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "start: `at` is show, layout or badge",
+        "stale_days: `default` is no value of it"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after a quoted <script> in an earlier tag",
+      "html": "<div title=\"<script>\"></div>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after an element whose name starts as a script's",
+      "html": "<script-box></script-box><style-box></style-box>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after a stray quote in an earlier tag",
+      "html": "<p it's class=a\"b>Rows</p>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after a quote inside a bare value in an earlier tag",
+      "html": "<p data-of=a=\"b>Rows</p>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after another in a textarea",
+      "html": "<textarea aria-label=\"Paste\"><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"decoy\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script></textarea>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after another in a title",
+      "html": "<title><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"decoy\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script></title>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    },
+    {
+      "rule": "customize",
+      "name": "a bad block after an SVG's empty title",
+      "html": "<svg><title/></svg>\n<script type=\"application/json\" id=\"pill-customize\">{}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "line": 2,
+      "found": [
+        "`v` is 1"
+      ]
+    }
+  ],
+  "customize_ok": [
+    {
+      "name": "the contract's own block, with its reader",
+      "html": "<script type=\"application/json\" id=\"pill-customize\">\n{\"v\":1,\"live\":true,\"controls\":[\n {\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"},\n {\"id\":\"owners\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Owners\",\"from\":{\"slot\":\"matrix\",\"field\":\"owner\"},\"default\":[]},\n {\"id\":\"columns\",\"at\":\"layout\",\"type\":\"set\",\"order\":true,\"label\":\"Columns\",\"options\":[[\"checks\",\"Checks\"],[\"rollback\",\"Rollback\"]],\"default\":[\"checks\",\"rollback\"]},\n {\"id\":\"stale_days\",\"at\":\"show\",\"type\":\"number\",\"label\":\"Stale after\",\"unit\":\"days\",\"min\":1,\"max\":90,\"default\":14}\n]}\n</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\nvar skPrefs = (function () {\n  var el = document.getElementById(\"pill-customize\"), heard = [];\n  var read = function () {\n    var out = {};\n    try {\n      var c = JSON.parse(el.textContent), v = c.values || {};\n      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k[\"default\"]; });\n    } catch (e) { /* no block: the View's own defaults */ }\n    return out;\n  };\n  var p = { now: read(), follow: function (fn) { heard.push(fn); } };\n  document.addEventListener(\"pill:customize\", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });\n  return p;\n})();\npill.ready();\n</script>",
+      "needs": 2,
+      "controls": 4
+    },
+    {
+      "name": "the same in a page of kit 3",
+      "html": "<script type=\"application/json\" id=\"pill-customize\">\n{\"v\":1,\"live\":true,\"controls\":[\n {\"id\":\"start\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"proof\",\"Needs proof\"]],\"default\":\"all\"},\n {\"id\":\"owners\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Owners\",\"from\":{\"slot\":\"matrix\",\"field\":\"owner\"},\"default\":[]},\n {\"id\":\"columns\",\"at\":\"layout\",\"type\":\"set\",\"order\":true,\"label\":\"Columns\",\"options\":[[\"checks\",\"Checks\"],[\"rollback\",\"Rollback\"]],\"default\":[\"checks\",\"rollback\"]},\n {\"id\":\"stale_days\",\"at\":\"show\",\"type\":\"number\",\"label\":\"Stale after\",\"unit\":\"days\",\"min\":1,\"max\":90,\"default\":14}\n]}\n</script>\n<main class=\"u-page u-wb\">\n  <h2>Rows</h2>\n  <p class=\"u-prose\">Work</p>\n</main>\n<script>\nvar skPrefs = (function () {\n  var el = document.getElementById(\"pill-customize\"), heard = [];\n  var read = function () {\n    var out = {};\n    try {\n      var c = JSON.parse(el.textContent), v = c.values || {};\n      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k[\"default\"]; });\n    } catch (e) { /* no block: the View's own defaults */ }\n    return out;\n  };\n  var p = { now: read(), follow: function (fn) { heard.push(fn); } };\n  document.addEventListener(\"pill:customize\", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });\n  return p;\n})();\npill.ready();\n</script>",
+      "needs": 3,
+      "controls": 4
+    },
+    {
+      "name": "every type, with all each may say",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"live\":false,\"controls\":[{\"id\":\"note\",\"at\":\"badge\",\"type\":\"text\",\"label\":\"Note\",\"default\":\"\",\"was\":[\"words\",\"memo\"]},{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false},{\"id\":\"score\",\"at\":\"show\",\"type\":\"number\",\"label\":\"At least\",\"min\":-1.5,\"max\":100.0,\"unit\":\"%\",\"default\":0},{\"id\":\"any\",\"at\":\"show\",\"type\":\"number\",\"label\":\"Any number\",\"default\":-3},{\"id\":\"state\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"State\",\"from\":{\"dataset\":\"open-prs\",\"field\":\"state\"},\"default\":\"\"},{\"id\":\"who\",\"at\":\"show\",\"type\":\"set\",\"label\":\"Who\",\"from\":{\"dataset\":\"open-prs\",\"field\":\"author\"},\"default\":[\"Ana\",\"Zoë\"]}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "needs": 2,
+      "controls": 6
+    },
+    {
+      "name": "as much as a block may hold",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"c0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c6xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c7xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c8xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c9xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c10xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"},{\"id\":\"c11xxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"at\":\"badge\",\"type\":\"choice\",\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"options\":[[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv1\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv2\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv3\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv4\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv5\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv6\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv7\",\"LLLLLLLL\"],[\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv8\",\"LLLLLLLL\"]],\"default\":\"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv0\"}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "needs": 2,
+      "controls": 12
+    },
+    {
+      "name": "no settings in it",
+      "html": "<!doctype html>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>",
+      "needs": 2,
+      "controls": 0
+    },
+    {
+      "name": "its id only in a comment and in words",
+      "html": "<!-- <script type=\"application/json\" id=\"pill-customize\">{}</script> -->\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  const said = document.getElementById(\"pill-customize\");\n  pill.ready();\n</script>",
+      "needs": 2,
+      "controls": null
+    },
+    {
+      "name": "a block after a quoted <script> in an earlier tag",
+      "needs": 2,
+      "controls": 1,
+      "html": "<div title=\"<script>\"></div>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after an element whose name starts as a script's",
+      "needs": 2,
+      "controls": 1,
+      "html": "<script-box></script-box><style-box></style-box>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after a stray quote in an earlier tag",
+      "needs": 2,
+      "controls": 1,
+      "html": "<p it's class=a\"b>Rows</p>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after a quote inside a bare value in an earlier tag",
+      "needs": 2,
+      "controls": 1,
+      "html": "<p data-of=a=\"b>Rows</p>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after another in a textarea",
+      "needs": 2,
+      "controls": 1,
+      "html": "<textarea aria-label=\"Paste\"><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"decoy\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script></textarea>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after another in a title",
+      "needs": 2,
+      "controls": 1,
+      "html": "<title><script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"decoy\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script></title>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a block after an SVG's empty title",
+      "needs": 2,
+      "controls": 1,
+      "html": "<svg><title/></svg>\n<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"dense\",\"at\":\"layout\",\"type\":\"toggle\",\"label\":\"Dense rows\",\"default\":false}]}</script>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "its tag only in a textarea and a title",
+      "needs": 2,
+      "controls": null,
+      "html": "<title><script type=\"application/json\" id=\"pill-customize\">{}</script></title>\n<textarea aria-label=\"Paste\"><script type=\"application/json\" id=\"pill-customize\">{}</script></textarea>\n<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>pill.ready();</script>"
     }
   ],
   "kits": [

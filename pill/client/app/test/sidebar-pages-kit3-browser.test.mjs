@@ -10,10 +10,10 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchBrowser } from "./playwright-launch.mjs";
+import { BROWSER, launchBrowser } from "./playwright-launch.mjs";
 import { load } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -22,6 +22,11 @@ const { PALETTES } = await load("appearance/palettes");
 const { FACES, faceRule } = await load("views/fonts");
 /** The faces a View's frame has in the app, for a test that measures words. */
 const FONTS = FACES.map((f) => faceRule(f.family, f.weight, readFileSync(resolve(HERE, "../public", `.${f.file}`)).toString("base64"), f.unicodeRange)).join("");
+/** Every built-in View's own page, as it ships: `<niche>/<slug>` to its html. */
+const STOCK = resolve(HERE, "../../../crates/hub/stock_views");
+const stockViews = () => new Map(readdirSync(STOCK).sort().flatMap((n) => readdirSync(resolve(STOCK, n)).sort().map((s) => [`${n}/${s}`, readFileSync(resolve(STOCK, n, s, "index.html"), "utf8")])));
+/** The kit a built-in View is made for, as its manifest says: it is mounted under that one. */
+const kitOf = (name) => JSON.parse(readFileSync(resolve(STOCK, name, "manifest.json"), "utf8")).kit;
 const paletteOf = (id) => PALETTES.find((p) => p.id === id);
 
 async function bundle() {
@@ -48,7 +53,7 @@ window.mount = (html, theme, kit = 3, fontCss = "") => {
   window.m = sp.mountPage({
     parent: box, html, kitCss: sp.kitCss, fontCss, kit, theme, title: "View",
     host: {
-      menu: (items) => (app.asked.push(["menu", items]), new Promise((ok) => (app.menu = ok))),
+      menu: (items, anchor) => (app.asked.push(["menu", items]), (app.under = anchor ?? null), new Promise((ok) => (app.menu = ok))),
       open: (t) => (app.asked.push(["open", t]), null),
       discuss: (b) => (app.asked.push(["discuss", b]), null),
       data: { subscribe: (c, q, emit, fail) => { const f = { c, q, emit, fail, on: true }; app.feeds.push(f); return () => { f.on = false; }; } },
@@ -89,14 +94,20 @@ const PHONE = { mode: "dark", frame: "phone", pointer: "coarse", safeB: 34, kb: 
 
 /**
  * Mounts a View whose body is `html` and whose script is `script` (with `$` for an id), and answers its page and frame.
+ * With `script` null the View is whole as it is, its own names and `pill.ready()` its own.
+ * `scale` is the pixels of a screen's CSS pixel, as the screen itself has them. Chromium stands text on a screen's own pixels but on whole
+ * CSS ones where Playwright only emulates the scale, so there it is a browser of its own; WebKit's is the same either way.
  * Everything a View adds to the window, the document or a clock is counted from before its script runs (`held()`; what Playwright adds as it presses is left out).
  */
-async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, height = 856, context = {}, fonts = "" } = {}) {
-  const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: theme.pointer === "coarse", ...context });
-  t.after(() => ctx.close());
+async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, height = 856, context = {}, fonts = "", scale = 0 } = {}) {
+  const real = scale && BROWSER === "chromium" ? await launchBrowser({ flags: [`--force-device-scale-factor=${scale}`, `--window-size=${Math.max(width, 500)},${height + 160}`] }) : null;
+  const ctx = await (real ?? browser).newContext({ viewport: real ? null : { width, height }, hasTouch: theme.pointer === "coarse", ...(scale && !real ? { deviceScaleFactor: scale } : {}), ...context });
+  t.after(() => (real ?? ctx).close());
   const page = await ctx.newPage();
   await page.goto(base);
   await page.waitForFunction(() => window.hostReady === true);
+  if (real) await page.addStyleTag({ content: `iframe { width: ${width}px !important; height: ${height}px !important; }` });
+  if (scale) assert.equal(await page.evaluate(() => devicePixelRatio), scale);
   const count = `<script>
     window.__held = { on: new Map(), timers: new Set() };
     for (const [name, on] of [["window", window], ["document", document]]) {
@@ -112,7 +123,7 @@ async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, heig
     }
     window.held = () => ({ on: [...__held.on].filter(([k, n]) => n !== 0 && !/__playwright|:(?:mouse|pointer|touch|click|auxclick|dblclick|contextmenu)[a-z]*:true$/.test(k)), timers: __held.timers.size });
   </script>`;
-  await page.evaluate(([h, th, k, f]) => window.mount(h, th, k, f), [`${count}${html}<script>const $ = (id) => document.getElementById(id); const ui = pill.ui; window.said = [];\n${script}\npill.ready();</script>`, theme, kit, fonts]);
+  await page.evaluate(([h, th, k, f]) => window.mount(h, th, k, f), [`${count}${html}${script === null ? "" : `<script>const $ = (id) => document.getElementById(id); const ui = pill.ui; window.said = [];\n${script}\npill.ready();</script>`}`, theme, kit, fonts]);
   await page.waitForFunction(() => window.rec.ready === 1 || window.rec.faults.length > 0, null, { timeout: 10_000 });
   assert.deepEqual(await page.evaluate(() => [window.rec.faults, window.rec.errors]), [[], []]);
   const frame = await (await page.$("iframe")).contentFrame();
@@ -818,6 +829,234 @@ test("a button to a finger: its words stay inside its pill however little room t
   }
 });
 
+test("a finger's button is 44px tall whatever height its View gave it for a mouse, and to a mouse it keeps that height", async (t) => {
+  const page = `<style>.v .u-btn.v-add { min-height: 28px; margin: -6px -12px -6px 0; }</style><main class="u-page v"><div class="u-insp-sec-h"><span class="u-insp-lab">Follow-up questions</span><button class="u-btn quiet v-add">Add</button></div></main>`;
+  const height = (v) => v.run(() => document.querySelector(".v-add").getBoundingClientRect().height);
+  assert.equal(await height(await view(t, page, "")), 28, "a mouse");
+  assert.equal(await height(await view(t, page, "", { theme: { ...DESK, pointer: "coarse" }, width: 834, height: 1194 })), 44, "a tablet");
+  assert.equal(await height(await view(t, page, "", { theme: PHONE, width: 390, height: 844 })), 44, "a phone");
+});
+
+test("a button pressed is a tone past the same button pointed at, of every kind, on the page and on a panel; one that is off is not", async (t) => {
+  const KINDS = ["", "quiet", "soft", "line", "danger"];
+  const one = (c, id, more = "") => `<button class="${c}" id="${id}" ${more}>State</button>`;
+  const row = (at) => KINDS.map((k) => one(`u-btn ${k}`, `${at}-${k || "plain"}`)).join("");
+  const page = `<main class="u-page"><div>${row("page")}${one("u-ib", "page-ib", 'aria-label="More"')}</div><div class="u-panel">${row("panel")}</div>${one("u-btn quiet", "off", 'aria-disabled="true"')}${one("u-btn soft", "off-soft", 'aria-disabled="true"')}${one("u-btn danger", "off-danger", "disabled")}</main>`;
+  const THEME = paletteOf("high-contrast"), LIGHT = { ...DESK, mode: "light" };
+  for (const [name, theme, context] of [["dark", DESK, {}], ["light", LIGHT, {}], ["the app's High Contrast, dark", { ...DESK, palette: THEME }, {}], ["the app's High Contrast, light", { ...LIGHT, palette: THEME }, {}], ["High Contrast", DESK, { forcedColors: "active" }], ["High Contrast, light", LIGHT, { forcedColors: "active", colorScheme: "light" }]]) {
+    const v = await view(t, page, "", { theme, context });
+    const tone = (id) => v.run((i) => getComputedStyle(document.getElementById(i)).backgroundColor, id);
+    const at = async (id) => {
+      const b = v.page.frameLocator("iframe").locator(`#${id}`);
+      await v.page.mouse.move(2, 2);
+      await wait(200);
+      const rest = await tone(id);
+      await b.hover();
+      await wait(200);
+      const hover = await tone(id);
+      await v.page.mouse.down();
+      await wait(200);
+      const press = await tone(id);
+      await v.page.mouse.up();
+      return { rest, hover, press };
+    };
+    const forced = !!context.forcedColors;
+    // An icon button there is the system's own colour throughout.
+    for (const id of [...["page", "panel"].flatMap((p) => KINDS.map((k) => `${p}-${k || "plain"}`)), ...(forced ? [] : ["page-ib"])]) {
+      const m = await at(id);
+      // There the ground, the panel and the step are one colour: a soft, a line and a danger button still take a tone each time.
+      if (!forced || /-(soft|line|danger)$/.test(id)) assert.equal(new Set(Object.values(m)).size, 3, `${name} ${id}: ${JSON.stringify(m)}`);
+      else assert.notEqual(m.press, m.hover, `${name} ${id}: ${JSON.stringify(m)}`);
+    }
+    for (const id of ["off", "off-soft", ...(forced ? ["off-danger"] : [])]) {
+      const off = await at(id);
+      assert.equal(off.press, off.hover, `${name}, ${id}`);
+      if (forced && id !== "off") assert.equal(off.hover, off.rest, `${name}, ${id}`);
+    }
+  }
+});
+
+test("pill.menu with no anchor opens under what was pressed for it: its button, or the point where none stands; never without a press", async (t) => {
+  const page = `<main class="u-page"><div style="display:flex;gap:40px"><button class="u-btn quiet" id="b"><span id="in">State ▾</span></button><button class="u-btn" id="late">Later</button><button class="u-btn" id="sheet">Sheet</button><button class="u-btn" id="gone">Gone</button></div><div id="day" style="height:200px">12</div><div id="row" tabindex="0">Row</div></main>`;
+  const script = `const items = [{ id: "a", label: "A" }];
+    $("b").addEventListener("click", () => pill.menu(items));
+    $("late").addEventListener("click", () => setTimeout(() => pill.menu({ items }), 300));
+    $("sheet").addEventListener("click", () => pill.menu({ items, anchor: null }));
+    $("gone").addEventListener("click", (e) => { e.currentTarget.style.display = "none"; pill.menu(items); });
+    $("day").addEventListener("click", () => pill.menu(items));
+    $("day").addEventListener("contextmenu", (e) => { e.preventDefault(); pill.menu(items); });
+    $("row").addEventListener("keydown", (e) => e.key === "m" && pill.menu(items));
+    window.ask = () => pill.menu(items);`;
+  for (const kit of [2, 3]) {
+    const v = await view(t, page, script, { kit });
+    const at = v.page.frameLocator("iframe");
+    const box = (id) => v.run((i) => { const r = document.getElementById(i).getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; }, id);
+    const under = async (what, act) => {
+      const n = await v.app(() => window.app.asked.length);
+      await act();
+      await v.page.waitForFunction((k) => window.app.asked.length > k, n, { timeout: 5_000 });
+      const got = await v.app(() => [window.app.asked.at(-1), window.app.under]);
+      assert.deepEqual(got[0], ["menu", [{ id: "a", label: "A" }]], what);
+      await v.app(() => window.app.menu(null));
+      return got[1];
+    };
+    assert.equal(await under("nothing pressed yet", () => v.run(() => void window.ask())), null);
+    assert.deepEqual(await under("its button", () => at.locator("#in").click()), await box("b"));
+    assert.deepEqual(await under("a View that took its time", () => at.locator("#late").click()), await box("late"));
+    assert.equal(await under("a View that says there is none", () => at.locator("#sheet").click()), null);
+    for (const key of ["Enter", "Space"]) {
+      await v.run(() => document.getElementById("b").focus());
+      assert.deepEqual(await under(key, () => v.key(key)), await box("b"), `kit ${kit}, ${key}`);
+    }
+    const day = await box("day");
+    const spot = { x: 60, y: 90 };
+    for (const button of ["left", "right"]) {
+      const p = await under(`${button} on a day`, () => at.locator("#day").click({ position: spot, button }));
+      assert.ok(Math.abs(p.x - day.x - spot.x) <= 1 && Math.abs(p.y - day.y - spot.y) <= 1 && p.w === 0 && p.h === 0, JSON.stringify(p));
+    }
+    const was = await box("gone");
+    const p = await under("a button gone by then", () => at.locator("#gone").click());
+    assert.ok(p.w === 0 && p.x > was.x && p.x < was.x + was.w && p.y > was.y && p.y < was.y + was.h, JSON.stringify(p));
+    await v.run(() => document.getElementById("row").focus());
+    assert.equal(await under("a key on no control", () => v.key("m")), null);
+  }
+});
+
+test("`‹` and `›` are Pill's chevron on a button and at a row's end, and quotation marks in words", async (t) => {
+  const page = `<main class="u-page"><button class="u-btn quiet" id="back">‹ All deals</button><p id="prose">Il a dit ‹ non › et ›ja‹</p>
+    <button class="u-insp-link" type="button"><span>Outcome</span><span id="title">Lire ‹ Le Monde ›</span><span id="end">›</span></button><ul class="u-list"><li class="u-row"><span class="u-grow">Row</span><span class="v-chev" id="chev">›</span></li></ul></main>`;
+  const v = await view(t, page, "", { fonts: FONTS });
+  await v.run(async () => (await document.fonts.load('500 13px "Pill Chevrons"', "‹›"), await document.fonts.ready, true));
+  // Told by what is drawn: Pill's own chevron or the words' quotation mark, each in the same room, so a View laid out round
+  // the one never moves with the other. (WebKit's glyph boxes and a character's own rectangle are not its ink.)
+  const at = await v.run(() => {
+    const c = Object.assign(document.createElement("canvas"), { width: 200, height: 260 }), g = c.getContext("2d", { willReadFrequently: true });
+    const family = (id) => getComputedStyle(document.getElementById(id)).fontFamily;
+    const draw = (char, fonts) => { g.clearRect(0, 0, 200, 260); g.font = `400 200px ${fonts}`; g.fillText(char, 40, 200); return { ink: g.getImageData(0, 0, 200, 260).data.filter((_, i) => i % 4 === 3), room: g.measureText(char).width / 200 }; };
+    const off = (a, b) => a.reduce((n, v, i) => n + (Math.abs(v - b[i]) > 64 ? 1 : 0), 0);
+    const one = (id, char) => { const is = draw(char, family(id)), own = draw(char, '"Pill Chevrons"'), words = draw(char, family("prose")); return { chevron: off(is.ink, own.ink), quotation: off(is.ink, words.ink), wider: is.room - words.room }; };
+    return { back: one("back", "‹"), end: one("end", "›"), chev: one("chev", "›"), prose: one("prose", "‹"), title: one("title", "›") };
+  });
+  const said = JSON.stringify(at);
+  for (const k of ["back", "end", "chev"]) assert.ok(at[k].chevron < 50 && at[k].quotation > 1000 && Math.abs(at[k].wider) <= 0.01, `${k}: ${said}`);
+  for (const k of ["prose", "title"]) assert.ok(at[k].quotation < 50 && at[k].chevron > 1000, `${k}: ${said}`);
+});
+
+test("a button pressed is a tone past the same button pointed at under every built-in View's own styles too; one that is off is not", async (t) => {
+  const views = [...stockViews()].map(([name, html]) => ({ name, kit: kitOf(name), css: html.match(/<style>([\s\S]*?)<\/style>/)[1], cls: html.match(/<main class="([^"]+)"/)[1] }));
+  assert.ok(views.length >= 56, `${views.length} Views`);
+  // Two controls some of those Views style by a name of their own, then the kit's kinds. (Findings' `.fx-attn-a > .soft` is
+  // not here: its hover is the press tone already.)
+  const KINDS = { quiet: "quiet", state: "quiet ob-state", soft: "soft", danger: "danger", pri: "pri" };
+  const one = (id, c, more = "") => `<button class="u-btn ${c}" id="${id}" ${more}>State</button>`;
+  const row = (at) => Object.entries(KINDS).map(([k, c]) => one(`${at}-${k}`, c)).join("");
+  const page = `<style id="own"></style><main id="v"><div style="position:fixed;inset:0;z-index:99"><div>${row("page")}<span class="ct-nb">${one("nudge", "quiet")}</span>${one("off", "quiet", 'aria-disabled="true"')}</div><div class="u-panel">${row("panel")}</div></div></main><style>*{transition:none!important}</style>`;
+  const ids = ["nudge", ...["page", "panel"].flatMap((at) => Object.keys(KINDS).map((k) => `${at}-${k}`))];
+  for (const kit of [2, 3]) for (const [mode, theme, context] of [["dark", DESK, {}], ["light", { ...DESK, mode: "light" }, {}], ["High Contrast", DESK, { forcedColors: "active" }]]) {
+    const v = await view(t, page, "", { theme, context, kit });
+    /** A button's tone once it is in the state asked for. */
+    const tone = (id, state) => v.run(async ([i, s]) => {
+      const b = document.getElementById(i);
+      for (let n = 0; n < 60 && !(b.matches(":hover") && b.matches(":active") === (s === "press")); n++) await new Promise((ok) => setTimeout(ok, 16));
+      return b.matches(":hover") && b.matches(":active") === (s === "press") ? getComputedStyle(b).backgroundColor : `never in ${s}`;
+    }, [id, state]);
+    const bad = [];
+    for (const { name, css, cls } of views.filter((x) => x.kit === kit)) {
+      const at = await v.run(([c, k, all]) => {
+        document.getElementById("own").textContent = c;
+        document.getElementById("v").className = k;
+        return Object.fromEntries(all.map((i) => { const r = document.getElementById(i).getBoundingClientRect(); return [i, [r.left + r.width / 2, r.top + r.height / 2]]; }));
+      }, [css, cls, [...ids, "off"]]);
+      for (const id of [...ids, "off"]) {
+        await v.page.mouse.move(...at[id]);
+        const hover = await tone(id, "hover");
+        await v.page.mouse.down();
+        const press = await tone(id, "press");
+        await v.page.mouse.up();
+        if (/never/.test(hover + press) || (press === hover) !== (id === "off")) bad.push(`${name} ${id}: ${hover} then ${press}`);
+      }
+    }
+    assert.deepEqual(bad, [], `kit ${kit}, ${mode}`);
+  }
+});
+
+test("a button whose View keeps its fill inside a clear edge keeps it there while pressed, on the page and on a panel", async (t) => {
+  // As cybersecurity/findings does to a finger: by a rule of its own, over the kit's for the pointer.
+  const row = (id) => `<div class="f-a"><button class="u-btn soft" id="${id}">Inspect</button></div>`;
+  const own = `<style>.f[data-narrow] .f-a > .u-btn { border-width: 4px; background: var(--u-step) padding-box; }</style><main class="u-page f" data-narrow>${row("a")}<div class="u-panel">${row("b")}</div></main>`;
+  const v = await view(t, own, "", { theme: { ...DESK, pointer: "coarse" }, width: 560 });
+  for (const id of ["a", "b"]) {
+    const clip = () => v.run((i) => { const b = document.getElementById(i); return [b.matches(":active"), getComputedStyle(b).backgroundClip]; }, id);
+    await v.page.frameLocator("iframe").locator(`#${id}`).hover();
+    assert.deepEqual(await clip(), [false, "padding-box"], id);
+    await v.page.mouse.down();
+    assert.deepEqual(await clip(), [true, "padding-box"], `${id}, pressed`);
+    await v.page.mouse.up();
+  }
+});
+
+test("a row's end chevron is on the row's middle in the six built-in Views that lifted a quotation mark there, and no row's height moves", async (t) => {
+  const views = stockViews();
+  // On kit 3 a row has no sign at its end, and what chevron there is is an icon: nothing of a View's is left to lift.
+  const typed = (name) => kitOf(name) === 2;
+  const SIX = ["software_devops/incident_room", "software_devops/release_readiness", "software_devops/service_catalog", "product_management/journey_map", "product_management/feedback_themes", "product_management/research_evidence"];
+  // Three more have the same sign and never lifted it.
+  const SALES = ["sales/deal_room", "sales/objections", "sales/pipeline"];
+  const TABLET = { ...DESK, pointer: "coarse" };
+  // As wide as the app gives a View beside its sidebar on a tablet, and as a phone does, each at its screen's own scale.
+  for (const [device, theme, width, height, scale] of [["tablet", TABLET, 509, 1138, 2], ["phone", PHONE, 390, 740, 3]]) {
+    const offs = [];
+    for (const name of [...SIX, ...SALES].filter((n) => !typed(n))) assert.doesNotMatch(views.get(name), /-chev\b|[\u2039\u203a]|\\u203[9a]/, `${name}: an icon`);
+    const left = [...SIX, ...SALES].filter(typed);
+    if (!left.length) return;
+    for (const name of left) {
+      const who = `${name}, ${device}`;
+      const v = await view(t, views.get(name), null, { theme, width, height, kit: 2, fonts: FONTS, scale });
+      await v.run(() => document.fonts.ready.then(() => true));
+      await wait(300);
+      const rows = await v.run((plain) => {
+        const signs = [...document.querySelectorAll(":is(.sv-chev, .jm-chev, .ft-chev, .re-chev)")].filter((e) => e.getClientRects().length);
+        const all = signs.map((e) => [e, e.closest("[data-id]")]);
+        const tall = () => all.map(([, r]) => r.getBoundingClientRect().height);
+        const now = tall();
+        // What those Views ask for themselves, put back for a moment.
+        for (const e of signs) e.style.cssText = e.matches(".sv-chev") ? `padding: 0 0 ${plain ? 0 : 4}px` : "margin-top: -4px";
+        const lifted = tall();
+        for (const e of signs) e.style.cssText = "";
+        const seen = all.map(([e, r]) => ({ c: e.getBoundingClientRect(), r: r.getBoundingClientRect(), top: r.contains(document.elementFromPoint(e.getBoundingClientRect().x + 2, r.getBoundingClientRect().top + 2)) && r.contains(document.elementFromPoint(e.getBoundingClientRect().x + 2, r.getBoundingClientRect().bottom - 2)) }));
+        return { now, lifted, at: seen.filter((x) => x.top).slice(0, 5).map(({ c, r }) => ({ x: c.left, w: c.width, y: r.top, h: r.height })) };
+      }, SALES.includes(name));
+      assert.ok(rows.at.length >= 2, `${who}: ${JSON.stringify(rows)}`);
+      assert.deepEqual(rows.now, rows.lifted, `${who}: a row's height`);
+      for (const r of rows.at) {
+        // What is drawn, not its box: the middle of the ink in the strip of the row the sign stands in.
+        const clip = { x: Math.floor(r.x), y: Math.ceil(r.y), width: Math.ceil(r.w) + 1, height: Math.floor(r.y + r.h) - Math.ceil(r.y) };
+        const png = (await v.page.screenshot({ clip })).toString("base64");
+        const ink = await v.app(async (b64) => {
+          const i = new Image();
+          i.src = `data:image/png;base64,${b64}`;
+          await i.decode();
+          const c = Object.assign(document.createElement("canvas"), { width: i.width, height: i.height }), g = c.getContext("2d");
+          g.drawImage(i, 0, 0);
+          const d = g.getImageData(0, 0, i.width, i.height).data;
+          let sum = 0, at = 0;
+          for (let y = 0; y < i.height; y++) for (let x = 0; x < i.width; x++) { const k = 4 * (y * i.width + x), n = Math.abs(d[k] - d[0]) + Math.abs(d[k + 1] - d[1]) + Math.abs(d[k + 2] - d[2]); if (n > 24) { sum += n; at += n * (y + 0.5); } }
+          return { sum, y: at / sum / i.height };
+        }, png);
+        const off = clip.y + ink.y * clip.height - (r.y + r.h / 2);
+        // Half a pixel, read to a twentieth.
+        assert.ok(ink.sum > 0 && Math.abs(off) <= 0.55, `${who}: ${off.toFixed(2)}px off the middle ${JSON.stringify({ r, clip, ink })}`);
+        offs.push(off);
+      }
+    }
+    // Each row starts a fifth of a pixel further on than the last, and rounds by it: up to five rows of a View are read, so
+    // together they say whether the sign itself is high or low. Chromium and WebKit stand this line half a pixel apart. With
+    // the sign between them they read about 0.3 low and 0.2 high; nearer to either, the other is about 0.5 off.
+    const mean = offs.reduce((a, b) => a + b, 0) / offs.length;
+    assert.ok(Math.abs(mean) <= 0.4, `${device}: ${mean.toFixed(2)}px off the middle over ${offs.length} rows: ${offs.map((o) => o.toFixed(2)).join(" ")}`);
+  }
+});
+
 test("a composer in a panel has no box of its own, at rest, pointed at or in focus; one outside it, and kit 2's, keep theirs", async (t) => {
   const html = '<main class="u-page"><div class="u-panel" id="p"><textarea class="u-input" id="in" aria-label="Reply"></textarea></div><textarea class="u-input" id="out" aria-label="Note"></textarea></main>';
   const box = (v, id) => v.run((i) => { const s = getComputedStyle(document.getElementById(i)); return [s.backgroundColor, s.borderTopColor, s.paddingLeft, s.borderTopLeftRadius].join(" "); }, id);
@@ -954,4 +1193,151 @@ test("the first paint is the member's own theme and text size, in every mode, fr
       const want = wanted.ground ?? `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
       assert.deepEqual([ground, size, pushed], [want, wanted.size, null], `kit ${kit} ${theme.frame} ${theme.mode}`);
     }
+});
+
+/* ---- the built-in Views on kit 3, whole, as they ship ---- */
+
+const TABLET = { ...DESK, pointer: "coarse" };
+/** As the app gives a View: a desk, a landscape iPad and a portrait one beside its sidebar, a phone. */
+const SIZES = [["desk", DESK, 1100, 845], ["landscape iPad", TABLET, 869, 780], ["tablet", TABLET, 509, 1138], ["phone", PHONE, 390, 740]];
+const PILOTS = { ir: "software_devops/incident_room", bills: "accounting/bills_invoices", cov: "cybersecurity/coverage" };
+const pilot = (t, name, opts, html = stockViews().get(PILOTS[name])) => view(t, html, null, { fonts: FONTS, ...opts });
+const FIRST = ".u-wrow[data-key], .sk-row, .sk-cell:not([data-state='N/A'])";
+/** Opens the first row or cell shown, as a press does. */
+const openFirst = (v) => v.run((sel) => { const e = [...document.querySelectorAll(sel)].find((x) => x.getClientRects().length); e.focus(); e.click(); }, FIRST);
+const stacked = (v) => v.run(() => document.querySelector(".u-split").hasAttribute("data-stack"));
+
+test("on every kit 3 View `\u22ef` stands under the app's own, and Discuss under the bar's last icon, at each size", async (t) => {
+  const at = { desk: 32, "landscape iPad": 38, tablet: 38, phone: 22 };
+  const views = [...stockViews()].filter(([name]) => kitOf(name) === 3);
+  assert.ok(views.length >= 3, `${views.length} Views`);
+  for (const [size, theme, width, height] of SIZES) for (const [name, html] of views) {
+    const v = await view(t, html, null, { theme, width, height, fonts: FONTS });
+    const who = `${name}, ${size}`;
+    // From the frame's edge to the middle of what is drawn.
+    const ends = await v.run(() => [".u-split-list > .u-bar:first-child > .u-ib", ".sk-attn > .u-ib"].map((s) => { const e = [...document.querySelectorAll(s)].filter((x) => x.getClientRects().length).at(-1); if (!e) return null; const r = e.getBoundingClientRect(); return innerWidth - (r.left + r.right) / 2; }));
+    const one = await stacked(v);
+    if (one) {
+      assert.ok(Math.abs(ends[0] - at[size]) <= 1, `${who}: the list's last icon, ${ends[0]}`);
+      if (ends[1] !== null) assert.ok(Math.abs(ends[1] - ends[0]) <= 1, `${who}: ${JSON.stringify(ends)}`);
+      await openFirst(v);
+    }
+    const more = await v.run(() => { const r = document.querySelector('.u-split-detail > .u-bar:first-child > .u-ib:last-child').getBoundingClientRect(); return innerWidth - (r.left + r.right) / 2; });
+    assert.ok(Math.abs(more - at[size]) <= 1, `${who}: ${more} from the edge, not ${at[size]}`);
+    assert.equal(await v.run(() => document.documentElement.scrollWidth - innerWidth), 0, `${who}: nothing sideways`);
+  }
+});
+
+test("the kit 3 pilots: the first row starts no lower than what stands over it, and Incident Room's tabs are whole where there is room", async (t) => {
+  const most = { ir: [168, 200], bills: [170, 272], cov: [156, 200] };
+  for (const [name, [desk, phone]] of Object.entries(most)) for (const [size, theme, width, height] of [SIZES[0], SIZES[3]]) {
+    const v = await pilot(t, name, { theme, width, height });
+    const top = await v.run((sel) => [...document.querySelectorAll(sel)].find((x) => x.getClientRects().length).getBoundingClientRect().top + scrollY, FIRST);
+    assert.ok(top <= (size === "phone" ? phone : desk) + 0.5, `${name}, ${size}: ${top}`);
+  }
+  const whole = (v, id) => v.run((i) => { const e = document.getElementById(i), s = e.matches(".u-seg") ? e : (e.querySelector(".u-seg") ?? e); return s.scrollWidth - s.clientWidth; }, id);
+  assert.ok((await whole(await pilot(t, "ir", { theme: DESK, width: 1100, height: 845 }), "sv-tabs")) <= 1, "the list's, on a desk");
+  for (const [size, theme, width, height] of [SIZES[1], SIZES[2]]) {
+    const v = await pilot(t, "ir", { theme, width, height });
+    if (await stacked(v)) await openFirst(v);
+    assert.ok((await whole(v, "sv-dtabs")) <= 1, `the detail's, ${size}`);
+  }
+});
+
+// Beside the detail, where the arrows choose as they go: Coverage's list is rows, not a matrix, in a window this narrow.
+for (const [name, width] of [["ir", 1100], ["cov", 1000]]) test(`${PILOTS[name]}: \`d\` straight after an arrow is of the row lit, not the one before it`, async (t) => {
+  const v = await pilot(t, name, { theme: DESK, width, height: 845 });
+  assert.equal(await stacked(v), false, "two panes");
+  const [lit, next] = await v.run(() => {
+    const rows = [...document.querySelectorAll(".u-wrow[data-key]")], key = (k) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    rows[0].focus();
+    key("ArrowDown");
+    const on = document.querySelector('.u-wrow[aria-selected="true"]').dataset.key;
+    key("d");
+    return [on, rows[1].dataset.key];
+  });
+  assert.equal(lit, next);
+  await v.page.waitForFunction(() => window.app.asked.some((a) => a[0] === "discuss"), null, { timeout: 5_000 });
+  const brief = await v.app(() => window.app.asked.find((a) => a[0] === "discuss")[1]);
+  assert.ok(JSON.stringify(brief).includes(lit), `${JSON.stringify(brief).slice(0, 200)} is not ${lit}`);
+});
+
+test("Coverage: on a tablet Back puts the keyboard on the cell it came from, and with nothing beside it that cell keeps its tint", async (t) => {
+  const v = await pilot(t, "cov", { theme: TABLET, width: 869, height: 780 });
+  assert.equal(await stacked(v), true);
+  const cell = v.page.frameLocator("iframe").locator('.sk-cell[data-state="Gap"]').first();
+  const id = await cell.getAttribute("data-id");
+  await cell.click();
+  await v.page.frameLocator("iframe").getByRole("button", { name: "Back to all checks" }).click();
+  await wait(50);
+  assert.deepEqual(await v.run(() => [document.activeElement.dataset.id, document.querySelector(".u-split").dataset.show]), [id, "list"]);
+  await v.run(() => document.activeElement.blur());
+  await v.page.mouse.move(2, 2);
+  const tint = await v.run((i) => { const c = document.querySelector(`.sk-cell[data-id="${i}"]`), p = document.createElement("i"); p.style.background = "var(--u-tint-fault)"; c.append(p); const out = [c.getAttribute("aria-current"), getComputedStyle(c).backgroundColor === getComputedStyle(p).backgroundColor]; p.remove(); return out; }, id);
+  assert.deepEqual(tint, ["true", true]);
+});
+
+test("Bills & Invoices: a long amount never meets its neighbour, at any text size, and a row's first line is one line", async (t) => {
+  const html = stockViews().get(PILOTS.bills), long = html.replaceAll('"gross":"3750.00","net":"3750.00"', '"gross":"12345678.00","net":"12345678.00"');
+  assert.notEqual(long, html);
+  for (const [size, theme, width, height] of SIZES) for (const scale of [1, 1.25]) {
+    const v = await pilot(t, "bills", { theme: { ...theme, scale }, width, height }, long);
+    await v.run(() => document.fonts.ready.then(() => true));
+    const rows = await v.run(() => [...document.querySelectorAll(".sk-row")].map((r) => {
+      const box = (n) => { const g = document.createRange(); g.selectNodeContents(n); return g.getBoundingClientRect(); };
+      const num = r.querySelector(".sk-e:last-child > .u-num"), before = [...r.children].filter((c) => c !== num.parentElement && c.getClientRects().length).at(-1);
+      const base = (n) => { const m = document.createElement("i"); m.style.cssText = "display:inline-block;width:0;height:0"; n.append(m); const y = m.getBoundingClientRect().bottom; m.remove(); return y; };
+      return { gap: box(num).left - before.getBoundingClientRect().right, off: Math.abs(base(num) - base(r.querySelector(".sk-t"))) };
+    }));
+    const who = `${size}, ${scale * 100}%`;
+    assert.ok(rows.length >= 4 && rows.every((r) => r.gap >= 6), `${who}: ${JSON.stringify(rows)}`);
+    assert.ok(rows.every((r) => r.off <= 1), `${who}, one baseline: ${JSON.stringify(rows)}`);
+  }
+});
+
+test("Bills & Invoices: a row's second line is whole beside the detail too, and a phone's control note keeps both its figures", async (t) => {
+  // The list's own width, not the View's, says which columns it has room for: 484px on a landscape iPad, 620px in the last.
+  for (const [size, theme, width, height] of [...SIZES, ["narrow desk", DESK, 1000, 845]]) {
+    const v = await pilot(t, "bills", { theme, width, height });
+    await v.run(() => document.fonts.ready.then(() => true));
+    const cut = await v.run(() => [...document.querySelectorAll(".sk-row .sk-m")].filter((m) => [m, ...m.children].some((x) => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).overflowX === "hidden")).map((m) => m.textContent));
+    assert.deepEqual(cut, [], size);
+  }
+  const v = await pilot(t, "bills", { theme: PHONE, width: 390, height: 740 });
+  await v.page.frameLocator("iframe").getByRole("tab", { name: "Bills", exact: true }).click();
+  const note = await v.run(async () => {
+    for (let n = 0; n < 60 && document.getElementById("ac-note").hidden; n++) await new Promise((ok) => setTimeout(ok, 16));
+    const m = document.querySelector("#ac-note .sk-m"), end = m.getBoundingClientRect().right;
+    return [...m.querySelectorAll(".sk-f")].map((f) => [f.textContent, f.getBoundingClientRect().right <= end + 1, f.getBoundingClientRect().top]);
+  });
+  assert.deepEqual(note.slice(0, 2).map((x) => x[1]), [true, true], JSON.stringify(note));
+  assert.equal(note[0][2], note[1][2], `both on the line shown, not one hidden under it: ${JSON.stringify(note)}`);
+  assert.match(note.map((x) => x[0]).join(""), /^Ledger .* \u00b7 Open list /);
+});
+
+test("Bills & Invoices: the aging figures stand three and three where the list is 640px or less, and in one row above that", async (t) => {
+  const seen = new Set();
+  for (const [size, theme, width, height] of [...SIZES, ["landscape iPad in the app", TABLET, 863, 780], ["narrow desk", DESK, 1000, 845]]) {
+    const v = await pilot(t, "bills", { theme, width, height });
+    await v.run(() => document.fonts.ready.then(() => true));
+    const [list, rows] = await v.run(() => {
+      const figs = document.getElementById("ac-figs"), tops = [...figs.children].map((f) => Math.round(f.getBoundingClientRect().top));
+      let box = figs.parentElement;
+      while (!getComputedStyle(box).containerName.split(" ").includes("u-page")) box = box.parentElement;
+      return [box.clientWidth, [...new Set(tops)].map((y) => tops.filter((x) => x === y).length)];
+    });
+    seen.add(list <= 640);
+    assert.deepEqual(rows, list <= 640 ? [3, 3] : [6], `${size}, a list of ${list}px`);
+  }
+  assert.equal(seen.size, 2, "both sides of 640px");
+});
+
+test("under the system's High Contrast the row or cell chosen is outlined in the View's own frame, and on one pane none is", async (t) => {
+  for (const [name, on] of [["bills", '.sk-row[aria-selected="true"]'], ["cov", '.sk-cell[aria-current="true"]']]) for (const [size, theme, width, height] of [SIZES[0], SIZES[1]]) {
+    const v = await pilot(t, name, { theme, width, height, context: { forcedColors: "active" } });
+    const one = await stacked(v);
+    if (one) { await openFirst(v); await v.run(() => document.querySelector(".u-bar-back").click()); await wait(50); await v.run(() => document.activeElement.blur()); }
+    const got = await v.run((s) => [matchMedia("(forced-colors: active)").matches, ...[...document.querySelectorAll(s)].map((e) => { const c = getComputedStyle(e); return c.outlineStyle === "none" ? "0px" : c.outlineWidth; })], on);
+    assert.deepEqual(got, [true, one ? "0px" : "2px"], `${name}, ${size}`);
+  }
 });

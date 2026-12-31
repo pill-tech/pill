@@ -4,7 +4,8 @@
 //!   searches, never after them, a small fast model is shown the question
 //!   and a catalogue of the curated documents the caller reaches (ids,
 //!   kinds, titles and times only, read in SQL under the caller's
-//!   `CuratedReach`), and answers in JSON with words the answer is likely
+//!   `CuratedReach`, an answered ask only where its thread sees it:
+//!   `recall::ask_sight`), and answers in JSON with words the answer is likely
 //!   written in (`terms`), up to three catalogue ids to read whole
 //!   (`curated_ids`, each read again under the same reach before anything
 //!   of it is given) and whether the question asks how things were
@@ -283,7 +284,7 @@ async fn plan_within(record: &Record, decider: &Decider, actor: &Actor, question
     let (held, asked, who) = (reach.clone(), words.join(" "), actor.clone());
     let (catalogue, required) = record
         .read(move |store| {
-            let catalogue = store.curated_catalogue(&held, &asked, CATALOGUE_KINDS, CATALOGUE_NEWEST, CATALOGUE_MATCHED)?;
+            let catalogue = crate::recall::ask_sight::catalogue(store, &held, &asked, CATALOGUE_KINDS, CATALOGUE_NEWEST, CATALOGUE_MATCHED)?;
             // A document of a thread the record never had is left out
             // (whose it is cannot be told): never shown to the planner, and
             // never keeping it from every other document. A removed

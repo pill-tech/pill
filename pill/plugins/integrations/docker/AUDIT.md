@@ -119,7 +119,7 @@ off with the "Other machines and sandboxes" switch in Settings.
 
 None yet. `containers.status_changed`, a stream of `docker events --format json`, is held back.
 
-- **The sandbox is not what holds it back.** A confined program opens no unix socket, which is how `docker` reaches its daemon, but the triggers of a `local_host_only` CLI run unconfined on its own machine (`trigger_confined`, `crates/hub/src/integrations.rs`), so one here would reach it. No stream has been run or audited that way yet.
+- **The sandbox is not what holds it back.** A confined program opens no unix socket, which is how `docker` reaches its daemon, but the triggers of a `local_host_only` CLI run unconfined on its own machine (`trigger_confined`, `crates/hub/src/integrations/routine_triggers.rs`), so one here would reach it. No stream has been run or audited that way yet.
 - `docker ps --format json` would not do either: it prints one object per line, and a polled state is one JSON value.
 - **For when it returns.** `--filter container=<name>` matches the start of a name or an id, so `db` also passes `db-backup` (moby `daemon/events/filter.go`, `FuzzyMatch`). A parameter for it must say so; `Actor.Attributes.name` as a filter field matches one name whole. An event carries the container's name, image and labels, never its environment.
 

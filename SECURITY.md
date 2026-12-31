@@ -60,9 +60,11 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   **Update**, or by itself while auto-update or **Download updates automatically** is on, and installs
   it when you restart or quit Pill. The hub's `User-Agent` header names only the release (`pill-hub/<version>`): no commit
   hash, no instance ID, and no hardware or OS details. The desktop app's
-  names only its own release (`pill-desktop/<version>`). When you update, or when auto-update (off by default in
-  Settings → Updates) starts one, downloads fetch the signed file for each machine's platform
-  from the addresses in the manifest, and each file is checked against it. On the `stable` track the
+  names only its own release (`pill-desktop/<version>`). A build from source that is given no release
+  version sends `0.1.0` in its place (`pill-hub/0.1.0`, `pill-desktop/0.1.0`), as does any hub started
+  with `PILL_HUB_DEMO_SEATS=1`, and the counts below leave those out. When you update, or when
+  auto-update (off by default in Settings → Updates) starts one, downloads fetch the signed file for
+  each machine's platform from the addresses in the manifest, and each file is checked against it. On the `stable` track the
   hub and the desktop app also fetch the release's build provenance (`slsa-provenance.sigstore.json`,
   and `sigstore-trusted-root.json` with its signature where there is one) from the same release's
   folder on the same servers, and check on your machine that this repository's release workflow
@@ -192,13 +194,25 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   each push notification below, sends the same release-only `User-Agent` as update checks
   (`pill-hub/<version>`: no commit hash or hub ID). Everything between your screens and your hub is
   encrypted end to end with keys the relay never sees, so the relay cannot read your workspaces,
-  messages, keys or pairing secrets. When enabled, `pill.link` records connection events (a hub or
+  messages, keys or pairing secrets. Once connected, and at most about once an hour, a screen also asks
+  that same relay for its hub's status (`/v1/hub/<hub>/status`), which says the region the hub is in and
+  what the relay can do, so the next connection takes fewer round trips. To the same end, a screen that
+  has connected before sends the first thing it says (its device token, what it already holds and the
+  threads on screen) along with the encrypted greeting itself. That one message is sealed to a key the
+  hub gave the screen for it, so the relay cannot read it, and the hub reads each only once. The hub keeps
+  that key in memory alone, hands it out for 12 hours and wipes it 12 hours later. For that long, someone
+  who can read the memory of the running hub and recorded the message could open it. After that the hub's
+  other keys do not open it either; only a copy of that memory made in time could, such as a virtual
+  machine snapshot, swap or a hibernation file. A browser that signs in by a session or a key of its own
+  ("A browser's sign-in", below) sends nothing that way. When enabled,
+  `pill.link` records connection events (a hub or
   screen connecting or leaving, a pairing link opened, and a periodic heartbeat while connected) with
   their duration, client count, coarse traffic size, country and the hub's release channel (`stable` or
   `redpill`, read from that `User-Agent`), under a keyed hash of the hub's relay ID that stays the same
   for that hub. It never stores the ID itself, the version or the `User-Agent` itself, IP addresses or
-  anything you send. A development build's own connection, heartbeat and tunnel events are not counted
-  at all (a pairing link opened for one still is). Individual event rows are kept for about 90 days and
+  anything you send. A development build's own connection, heartbeat and tunnel events
+  (`pill-hub/0.1.0`, as above) are not counted at all (a pairing link opened for one still is).
+  Individual event rows are kept for about 90 days and
   daily active cohort pairs are archived for aggregate retention (see `https://pill.dev/privacy/`).
 - **External agents (`pill/agent-skill/pill-agent.mjs`).** The client an agent of yours outside Pill
   runs on its own machine connects only to the hub or relay its pairing link names, through the
@@ -379,6 +393,18 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   emulator. The app frames its live view from that viewer's own host, one name deep under `run.cloud`
   (`ios-prod-20.run.cloud`), at a signed address, and never `run.cloud` itself. It is watch-only until
   you press **Take over**, as a cloud browser's is. Your screen loads the viewer itself.
+- **A cloud sandbox's screen.** Only while a thread runs one, with a sandbox provider you set up whose
+  sandboxes have screens (instabox.sh), and only on a hub told to offer them. A thread that names no sandbox
+  is made one, without asking you unless its approvals ask first: it lives 75 minutes at most, and the hub
+  destroys it with the screen, never keeping it past that. Were the hub not there to, instabox.sh stops it at
+  that time, its files kept, and the hub destroys it once it is back. A custom plugin's is always asked. The hub asks the provider,
+  through its plugin, to start the screen and to do each thing the thread asks on it, and gets its pictures
+  back. You watch it over VNC through your hub: the hub opens one WebSocket to the address the plugin names,
+  with that provider's key put in by the hub, and passes the bytes on. It opens it to a public `wss://`
+  address alone, resolved once and checked, never to your own network, and follows no redirect; your browser
+  is never given the key or the address. Where a provider has only a viewer of its own, the app frames it from
+  `https://dashboard.instabox.sh`, at a signed address the hub holds in memory alone: view-only until you
+  press **Take over**, and ended as you hand it back.
 - **Live Google documents (`docs.google.com`).** Only while you look at the live view of a Google Doc,
   Sheet or Slides deck linked as a deliverable. The app frames the document from
   `https://docs.google.com` (`/document/`, `/spreadsheets/` and `/presentation/` alone) in your own
@@ -467,24 +493,57 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   only to a repository on that account's own forge. It reaches Git on the hub alone, through a
   one-shot askpass that answers only that forge's address and reads the key from a `0600` file
   written in the clone's folder just before each Git run and removed when Git is done; that folder
-  is removed once the clone is sent, and emptied of any left over when the hub starts. The packed
-  clone, never its key, is also kept in a seed cache beside it (`<data>/seeding-cache/`: the folder
-  `0700`, its files `0600`), named by a SHA-256 of the repository's address and the key it was
-  cloned with (or none), so it is never sent for another key or for none. A cached clone is sent
-  again while the forge's `HEAD` is the same, and for up to 24 hours while the forge fails for a
-  while; a refusal is never answered from the cache and drops what it held. Its size and SHA-256
-  are checked before it is sent, and one that does not match is dropped. None is kept past 7 days
-  unused, nor past 1 GiB in all, checked as the hub starts and whenever it caches a clone (sparing
+  is removed once the clone is sent, and emptied of any left over when the hub starts. The clone
+  may be sent compressed (zstd or gzip). Where the sandbox's disk came with a checkout the hub
+  seeded before, untouched since, and at another commit, the sandbox is sent a Git bundle of what
+  the forge's `HEAD` has that this commit does not, in place of the whole clone, and never the key.
+  The commit is the one the sandbox says it has, taken as a commit id alone. Where the hub does not
+  have it already, it asks that forge for it, the same way and with the same key, and a forge that
+  refuses it drops nothing cached. A checkout of a repository the forge refuses now, which the disk
+  came with, is taken out of the sandbox before the thread starts.
+  A bare mirror of the repository, never its key, is also kept in a seed cache beside that folder
+  (`<data>/seeding-cache/`: it and each mirror's folder `0700`), named by a SHA-256 of the
+  repository's address and the key it was cloned with (or none), so it is never used for another key
+  or for none. When the forge's `HEAD` moves on, only what is new is fetched into it, with the key
+  given to Git as for a clone: the mirror's own Git config never holds it. It is sent from again
+  while the forge's `HEAD` is the same, and for up to 24 hours while the forge fails for a
+  while; a refusal is never answered from the cache and drops what it held. All of it packed to send
+  is kept beside it where a sandbox needed that (`0600`): its size and SHA-256
+  are checked before it is sent, and one that does not match is dropped. A mirror Git finds broken
+  is cloned afresh. None is kept past 7 days
+  unused, nor past 4 GiB in all, checked as the hub starts and whenever it caches a clone (sparing
   any a seeding in progress holds). Neither folder goes into a hub snapshot
   (`pill-hub snapshot export`), and one an older hub made that carries either is taken without them.
+- **Warm bases with a project's repositories.** Where a provider keeps warm bases (saved sandbox
+  disks), the hub may save one with a project's repositories already checked out, so that project's
+  next threads are sent only what changed. It is made in a sandbox of its own, isolated where the
+  provider can, from the hub's own base, and that sandbox is always destroyed. A copy in it is never
+  handed to a thread as it is: the forge is asked first, and one it refuses by then is not. It holds
+  the repositories at one commit each, their plain addresses, and no key and no person's name or
+  email: before it is saved the hub checks that Git keeps none for them there, and one that does is
+  not saved. The disk is kept by that provider, as a stopped sandbox's is. The hub gives it only to
+  threads of the same project, at the same provider, with the same repositories reached through the
+  same accounts, by its own note of it (`<data>/sandbox-repo-bases.json`, which holds digests of
+  these, never a key), never by its name or what the provider lists; never to a contact's
+  conversation or a thread outside that project. It is deleted once a newer one takes its place, no
+  thread has started from it for 7 days, it is among the longest unused past 8 at a provider, the
+  hub's own base is replaced, or the provider is removed. One that could not be deleted is tried
+  again; at a provider removed, for a day, and not once the hub has restarted, after which the hub's
+  log names what may be left there.
 - **Dictation.** A local speech model is downloaded from `huggingface.co` only when you ask for
   one. The program that runs it, when the hub's machine has none, is an official release
   downloaded from `github.com` (`k2-fsa/sherpa-onnx` for Parakeet, `ggml-org/whisper.cpp` for
   Whisper), redirected to GitHub's release file hosts (`release-assets.githubusercontent.com`,
   `objects.githubusercontent.com`). The hub fetches it when you download or install a local model,
   when you choose an installed local model, and as it starts when the local model in use has
-  none. Each release file is pinned in the hub by its SHA-256 and size, checked before anything is
-  taken out of it, and only the named files are kept, under the hub's folder. `ffmpeg`, which
+  none. For Parakeet it also fetches sherpa-onnx's library from the same release, to keep the model
+  loaded between recordings. That library runs in a program of its own, `pill-dictation-worker`,
+  which the hub starts and talks to over pipes, and which has none of the hub's keys or data. On
+  macOS it is the only Pill program allowed to load a library that Pill's own team did not sign, so
+  it loads only the two files whose SHA-256 is built into it, checked just before they are loaded.
+  That does not keep out a program already running as you that swaps a file in the moment between.
+  `pill-hub` keeps macOS's library validation. Each release file is pinned in the hub by its SHA-256 and size, checked before
+  anything is taken out of it, and only the named files are kept, under the hub's folder. `ffmpeg`, which
   turns voice notes that are not WAV (CAF, Ogg, M4A) into WAV for a local model or chat audio, is
   the machine's own when it is on the `PATH`; when it is not, the hub downloads a pinned static
   build (`ffmpeg` and `ffprobe` alone) from `github.com` (`motrixapp/ffmpeg-static`, the same
@@ -632,6 +691,14 @@ dials nothing you did not ask for.
   holds a live ticket can read that one file. Every answer, errors included, is `private,
   no-store`, `nosniff`, `no-referrer` and sandboxed (`default-src 'none'; sandbox`). HTML, SVG, XML
   and script files are always sent as downloads, never shown.
+- **A cloud sandbox's screen, by ticket.** A screen is watched by VNC in a WebSocket at
+  `/api/integration-sessions/<id>/vnc`, under the same rules as a file's bytes: in the clear, only from this
+  machine or your tailnet; from anywhere else, only inside an end-to-end encrypted stream. Only the
+  workspace's owner can ask for a ticket, over their own signed-in line
+  (`integration_session.vnc_ticket`; never a thread's tool), for a screen of a thread they see. It is 256
+  random bits, opens one connection to that one screen within 30 seconds, is sent as a WebSocket
+  subprotocol rather than in the address, and is never logged. Whoever holds it is weighed again as it is
+  used. The connection ends with the screen, and every one ends when any device's access is revoked.
 - **The local network is yours to open.** The hub offers a local-network address only when you set
   its clients' address beyond this machine (`PILL_HUB_CLIENTS=0.0.0.0:<port>`). Turning `lan` off in
   the connection settings stops offering it to screens; the hub still listens where you told it to.
@@ -654,7 +721,9 @@ dials nothing you did not ask for.
 ## Trust, approvals and containment
 
 An agent in a thread can change most settings through the same tools you use. The record, not the
-agent, decides whether a call applies at once or raises an ask in your Inbox. Four things decide it.
+agent, decides whether a call applies at once or raises an ask in your Inbox. (A `job_start` sent with
+`if_allowed: true` is refused instead, with no ask, wherever your approval would be needed.) Four things
+decide it.
 
 **1. Your direct word.** A thread applies one of your settings itself only while its turn runs on your
 own message, or on the same request carried on (a helper it started, a peer's answer to it, your yes to
@@ -1482,6 +1551,8 @@ these from a caller that shows the local key alone, and takes them only from a s
   member's go (`hold.release`) or taking off a wait on one (`wait.remove`, `item.wait` with `replace`; a hold that
   waits for a time or a task is not held), spending a saved reset
   (`account.spend_reset`), and rolling Production back (`integration.web_deploy_rollback`);
+- taking a cloud sandbox's screen over from its agent, or handing it back (`integration_session.takeover`), and
+  asking for a ticket that watches and drives one (`integration_session.vnc_ticket`);
 - anything in the Vault that is yours alone. A refusal comes before what was sent is read, so it says nothing of
   what the Vault holds:
   - keeping, replacing or deleting a secret, putting an earlier version back, and saying whose it is or who may

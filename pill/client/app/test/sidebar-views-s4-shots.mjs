@@ -152,12 +152,12 @@ try {
     {
       name: "project-sidebar-open-view",
       async open() {
-        // The open-item invariant: the last pinned row open, kept in sight past the cap.
+        // The last pinned row open, in its own place.
         const last = w.views[w.views.length - 1];
         if (!last) return "no project View";
         await fresh();
         const onPhone = await app.run(`matchMedia("(max-width: 600px)").matches`);
-        // On a desktop or an iPad: the sixth pinned row, a Deliverable past the cap of five (Launch plan), open.
+        // On a desktop or an iPad: the sixth pinned row, a Deliverable (Launch plan), open.
         if (!onPhone) {
           if (!w.pin) return `no pinned Deliverable: ${w.said.join("; ")}`;
           await go({ kind: "view", slug: w.pin });

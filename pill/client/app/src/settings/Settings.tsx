@@ -75,6 +75,7 @@ import { DEFAULT_SNOOZE_PRESETS, resetSnoozePresets, setSnoozePresets, snoozePre
 import type { SnoozePresetSpec } from "../shell/settle";
 import { setTheme, shownTheme } from "../theme";
 import { openOnboarding } from "../onboarding/parts";
+import { overviewOffered } from "../project/overviewOffered";
 import type { Theme } from "../theme";
 import { coreIn, listed, openSettings, routeArea, useSettings } from "./state";
 import { LANGUAGE, agentsDrawn, generalDrawn, wordsFound } from "./find";
@@ -579,6 +580,9 @@ export const SECTION_SWITCHES: readonly SectionSwitch[] = [
   { name: "Settled discussions", spoken: "Show settled discussions", on: (p) => !p.hideSettledDiscussions, field: "hide_settled_discussions", flip: true, words: "sidebar sections settled hide" },
 ];
 
+/** Those drawn: where a project's Overview lists its outcomes the sidebar has none, so their switch says nothing there. */
+const sectionSwitches = (): readonly SectionSwitch[] => (overviewOffered() ? SECTION_SWITCHES.filter((k) => k.field !== "hide_settled_outcomes") : SECTION_SWITCHES);
+
 /**
  * "Sidebar": which sections a thread list shows, on the member's own `ui_prefs`, sent with `member.set_ui_prefs` and
  * drawn at once (the sync package predicts the member row), so the sidebar changes before the hub answers; a refusal
@@ -592,7 +596,7 @@ function SidebarSections(): JSX.Element {
   return (
     <LSection find="Sidebar" name={t("settings.settings.sidebar")} id="us-ss" note={t("settings.settings.hiddenSectionsStaySearch")}>
       <LRows>
-        <For each={SECTION_SWITCHES}>{(k) => <LSwitch find={k.name} name={said(k.name)} label={said(k.spoken)} help={k.help} describedBy="us-ss-n" checked={k.on(prefs())} disabled={!me()} onChange={(on) => wrote("member.set_ui_prefs", { [k.field]: k.flip ? !on : on })} />}</For>
+        <For each={sectionSwitches()}>{(k) => <LSwitch find={k.name} name={said(k.name)} label={said(k.spoken)} help={k.help} describedBy="us-ss-n" checked={k.on(prefs())} disabled={!me()} onChange={(on) => wrote("member.set_ui_prefs", { [k.field]: k.flip ? !on : on })} />}</For>
       </LRows>
     </LSection>
   );
@@ -861,7 +865,7 @@ export function generalIndex(list: Row[] = []): PageFind[] {
     // "Disconnect & sign out this device" only where General draws it: never in the desktop app (`SignOutHere`).
     ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), appimage: appImageOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, appearance: !appearanceListed(), language: hasFeature(I18N_CHINESE) ? t("settings.language.name") : null }),
     // "Sidebar", by the switches' spoken names.
-    ...SECTION_SWITCHES.map((k) => ({ name: k.spoken, words: k.words, path: [] })),
+    ...sectionSwitches().map((k) => ({ name: k.spoken, words: k.words, path: [] })),
     ...snoozePresets().map((p) => ({ name: p.label, words: `snooze ${p.label}`, path: ["snooze", p.id] })),
     // Resources, and each by its name, while any is drawn.
     ...resourceFinds(resourceNames()),

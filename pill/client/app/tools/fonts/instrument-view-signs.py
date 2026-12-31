@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The signs a View types where an icon would stand (▾ ⋯ → …), for its frame alone: one more face of Instrument Sans for its
-words, and one of JetBrains Mono for its code.
+"""The signs a View types where an icon would stand (▾ ⋯ → …): one more face of Instrument Sans for its words, and one of
+JetBrains Mono for its code. The app itself takes the four arrows from them, and no more (src/design/fonts.css).
 
 A View is written by an agent or ships with Pill, and types these in its own words: `button("Decide ▾")`, `button("⋯")`,
 "W12 → W14". The Latin files the app ships have none of them, so each was drawn in whatever face the machine had, and as an
@@ -13,9 +13,13 @@ empty box where it had none. They come from two places, neither a new drawing:
 
 In code every sign is one character wide (0.600 em), so what follows it stays in its column.
 
+`‹` and `›` are apart, in a face of their own that holds nothing else and comes from no font ("Pill Chevrons"): in words the
+two are quotation marks, so kit.css names that face only where a View types them for an icon, and holds it itself.
+
   pip install fonttools==4.60.1 brotli==1.1.0 skia-pathops==0.9.2
   python3 instrument-view-signs.py <InstrumentSans[wdth,wght].ttf> <JetBrainsMono[wght].ttf> <out folder>   build, then check
-  python3 instrument-view-signs.py --check [<folder>]                                    check the two the app ships
+  python3 instrument-view-signs.py --chevrons                                            build that one into kit.css, then check
+  python3 instrument-view-signs.py --check [<folder>]                                    check the two the app ships, and that one
   python3 instrument-view-signs.py --range                                               print their `unicode-range`
 
 The inputs are `ofl/instrumentsans/InstrumentSans[wdth,wght].ttf` and `ofl/jetbrainsmono/JetBrainsMono[wght].ttf` of
@@ -23,7 +27,9 @@ github.com/google/fonts, each held to its SHA-256. The same inputs give the same
 no font name, and each covers the whole of the file made from its font, Pill's icons in it too.
 """
 
+import base64
 import hashlib
+import io
 import re
 import sys
 from pathlib import Path
@@ -31,6 +37,7 @@ from typing import NamedTuple
 
 import pathops
 from fontTools import subset
+from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.svgLib.path import parse_path
@@ -40,6 +47,7 @@ from fontTools.varLib import instancer
 APP = Path(__file__).resolve().parents[2]
 FONTS = APP / "public" / "fonts"
 ICONS = APP / "src" / "sidebar-pages" / "icons.ts"
+KIT = APP / "src" / "sidebar-pages" / "kit.css"
 
 ARROWS = "→←↔↗"
 MIDDLE = 0.36  # the middle of both faces' line, (0.97 - 0.25) / 2 and (1.02 - 0.3) / 2: where a flex row centres an icon
@@ -94,6 +102,13 @@ CODE = Face(
     CELL,
 )
 FACES = (WORDS, CODE)
+# As `▸ ◂`, each as wide as the quotation mark it stands for: a View was laid out round that, and a wider one breaks a full
+# line in two. Their ink is a little wider than it, so the point hangs past the edge it is set against, as a margin's
+# punctuation does: the back one further, to stand off the words after it as the mark did. One is the other's mirror, so a
+# browser that turns them round in a right-to-left line has them right.
+CHEVRONS = {"‹": Sign("chevron-right", CHEVRON, None, "flip"), "›": Sign("chevron-right", CHEVRON)}
+HANG = {"‹": 0.08, "›": 0.03}
+IN_KIT = re.compile(r'(@font-face \{ font-family: "Pill Chevrons"; src: url\(data:font/woff2;base64,)([\w+/=]*)(\))')
 SIGNS = "".join(WORDS.drawn) + ARROWS
 MOST_BYTES = 3 * 1024
 NAMES = (0, 1, 2, 3, 4, 5, 6, 13, 14)
@@ -170,8 +185,66 @@ def build(face: Face, source: str, out: Path) -> None:
     font.save(out)
 
 
-def box(font: TTFont, char: str, weight: int) -> tuple:
-    glyphs = font.getGlyphSet(location={"wght": weight})
+def chevron(char: str, latin: TTFont) -> tuple:
+    """A chevron as `draw` gives one, in the words' own width for that character."""
+    sign, em, hang = CHEVRONS[char], latin["head"].unitsPerEm, HANG[char]
+    left, _, right, _ = inked(sign).bounds
+    inner = box(latin, char, 400)[4] - (right - left) * sign.grid / 24 + hang
+    return draw(sign._replace(room=(-hang, inner) if sign.way == "flip" else (inner, -hang)), None, em)
+
+
+def build_chevrons() -> None:
+    latin = TTFont(FONTS / WORDS.latin)
+    em, line = latin["head"].unitsPerEm, latin["hhea"]
+    names = {char: f"uni{ord(char):04X}" for char in CHEVRONS}
+    drawn = {names[char]: chevron(char, latin) for char in CHEVRONS}
+    empty = TTGlyphPen(None).glyph()
+    font = FontBuilder(em, isTTF=True)
+    font.setupGlyphOrder([".notdef", *drawn])
+    font.setupCharacterMap({ord(char): name for char, name in names.items()})
+    font.setupGlyf({".notdef": empty, **{name: glyph for name, (glyph, _) in drawn.items()}})
+    font.setupHorizontalMetrics({".notdef": (em // 2, 0), **{name: (width, font.font["glyf"][name].xMin) for name, (_, width) in drawn.items()}})
+    # The words' own line, so a chevron never moves the one it stands in.
+    font.setupHorizontalHeader(ascent=line.ascent, descent=line.descent, lineGap=line.lineGap)
+    font.setupOS2(sTypoAscender=line.ascent, sTypoDescender=line.descent, sTypoLineGap=line.lineGap, usWinAscent=line.ascent, usWinDescent=-line.descent, achVendID="PILL")
+    font.setupNameTable({"copyright": "Pill's own icons (pill.dev)", "familyName": "Pill Chevrons", "styleName": "Regular", "uniqueFontIdentifier": "1.000;PillChevrons", "fullName": "Pill Chevrons", "version": "Version 1.000", "psName": "PillChevrons"}, mac=False)
+    font.setupPost(keepGlyphNames=False)
+    font.font["head"].created = font.font["head"].modified = 0
+    font.font.recalcTimestamp = False
+    font.font.flavor = "woff2"
+    out = io.BytesIO()
+    font.save(out)
+    kit, put = IN_KIT.subn(lambda m: m[1] + base64.b64encode(out.getvalue()).decode() + m[3], KIT.read_text("utf8"))
+    if put != 1:
+        sys.exit(f"{KIT.name}: {put} places for the chevrons, not one")
+    KIT.write_text(kit, "utf8")
+
+
+def check_chevrons() -> None:
+    data = base64.b64decode(IN_KIT.search(KIT.read_text("utf8"))[2])
+    font, latin = TTFont(io.BytesIO(data)), TTFont(FONTS / WORDS.latin)
+    a, b = font["hhea"], latin["hhea"]
+    at = {char: box(font, char) for char in CHEVRONS}
+    (l0, d0, l1, d1, lw), (r0, e0, r1, e1, rw) = at.values()
+    tells = {
+        f"{KIT.name}'s chevrons: a WOFF2 file of {len(data)} bytes, at most 1024": data[:4] == b"wOF2" and len(data) <= 1024,
+        "‹ and › alone": set(font.getBestCmap()) == {ord(c) for c in CHEVRONS},
+        "nothing in it from another's font": font["name"].getDebugName(0) == "Pill's own icons (pill.dev)" and font["name"].getDebugName(1) == "Pill Chevrons",
+        f"{WORDS.latin}'s own line": (a.ascent, a.descent, a.lineGap, font["head"].unitsPerEm) == (b.ascent, b.descent, b.lineGap, latin["head"].unitsPerEm),
+        f"‹ {l1 - l0:.3f} by {d1 - d0:.3f} em: › the other way": max(abs((l1 - l0) - (r1 - r0)), abs(d0 - e0), abs(d1 - e1), abs(lw - rw)) <= 0.0011,
+        f"‹ {-l0:.3f} em past its edge and {lw - l1:.3f} off the words, › {r1 - rw:.3f} past its own": max(abs(-l0 - HANG["‹"]), abs(r1 - rw - HANG["›"])) <= 0.0011,
+        f"as wide as the words' own, {lw:.3f} em": all(abs(at[char][4] - box(latin, char, 400)[4]) <= 0.0011 for char in CHEVRONS),
+        "on the middle of the words' line": abs((d0 + d1) / 2 - MIDDLE) <= 0.002,
+    }
+    for words, ok in tells.items():
+        print(f"{'ok  ' if ok else 'FAIL'} {words}")
+    if not all(tells.values()):
+        sys.exit(f"{KIT}: its chevrons are wrong")
+    print(f"{hashlib.sha256(data).hexdigest()}  the chevrons in {KIT.name}")
+
+
+def box(font: TTFont, char: str, weight: int | None = None) -> tuple:
+    glyphs = font.getGlyphSet(location={"wght": weight} if weight else None)
     glyph, pen = glyphs[font.getBestCmap()[ord(char)]], BoundsPen(glyphs)
     glyph.draw(pen)
     em = font["head"].unitsPerEm
@@ -245,6 +318,10 @@ if __name__ == "__main__":
     elif args[:1] == ["--check"] and len(args) <= 2:
         for face in FACES:
             check(face, Path(args[1] if len(args) == 2 else FONTS) / face.file)
+        check_chevrons()
+    elif args == ["--chevrons"]:
+        build_chevrons()
+        check_chevrons()
     elif len(args) == 3 and not args[0].startswith("-"):
         for face, source in zip(FACES, args):
             build(face, source, Path(args[2]) / face.file)

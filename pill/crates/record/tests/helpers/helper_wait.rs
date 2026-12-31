@@ -2310,7 +2310,7 @@ fn a_stopped_helper_keeps_its_job_end_and_lets_its_parent_go() {
     let build = started_errand(&mut s, "The build");
     started_errand(&mut s, "The audit");
     started_errand(&mut s, "The survey");
-    let job: JobId = made(&s.w.ok(World::agent(&build), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: build.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None })));
+    let job: JobId = made(&s.w.ok(World::agent(&build), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: build.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false })));
     ended(&mut s.w, &s.first);
     s.w.pass(MINUTE);
     ended(&mut s.w, &build);
@@ -3483,7 +3483,7 @@ fn a_tick_never_lets_go_of_a_helper_still_to_run() {
                 s.w.member(),
                 Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: Default::default() }),
             );
-            s.w.ok(World::agent(t), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None }));
+            s.w.ok(World::agent(t), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false }));
             ended(&mut s.w, t);
         }),
         ("work held in the background", |s, t| {

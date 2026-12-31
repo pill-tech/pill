@@ -1874,6 +1874,7 @@ pub fn available(folders: &[PathBuf], kind: Option<pill_proto::places::PluginAtt
             let installed = plugins.iter().any(|plugin| plugin.id == id);
             let attached = providers.iter().any(|provider| provider.plugin == id || provider.package.as_deref() == Some(path.as_str()));
             let resources = if of_kind == "sandbox" { manifest_resources(&manifest) } else { None };
+            let screen = of_kind == "sandbox" && manifest.pointer("/capabilities/screen") == Some(&Value::Bool(true));
             found.push(json!({
                 "id": id,
                 "name": crate::sandboxes::shown_name(if name.is_empty() { &id } else { &name }),
@@ -1888,6 +1889,9 @@ pub fn available(folders: &[PathBuf], kind: Option<pill_proto::places::PluginAtt
             }));
             if let (Some(resources), Some(item)) = (resources, found.last_mut().and_then(Value::as_object_mut)) {
                 item.insert("resources".into(), resources);
+            }
+            if let (true, Some(item)) = (screen, found.last_mut().and_then(Value::as_object_mut)) {
+                item.insert("capabilities".into(), json!({ "screen": true }));
             }
         }
     }
@@ -2149,9 +2153,10 @@ impl RecordBook {
     /// record would show the last answer before it was stopped, a good one
     /// among them: it is said to be down instead, in the hub's own words
     /// (why it failed may hold a path or the plugin's log: that goes to the
-    /// hub's log alone). One that starts after that is asked how it is once
-    /// more, as the record takes a recovery only from a second good check,
-    /// and the next would be minutes away.
+    /// hub's log alone). One that starts well with any fault kept that
+    /// blocks (that one, or one of before it was stopped: a key since
+    /// changed) is asked how it is once more, as the record takes a recovery
+    /// only from a second good check, and the next would be minutes away.
     pub async fn start_ended(&self, host: &Host, channel: &str, result: &Result<Health, String>) {
         if result.is_err() {
             let down = Health { error_kind: Some("plugin_failed".into()), ..Health::failing(NOT_STARTED) };
@@ -2163,7 +2168,7 @@ impl RecordBook {
         }
         let key = Needs::Channel { channel: channel.to_owned() }.key();
         let kept = self.inner.record.read(move |store| store.find::<pill_proto::Health>(&key)).await;
-        if kept.is_ok_and(|kept| kept.is_some_and(|kept| kept.state.blocks() && kept.reason == NOT_STARTED)) {
+        if kept.is_ok_and(|kept| kept.is_some_and(|kept| kept.state.blocks())) {
             let _ = host.health(channel).await;
         }
     }
@@ -3705,9 +3710,10 @@ mod available_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A sandbox plugin's manifest may say its `resources` (GPUs, macOS):
-    /// listed, sanitized, for the picker's badges; never for a channel,
-    /// never when empty or not a catalog, and the plugin is never run.
+    /// A sandbox plugin's manifest may say its `resources` (GPUs, macOS) and
+    /// that its sandboxes have a screen: listed, sanitized, for the picker's
+    /// badges; never for a channel, never when empty or not a catalog, and
+    /// the plugin is never run.
     #[test]
     fn a_sandbox_plugin_s_resources_are_listed_from_its_manifest() {
         let root = std::env::temp_dir().join(format!("pill-available-res-{}", std::process::id()));
@@ -3723,13 +3729,19 @@ mod available_tests {
         put("mac", serde_json::json!({ "id": "dev.example.mac", "name": "Mac Box", "version": "1", "kind": "sandbox", "resources": { "macos": { "min_lease_hours": 24, "xcode_preinstalled": true, "vcpu": 99999 } } }));
         put("empty", serde_json::json!({ "id": "dev.example.empty", "name": "Empty", "version": "1", "kind": "sandbox", "resources": {} }));
         put("junk", serde_json::json!({ "id": "dev.example.junk", "name": "Junk", "version": "1", "kind": "sandbox", "resources": "lots" }));
-        put("chat", serde_json::json!({ "id": "dev.example.chat", "name": "Chat", "version": "1", "kind": "channel", "resources": { "gpus": ["L4"] } }));
+        put("chat", serde_json::json!({ "id": "dev.example.chat", "name": "Chat", "version": "1", "kind": "channel", "resources": { "gpus": ["L4"] }, "capabilities": { "screen": true } }));
+        put("screen", serde_json::json!({ "id": "dev.example.screen", "name": "Screen Box", "version": "1", "kind": "sandbox", "capabilities": { "screen": true, "resume": true } }));
+        put("said", serde_json::json!({ "id": "dev.example.said", "name": "Said", "version": "1", "kind": "sandbox", "capabilities": { "screen": "yes" } }));
         let all = available(std::slice::from_ref(&root), None, &[], &[]);
         let by = |id: &str| all.iter().find(|p| p["id"] == id).unwrap().clone();
         assert_eq!(by("dev.example.gpu")["resources"], serde_json::json!({ "max_vcpu": 8, "gpus": ["L4", "H100"] }));
         assert_eq!(by("dev.example.mac")["resources"], serde_json::json!({ "macos": { "min_lease_hours": 24, "xcode_preinstalled": true } }), "an insane number dropped");
         for id in ["dev.example.empty", "dev.example.junk", "dev.example.chat"] {
             assert!(by(id).get("resources").is_none(), "{id}: {all:?}");
+        }
+        assert_eq!(by("dev.example.screen")["capabilities"], serde_json::json!({ "screen": true }), "the badge's alone");
+        for id in ["dev.example.gpu", "dev.example.said", "dev.example.chat"] {
+            assert!(by(id).get("capabilities").is_none(), "{id}: {all:?}");
         }
         assert!(!root.join("gpu").join("ran").exists() && !root.join("ran").exists(), "never run to be listed");
         let _ = std::fs::remove_dir_all(&root);

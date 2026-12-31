@@ -49,7 +49,7 @@ test("a text added to the folder is listed with nothing else changed; one no pho
     const at = (file) => (({ name, group }) => [name, group])(listed.find((t) => t.file === file));
     assert.deepEqual(at("EPL-2.0.txt"), ["EPL-2.0", "texts"], "one the catalog has no name for, under no prefix");
     assert.deepEqual(at("LICENSE-Unicode-3.0.txt"), ["Unicode License 3.0", "texts"]);
-    assert.deepEqual(at("LICENSE-MPL-2.0.txt"), ["MPL-2.0", "texts"], "one the catalog has no name for");
+    assert.deepEqual(at("LICENSE-MPL-2.0.txt"), ["Mozilla Public License 2.0", "texts"]);
     assert.deepEqual(at("OFL-NewFaceMono.txt"), ["New Face Mono", "fonts"]);
     writeFileSync(join(dir, "COPYING"), "x");
     assert.throws(() => licenseIndex(dir), /COPYING cannot be opened in the app/);
@@ -59,7 +59,7 @@ test("a text added to the folder is listed with nothing else changed; one no pho
 });
 
 test("an entry says the licence its file is", () => {
-  const says = { "BSD-3-Clause": /Redistributions in binary form must reproduce/, "Apache-2.0": /Apache License\s+Version 2\.0/, "GPL-3.0": /GNU GENERAL PUBLIC LICENSE\s+Version 3/, "LGPL-3.0": /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 3/, "Unicode-3.0": /UNICODE LICENSE V3/i };
+  const says = { "BSD-3-Clause": /Redistributions in binary form must reproduce/, "Apache-2.0": /Apache License\s+Version 2\.0/, "GPL-3.0": /GNU GENERAL PUBLIC LICENSE\s+Version 3/, "LGPL-3.0": /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 3/, "MPL-2.0": /Mozilla Public License Version 2\.0/, "Unicode-3.0": /UNICODE LICENSE V3/i };
   for (const t of C.LICENSE_TEXTS) {
     if (t.spdx === "OFL-1.1") assert.match(text(t.file), /SIL OPEN FONT LICENSE\s+Version 1\.1/i, t.file);
     else if (t.group !== "notices") assert.match(text(t.file), says[t.spdx], t.file);

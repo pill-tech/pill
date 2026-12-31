@@ -7,21 +7,26 @@
 //!   an empty workspace.
 //! - **No key ever leaves the hub.** Each repository is cloned on the hub,
 //!   shallow and bare, into a folder only the hub's user reads, removed
-//!   once it is sent ([`Cloned`]). Its packed clone (never its key) is also
-//!   kept beside that folder, in `<work>-cache` (only the hub's user's), by
-//!   its address and the key it was cloned with (or none), so it is never
-//!   sent for another key or none: sent again while its forge's `HEAD` is
-//!   the same, and for up to a day while the forge fails for a while (never
-//!   once it refuses, which drops it, nor because the hub ran out of time
-//!   to clone it); none kept past 7 days unused, nor past 4 GiB in all.
+//!   once it is sent ([`Cloned`]). A bare mirror of it (never its key) is
+//!   also kept beside that folder, in `<work>-cache` (only the hub's
+//!   user's), by its address and the key it was cloned with (or none), so it
+//!   is never sent for another key or none: sent from again while its
+//!   forge's `HEAD` is the same, brought forward by what is new alone once
+//!   that moves on ([`fetch_into_mirror`]), and sent from for up to a day
+//!   while the forge fails for a while (never once it refuses, which drops
+//!   it, nor because the hub ran out of time to fetch it). One found broken
+//!   is cloned afresh. All of it is packed only for a sandbox that needs all
+//!   of it ([`Cloned::pack`]), and that kept beside the mirror. None is kept
+//!   past 7 days unused, nor past 4 GiB in all.
 //!   Its forge is asked, and it is cloned, by one task for all that seed it
 //!   at once ([`join_refresh`]), with a clone's whole time of its own: a
 //!   seeding out of its own time stops waiting, and never the task.
 //!   Its account's key reaches Git there alone: through a one-shot `GIT_ASKPASS` that reads it from a file in
 //!   that folder, answers only the forge's own address, and with redirects
 //!   off. Never on a command line. The sandbox is sent the clone (a
-//!   tarball of the bare repository, in pieces over `exec`'s stdin) and
-//!   makes its checkout from it: no key is in what it is sent, what it
+//!   tarball of the bare repository: in one call where its provider's plugin
+//!   unpacks an archive there ([`send_whole`]), else in pieces over `exec`'s
+//!   stdin) and makes its checkout from it: no key is in what it is sent, what it
 //!   runs, or what it keeps, so none is ever in a snapshot either.
 //! - **A key for its own forge alone.** An account's key goes with a
 //!   repository only when the repository's address is on the account's
@@ -32,13 +37,23 @@
 //!   not make that. One repository goes into it; several each into a
 //!   folder of their own, named for the repository.
 //! - **Once, never in the way.** Only a sandbox made fresh is seeded, a
-//!   repository already there is left as it is, and seeding keeps to a
-//!   time and a size ([`SeedLimits`]). A repository the thread does not
+//!   repository already there is left as it is (but for one this put there,
+//!   below), and seeding keeps to a time and a size ([`SeedLimits`]). A repository the thread does not
 //!   need that the hub or its forge fails (gone, refused, too large), or
 //!   whose folder is taken, is said (its key hidden) and left out, and the
 //!   thread starts in its workspace anyway. One the sandbox or the way to
 //!   it fails, or the seeding's own time ends before, is never left out:
 //!   the seeding fails, to be made afresh.
+//! - **Only what is new, where most is there.** A sandbox whose disk came
+//!   with a checkout seeded before (a warm base's) and untouched since
+//!   ([`PREPARE`]) is sent nothing where that is the forge's `HEAD`, else
+//!   what changed since alone ([`delta_on_hub`], [`UPDATE`]), worked out on
+//!   the hub with nothing more asked of the forge where its mirror knows of
+//!   that commit; where that
+//!   cannot be, its whole clone, in place of the one there. One with
+//!   anything of anyone's own in it is never touched, and sent nothing.
+//!   One it cannot tell of in time is looked at again, longer
+//!   ([`look_again`]), and only then replaced.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -51,7 +66,7 @@ use pill_record::{SqliteStore, StoreError};
 
 use crate::keys::Keys;
 use crate::sandbox_bin::{exec_failed, plugin_error};
-use crate::sandboxes::{redact_token, Sandboxes};
+use crate::sandboxes::{redact_token, PluginError, Sandboxes, TarCompression, TarUpload};
 
 /// One repository to clone.
 #[derive(Clone, PartialEq)]
@@ -322,123 +337,14 @@ pub const PIECE: usize = 2 * 1024 * 1024;
 /// How many pieces of one clone are on their way to the sandbox at once: no
 /// more of it than that is ever in the hub's memory. Each is a process of
 /// the provider's plugin too, so with [`SEED_CONCURRENCY`] one sandbox's
-/// seeding runs 16 at most.
-pub const SEND_CONCURRENCY: usize = 4;
+/// seeding runs 32 at most.
+pub const SEND_CONCURRENCY: usize = 8;
 
-/// Makes the workspace (`$1`), or the user's own where that cannot be
-/// made, and says where it is.
-pub const PREPARE: &str = r#"set -eu
-w="$1"
-if ! mkdir -p "$w" 2>/dev/null || ! [ -w "$w" ]; then
-  w="$HOME/workspace"
-  mkdir -p "$w"
-fi
-cd "$w"
-pwd -P
-"#;
-
-/// Writes what is on stdin (base64) as `$1`, in a folder only the sandbox
-/// user reads: a whole clone, or one piece of it (`<clone>.p000000` and on,
-/// [`send`]). Written over, never added to, so one run twice is the same.
-pub const RECEIVE: &str = r#"set -eu
-umask 077
-d="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed"
-mkdir -p "$d"
-base64 -d > "$d/$1"
-"#;
-
-/// Makes the checkout of `$3` in `$2` under the workspace `$1` from the
-/// clone received as `$4` (a tarball of a bare repository, gzipped where it
-/// is named `.tgz`), whole or in pieces (`$4.p000000` and on, in order,
-/// never joined on disk): unpacked as the sandbox user's own whoever packed
-/// it, its remote the plain address, its branch tracking the remote's. What was received is removed on any
-/// exit, and a checkout that fails leaves nothing of itself: it is moved
-/// aside whole (`<it>.pill-gone.$4`, beside it, so in one step) before it is
-/// deleted, so one killed as it cleans up never leaves a `.git` that lost
-/// its mark; the next try deletes what one left aside. A checkout
-/// already there is left as it is; one still being made (by an earlier try
-/// whose `exec` was cut, marked `.git/.pill-seeding` until it is whole)
-/// fails ([`STILL_MADE`]), never taken for one made. Stopped by a signal it
-/// can clean up after, it ends as a shell says that signal (128 and it), so
-/// it reads as cut off, not as failed of its own. Where Git has no `user.name` or
-/// `user.email` for it, each missing one is set in the repository alone to
-/// the person's identity `$5`/`$6` ([`identity_of`]); the email to its
-/// `HEAD`'s author's instead where that is the same no-reply address, or it
-/// in the forge's `<id>+` form (GitHub, GitLab) or `<id>-` form (GitLab
-/// alone), digits alone before the login. `HEAD`'s author's name is never
-/// taken: only `$5` was checked to be no AI tool's. Never one set already,
-/// none at all without `$5` and `$6`, and best effort: the checkout is made
-/// before, and a failure to set it never undoes it.
-pub const CHECKOUT: &str = r#"set -eu
-w="$1"; dir="$2"; url="$3"; name="$4"; gname="${5:-}"; gmail="${6:-}"
-b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$name"
-ok=0; made=0
-if [ "$dir" = "." ]; then dest="$w"; mine="$w/.git"; else dest="$w/$dir"; mine="$dest"; fi
-finish() {
-  rm -f "$b" "$b".p*
-  if [ "$ok" -ne 1 ] && [ "$made" -eq 1 ] && [ -e "$mine" ]; then
-    # Not moved, it stays, marked: never deleted in place.
-    if mv -f "$mine" "$mine.pill-gone.$name"; then rm -rf "$mine.pill-gone.$name" || true; fi
-  fi
-}
-trap finish EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-# What an earlier try, killed as it cleaned up, left aside.
-rm -rf "$mine".pill-gone.* || true
-if [ -e "$dest/.git" ]; then
-  if [ -e "$dest/.git/.pill-seeding" ]; then
-    ok=1
-    echo "an earlier checkout of it is still being made" >&2
-    exit 1
-  fi
-  ok=1
-  echo "already"
-  exit 0
-fi
-if [ "$dir" = "." ] && [ -n "$(ls -A "$w" 2>/dev/null)" ]; then
-  echo "the workspace is not empty" >&2
-  exit 3
-fi
-if [ -e "$mine" ]; then
-  echo "$mine is there already" >&2
-  exit 3
-fi
-made=1
-mkdir -p "$dest/.git"
-: > "$dest/.git/.pill-seeding"
-unpack() {
-  case "$name" in
-    *.tgz) tar -xozf "$1" -C "$dest/.git" ;;
-    *) tar -xof "$1" -C "$dest/.git" ;;
-  esac
-}
-if [ -f "$b" ]; then
-  unpack "$b"
-elif [ -f "$b.p000000" ]; then
-  cat "$b".p* | unpack -
-else
-  echo "its clone was not received" >&2
-  exit 1
-fi
-g() { git -c safe.directory="$dest" -C "$dest" "$@"; }
-g config core.bare false
-# Its own exit 3 (one there already) is never taken for a refusal's.
-g remote set-url origin "$url" 2>/dev/null || g remote add origin "$url" || exit 1
-g config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
-if g rev-parse --verify -q HEAD >/dev/null 2>&1; then
-  g reset --hard -q
-  br="$(g symbolic-ref --short -q HEAD 2>/dev/null || true)"
-  if [ -n "$br" ]; then
-    g update-ref "refs/remotes/origin/$br" HEAD
-    g config "branch.$br.remote" origin
-    g config "branch.$br.merge" "refs/heads/$br"
-  fi
-fi
-rm -f "$dest/.git/.pill-seeding"
-ok=1
-if [ -n "$gname" ] && [ -n "$gmail" ] && { ! g config --get user.name >/dev/null 2>&1 || ! g config --get user.email >/dev/null 2>&1; }; then
+/// The person's identity (`$gname`, `$gmail`) set in the checkout `g` runs
+/// Git in, as [`CHECKOUT`] says.
+macro_rules! identity {
+    () => {
+        r#"if [ -n "$gname" ] && [ -n "$gmail" ] && { ! g config --get user.name >/dev/null 2>&1 || ! g config --get user.email >/dev/null 2>&1; }; then
   he="$(g log -1 --format=%ae HEAD 2>/dev/null || true)"
   low() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
   lhe="$(low "$he")"; lmail="$(low "$gmail")"
@@ -458,16 +364,422 @@ if [ -n "$gname" ] && [ -n "$gmail" ] && { ! g config --get user.name >/dev/null
   g config --get user.name >/dev/null 2>&1 || g config user.name "$gname" || true
   g config --get user.email >/dev/null 2>&1 || g config user.email "$gmail" || true
 fi
-echo "cloned"
+"#
+    };
+}
+
+/// Makes the workspace (`$1`), or the user's own where that cannot be
+/// made, and says where it is, last. Before that, what seeding it can be
+/// spared: `pill-zstd` where the sandbox can unpack that; `pill-home` and
+/// where Pill's own folder is, where there is something to seed and what it
+/// is sent can be received there (made as [`RECEIVE`] makes it, for an
+/// archive unpacked there: [`send_whole`]); and how each
+/// repository asked of (its folder and its address, by twos after `$2`)
+/// stands there. Nothing for one that is not there, else its commit (`-`
+/// where not known) and its folder, after:
+///
+/// - `pill-have`, then the commit and `named`: seeded there before
+///   ([`CHECKOUT`]'s mark, `.git/pill-seeded`), with nothing of anyone's own
+///   since. `named` is 1 where Git has a `user.name` and `user.email` for it.
+/// - `pill-kept`: not seeded there, or with something of someone's own.
+/// - `pill-unsure`: seeded there, and which of the two could not be told:
+///   Git failed, or had no time left; its mark could not be read, or is
+///   empty; or an earlier checkout of it never ended.
+///
+/// Nothing of one's own: `HEAD` is the commit seeded, no other branch,
+/// stash or worktree is there, its remote is the address asked of, and Git
+/// finds nothing changed nor untracked (what it ignores aside).
+///
+/// All of that is given `$2` seconds together (by `timeout`, where the
+/// sandbox has it), so a slow disk never keeps the workspace from being said.
+pub const PREPARE: &str = r#"set -eu
+w="$1"; shift
+if ! mkdir -p "$w" 2>/dev/null || ! [ -w "$w" ]; then
+  w="$HOME/workspace"
+  mkdir -p "$w"
+fi
+cd "$w"
+w="$(pwd -P)"
+if command -v zstd >/dev/null 2>&1; then echo "pill-zstd"; fi
+end="$(date +%s)"
+if [ "$#" -gt 0 ]; then end=$((end + $1)); shift; fi
+own="${PILL_SANDBOX_HOME:-${HOME:+$HOME/.pill}}"
+if [ "$#" -gt 0 ] && [ -n "$own" ] && (umask 077; mkdir -p "$own/seed") 2>/dev/null; then echo "pill-home $own"; fi
+bound=0
+if command -v timeout >/dev/null 2>&1; then bound=1; fi
+# 124: no time left, as `timeout` says it.
+g() {
+  left=$((end - $(date +%s)))
+  if [ "$left" -le 0 ]; then return 124; fi
+  set -- git -c safe.directory="$d" -C "$d" "$@"
+  if [ "$bound" -eq 1 ]; then set -- timeout "$left" "$@"; fi
+  "$@" 2>/dev/null
+}
+look() {
+  is=kept
+  if [ -e "$d/.git/.pill-seeding" ]; then h=-; is=unsure; return 0; fi
+  h="$(g rev-parse --verify -q HEAD)" || h=-
+  if [ ! -f "$d/.git/pill-seeded" ] || [ -e "$d/.git/worktrees" ]; then return 0; fi
+  # Not read, or empty (its write was cut): which it was cannot be told.
+  was="$(cat "$d/.git/pill-seeded" 2>/dev/null || true)"
+  if [ -z "$was" ]; then is=unsure; return 0; fi
+  if [ "$h" = - ]; then h="$was"; is=unsure; return 0; fi
+  if [ "$h" != "$was" ]; then return 0; fi
+  # Exit 1 is Git's own word that there is none.
+  rc=0; url="$(g config --get remote.origin.url)" || rc=$?
+  if [ "$rc" -gt 1 ]; then is=unsure; return 0; fi
+  if [ "$url" != "$1" ]; then return 0; fi
+  refs="$(g for-each-ref --format='%(objectname)' refs/heads refs/stash)" || { is=unsure; return 0; }
+  if printf '%s\n' "$refs" | grep -v '^$' | grep -qvx "$h"; then return 0; fi
+  changed="$(g status --porcelain)" || { is=unsure; return 0; }
+  if [ -n "$changed" ]; then return 0; fi
+  is=have; named=0
+  if g config --get user.name >/dev/null && g config --get user.email >/dev/null; then named=1; fi
+}
+while [ "$#" -ge 2 ]; do
+  if [ "$1" = "." ]; then d="$w"; else d="$w/$1"; fi
+  if [ -e "$d/.git" ]; then
+    look "$2"
+    if [ "$is" = have ]; then echo "pill-have $h $named $1"; else echo "pill-$is $h $1"; fi
+  fi
+  shift 2
+done
+echo "$w"
 "#;
+
+/// Writes what is on stdin (base64) as `$1`, in a folder only the sandbox
+/// user reads: a whole clone, or one piece of it (`<clone>.p000000` and on,
+/// [`send_in_pieces`]). Written over, never added to, so one run twice is the same.
+pub const RECEIVE: &str = r#"set -eu
+umask 077
+d="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed"
+mkdir -p "$d"
+base64 -d > "$d/$1"
+"#;
+
+/// Makes the checkout of `$3` in `$2` under the workspace `$1` from the
+/// clone received as `$4` (a tarball of a bare repository, gzipped where it
+/// is named `.tgz`, by zstd where `.tar.zst`), whole, in pieces (`$4.p000000` and on, in order,
+/// never joined on disk), or as [`STAGED`] in a folder of that name
+/// ([`send_whole`]): unpacked as the sandbox user's own whoever packed
+/// it, its remote the plain address, its branch tracking the remote's. What was received is removed on any
+/// exit, and a checkout that fails leaves nothing of itself: it is moved
+/// aside whole (`<it>.pill-gone.$4`, beside it, so in one step) before it is
+/// deleted, so one killed as it cleans up never leaves a `.git` that lost
+/// its mark; the next try deletes what one left aside. It is begun the same
+/// way: marked aside (`<it>.pill-new.$4`), then put in place, before what it
+/// takes the place of is deleted. A checkout
+/// already there is left as it is; one still being made (by an earlier try
+/// whose `exec` was cut, marked `.git/.pill-seeding` until it is whole)
+/// fails ([`STILL_MADE`]), never taken for one made. Stopped by a signal it
+/// can clean up after, it ends as a shell says that signal (128 and it), so
+/// it reads as cut off, not as failed of its own. Where Git has no `user.name` or
+/// `user.email` for it, each missing one is set in the repository alone to
+/// the person's identity `$5`/`$6` ([`identity_of`]); the email to its
+/// `HEAD`'s author's instead where that is the same no-reply address, or it
+/// in the forge's `<id>+` form (GitHub, GitLab) or `<id>-` form (GitLab
+/// alone), digits alone before the login. `HEAD`'s author's name is never
+/// taken: only `$5` was checked to be no AI tool's. Never one set already,
+/// none at all without `$5` and `$6`, and best effort: the checkout is made
+/// before, and a failure to set it never undoes it.
+///
+/// With `$7` 1, the checkout there is one [`PREPARE`] found with nothing of
+/// anyone's own: its `.git` is replaced by the clone's, and its files made
+/// the clone's (what Git ignores is kept); or one it could not tell of. The
+/// commit checked out is noted in `.git/pill-seeded`, for a disk kept as it
+/// is now ([`PREPARE`]).
+///
+/// Its mark names what makes it (`checkout`, or `update` for [`UPDATE`]), its
+/// process and the name of what it was sent, which is in that process's own
+/// command line: so a process that only has its number (the mark was on the
+/// disk the sandbox came with) is never taken for it. With `$7` 1, one whose
+/// maker is gone is replaced as any other, and an [`UPDATE`] still running
+/// (its `exec` was cut) is ended first, with all it started. A checkout still
+/// running is not.
+pub const CHECKOUT: &str = concat!(
+    r#"set -eu
+w="$1"; dir="$2"; url="$3"; name="$4"; gname="${5:-}"; gmail="${6:-}"; again="${7:-0}"
+b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$name"
+ok=0; made=0
+if [ "$dir" = "." ]; then dest="$w"; mine="$w/.git"; else dest="$w/$dir"; mine="$dest"; fi
+if [ "$again" = 1 ]; then mine="$dest/.git"; fi
+finish() {
+  rm -rf "$b" "$b".p* || true
+  if [ "$ok" -ne 1 ] && [ "$made" -eq 1 ]; then
+    # Not moved, it stays, marked: never deleted in place.
+    if [ -e "$mine" ] && mv -f "$mine" "$mine.pill-gone.$name"; then rm -rf "$mine.pill-gone.$name" || true; fi
+    rm -rf "$mine.pill-new.$name" || true
+  fi
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# What an earlier try, killed as it cleaned up, left aside.
+rm -rf "$mine".pill-gone.* "$mine".pill-new.* || true
+# Whether process $1 runs, and was sent $2: never for no process, or
+# nothing sent, or one whose command line cannot be read.
+runs() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  if ! { [ -n "$2" ] && [ "$1" -gt 0 ]; } 2>/dev/null; then return 1; fi
+  if [ -r /proc/self/cmdline ]; then
+    [ -r "/proc/$1/cmdline" ] || return 1
+    tr '\0' '\n' 2>/dev/null < "/proc/$1/cmdline" | grep -qxF -e "$2"
+  else
+    kill -0 "$1" 2>/dev/null
+  fi
+}
+# Ends process $1 and all it started: held first, so it starts no other.
+stop() {
+  kill -STOP "$1" 2>/dev/null || return 0
+  for child in $(grep -l "^PPid:[[:space:]]*$1\$" /proc/[0-9]*/status 2>/dev/null); do
+    child="${child#/proc/}"
+    stop "${child%/status}"
+  done
+  kill -KILL "$1" 2>/dev/null || true
+}
+if [ -e "$dest/.git" ]; then
+  if [ -e "$dest/.git/.pill-seeding" ]; then
+    by="$(cat "$dest/.git/.pill-seeding" 2>/dev/null || true)"
+    what="${by%%:*}"; sent="${by#*:}"; pid="${sent%%:*}"; sent="${sent#*:}"
+    free=0
+    if [ "$again" = 1 ]; then
+      case "$what" in
+        update) free=1; if runs "$pid" "$sent"; then stop "$pid"; fi ;;
+        checkout) if ! runs "$pid" "$sent"; then free=1; fi ;;
+      esac
+    fi
+    if [ "$free" -ne 1 ]; then
+      ok=1
+      echo "an earlier checkout of it is still being made" >&2
+      exit 1
+    fi
+  fi
+  if [ "$again" != 1 ]; then
+    ok=1
+    echo "already"
+    exit 0
+  fi
+fi
+if [ "$again" != 1 ] && [ "$dir" = "." ] && [ -n "$(ls -A "$w" 2>/dev/null)" ]; then
+  echo "the workspace is not empty" >&2
+  exit 3
+fi
+if [ "$again" != 1 ] && [ -e "$mine" ]; then
+  echo "$mine is there already" >&2
+  exit 3
+fi
+made=1
+# Made aside with its mark in it, then put in place in one step, and only
+# then is what was there deleted: killed at any point, no `.git` is ever
+# there without its mark but one that is whole.
+new="$mine.pill-new.$name"
+if [ "$mine" = "$dest" ]; then at="$new/.git"; else at="$new"; mkdir -p "$dest"; fi
+mkdir -p "$at"
+echo "checkout:$$:$name" > "$at/.pill-seeding"
+if [ -e "$mine" ]; then mv -f "$mine" "$mine.pill-gone.$name"; fi
+mv -f "$new" "$mine"
+rm -rf "$mine.pill-gone.$name"
+unpack() {
+  case "$name" in
+    *.tgz) tar -xozf "$1" -C "$dest/.git" ;;
+    *.tar.zst) zstd -dcq "$1" | tar -xof - -C "$dest/.git" ;;
+    *) tar -xof "$1" -C "$dest/.git" ;;
+  esac
+}
+if [ -d "$b" ]; then
+  unpack "$b/clone"
+elif [ -f "$b" ]; then
+  unpack "$b"
+elif [ -f "$b.p000000" ]; then
+  cat "$b".p* | unpack -
+else
+  echo "its clone was not received" >&2
+  exit 1
+fi
+g() { git -c safe.directory="$dest" -C "$dest" "$@"; }
+g config core.bare false
+# Its own exit 3 (one there already) is never taken for a refusal's.
+g remote set-url origin "$url" 2>/dev/null || g remote add origin "$url" || exit 1
+g config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+if g rev-parse --verify -q HEAD >/dev/null 2>&1; then
+  g reset --hard -q
+  if [ "$again" = 1 ]; then g clean -fdq; fi
+  br="$(g symbolic-ref --short -q HEAD 2>/dev/null || true)"
+  if [ -n "$br" ]; then
+    g update-ref "refs/remotes/origin/$br" HEAD
+    g config "branch.$br.remote" origin
+    g config "branch.$br.merge" "refs/heads/$br"
+  fi
+  g rev-parse --verify HEAD > "$dest/.git/pill-seeded"
+fi
+rm -f "$dest/.git/.pill-seeding"
+ok=1
+"#,
+    identity!(),
+    r#"echo "cloned"
+"#
+);
+
+/// Brings the checkout of `$2` in the workspace `$1`, found by [`PREPARE`]
+/// at `$4` with nothing of anyone's own, to `$5` on the branch `$6` (none:
+/// detached), from what changed since, received as `$3` (a Git bundle, as
+/// [`CHECKOUT`] finds a clone). Without `$3` it is there already. Then the person's
+/// identity (`$7`, `$8`) is set as [`CHECKOUT`] sets it.
+///
+/// It is marked as being made while it is changed, as [`CHECKOUT`]'s is:
+/// one that fails takes its mark back; one killed leaves it, and is never
+/// taken for one made. Either way a whole clone may take its place, one that
+/// still runs ended first.
+pub const UPDATE: &str = concat!(
+    r#"set -eu
+w="$1"; dir="$2"; name="$3"; base="$4"; head="$5"; br="$6"; gname="${7:-}"; gmail="${8:-}"
+b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$name"
+if [ "$dir" = "." ]; then dest="$w"; else dest="$w/$dir"; fi
+mark="$dest/.git/.pill-seeding"; made=0
+finish() {
+  if [ -n "$name" ]; then rm -rf "$b" "$b".p* || true; fi
+  if [ "$made" -eq 1 ]; then rm -f "$mark"; fi
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+g() { git -c safe.directory="$dest" -C "$dest" "$@"; }
+if [ -n "$name" ]; then
+  if [ -e "$mark" ] || [ "$(cat "$dest/.git/pill-seeded")" != "$base" ] || [ "$(g rev-parse --verify HEAD)" != "$base" ]; then
+    echo "it is no longer at the commit it was seeded with" >&2
+    exit 1
+  fi
+  made=1
+  echo "update:$$:$name" > "$mark"
+  from="$b"
+  if [ -d "$b" ]; then from="$b/clone"; elif [ ! -f "$b" ]; then cat "$b".p* > "$b"; fi
+  # Shallow at its new commit too, as a whole clone of it is.
+  if ! grep -qx "$head" "$dest/.git/shallow" 2>/dev/null; then echo "$head" >> "$dest/.git/shallow"; fi
+  g fetch --quiet --no-tags "$from" HEAD
+  g rev-parse --verify -q "$head^{commit}" >/dev/null
+  old="$(g symbolic-ref -q HEAD || true)"
+  if [ -n "$br" ]; then
+    g update-ref "refs/heads/$br" "$head"
+    g symbolic-ref HEAD "refs/heads/$br"
+    if [ -n "$old" ] && [ "$old" != "refs/heads/$br" ]; then g update-ref -d "$old"; fi
+  else
+    g update-ref --no-deref HEAD "$head"
+    if [ -n "$old" ]; then g update-ref -d "$old"; fi
+  fi
+  g reset --hard -q "$head"
+  if [ -n "$br" ]; then
+    g update-ref "refs/remotes/origin/$br" "$head"
+    g config "branch.$br.remote" origin
+    g config "branch.$br.merge" "refs/heads/$br"
+  fi
+  echo "$head" > "$dest/.git/pill-seeded"
+  rm -f "$mark"
+  made=0
+fi
+"#,
+    identity!(),
+    r#"echo "updated"
+"#
+);
+
+/// Takes the checkout `$2` the sandbox came with out of the workspace `$1`:
+/// moved aside whole first, so none is left in part.
+const TAKE_OUT: &str = r#"set -eu
+if [ "$2" = "." ]; then
+  rm -rf "$1/.git.pill-out"
+  if [ -e "$1/.git" ]; then mv -f "$1/.git" "$1/.git.pill-out"; fi
+  find "$1" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+else
+  rm -rf "$1/$2.pill-out"
+  if [ -e "$1/$2" ]; then mv -f "$1/$2" "$1/$2.pill-out"; fi
+  rm -rf "$1/$2.pill-out"
+fi
+"#;
+
+/// Readies the workspace `$1` to be saved in a warm base, with the checkouts
+/// just seeded in it (each a folder, its address, and 1 where it must be
+/// there, by threes after): nothing received is left, nor anything set aside,
+/// nor any person's identity. Fails where one is not whole, its remote is
+/// not that plain address, or Git was told of any key, person, header, other
+/// remote or address for it: such a base is never saved.
+///
+/// Each one's files are held against its commit by their contents, through an
+/// index made anew: the checkout's own knows them by their times, which a disk
+/// saved and started again may not keep. One that differs is written again;
+/// one that differs still is as its commit and its attributes have it (a file
+/// kept with line ends they say to change), and is said (`pill-differs`, its
+/// folder): it is kept, and sent whole to each sandbox ([`SeedInto::RepoBase`]).
+///
+/// One that need not be there, and has no commit yet, is said too
+/// (`pill-empty`, its folder): there is nothing of it to hold whole, but it is
+/// held to all the rest. One that is not there at all is said apart
+/// (`pill-absent`, its folder): why it was left out may be over soon.
+const SEAL: &str = r#"set -eu
+w="$1"; shift
+rm -rf "${PILL_SANDBOX_HOME:-$HOME/.pill}/seed"
+while [ "$#" -ge 3 ]; do
+  if [ "$1" = "." ]; then d="$w"; else d="$w/$1"; fi
+  g() { git -c safe.directory="$d" -C "$d" "$@"; }
+  if [ ! -e "$d/.git" ]; then
+    if [ "$3" = 1 ]; then echo "$1 is not there" >&2; exit 1; fi
+    echo "pill-absent $1"
+    shift 3
+    continue
+  fi
+  empty=0
+  if [ "$3" != 1 ] && [ ! -e "$d/.git/pill-seeded" ] && ! g rev-parse --verify -q HEAD >/dev/null 2>&1 && refs="$(g for-each-ref)" && [ -z "$refs" ]; then empty=1; fi
+  if [ -e "$d/.git/.pill-seeding" ] || { [ "$empty" = 0 ] && [ ! -s "$d/.git/pill-seeded" ]; }; then echo "$1 is not whole" >&2; exit 1; fi
+  rm -rf "$d"/.git.pill-gone.* "$d"/.git.pill-new.* "$d".pill-gone.* "$d".pill-new.*
+  rm -f "$d/.git/FETCH_HEAD"
+  g config --local --unset-all user.name || true
+  g config --local --unset-all user.email || true
+  if [ "$(g config --local --get-all remote.origin.url)" != "$2" ]; then echo "the remote of $1 is not its plain address" >&2; exit 1; fi
+  names="$(g config --local --name-only --list)"
+  if printf '%s\n' "$names" | grep -Eiq '^(user|author|committer|credential|http|url|include|includeif)[.]|^core[.](askpass|sshcommand)$|^remote[.].*[.]pushurl$'; then
+    echo "Git keeps something of a person's or a key's for $1" >&2
+    exit 1
+  fi
+  if printf '%s\n' "$names" | grep -i '^remote[.]' | grep -iqv '^remote[.]origin[.]'; then echo "Git keeps another remote for $1" >&2; exit 1; fi
+  if [ "$empty" = 1 ]; then
+    echo "pill-empty $1"
+    shift 3
+    continue
+  fi
+  differs() { (
+    GIT_INDEX_FILE="$d/.git/pill-index"; export GIT_INDEX_FILE
+    rm -f "$GIT_INDEX_FILE"
+    g read-tree HEAD && g status --porcelain
+  ) }
+  now="$(differs)"
+  if [ -n "$now" ]; then
+    rm -f "$d/.git/index"
+    g reset --hard -q
+    g clean -fdq
+    now="$(differs)"
+    if [ -n "$now" ]; then echo "pill-differs $1"; fi
+  fi
+  rm -f "$d/.git/pill-index"
+  shift 3
+done
+sync 2>/dev/null || true
+"#;
+
+/// What a warm base is not made for ([`seed_warm_base`]): with it, each
+/// sandbox would be sent as much as without.
+pub const NOTHING_SPARED: &str = "none of its repositories would be spared a sandbox made from it";
+
+/// How long [`SEAL`] may take.
+const SEAL_WITHIN: Duration = Duration::from_secs(110);
 
 /// What [`CHECKOUT`] says of a checkout an earlier try is still making, or
 /// was killed in.
 const STILL_MADE: &str = "an earlier checkout of it is still being made";
 
-/// Removes a clone received as `$1`, whole or in pieces, when it is not to
+/// Removes a clone received as `$1`, however it was, when it is not to
 /// be checked out.
-const DISCARD: &str = r#"b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$1"; rm -f "$b" "$b".p*"#;
+const DISCARD: &str = r#"b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$1"; rm -rf "$b" "$b".p*"#;
 
 /// Answers Git's questions on the hub, for the forge `$PILL_GIT_ORIGIN`
 /// alone: its user, and the key read from its file. Any other question,
@@ -627,25 +939,10 @@ impl From<StoreError> for PlanFail {
     }
 }
 
-/// A repository as one names it, to tell it among others: its path on its
-/// forge (an address's scheme, any user or key, and its host dropped; an
-/// SCP-like `git@host:` too), in lowercase, with no `/` around it and no
-/// `.git` after it. Never holds a key: what was before an `@` is dropped.
+/// A repository as one names it, to tell it among others
+/// ([`pill_proto::repo_key`]).
 pub(crate) fn repo_key(repo: &str) -> String {
-    let repo = repo.trim().to_ascii_lowercase();
-    let path = match repo.split_once("://") {
-        Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path).to_owned(),
-        None => {
-            let rest = repo.rsplit_once('@').map_or(repo.as_str(), |(_, rest)| rest);
-            match rest.split_once(':') {
-                // `host:owner/name`, as `git@host:owner/name` leaves it.
-                Some((host, path)) if !host.contains('/') => path.to_owned(),
-                _ => rest.to_owned(),
-            }
-        }
-    };
-    let path = path.trim_matches('/');
-    path.strip_suffix(".git").unwrap_or(path).trim_matches('/').to_owned()
+    pill_proto::repo_key(repo)
 }
 
 /// A repository as it may be said (in a reason, a log): with any user or
@@ -1082,20 +1379,152 @@ pub fn redact_secret(text: &str, secrets: &[&str]) -> String {
     out
 }
 
-/// A repository cloned on the hub, packed to send: its folder, only the
-/// hub's user's, removed with everything in it (the key's file too) when
-/// this is dropped (by the last of the seedings that share it).
+/// A repository as the hub has it at its `HEAD`, for the seedings that share
+/// it: its folder, only the hub's user's, removed with everything in it (the
+/// key's file too) when this is dropped (by the last of them).
 pub struct Cloned {
     dir: PathBuf,
-    /// The bare clone, as a tarball (not gzipped: Git's packs are already).
+    /// Its bare repository: the clone just made, or a copy of the hub's
+    /// mirror as it was then ([`CacheEntry::snapshot`]), its objects linked.
+    /// Nothing changes it, whatever becomes of the mirror meanwhile.
+    bare: PathBuf,
+    /// All of it as a tarball (not gzipped: Git's packs are already, see
+    /// [`compressed`]), once [`Cloned::pack`] made it: only where a sandbox
+    /// needs all of it.
     pub packed: PathBuf,
+    made: tokio::sync::OnceCell<()>,
+    /// Its `HEAD`, once it is there to send, where it has one.
+    head: std::sync::OnceLock<HeadRef>,
+    /// About how much of `bare` its `HEAD` alone is ([`Cached::alone`]).
+    alone: std::sync::OnceLock<u64>,
+    /// Whether `bare` is the clone just made, of its `HEAD` alone.
+    fresh: std::sync::atomic::AtomicBool,
+    /// Its place in the cache, where it has one.
+    cache: Option<CacheEntry>,
 }
+
+/// Why a repository could not be packed ([`Cloned::pack`]).
+enum PackFail {
+    /// The hub's copy of it is broken: noted so, and cloned afresh next.
+    Broken(String),
+    Other(String),
+}
+
+impl From<PackFail> for String {
+    fn from(fail: PackFail) -> String {
+        match fail {
+            PackFail::Broken(why) | PackFail::Other(why) => why,
+        }
+    }
+}
+
+/// The most packing a clone may take.
+const PACK_WITHIN: Duration = Duration::from_secs(120);
 
 impl Cloned {
     /// An empty folder for one clone, under `limits`' work folder.
-    fn new(limits: &SeedLimits) -> Result<Cloned, String> {
+    fn new(limits: &SeedLimits, cache: Option<&CacheEntry>) -> Result<Cloned, String> {
         let dir = private_dir(limits.work.as_deref())?;
-        Ok(Cloned { packed: dir.join("repo.tar"), dir })
+        Ok(Cloned { bare: dir.join("repo.git"), packed: dir.join("repo.tar"), dir, made: Default::default(), head: Default::default(), alone: Default::default(), fresh: Default::default(), cache: cache.cloned() })
+    }
+
+    /// Whether it is the clone just made, as Git left it.
+    fn is_fresh(&self) -> bool {
+        self.fresh.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Notes the hub's mirror this was copied from as broken, so the next
+    /// refresh clones it afresh. Not the clone just made.
+    fn note_broken(&self) {
+        if let Some(cache) = self.cache.as_ref().filter(|_| !self.is_fresh()) {
+            cache.note_broken();
+        }
+    }
+
+    /// Has `packed` there, made once for all that share this, by `until`:
+    /// the tarball cached for its `HEAD`, where it is whole; else made now,
+    /// of its `HEAD` alone, and cached.
+    async fn pack(&self, limits: &SeedLimits, until: tokio::time::Instant) -> Result<(), PackFail> {
+        self.made.get_or_try_init(|| self.pack_now(limits, until)).await.map(|_| ())
+    }
+
+    async fn pack_now(&self, limits: &SeedLimits, until: tokio::time::Instant) -> Result<(), PackFail> {
+        let other = |fail: RunFail| PackFail::Other(fail.into());
+        let left = || until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1)).min(PACK_WITHIN);
+        let kept = self.cache.as_ref().zip(self.head.get());
+        if let Some((cache, tar)) = kept.and_then(|(cache, head)| Some((cache, cache.load_tar(head)?))) {
+            if tar.bytes > limits.most_bytes {
+                return Err(PackFail::Other(too_large(limits)));
+            }
+            match cache.serve(&tar, self).await {
+                Ok(()) => return Ok(()),
+                Err(ServeFail::Corrupt) => cache.evict_tar(),
+                Err(ServeFail::Local) => {}
+            }
+        }
+        let alone = self.dir.join("alone.git");
+        let from = match self.head.get() {
+            Some(head) if !self.is_fresh() => {
+                self.head_alone(limits, head, &alone, left()).await?;
+                &alone
+            }
+            _ => &self.bare,
+        };
+        let _ = std::fs::remove_file(&self.packed);
+        let quiet = std::process::Stdio::null;
+        let mut tar = tokio::process::Command::new("tar");
+        tar.arg("-cf").arg(&self.packed).arg("-C").arg(from).arg(".").stdin(quiet()).stdout(quiet()).stderr(quiet());
+        let packed = run_within(tar, left(), "packing its clone").await.map_err(other)?;
+        let _ = std::fs::remove_dir_all(&alone);
+        if !packed.status.success() {
+            return Err(PackFail::Other("its clone could not be packed".into()));
+        }
+        if std::fs::metadata(&self.packed).map(|m| m.len()).unwrap_or(u64::MAX) > limits.most_bytes {
+            return Err(PackFail::Other(too_large(limits)));
+        }
+        if let Some((cache, head)) = kept {
+            if let Err(why) = cache.publish_tar(&self.packed, head).await {
+                eprintln!("pill-hub: a packed clone was not cached: {why}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes `to` the bare repository a shallow clone of `head` alone would
+    /// be, from what the hub has: none of the other commits its mirror keeps,
+    /// nor any ref to them. Git checks each object as it packs it, so a
+    /// broken mirror is found here, never sent.
+    async fn head_alone(&self, limits: &SeedLimits, head: &HeadRef, to: &Path, within: Duration) -> Result<(), PackFail> {
+        let other = |e: std::io::Error| PackFail::Other(format!("its clone could not be packed: {e}"));
+        let _ = std::fs::remove_dir_all(to);
+        std::fs::create_dir_all(to.join("objects").join("pack")).map_err(other)?;
+        std::fs::create_dir_all(to.join("refs").join("heads")).map_err(other)?;
+        std::fs::copy(self.bare.join("config"), to.join("config")).map_err(|e| self.broken(format!("its config: {e}")))?;
+        match &head.symref {
+            Some(name) => {
+                std::fs::write(to.join("HEAD"), format!("ref: {name}\n")).map_err(other)?;
+                std::fs::write(to.join("packed-refs"), format!("# pack-refs with: peeled fully-peeled sorted \n{} {name}\n", head.oid)).map_err(other)?;
+            }
+            None => std::fs::write(to.join("HEAD"), format!("{}\n", head.oid)).map_err(other)?,
+        }
+        // Its history cut where the mirror's is; a first commit has none.
+        if std::fs::read_to_string(self.bare.join("shallow")).is_ok_and(|cut| cut.lines().any(|oid| oid.trim() == head.oid)) {
+            std::fs::write(to.join("shallow"), format!("{}\n", head.oid)).map_err(other)?;
+        }
+        let revs = self.dir.join("head-alone");
+        std::fs::write(&revs, format!("{}\n", head.oid)).map_err(other)?;
+        let mut pack = hub_git(limits, &self.dir);
+        pack.arg("-C").arg(&self.bare).args(["pack-objects", "-q", "--revs", "--delta-base-offset"]).arg(to.join("objects").join("pack").join("pack")).stdin(std::fs::File::open(&revs).map_err(other)?);
+        let packed = run_within(pack, within, "packing its clone").await.map_err(|fail| PackFail::Other(fail.into()))?;
+        if !packed.status.success() {
+            return Err(self.broken(String::from_utf8_lossy(&packed.stderr).trim().chars().take(300).collect()));
+        }
+        Ok(())
+    }
+
+    fn broken(&self, why: String) -> PackFail {
+        self.note_broken();
+        PackFail::Broken(format!("the hub's copy of it is broken: {why}"))
     }
 }
 
@@ -1291,6 +1720,8 @@ impl Landed {
 #[derive(Default)]
 struct KeySlot {
     running: std::sync::Mutex<Option<tokio::sync::watch::Receiver<Step>>>,
+    /// Held while its tarball is put in the cache ([`CacheEntry::publish_tar`]).
+    publishing: std::sync::Mutex<()>,
 }
 
 impl KeySlot {
@@ -1337,26 +1768,27 @@ fn live_keys(dir: &Path) -> std::collections::HashSet<String> {
 
 /// A file's size and SHA-256, read off the hub's async workers.
 async fn digest(path: PathBuf) -> std::io::Result<(u64, String)> {
-    tokio::task::spawn_blocking(move || {
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-        let mut file = std::fs::File::open(&path)?;
-        let mut hash = Sha256::new();
-        let mut buf = vec![0u8; 256 * 1024];
-        let mut bytes = 0u64;
-        loop {
-            match file.read(&mut buf)? {
-                0 => break,
-                n => {
-                    hash.update(&buf[..n]);
-                    bytes += n as u64;
-                }
+    tokio::task::spawn_blocking(move || digest_now(&path)).await.unwrap_or_else(|e| Err(std::io::Error::other(e)))
+}
+
+/// [`digest`], here.
+fn digest_now(path: &Path) -> std::io::Result<(u64, String)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut bytes = 0u64;
+    loop {
+        match file.read(&mut buf)? {
+            0 => break,
+            n => {
+                hash.update(&buf[..n]);
+                bytes += n as u64;
             }
         }
-        Ok((bytes, crate::keys::hex(&hash.finalize())))
-    })
-    .await
-    .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+    }
+    Ok((bytes, crate::keys::hex(&hash.finalize())))
 }
 
 /// Why a cached copy could not be sent: it is not whole (or gone), so it is
@@ -1384,13 +1816,15 @@ struct CacheEntry {
     key: String,
 }
 
-/// What the cache holds of a repository: its `HEAD`, how long since it was
-/// last made or found current, its size and its digest.
+/// What the cache holds of a repository: its mirror's `HEAD`, how long since
+/// it was last made or found current, and its size.
 struct Cached {
     head: HeadRef,
     age: Duration,
     bytes: u64,
-    sha256: String,
+    /// About how much of that its `HEAD` alone is: what it was as it was
+    /// cloned, before it kept any other.
+    alone: u64,
 }
 
 impl Cached {
@@ -1400,11 +1834,45 @@ impl Cached {
     }
 }
 
+/// A mirror's `HEAD` packed whole, as the cache holds it beside the mirror:
+/// its size and its digest.
+struct CachedTar {
+    bytes: u64,
+    sha256: String,
+}
+
+/// The mirror's note of the `HEAD` it was last brought to, written once all
+/// of that is there: a mirror without it is none. Its time is when that was
+/// last found current.
+const MIRROR_HEAD: &str = "pill-head";
+
+/// In a mirror found broken: cloned afresh, never used again.
+const MIRROR_BROKEN: &str = "pill-broken";
+
+/// Where a mirror keeps each `HEAD` it was brought to, so what a sandbox
+/// came with is known of, and what a fetch need not bring.
+const MIRROR_HEADS: &str = "refs/pill/at";
+
+/// The most of those a mirror keeps: past them it is cloned afresh, so it
+/// never grows for good.
+const MIRROR_HEADS_MOST: usize = 64;
+
 impl CacheEntry {
     /// The cache entry for `seed`, where clones are made in a named folder.
     fn of(limits: &SeedLimits, seed: &Seed) -> Option<CacheEntry> {
         let dir = cache_dir_for(limits.work.as_deref()?)?;
         Some(CacheEntry { dir, key: cache_key(seed) })
+    }
+
+    /// Its mirror: a bare repository, its remote's plain address in its
+    /// config and never a key. Written by its refresh alone, of which only
+    /// one ever runs ([`join_refresh`]).
+    fn mirror(&self) -> PathBuf {
+        self.dir.join(format!("{}.git", self.key))
+    }
+
+    fn mark(&self) -> PathBuf {
+        self.mirror().join(MIRROR_HEAD)
     }
 
     fn tar(&self) -> PathBuf {
@@ -1415,63 +1883,138 @@ impl CacheEntry {
         self.dir.join(format!("{}.meta", self.key))
     }
 
-    /// What is cached, if a whole entry is: its description, and a tarball
-    /// of the size it says.
+    /// The mirror cached, if a whole one is.
     fn load(&self) -> Option<Cached> {
-        let text = std::fs::read_to_string(self.meta()).ok()?;
+        let mirror = self.mirror();
+        if mirror.join(MIRROR_BROKEN).exists() {
+            return None;
+        }
+        let (head, alone) = self.noted()?;
+        let age = std::fs::metadata(self.mark()).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).unwrap_or_default();
+        let bytes = size_of(&mirror);
+        Some(Cached { head, age, bytes, alone: alone.unwrap_or(bytes) })
+    }
+
+    /// What the mirror is noted to hold all of ([`CacheEntry::note_head`]).
+    fn noted(&self) -> Option<(HeadRef, Option<u64>)> {
+        let text = std::fs::read_to_string(self.mark()).ok()?;
         let mut lines = text.lines();
-        if lines.next()? != "pill-seed-cache v2" {
+        if lines.next()? != "pill-seed-mirror v1" {
             return None;
         }
-        let oid = lines.next()?.strip_prefix("oid ")?.trim().to_owned();
-        let symref = match lines.next()?.strip_prefix("symref ")?.trim() {
-            "-" => None,
-            name if is_ref_name(name) => Some(name.to_owned()),
-            _ => return None,
-        };
-        let bytes: u64 = lines.next()?.strip_prefix("bytes ")?.trim().parse().ok()?;
-        let sha256 = lines.next()?.strip_prefix("sha256 ")?.trim().to_ascii_lowercase();
-        if !is_oid(&oid) || bytes == 0 || sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let on_disk = std::fs::metadata(self.tar()).ok().filter(|m| m.is_file()).map(|m| m.len())?;
-        if on_disk != bytes {
-            return None;
-        }
-        let age = std::fs::metadata(self.meta()).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).unwrap_or_default();
-        Some(Cached { head: HeadRef { oid, symref }, age, bytes, sha256 })
+        let head = head_noted(&mut lines)?;
+        Some((head, lines.next().and_then(|line| line.strip_prefix("alone ")?.trim().parse().ok())))
     }
 
-    /// Where a seeding holds the cached tarball it may send: in its own
-    /// folder, so pruning the cache meanwhile never takes it away.
-    fn pin_of(cloned: &Cloned) -> PathBuf {
-        cloned.dir.join("cached.tar")
+    /// Whether the mirror is there, and at `head`.
+    fn is_at(&self, head: &HeadRef) -> bool {
+        self.noted().is_some_and(|(at, _)| at == *head)
     }
 
-    /// Holds the cached tarball in `cloned`'s folder.
-    fn pin(&self, cloned: &Cloned) -> std::io::Result<()> {
-        let pin = CacheEntry::pin_of(cloned);
-        let _ = std::fs::remove_file(&pin);
-        if std::fs::hard_link(self.tar(), &pin).is_err() {
-            std::fs::copy(self.tar(), &pin)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&pin, std::fs::Permissions::from_mode(0o600))?;
+    /// How many commits the mirror was brought to since it was cloned.
+    fn heads_kept(&self) -> usize {
+        std::fs::read_dir(self.mirror().join(MIRROR_HEADS)).map_or(0, |entries| entries.count())
+    }
+
+    /// Notes that the mirror holds all of `head` now, just found so at its
+    /// forge; `alone`: [`Cached::alone`].
+    fn note_head(mirror: &Path, head: &HeadRef, alone: u64) -> Result<(), String> {
+        let tmp = mirror.join(format!("{MIRROR_HEAD}.tmp"));
+        let _ = std::fs::remove_file(&tmp);
+        let said = format!("pill-seed-mirror v1\noid {}\nsymref {}\nalone {alone}\n", head.oid, head.symref.as_deref().unwrap_or("-"));
+        write_private(&tmp, &said, 0o600).and_then(|()| sync(&tmp)).and_then(|()| std::fs::rename(&tmp, mirror.join(MIRROR_HEAD)).map_err(|e| format!("noting its mirror's HEAD: {e}")))
+    }
+
+    /// Notes the mirror as broken. Never deleted here: its refresh may be at
+    /// it, and is the one to.
+    fn note_broken(&self) {
+        let _ = std::fs::write(self.mirror().join(MIRROR_BROKEN), "");
+    }
+
+    /// Makes the clone just made, `cloned`, the mirror, in place of the one
+    /// there: its objects linked, whole before it is named.
+    async fn promote(&self, cloned: &Cloned, head: &HeadRef) -> Result<(), String> {
+        private_folder(&self.dir)?;
+        let tmp = self.dir.join(format!("{}.git.tmp-{}", self.key, crate::keys::random_hex(6)?));
+        let (from, half, to, head) = (cloned.bare.clone(), tmp.clone(), self.mirror(), head.clone());
+        let made = tokio::task::spawn_blocking(move || {
+            let made = copy_repo(&from, &half).map_err(|e| format!("caching its clone: {e}")).and_then(|()| CacheEntry::note_head(&half, &head, size_of(&half))).and_then(|()| {
+                let_go(&to);
+                std::fs::rename(&half, &to).map_err(|e| format!("caching its clone: {e}"))
+            });
+            if made.is_err() {
+                let _ = std::fs::remove_dir_all(&half);
             }
-        }
+            made
+        });
+        made.await.unwrap_or_else(|e| {
+            let _ = std::fs::remove_dir_all(&tmp);
+            Err(format!("caching its clone: {e}"))
+        })?;
+        self.made_current(&cloned.head).await;
         Ok(())
     }
 
-    /// Puts the cached tarball (held, else held now) where `cloned` sends
-    /// it from, once it is found whole: its size and digest as described.
-    async fn serve(&self, cached: &Cached, cloned: &Cloned) -> Result<(), ServeFail> {
-        let pin = CacheEntry::pin_of(cloned);
-        if !pin.is_file() {
-            self.pin(cloned).map_err(|e| ServeFail::of(&e))?;
+    /// The mirror was just brought to `head`: the tarball of another is let
+    /// go, and the cache kept within its size.
+    async fn made_current(&self, head: &std::sync::OnceLock<HeadRef>) {
+        let (me, head) = (self.clone(), head.get().cloned());
+        // Off the hub's async workers: every mirror may be walked.
+        let done = tokio::task::spawn_blocking(move || {
+            if head.is_none_or(|head| me.load_tar(&head).is_none()) {
+                me.evict_tar();
+            }
+            prune_cache(&me.dir, CACHE_MAX_BYTES, Some(&me.key), false);
+        });
+        if let Err(e) = done.await {
+            eprintln!("pill-hub: the cache of clones could not be kept within its size: {e}");
+        }
+    }
+
+    /// Gives `cloned` the mirror as it is now, `cached`: a copy of its own,
+    /// its objects linked, so neither a prune nor the next refresh takes
+    /// anything from under those that send it.
+    async fn snapshot(&self, cached: &Cached, cloned: &Cloned) -> Result<(), ServeFail> {
+        let (from, to) = (self.mirror(), cloned.bare.clone());
+        let copied = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::remove_dir_all(&to);
+            copy_repo(&from, &to)
+        });
+        copied.await.unwrap_or_else(|e| Err(std::io::Error::other(e))).map_err(|e| ServeFail::of(&e))?;
+        let _ = cloned.head.set(cached.head.clone());
+        let _ = cloned.alone.set(cached.alone);
+        Ok(())
+    }
+
+    /// The tarball cached of `head`, if a whole one is: its description, and
+    /// a file of the size it says.
+    fn load_tar(&self, head: &HeadRef) -> Option<CachedTar> {
+        let text = std::fs::read_to_string(self.meta()).ok()?;
+        let mut lines = text.lines();
+        if lines.next()? != "pill-seed-cache v2" || head_noted(&mut lines)? != *head {
+            return None;
+        }
+        let bytes: u64 = lines.next()?.strip_prefix("bytes ")?.trim().parse().ok()?;
+        let sha256 = lines.next()?.strip_prefix("sha256 ")?.trim().to_ascii_lowercase();
+        if bytes == 0 || sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let on_disk = std::fs::metadata(self.tar()).ok().filter(|m| m.is_file()).map(|m| m.len())?;
+        (on_disk == bytes).then_some(CachedTar { bytes, sha256 })
+    }
+
+    /// Puts the cached tarball where `cloned` sends it from, held in its own
+    /// folder first, so pruning the cache meanwhile never takes it away, and
+    /// once it is found whole: its size and digest as described.
+    async fn serve(&self, tar: &CachedTar, cloned: &Cloned) -> Result<(), ServeFail> {
+        let pin = cloned.dir.join("cached.tar");
+        let _ = std::fs::remove_file(&pin);
+        if std::fs::hard_link(self.tar(), &pin).is_err() {
+            std::fs::copy(self.tar(), &pin).map_err(|e| ServeFail::of(&e))?;
+            set_mode(&pin, 0o600).map_err(|_| ServeFail::Local)?;
         }
         let whole = match digest(pin.clone()).await {
-            Ok((bytes, sha256)) => bytes == cached.bytes && sha256 == cached.sha256,
+            Ok((bytes, sha256)) => bytes == tar.bytes && sha256 == tar.sha256,
             Err(e) => {
                 let _ = std::fs::remove_file(&pin);
                 return Err(ServeFail::of(&e));
@@ -1492,30 +2035,49 @@ impl CacheEntry {
         }
     }
 
-    /// Puts `packed` in the cache as `head`: the old entry gone first, its
-    /// tarball then its description (with the tarball's size and digest)
-    /// each written whole and to disk before they are named, only the hub's
-    /// user's. Then the cache is kept within its size.
-    async fn publish(&self, packed: &Path, head: &HeadRef) -> Result<(), String> {
-        let (bytes, sha256) = digest(packed.to_path_buf()).await.map_err(|e| format!("its clone could not be read to cache it: {e}"))?;
-        private_folder(&self.dir)?;
-        let _ = std::fs::remove_file(self.meta());
-        let tmp = self.dir.join(format!("{}.tar.tmp-{}", self.key, crate::keys::random_hex(6)?));
-        // Off the hub's async workers: up to a whole clone copied and flushed.
-        // It removes what it half wrote itself, should this be let go meanwhile.
-        let (from, half, to) = (packed.to_path_buf(), tmp.clone(), self.tar());
-        let written = tokio::task::spawn_blocking(move || put_whole(&from, &half, &to).inspect_err(|_| drop(std::fs::remove_file(&half)))).await;
-        written.unwrap_or_else(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            Err(format!("caching its clone: {e}"))
-        })?;
-        let meta = format!("pill-seed-cache v2\noid {}\nsymref {}\nbytes {bytes}\nsha256 {sha256}\n", head.oid, head.symref.as_deref().unwrap_or("-"));
-        let tmp = self.dir.join(format!("{}.meta.tmp-{}", self.key, crate::keys::random_hex(6)?));
-        let written = write_private(&tmp, &meta, 0o600).and_then(|()| sync(&tmp)).and_then(|()| std::fs::rename(&tmp, self.meta()).map_err(|e| format!("caching its clone: {e}")));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            let _ = std::fs::remove_file(self.tar());
-            return written;
+    /// Puts `packed` in the cache as `head`'s tarball, beside its mirror, and
+    /// only while that is there and at `head`: the old one's
+    /// description gone first, the tarball then its description (with the
+    /// tarball's size and digest) each written whole and to disk before they
+    /// are named, only the hub's user's. Then the cache is kept within its
+    /// size. Off the hub's async workers, and to its end though this is let go.
+    async fn publish_tar(&self, packed: &Path, head: &HeadRef) -> Result<(), String> {
+        let (me, slot, packed, head) = (self.clone(), cache_slot(&self.dir, &self.key), packed.to_path_buf(), head.clone());
+        let done = tokio::task::spawn_blocking(move || me.publish_tar_now(&slot, &packed, &head, || {}));
+        done.await.unwrap_or_else(|e| Err(format!("caching its clone: {e}")))
+    }
+
+    /// [`CacheEntry::publish_tar`], one at a time for a repository (`slot`).
+    /// The mirror may go (its forge refused it) or move on at any moment of
+    /// it: it is looked at again after each file is named, and what was put
+    /// there taken out again. Whoever lets a mirror go, or moves it on, does
+    /// so before it lets go of the tarball: one of the two always finds it.
+    /// `meanwhile` runs just before each look: for tests.
+    fn publish_tar_now(&self, slot: &KeySlot, packed: &Path, head: &HeadRef, meanwhile: impl Fn()) -> Result<(), String> {
+        let _turn = slot.publishing.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.is_at(head) {
+            return Ok(());
+        }
+        let (bytes, sha256) = digest_now(packed).map_err(|e| format!("its clone could not be read to cache it: {e}"))?;
+        let put = || -> Result<bool, String> {
+            let _ = std::fs::remove_file(self.meta());
+            let half = self.dir.join(format!("{}.tar.tmp-{}", self.key, crate::keys::random_hex(6)?));
+            put_whole(packed, &half, &self.tar()).inspect_err(|_| drop(std::fs::remove_file(&half)))?;
+            meanwhile();
+            if !self.is_at(head) {
+                return Ok(false);
+            }
+            let meta = format!("pill-seed-cache v2\noid {}\nsymref {}\nbytes {bytes}\nsha256 {sha256}\n", head.oid, head.symref.as_deref().unwrap_or("-"));
+            let half = self.dir.join(format!("{}.meta.tmp-{}", self.key, crate::keys::random_hex(6)?));
+            let named = write_private(&half, &meta, 0o600).and_then(|()| sync(&half)).and_then(|()| std::fs::rename(&half, self.meta()).map_err(|e| format!("caching its clone: {e}")));
+            named.inspect_err(|_| drop(std::fs::remove_file(&half)))?;
+            meanwhile();
+            Ok(self.is_at(head))
+        };
+        let kept = put();
+        if !matches!(kept, Ok(true)) {
+            self.evict_tar();
+            return kept.map(|_| ());
         }
         prune_cache(&self.dir, CACHE_MAX_BYTES, Some(&self.key), false);
         Ok(())
@@ -1523,15 +2085,83 @@ impl CacheEntry {
 
     /// Marks the entry current: just found so at its forge.
     fn touch(&self) {
-        if let Ok(file) = std::fs::File::options().write(true).open(self.meta()) {
+        if let Ok(file) = std::fs::File::options().write(true).open(self.mark()) {
             let _ = file.set_modified(std::time::SystemTime::now());
         }
     }
 
-    fn evict(&self) {
+    fn evict_tar(&self) {
         let _ = std::fs::remove_file(self.meta());
         let _ = std::fs::remove_file(self.tar());
     }
+
+    fn evict(&self) {
+        let_go(&self.mirror());
+        self.evict_tar();
+    }
+}
+
+/// The `HEAD` the next two lines of a description name.
+fn head_noted<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Option<HeadRef> {
+    let oid = lines.next()?.strip_prefix("oid ")?.trim().to_owned();
+    let symref = match lines.next()?.strip_prefix("symref ")?.trim() {
+        "-" => None,
+        name if is_ref_name(name) => Some(name.to_owned()),
+        _ => return None,
+    };
+    is_oid(&oid).then_some(HeadRef { oid, symref })
+}
+
+/// Deletes a folder of the cache's, moved aside whole first: it is there
+/// whole, or not at all. What is left aside goes as the hub starts.
+fn let_go(path: &Path) {
+    let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else { return };
+    let aside = path.with_file_name(format!("{name}.gone-{}", crate::keys::random_hex(6).unwrap_or_default()));
+    let at = if std::fs::rename(path, &aside).is_ok() { aside.as_path() } else { path };
+    let _ = std::fs::remove_dir_all(at);
+}
+
+/// Copies the bare repository `from` to `to`, only the hub's user's: its
+/// objects linked (Git never changes one, only adds and deletes), else
+/// copied; the rest copied, but the hub's own notes, hooks, locks and what
+/// Git half wrote.
+fn copy_repo(from: &Path, to: &Path) -> std::io::Result<()> {
+    fn copy(from: &Path, to: &Path, objects: bool) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let said = name.to_string_lossy();
+            if said.starts_with("tmp_") || said.ends_with(".lock") {
+                continue;
+            }
+            let (at, into) = (entry.path(), to.join(&name));
+            if entry.file_type()?.is_dir() {
+                std::fs::create_dir(&into)?;
+                copy(&at, &into, objects)?;
+            } else if !objects || std::fs::hard_link(&at, &into).is_err() {
+                std::fs::copy(&at, &into)?;
+            }
+        }
+        Ok(())
+    }
+    std::fs::create_dir(to)?;
+    set_mode(to, 0o700).map_err(std::io::Error::other)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let said = name.to_string_lossy();
+        if said.starts_with("pill-") || said.ends_with(".lock") || matches!(&*said, "hooks" | "logs" | "FETCH_HEAD") {
+            continue;
+        }
+        let (at, into) = (entry.path(), to.join(&name));
+        if entry.file_type()?.is_dir() {
+            std::fs::create_dir(&into)?;
+            copy(&at, &into, said == "objects")?;
+        } else {
+            std::fs::copy(&at, &into)?;
+        }
+    }
+    Ok(())
 }
 
 /// Puts `from` at `to` by way of `tmp`: linked (else copied), only the
@@ -1569,26 +2199,46 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
 }
 
 /// Keeps the cache within `most` bytes, dropping the least recently current
-/// entries first, and none older than [`CACHE_MAX_AGE`]; never `keep`, nor
-/// one a seeding holds or waits on now ([`live_keys`]). With `all` (the hub
+/// entries first (a mirror and its tarball together), and none older than
+/// [`CACHE_MAX_AGE`]; never `keep`, nor
+/// one a seeding holds or waits on now ([`live_keys`]). A tarball whose mirror
+/// is gone goes, as does a mirror found broken; one of those kept for now
+/// counts all the same. With `all` (the hub
 /// starting, nothing being written), what is not a whole entry goes too: a
-/// half-written file, a tarball or description alone, one an older hub kept
-/// (`.tgz`), anything else.
+/// half-written file, a mirror never finished, a tarball without
+/// its description, one an older hub kept, anything else.
 fn prune_cache(dir: &Path, most: u64, keep: Option<&str>, all: bool) {
+    prune_cache_while(dir, most, keep, all, || ());
+}
+
+/// [`prune_cache`]; `meanwhile` is called once what is there is known, before
+/// any goes for its age or its size (a test has one begun then).
+fn prune_cache_while(dir: &Path, most: u64, keep: Option<&str>, all: bool, meanwhile: impl Fn()) {
     use std::collections::HashMap;
+    #[derive(Default)]
+    struct Kept {
+        /// When its mirror was last current, where that is whole.
+        mirror: Option<std::time::SystemTime>,
+        tar: Option<u64>,
+        meta: bool,
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let live = live_keys(dir);
     let kept = |key: &str| keep == Some(key) || live.contains(key);
-    // Each key's tarball size and description's time, as found.
-    let mut found: HashMap<String, (Option<u64>, Option<std::time::SystemTime>)> = HashMap::new();
+    let mut found: HashMap<String, Kept> = HashMap::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         let meta = entry.metadata().ok();
-        let whole = name.rsplit_once('.').filter(|(key, ext)| matches!(*ext, "tar" | "meta") && key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) && meta.as_ref().is_some_and(|m| m.is_file()));
-        match whole {
-            Some((key, "tar")) => found.entry(key.to_owned()).or_default().0 = meta.map(|m| m.len()),
-            Some((key, _)) => found.entry(key.to_owned()).or_default().1 = meta.and_then(|m| m.modified().ok()),
+        let is_file = meta.as_ref().is_some_and(|m| m.is_file());
+        let ours = name.rsplit_once('.').filter(|(key, ext)| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) && if *ext == "git" { !is_file } else { matches!(*ext, "tar" | "meta") && is_file });
+        match ours {
+            Some((key, "git")) => {
+                let whole = !path.join(MIRROR_BROKEN).exists();
+                found.entry(key.to_owned()).or_default().mirror = std::fs::metadata(path.join(MIRROR_HEAD)).and_then(|m| m.modified()).ok().filter(|_| whole);
+            }
+            Some((key, "tar")) => found.entry(key.to_owned()).or_default().tar = meta.map(|m| m.len()),
+            Some((key, _)) => found.entry(key.to_owned()).or_default().meta = true,
             None if all => {
                 if path.is_dir() {
                     let _ = std::fs::remove_dir_all(&path);
@@ -1599,24 +2249,30 @@ fn prune_cache(dir: &Path, most: u64, keep: Option<&str>, all: bool) {
             None => {}
         }
     }
-    let gone = |key: &str| {
-        let _ = std::fs::remove_file(dir.join(format!("{key}.meta")));
-        let _ = std::fs::remove_file(dir.join(format!("{key}.tar")));
-    };
+    meanwhile();
+    let entry = |key: &str| CacheEntry { dir: dir.to_path_buf(), key: key.to_owned() };
     let mut whole: Vec<(String, u64, std::time::SystemTime)> = Vec::new();
-    for (key, (bytes, at)) in found {
-        match (bytes, at) {
-            (Some(bytes), Some(at)) => {
-                let old = at.elapsed().is_ok_and(|age| age > CACHE_MAX_AGE);
-                if old && !kept(&key) {
-                    gone(&key);
-                } else {
-                    whole.push((key, bytes, at));
-                }
+    for (key, is) in found {
+        let Some(at) = is.mirror else {
+            // Looked at again: one may have been begun since.
+            if !kept(&key) && !live_keys(dir).contains(&key) {
+                entry(&key).evict();
+            } else {
+                whole.push((key.clone(), size_of(&entry(&key).mirror()) + is.tar.unwrap_or_default(), std::time::SystemTime::now()));
             }
-            _ if all && !kept(&key) => gone(&key),
-            _ => {}
+            continue;
+        };
+        if at.elapsed().is_ok_and(|age| age > CACHE_MAX_AGE) && !kept(&key) && !live_keys(dir).contains(&key) {
+            entry(&key).evict();
+            continue;
         }
+        let mut tar = is.tar.unwrap_or_default();
+        if all && is.tar.is_some() != is.meta && !kept(&key) {
+            entry(&key).evict_tar();
+            tar = 0;
+        }
+        let bytes = size_of(&entry(&key).mirror()) + tar;
+        whole.push((key, bytes, at));
     }
     let mut total: u64 = whole.iter().map(|(_, bytes, _)| *bytes).sum();
     whole.sort_by_key(|(_, _, at)| *at);
@@ -1624,10 +2280,11 @@ fn prune_cache(dir: &Path, most: u64, keep: Option<&str>, all: bool) {
         if total <= most {
             break;
         }
-        if kept(&key) {
+        // Looked at again here too: whatever began since is never pruned.
+        if kept(&key) || live_keys(dir).contains(&key) {
             continue;
         }
-        gone(&key);
+        entry(&key).evict();
         total = total.saturating_sub(bytes);
     }
 }
@@ -1783,7 +2440,7 @@ async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, r
     let came = tokio::time::Instant::now();
     let deadline = came + within;
     let Some(cache) = CacheEntry::of(limits, seed) else {
-        let cloned = Cloned::new(limits)?;
+        let cloned = Cloned::new(limits, None)?;
         fresh_clone(seed, limits, &cloned, deadline, retry).await.map_err(CloneFail::into_message)?;
         return Ok(std::sync::Arc::new(cloned));
     };
@@ -1844,7 +2501,7 @@ fn join_refresh(slot: &std::sync::Arc<KeySlot>, seed: &Seed, limits: &SeedLimits
 /// One refresh, by [`join_refresh`]'s task.
 async fn refresh(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, retry: Retry, says: &tokio::sync::watch::Sender<Step>) -> Landed {
     let started = tokio::time::Instant::now();
-    let cloned = match Cloned::new(limits) {
+    let cloned = match Cloned::new(limits, Some(cache)) {
         Ok(cloned) => cloned,
         Err(why) => return Landed { got: Err(SharedFail::Raw(why)), outcome: None, started },
     };
@@ -1858,9 +2515,7 @@ async fn refresh(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, retry: Re
 /// it, and what it found of the forge. Run by one refresh at a time
 /// ([`join_refresh`]), which says to `says` what it does.
 async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cloned: &Cloned, deadline: tokio::time::Instant, retry: Retry, says: &tokio::sync::watch::Sender<Step>) -> (Result<(), SharedFail>, Option<SlotOutcome>) {
-    // Held at once, so a prune while the forge is asked never takes it.
-    let cached = cache.load().filter(|_| cache.pin(cloned).is_ok());
-    let Some(cached) = cached else {
+    let Some(cached) = cache.load() else {
         // Nothing cached: cloned, and cached where its `HEAD` is known.
         return match clone_into_cache(seed, limits, cache, cloned, deadline, retry).await {
             Ok(outcome) => (Ok(()), outcome),
@@ -1886,29 +2541,64 @@ async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cl
     says.send_replace(Step::Doing("its check of HEAD"));
     let fail = match run_git(seed, limits, &cloned.dir, &ls_remote, "its check of HEAD", ask, retry, || {}).await {
         Ok(out) => {
-            if parse_ls_remote(&String::from_utf8_lossy(&out)).as_ref() == Some(&cached.head) {
-                if cached.bytes > limits.most_bytes {
-                    return (Err(SharedFail::Raw(too_large(limits))), None);
-                }
-                match cache.serve(&cached, cloned).await {
-                    Ok(()) => {
-                        cache.touch();
-                        return (Ok(()), Some(SlotOutcome::Verified { probe_started }));
+            let head = parse_ls_remote(&String::from_utf8_lossy(&out));
+            let within = cached.bytes <= limits.most_bytes;
+            let mut fetch_failed = None;
+            // The mirror brought to it, where it is not there already, and
+            // sent from: only what is new is asked of the forge.
+            if let Some(head) = head.filter(|head| within && (*head == cached.head || cache.heads_kept() < MIRROR_HEADS_MOST)) {
+                let moved = head != cached.head;
+                let brought = if moved {
+                    says.send_replace(Step::Doing("its fetch"));
+                    fetch_into_mirror(seed, limits, cache, cloned, &head, deadline, retry).await
+                } else {
+                    cache.touch();
+                    Ok(())
+                };
+                match brought {
+                    Ok(()) => match cache.snapshot(&Cached { head, ..cached }, cloned).await {
+                        Ok(()) => {
+                            if moved {
+                                cache.made_current(&cloned.head).await;
+                            }
+                            return (Ok(()), Some(SlotOutcome::Verified { probe_started }));
+                        }
+                        // Gone or broken: dropped; either way cloned afresh.
+                        Err(fail) => cache.evict_if(&fail),
+                    },
+                    // The forge answered, and what is cached is not what it
+                    // has: a fetch the hub had no time for is said, never the
+                    // old commit sent for it, here or to those that waited.
+                    Err(fail) if fail.timed_out => return (Err(fail.shared), None),
+                    Err(fail) if fail.kind != GitFailKind::Refused || is_refusal(&fail.shared) => fetch_failed = Some(fail),
+                    // Neither the forge failing nor its refusal: the mirror
+                    // itself, as far as can be told. Never built on again.
+                    Err(fail) => {
+                        eprintln!("pill-hub: the hub's copy of {} could not be brought forward, so it is cloned afresh: {}", seed.url, fail.why);
+                        cache.evict();
                     }
-                    // Gone or broken: dropped; either way cloned afresh.
-                    Err(fail) => cache.evict_if(&fail),
                 }
             }
-            // Moved on, empty, or not whole: cloned again.
-            says.send_replace(Step::Doing("its clone"));
-            match clone_into_cache(seed, limits, cache, cloned, deadline, retry).await {
-                Ok(outcome) => return (Ok(()), outcome),
-                Err(CloneFail::Other(why)) => return (Err(SharedFail::Raw(why)), None),
-                // The forge answered, and what is cached is not what it
-                // has: a clone the hub had no time for is said, never the
-                // old commit sent for it, here or to those that waited.
-                Err(CloneFail::Git(fail)) if fail.timed_out => return (Err(fail.shared), None),
-                Err(CloneFail::Git(fail)) => fail,
+            match fetch_failed {
+                Some(fail) => {
+                    // Too old to be sent for the forge's failing, and not to
+                    // be brought forward: of no more use, and maybe why.
+                    if !stale_ok && fail.kind == GitFailKind::Transient {
+                        cache.evict();
+                    }
+                    fail
+                }
+                None => {
+                    // Empty, too large with all it kept, or not whole:
+                    // cloned again.
+                    says.send_replace(Step::Doing("its clone"));
+                    match clone_into_cache(seed, limits, cache, cloned, deadline, retry).await {
+                        Ok(outcome) => return (Ok(()), outcome),
+                        Err(CloneFail::Other(why)) => return (Err(SharedFail::Raw(why)), None),
+                        Err(CloneFail::Git(fail)) if fail.timed_out => return (Err(fail.shared), None),
+                        Err(CloneFail::Git(fail)) => fail,
+                    }
+                }
             }
         }
         Err(fail) => fail,
@@ -1925,8 +2615,9 @@ async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cl
             // or sends what is cached: the refresh's own deadline says
             // nothing of the forge.
             let found = fail.shareable.then_some(SlotOutcome::ForgeFailing);
-            if stale_ok && fail.shareable {
-                match cache.serve(&cached, cloned).await {
+            // Read again: one a clone failed after was dropped is not sent.
+            if let Some(cached) = cache.load().filter(|cached| cached.stale_ok(limits) && fail.shareable) {
+                match cache.snapshot(&cached, cloned).await {
                     Ok(()) => {
                         said_stale(seed, &cached, &fail.why);
                         return (Ok(()), found);
@@ -1945,7 +2636,7 @@ async fn clone_into_cache(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, 
     let probe_started = tokio::time::Instant::now();
     match fresh_clone(seed, limits, cloned, deadline, retry).await? {
         Some(head) => {
-            if let Err(why) = cache.publish(&cloned.packed, &head).await {
+            if let Err(why) = cache.promote(cloned, &head).await {
                 eprintln!("pill-hub: a clone of {} was not cached: {why}", seed.url);
                 cache.evict();
                 return Ok(None);
@@ -1959,36 +2650,121 @@ async fn clone_into_cache(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, 
     }
 }
 
-/// Clones `seed` into `cloned`'s folder, shallow and bare, and packs it: its
-/// tarball is kept, the clone it was made of is not. Its `HEAD` where it has one.
+/// Clones `seed` into `cloned`'s folder, shallow and bare. Its `HEAD` where
+/// it has one.
 async fn fresh_clone(seed: &Seed, limits: &SeedLimits, cloned: &Cloned, deadline: tokio::time::Instant, retry: Retry) -> Result<Option<HeadRef>, CloneFail> {
-    let bare = cloned.dir.join("repo.git");
+    let bare = &cloned.bare;
     let mut args = ["clone", "--bare", "--depth=1", "--no-local", "--quiet", "--", seed.url.as_str()].map(std::ffi::OsStr::new).to_vec();
     args.push(bare.as_os_str());
     // A part-made clone is never built on.
     let clear = || {
-        let _ = std::fs::remove_dir_all(&bare);
+        let _ = std::fs::remove_dir_all(bare);
     };
     let ask = Ask { deadline, cap: None, deadline_is_cap: false };
     run_git(seed, limits, &cloned.dir, &args, "its clone", ask, retry, clear).await.map_err(CloneFail::Git)?;
-    if size_of(&bare) > limits.most_bytes {
+    let bytes = size_of(bare);
+    if bytes > limits.most_bytes {
         return Err(too_large(limits).into());
     }
-    let _ = std::fs::remove_file(&cloned.packed);
-    let mut tar = tokio::process::Command::new("tar");
-    tar.arg("-cf").arg(&cloned.packed).arg("-C").arg(&bare).arg(".").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    let left = deadline.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1)).min(Duration::from_secs(120));
-    let packed = run_within(tar, left, "packing its clone").await.map_err(String::from)?;
-    if !packed.status.success() {
-        return Err("its clone could not be packed".to_owned().into());
+    let _ = cloned.alone.set(bytes);
+    cloned.fresh.store(true, std::sync::atomic::Ordering::Relaxed);
+    let head = read_bare_head(bare);
+    if let Some(head) = &head {
+        let _ = cloned.head.set(head.clone());
     }
-    if std::fs::metadata(&cloned.packed).map(|m| m.len()).unwrap_or(u64::MAX) > limits.most_bytes {
-        return Err(too_large(limits).into());
-    }
-    let head = read_bare_head(&bare);
-    // Packed: not kept beside its tarball while that is sent.
-    let _ = std::fs::remove_dir_all(&bare);
     Ok(head)
+}
+
+/// What Git is told of a mirror it fetches into, before `fetch`: no cleaning
+/// up of its own (what the mirror keeps is kept), and one pack for each
+/// fetch, however small.
+const MIRROR_FETCH: [&str; 6] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.unpackLimit=1"];
+
+/// Brings `cache`'s mirror to `head`, the forge's now: that commit alone is
+/// asked of the forge, by its id, and only what the commits the mirror keeps
+/// do not have comes. With `seed`'s key as a clone's is ([`run_git`]), the
+/// address given for the one call: the mirror's config never changes.
+async fn fetch_into_mirror(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cloned: &Cloned, head: &HeadRef, deadline: tokio::time::Instant, retry: Retry) -> Result<(), GitFail> {
+    let mirror = cache.mirror();
+    let refspec = format!("+{0}:{MIRROR_HEADS}/{0}", head.oid);
+    let mut args = vec![std::ffi::OsStr::new("-C"), mirror.as_os_str()];
+    args.extend(MIRROR_FETCH.map(std::ffi::OsStr::new));
+    args.extend(["fetch", "--quiet", "--depth=1", "--no-tags", "--", seed.url.as_str(), refspec.as_str()].map(std::ffi::OsStr::new));
+    // What a fetch killed part way left: this is the only one there is.
+    let clear = || {
+        let _ = std::fs::remove_file(mirror.join("shallow.lock"));
+        for entry in std::fs::read_dir(mirror.join("objects").join("pack")).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with("tmp_") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    };
+    let ask = Ask { deadline, cap: None, deadline_is_cap: false };
+    run_git(seed, limits, &cloned.dir, &args, "its fetch", ask, retry, clear).await?;
+    let alone = cache.noted().and_then(|(_, alone)| alone).unwrap_or_else(|| size_of(&mirror));
+    CacheEntry::note_head(&mirror, head, alone).map_err(|why| GitFail { why: why.clone(), kind: GitFailKind::Refused, shared: SharedFail::Raw(why), shareable: false, timed_out: false })
+}
+
+/// Whether Git's failure is the forge's own refusal (of the key, or of the
+/// repository), said so: any other that is not for a while
+/// ([`is_transient_git_error`]) may be the hub's own repository's. Told by
+/// Git's own words alone, never by a seeding's note on its key.
+fn is_refusal(fail: &SharedFail) -> bool {
+    matches!(fail, SharedFail::Git(said) if says_refused(said))
+}
+
+/// `said` in lowercase, with no address in it: a repository named for an
+/// error never reads as one.
+fn without_addresses(said: &str) -> String {
+    let words: Vec<&str> = said.split_whitespace().filter(|word| !word.contains("://")).collect();
+    words.join(" ").to_ascii_lowercase()
+}
+
+/// Whether `said` holds the forge's own word that the repository is no more
+/// where it was asked for: moved (redirects are off), gone, or withheld by
+/// law. No refusal of a key ([`says_refused`]): what is cached of it stays.
+fn says_gone(said: &str) -> bool {
+    const GONE: [&str; 5] = ["301", "307", "308", "410", "451"];
+    let said = without_addresses(said);
+    said.split("returned error: ").skip(1).any(|code| GONE.contains(&code.split(|c: char| !c.is_ascii_digit()).next().unwrap_or_default()))
+}
+
+/// Whether `said` holds the forge's own word that it refuses the key or the
+/// repository.
+fn says_refused(said: &str) -> bool {
+    let said = without_addresses(said);
+    const REFUSED: &[&str] = &[
+        "returned error: 401",
+        "returned error: 403",
+        "returned error: 404",
+        "authentication failed",
+        "invalid username or token",
+        "invalid username or password",
+        "access denied",
+        "repository not found",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+    ];
+    REFUSED.iter().any(|r| said.contains(r))
+}
+
+/// The hub's `git`, with no one's settings and redirects off, its home
+/// `dir`: given nothing on stdin, what it says kept.
+fn hub_git(limits: &SeedLimits, dir: &Path) -> tokio::process::Command {
+    let mut git = tokio::process::Command::new(pill_git_confine::resolved(Path::new(&limits.git)));
+    git.env_clear()
+        .env("PATH", pill_git_confine::search_path())
+        // No one's own Git settings, credential helpers or stores.
+        .env("HOME", dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "credential.helper=", "-c", "http.followRedirects=false"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    git
 }
 
 /// By when a Git call is to be done: `deadline`, each attempt by `cap`
@@ -2046,19 +2822,8 @@ async fn run_git(
             let why = format!("{what} ran out of time (timed out)");
             return Err(GitFail { why: why.clone(), kind: GitFailKind::Transient, shared: SharedFail::Raw(why), shareable: forge_failed || deadline_is_cap, timed_out: true });
         }
-        let mut git = tokio::process::Command::new(pill_git_confine::resolved(Path::new(&limits.git)));
-        git.env_clear()
-            .env("PATH", pill_git_confine::search_path())
-            // No one's own Git settings, credential helpers or stores.
-            .env("HOME", dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["-c", "credential.helper=", "-c", "http.followRedirects=false"])
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+        let mut git = hub_git(limits, dir);
+        git.args(args);
         if let (Some(token), Some(origin)) = (&seed.token, origin) {
             let _ = std::fs::remove_file(&key);
             write_private(&key, token, 0o600).map_err(local)?;
@@ -2095,6 +2860,231 @@ async fn run_git(
         }
         tokio::time::sleep(wait).await;
     }
+}
+
+/// The most the hub may take to work out what changed since a commit
+/// ([`delta_on_hub`]): past it, the whole clone it has already is sent.
+const DELTA_WITHIN: Duration = Duration::from_secs(30);
+
+/// What changed in `seed` from `base`, a commit a sandbox has, to `head`,
+/// the one `cloned` is of: a Git bundle in a folder of its own.
+///
+/// Worked out from what the hub has where its mirror was brought to `base`
+/// before, as the one the sandbox's warm base was seeded with was: nothing is
+/// asked of the forge. Else `base` is asked of the forge by its id, with
+/// `seed`'s own key, into a copy of its own: only what
+/// it has that `head` does not comes. `base` is what the sandbox said, so it
+/// is never more than an id ([`is_oid`]) of what that key may read; and only
+/// what `head` is made of goes into the bundle. Err, for whatever reason:
+/// the whole clone is to be sent. A forge that refuses it (no such commit
+/// any more) says nothing of the repository, so nothing cached is dropped.
+async fn delta_on_hub(seed: &Seed, limits: &SeedLimits, cloned: &Cloned, head: &HeadRef, base: &str, until: tokio::time::Instant) -> Result<Cloned, String> {
+    // The bundle written here names SHA-1 commits alone.
+    if base.len() != 40 || head.oid.len() != 40 {
+        return Err("its commits are not named by SHA-1".into());
+    }
+    let deadline = until.min(tokio::time::Instant::now() + DELTA_WITHIN);
+    let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+    let mut delta = Cloned::new(limits, None)?;
+    let mut look = hub_git(limits, &delta.dir);
+    look.arg("-C").arg(&cloned.bare).args(["cat-file", "-e", &format!("{base}^{{commit}}")]);
+    let known = run_within(look, left(), "looking for the sandbox's commit").await?.status.success();
+    let bare = if known { cloned.bare.clone() } else { delta.bare.clone() };
+    let within = [std::ffi::OsStr::new("-C"), bare.as_os_str()];
+    if !known {
+        let (from, to) = (cloned.bare.clone(), bare.clone());
+        let copied = tokio::task::spawn_blocking(move || copy_repo(&from, &to)).await;
+        copied.unwrap_or_else(|e| Err(std::io::Error::other(e))).map_err(|e| format!("a folder for its clone: {e}"))?;
+        let mut fetch = within.to_vec();
+        fetch.extend(MIRROR_FETCH.map(std::ffi::OsStr::new));
+        fetch.extend(["fetch", "--quiet", "--depth=1", "--no-tags", "--", seed.url.as_str(), base].map(std::ffi::OsStr::new));
+        let ask = Ask { deadline, cap: None, deadline_is_cap: true };
+        run_git(seed, limits, &delta.dir, &fetch, "its fetch of the sandbox's commit", ask, Retry::PROD, || {}).await.map_err(|fail| fail.why)?;
+    }
+    // Written here, not by `git bundle`: between two shallow commits that
+    // leaves out nothing `base` has. `--shallow` does.
+    delta.packed = delta.dir.join("delta.bundle");
+    let revs = delta.dir.join("revs");
+    write_private(&revs, &format!("{}\n^{base}\n", head.oid), 0o600)?;
+    write_private(&delta.packed, &format!("# v2 git bundle\n-{base} \n{} HEAD\n\n", head.oid), 0o600)?;
+    let unread = |e: std::io::Error| format!("what changed could not be packed: {e}");
+    let mut pack = hub_git(limits, &delta.dir);
+    pack.args(within)
+        .args(["pack-objects", "-q", "--revs", "--thin", "--shallow", "--delta-base-offset", "--stdout"])
+        .stdin(std::fs::File::open(&revs).map_err(unread)?)
+        .stdout(std::fs::File::options().append(true).open(&delta.packed).map_err(unread)?);
+    let packed = run_within(pack, left(), "packing what changed").await?;
+    if !packed.status.success() {
+        // Not where it is the copy made here that failed.
+        if known {
+            cloned.note_broken();
+        }
+        return Err(format!("what changed could not be packed: {}", String::from_utf8_lossy(&packed.stderr).trim().chars().take(300).collect::<String>()));
+    }
+    if std::fs::metadata(&delta.packed).map_err(unread)?.len() >= cloned.alone.get().copied().unwrap_or_else(|| size_of(&cloned.bare)) {
+        return Err("what changed is no smaller than all of it".into());
+    }
+    let _ = std::fs::remove_dir_all(&delta.bare);
+    Ok(delta)
+}
+
+/// How much smaller a clone must get to be sent compressed, in hundredths
+/// of its size: less is not worth the time it takes.
+const COMPRESS_LEAST: u64 = 10;
+
+/// `packed` compressed to send, and the ending its name takes for
+/// [`CHECKOUT`] to unpack it: by zstd where the sandbox (`zstd`) and the hub
+/// both have it, else gzipped at its fastest. None where it is sent as it
+/// is: one piece already, or not [`COMPRESS_LEAST`] smaller for it, as most
+/// are, since a clone is nearly all Git's packs, compressed already. That
+/// is told from a few samples, so such a clone costs no more than those. Nor
+/// is one that would take longer than `within`; nothing half made is left.
+async fn compressed(cloned: &Cloned, zstd: bool, within: Duration) -> Option<(PathBuf, &'static str)> {
+    let deadline = std::time::Instant::now() + within;
+    if within.is_zero() {
+        return None;
+    }
+    let packed = cloned.packed.clone();
+    let worth = |from: u64, to: u64| to.saturating_mul(100) <= from.saturating_mul(100 - COMPRESS_LEAST);
+    let sampled = tokio::task::spawn_blocking(move || sample_gzipped(&packed)).await.ok()?.ok()??;
+    if !worth(sampled.0, sampled.1) {
+        return None;
+    }
+    let to = cloned.dir.join(format!("sent-{}", crate::keys::random_hex(6).ok()?));
+    let ending = compress(&cloned.packed, &to, zstd, deadline).await;
+    let size = |path: &Path| std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
+    match ending {
+        Some(ending) if worth(size(&cloned.packed), size(&to)) => Some((to, ending)),
+        _ => {
+            let _ = std::fs::remove_file(&to);
+            None
+        }
+    }
+}
+
+/// `from` compressed into `to` by `deadline`, and its ending; None where it
+/// could not be, or not in time ([`compressed`]).
+async fn compress(from: &Path, to: &Path, zstd: bool, deadline: std::time::Instant) -> Option<&'static str> {
+    if zstd {
+        let quiet = std::process::Stdio::null;
+        let mut run = tokio::process::Command::new("zstd");
+        run.args(["-q", "-1", "-T0", "-f", "-o"]).arg(to).arg("--").arg(from).stdin(quiet()).stdout(quiet()).stderr(quiet());
+        match run_within(run, deadline.saturating_duration_since(std::time::Instant::now()), "compressing its clone").await {
+            Ok(out) if out.status.success() => return Some(".tar.zst"),
+            // Gzip is slower: no time for it either.
+            Err(RunFail::TimedOut(_)) => return None,
+            // Not on this hub: gzipped.
+            Ok(_) | Err(RunFail::Local(_)) => {}
+        }
+    }
+    // Let go with this: the thread it runs on cannot be ended.
+    let wanted = std::sync::Arc::new(());
+    let (from, to, still) = (from.to_path_buf(), to.to_path_buf(), std::sync::Arc::downgrade(&wanted));
+    let done = tokio::task::spawn_blocking(move || gzip(&from, &to, || still.strong_count() > 0 && std::time::Instant::now() < deadline)).await;
+    done.ok()?.ok()?.then_some(".tgz")
+}
+
+/// The size of a few samples of `path` spread over it, and what they come
+/// to gzipped at its fastest; None for one sent in one piece ([`PIECE`]).
+fn sample_gzipped(path: &Path) -> std::io::Result<Option<(u64, u64)>> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    const SAMPLES: u64 = 4;
+    const SAMPLE: u64 = 256 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len <= PIECE as u64 {
+        return Ok(None);
+    }
+    let (mut read, mut small) = (0, 0);
+    for n in 0..SAMPLES {
+        file.seek(SeekFrom::Start((len - SAMPLE) / (SAMPLES - 1) * n))?;
+        let mut sample = Vec::new();
+        (&mut file).take(SAMPLE).read_to_end(&mut sample)?;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&sample)?;
+        read += sample.len() as u64;
+        small += gz.finish()?.len() as u64;
+    }
+    Ok(Some((read, small)))
+}
+
+/// `from` gzipped into `to`, at its fastest, while `goes_on` says so (asked
+/// at every piece read): whether it was done. What it half made is removed.
+fn gzip(from: &Path, to: &Path, goes_on: impl Fn() -> bool) -> std::io::Result<bool> {
+    use std::io::{Read, Write};
+    let write = || {
+        let mut from = std::fs::File::open(from)?;
+        let mut gz = flate2::write::GzEncoder::new(std::fs::File::create(to)?, flate2::Compression::fast());
+        let mut piece = vec![0u8; 256 * 1024];
+        while goes_on() {
+            match from.read(&mut piece)? {
+                0 => return gz.finish().map(|_| true),
+                n => gz.write_all(&piece[..n])?,
+            }
+        }
+        Ok(false)
+    };
+    let done = write();
+    if !matches!(done, Ok(true)) {
+        let _ = std::fs::remove_file(to);
+    }
+    done
+}
+
+/// How long one step of making a sandbox took: the time it was under way,
+/// however many did it at once (several repositories), and however each
+/// ended.
+#[derive(Debug, Default)]
+pub struct Phase(std::sync::Mutex<Vec<(std::time::Instant, std::time::Instant)>>);
+
+/// A step under way, until it is dropped.
+pub struct Span<'a>(&'a Phase, std::time::Instant);
+
+impl Phase {
+    /// The step begins now.
+    pub fn begin(&self) -> Span<'_> {
+        Span(self, std::time::Instant::now())
+    }
+
+    /// How long it was under way in all, in milliseconds: time two were at
+    /// once is counted once.
+    pub fn ms(&self) -> u64 {
+        let mut spans = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        spans.sort();
+        let mut total = Duration::ZERO;
+        let mut until: Option<std::time::Instant> = None;
+        for (from, to) in spans {
+            let from = until.map_or(from, |until| from.max(until));
+            total += to.saturating_duration_since(from);
+            until = Some(until.map_or(to, |until| until.max(to)));
+        }
+        total.as_millis() as u64
+    }
+}
+
+impl Drop for Span<'_> {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap_or_else(|e| e.into_inner()).push((self.1, std::time::Instant::now()));
+    }
+}
+
+/// How long each step of a seeding took, and whether any repository was
+/// there already and sent only what changed, if anything ([`UPDATE`]).
+#[derive(Debug, Default)]
+pub struct SeedTimes {
+    /// Its workspace made, and what is there already looked at.
+    pub prepare: Phase,
+    /// On the hub: its forge asked, cloned, or what changed worked out.
+    pub clone: Phase,
+    /// Sent to the sandbox.
+    pub send: Phase,
+    /// Checked out there.
+    pub checkout: Phase,
+    pub delta_hit: std::sync::atomic::AtomicBool,
+    /// How many bytes of what changed were sent, for all of those together.
+    pub delta_bytes: std::sync::atomic::AtomicU64,
+    /// Whether one it came with, or was to come with, was sent whole.
+    pub sent_whole: std::sync::atomic::AtomicBool,
 }
 
 /// How many bytes a folder's files hold.
@@ -2170,11 +3160,26 @@ pub struct SendRetry<'a> {
     /// Of one piece alone, in place ([`send_in_pieces`]), within each of
     /// those attempts.
     pub piece_backoffs: &'a [Duration],
+    /// How long what a sandbox came with is looked at: all its checkouts
+    /// together as its workspace is made ([`PREPARE`]), then again one that
+    /// could not be told of ([`look_again`]). In whole seconds.
+    pub looks: [Duration; 2],
 }
 
 impl SendRetry<'static> {
-    pub const PROD: SendRetry<'static> = SendRetry { backoffs: &SEND_BACKOFFS, piece_backoffs: &PIECE_BACKOFFS };
+    pub const PROD: SendRetry<'static> = SendRetry { backoffs: &SEND_BACKOFFS, piece_backoffs: &PIECE_BACKOFFS, looks: LOOKS };
 }
+
+/// How long what a sandbox came with is looked at ([`SendRetry::PROD`]):
+/// each well within the time its call is given ([`PREPARE_WITHIN`],
+/// [`LOOK_WITHIN`]).
+const LOOKS: [Duration; 2] = [Duration::from_secs(25), Duration::from_secs(90)];
+
+/// The most a workspace may take to be made.
+const PREPARE_WITHIN: Duration = Duration::from_secs(60);
+
+/// The most a second look at one checkout may take ([`look_again`]).
+const LOOK_WITHIN: Duration = Duration::from_secs(110);
 
 /// The waits before a clone is sent again ([`SendRetry::PROD`]): three
 /// attempts in all.
@@ -2188,15 +3193,102 @@ const PIECE_BACKOFFS: [Duration; 3] = [Duration::from_millis(500), Duration::fro
 /// that may pass is read by (`crate::runner`'s recovery).
 const SEEDING_TIMED_OUT: &str = "seeding ran out of time (timed out)";
 
-/// Sends a packed clone to the sandbox over `exec`'s stdin, as `name`: whole
-/// where it is one piece ([`PIECE`]), else as `<name>.p000000` and on, a few
-/// at once ([`SEND_CONCURRENCY`]), which [`CHECKOUT`] reads in order. Nothing
-/// but the clone's own bytes is sent. A piece that fails is sent again in
-/// place, after each of `piece_backoffs`. A clone the hub cannot read is the
-/// hub's failure; anything else the sandbox's.
+/// What a clone sent in one call is named, in a folder of its own
+/// ([`send_whole`]), as [`CHECKOUT`] and [`UPDATE`] read it.
+const STAGED: &str = "clone";
+
+/// Sends `packed` (a clone, or what changed) to the sandbox: the name of its
+/// own it was received by, `ending` its end, for [`CHECKOUT`] or [`UPDATE`] to
+/// find it. In one call where the sandbox is given archives (`home`,
+/// [`Guest::home`]), and in pieces ([`send_in_pieces`]) where that could not
+/// be, whatever kept it from it, under another name: nothing of the one that
+/// failed is ever read; but not where pieces would fail as it did
+/// ([`PluginError::ends_it`]), nor once `until` has passed. A clone the hub
+/// cannot read is the hub's failure; anything else the sandbox's. Nothing half
+/// received is left where it goes on. [`Attempt::Final`] where no other try
+/// would do better.
 #[allow(clippy::too_many_arguments)]
-async fn send(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, seed: &Seed, packed: &Path, name: &str, until: tokio::time::Instant, piece_backoffs: &[Duration]) -> Result<(), SeedError> {
-    send_in_pieces(sandboxes, provider, sandbox, seed, packed, name, until, PIECE, piece_backoffs).await
+async fn send(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, seed: &Seed, packed: &Path, n: usize, ending: &str, home: Option<&str>, until: tokio::time::Instant, piece_backoffs: &[Duration]) -> Result<String, Attempt> {
+    let named = || crate::keys::random_hex(6).map(|random| format!("repo-{n}-{random}{ending}")).map_err(|why| Attempt::Final(SeedError::hub(why)));
+    let out_of_time = || until.saturating_duration_since(tokio::time::Instant::now()).is_zero().then(|| Attempt::Final(SeedError::sandbox(SEEDING_TIMED_OUT.into())));
+    if let Some(home) = home {
+        if let Some(late) = out_of_time() {
+            return Err(late);
+        }
+        let name = named()?;
+        let Err(fail) = send_whole(sandboxes, provider, sandbox, packed, &format!("{home}/seed/{name}"), until).await else { return Ok(name) };
+        if let Some(late) = out_of_time() {
+            return Err(late);
+        }
+        if fail.ends_it() {
+            return Err(Attempt::Final(SeedError::sandbox(format!("its clone could not be sent: {}", fail.said()))));
+        }
+        let hidden: Vec<&str> = seed.token.iter().map(String::as_str).collect();
+        eprintln!("pill-hub: {} could not be sent whole into a thread's sandbox, so it is sent in pieces: {}", seed.url, redact_secret(&fail.message, &hidden));
+        if !fail.nothing_unpacked() {
+            discard(sandboxes, provider, sandbox, &name).await;
+        }
+    }
+    let name = named()?;
+    match send_in_pieces(sandboxes, provider, sandbox, seed, packed, &name, until, PIECE, piece_backoffs).await {
+        Ok(()) => Ok(name),
+        Err(fail) => {
+            discard(sandboxes, provider, sandbox, &name).await;
+            Err(match fail.kind {
+                SeedFailKind::Sandbox if fail.why != SEEDING_TIMED_OUT => Attempt::Again(fail),
+                _ => Attempt::Final(fail),
+            })
+        }
+    }
+}
+
+/// Removes what the sandbox received as `name` ([`DISCARD`]), if it can be.
+async fn discard(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, name: &str) {
+    let _ = sandboxes.exec_in(provider, sandbox, &["sh", "-c", DISCARD, "pill", name], None, Duration::from_secs(5)).await;
+}
+
+/// Sends `packed` in one call (v1.7 `upload_tar`), as [`STAGED`] in the folder
+/// `dest` of the sandbox: an archive of that one file, as it is, so nothing of
+/// a repository (its links, its names) is the plugin's to unpack, but
+/// [`CHECKOUT`]'s, as it is for one sent in pieces. Given half of what is left
+/// until `until` at most: the rest is for the pieces, should it fail.
+async fn send_whole(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, packed: &Path, dest: &str, until: tokio::time::Instant) -> Result<(), PluginError> {
+    let failed = |why: String| PluginError::transport(format!("its clone could not be made an archive: {why}"));
+    // In its clone's own folder, removed with it whatever becomes of this.
+    let archive = packed.with_file_name(format!("whole-{}", crate::keys::random_hex(6).map_err(failed)?));
+    let (from, to) = (packed.to_path_buf(), archive.clone());
+    let made = tokio::task::spawn_blocking(move || pack_alone(&from, &to)).await.unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    let sent = match made {
+        // Packed too late to be sent.
+        Ok(_) if until <= tokio::time::Instant::now() => Err(PluginError::transport(SEEDING_TIMED_OUT.into())),
+        Ok(len) => {
+            let within = (until.saturating_duration_since(tokio::time::Instant::now()) / 2).min(crate::sandboxes::upload_budget(len));
+            let tar = TarUpload { archive: &archive, dest, compression: TarCompression::None, sha256: None };
+            match sandboxes.upload_tar(provider, sandbox, &tar, within).await {
+                Ok(done) if done.bytes == len => Ok(()),
+                Ok(done) => Err(PluginError::transport(format!("{} of its {len} bytes arrived", done.bytes))),
+                Err(fail) => Err(fail),
+            }
+        }
+        Err(e) => Err(failed(e.to_string())),
+    };
+    let _ = tokio::fs::remove_file(&archive).await;
+    sent
+}
+
+/// Makes `to` an archive of the file `from` alone, as [`STAGED`], for its
+/// owner alone to read. Its size.
+fn pack_alone(from: &Path, to: &Path) -> std::io::Result<u64> {
+    use std::io::Write;
+    let from = std::fs::File::open(from)?;
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_mode(0o600);
+    header.set_size(from.metadata()?.len());
+    let mut archive = tar::Builder::new(std::io::BufWriter::with_capacity(256 * 1024, std::fs::File::create(to)?));
+    archive.append_data(&mut header, STAGED, from)?;
+    archive.into_inner()?.flush()?;
+    Ok(std::fs::metadata(to)?.len())
 }
 
 /// Reads into `buf` until it is full or the file ends: how much was read.
@@ -2260,7 +3352,10 @@ impl Aborted {
     }
 }
 
-/// [`send`], in pieces of `most` bytes. Each is read only once it may go,
+/// Sends a packed clone to the sandbox over `exec`'s stdin, as `name`: whole
+/// where it is one piece (of `most` bytes), else as `<name>.p000000` and on, a
+/// few at once ([`SEND_CONCURRENCY`]), which [`CHECKOUT`] reads in order.
+/// Nothing but the clone's own bytes is sent. Each is read only once it may go,
 /// and held once: one that fails is read again from `packed`, never kept
 /// beside what is being sent, so no more than [`SEND_CONCURRENCY`] pieces
 /// are in memory.
@@ -2362,31 +3457,196 @@ async fn send_in_pieces(sandboxes: &Sandboxes, provider: &SandboxProvider, sandb
 /// on the hub and checked out there, all within `limits`. The workspace's
 /// whole path in the sandbox.
 ///
-/// The repositories the thread's work needs ([`Seed::required`]) go first,
-/// before any other takes a turn or the time: one that fails (after its
-/// tries) ends the seeding at once with why, its key hidden and the
-/// repository named, and no other is cloned for nothing. Then the others,
-/// a few at once ([`SEED_CONCURRENCY`]): one of those that would fail
+/// All go at once, a few at a time ([`SEED_CONCURRENCY`]), those the
+/// thread's work needs ([`Seed::required`]) begun first: one of them that
+/// fails (after its tries) ends the seeding at once with why, its key
+/// hidden and the repository named, and what the others were doing is let
+/// go. One of the others that would fail
 /// anywhere (the hub's or its forge's failure) or whose checkout is refused
 /// for good is said, its key hidden, and left out; one the sandbox or the
 /// way to it failed, or `limits.total` ran out on, ends the seeding with why
-/// too, so a thread never starts without a repository that is there to be
-/// had. A workspace that cannot be
-/// made is the sandbox's failure.
-pub async fn seed(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], limits: &SeedLimits) -> Result<String, SeedError> {
-    seed_with(sandboxes, provider, sandbox, workspace, seeds, limits, SendRetry::PROD).await
+/// too, once no required one has failed, so a thread never starts without a
+/// repository that is there to be had. A workspace that cannot be
+/// made is the sandbox's failure. `times` is told how long each step took.
+#[allow(clippy::too_many_arguments)]
+pub async fn seed(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], limits: &SeedLimits, times: &SeedTimes, into: SeedInto) -> Result<String, SeedError> {
+    seed_with(sandboxes, provider, sandbox, workspace, seeds, limits, SendRetry::PROD, times, into).await
+}
+
+/// What the sandbox being seeded is, as its seeding needs to know it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedInto {
+    /// A thread's, which may hold anything already.
+    Thread,
+    /// A thread's, just started from a warm base this hub seeded
+    /// ([`seed_warm_base`]): no one has worked in it. So a checkout in it that
+    /// reads as changed is no one's own ([`Found::Own`]): never left as it
+    /// came, at an old commit and with its forge not asked, but replaced. And
+    /// a repository not in it is one the base lacks.
+    RepoBase,
+    /// The staging sandbox of a warm base: nothing its forge or the hub only
+    /// failed for a while is left out of it, as each sandbox after would be
+    /// without.
+    Staging,
+}
+
+/// What a project's repositories are, and what they are reached with: which
+/// warm bases of them may be given its threads
+/// ([`crate::sandbox_warm::Warm::repo_base`]). The same for the same project,
+/// repositories, folders and accounts alone. Names no key: digests.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RepoScope {
+    /// Of the project alone.
+    pub project: String,
+    /// Of all of it.
+    pub all: String,
+}
+
+/// The [`RepoScope`] of `project`'s `seeds` as planned ([`seeds_of_for`]),
+/// before any key is asked for: whichever its thread needs first, and
+/// whoever commits. An account or profile stands for the key it is still to
+/// give (its own changes as it signs in again); one kept on the hub is told
+/// by its digest. None where there is no repository.
+pub fn repo_scope(project: &ProjectId, seeds: &[Seed]) -> Option<RepoScope> {
+    use sha2::{Digest, Sha256};
+    if seeds.is_empty() {
+        return None;
+    }
+    let digest = |fields: &[&str]| {
+        let mut hash = Sha256::new();
+        for field in fields {
+            hash.update((field.len() as u64).to_be_bytes());
+            hash.update(field.as_bytes());
+        }
+        crate::keys::hex(&hash.finalize())
+    };
+    let mut repos: Vec<[String; 5]> = seeds
+        .iter()
+        .map(|seed| {
+            let key = seed.token.as_deref().map_or_else(|| "none".to_owned(), |token| digest(&["pill-sandbox-repo-key-v1", token]));
+            let cli = seed.cli_account.as_ref().map(|account| digest(&["cli", account.id.as_str(), &account.host, &account.login])).unwrap_or_default();
+            let profile = seed.profile_ask.as_ref().map(|ask| digest(&["profile", ask.profile.as_str(), ask.node.as_str(), &ask.host])).unwrap_or_default();
+            [seed.dir.clone(), seed.url.clone(), seed.user.clone(), key, format!("{cli}/{profile}")]
+        })
+        .collect();
+    repos.sort();
+    let project = digest(&["pill-sandbox-repo-project-v1", project.as_str()]);
+    let mut fields = vec!["pill-sandbox-repo-scope-v1", project.as_str()];
+    fields.extend(repos.iter().flatten().map(String::as_str));
+    Some(RepoScope { all: digest(&fields), project: project.clone() })
+}
+
+/// Seeds the staging sandbox of a warm base with a project's repositories
+/// ([`seed`]), and readies it to be saved ([`SEAL`]): no person's identity is
+/// given any, and no key, received clone or half-made checkout is left. An
+/// error for whatever would keep it from being saved: a repository no thread
+/// needs that is missing only for a while too ([`SeedInto::Staging`]), or that
+/// it would be of no use ([`NOTHING_SPARED`]).
+pub async fn seed_warm_base(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], limits: &SeedLimits) -> Result<(), String> {
+    let nobodys: Vec<Seed> = seeds.iter().map(|seed| Seed { identity: None, ..seed.clone() }).collect();
+    let at = seed(sandboxes, provider, sandbox, workspace, &nobodys, limits, &SeedTimes::default(), SeedInto::Staging).await.map_err(|fail| without_url_userinfo(&redact_token(&fail.why)))?;
+    seal(sandboxes, provider, sandbox, &at, &nobodys).await
+}
+
+/// Runs [`SEAL`] for `seeds` in the workspace `at`. Err([`NOTHING_SPARED`])
+/// where each of them is there and would be sent whole all the same; another
+/// error where that is so but for those left out, which may be had again soon.
+async fn seal(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, at: &str, seeds: &[Seed]) -> Result<(), String> {
+    let mut command = vec!["sh", "-c", SEAL, "pill", at];
+    command.extend(seeds.iter().flat_map(|seed| [seed.dir.as_str(), seed.url.as_str(), if seed.required { "1" } else { "0" }]));
+    match sandboxes.exec_in(provider, sandbox, &command, None, SEAL_WITHIN).await? {
+        (Some(0), out, _) => {
+            let said = |what: &str, seed: &Seed| out.lines().any(|line| line.strip_prefix(what) == Some(seed.dir.as_str()));
+            let absent = |seed: &Seed| said("pill-absent ", seed);
+            if seeds.iter().all(|seed| said("pill-differs ", seed) || said("pill-empty ", seed) || absent(seed)) {
+                return Err(if seeds.iter().any(absent) { "none of its repositories that could be had would be spared a sandbox made from it".into() } else { NOTHING_SPARED.into() });
+            }
+            for seed in seeds.iter().filter(|seed| said("pill-differs ", seed)) {
+                eprintln!("pill-hub: {} never reads as unchanged once checked out (its attributes change files its commit holds), so all of it is sent to each sandbox made from its warm base", seed.url);
+            }
+            Ok(())
+        }
+        (code, out, err) => Err(format!("its repositories are not fit to be saved: {}", exec_failed(code, &out, &err))),
+    }
+}
+
+/// A sandbox being seeded, as [`PREPARE`] found it.
+struct Guest<'a> {
+    /// Its workspace's whole path.
+    at: String,
+    /// Whether it can unpack zstd.
+    zstd: bool,
+    /// Pill's own folder in it, where what is sent is received there and its
+    /// provider's plugin unpacks an archive in one call ([`send_whole`]).
+    home: Option<String>,
+    /// The checkouts it came with, by folder.
+    found: std::collections::HashMap<String, Found>,
+    times: &'a SeedTimes,
+    into: SeedInto,
+}
+
+/// How a checkout a sandbox came with stands ([`PREPARE`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Found {
+    /// Seeded before, with nothing of anyone's own since.
+    Clean(Have),
+    /// Someone's own, or with something of theirs: at this commit, where known.
+    Own(Option<String>),
+    /// Seeded before, and which of the two could not be told.
+    Unsure(Option<String>),
+}
+
+/// A checkout seeded before, with nothing of anyone's own since.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Have {
+    oid: String,
+    /// Whether Git has a name and an email for it.
+    named: bool,
+}
+
+impl<'a> Guest<'a> {
+    /// What [`PREPARE`] said; None where it named no workspace.
+    fn said(out: &str, times: &'a SeedTimes, into: SeedInto) -> Option<Guest<'a>> {
+        let lines = || out.lines().map(str::trim);
+        let at = lines().rev().find(|l| l.starts_with('/'))?.to_owned();
+        let oid = |said: &str| is_oid(said).then(|| said.to_ascii_lowercase());
+        let found = lines()
+            .filter_map(|line| {
+                let (is, rest) = line.strip_prefix("pill-")?.split_once(' ')?;
+                let (at, rest) = rest.split_once(' ')?;
+                match is {
+                    "have" => {
+                        let (named, dir) = rest.split_once(' ')?;
+                        Some((dir.to_owned(), Found::Clean(Have { oid: oid(at)?, named: named == "1" })))
+                    }
+                    "kept" => Some((rest.to_owned(), Found::Own(oid(at)))),
+                    "unsure" => Some((rest.to_owned(), Found::Unsure(oid(at)))),
+                    _ => None,
+                }
+            })
+            .collect();
+        // As it was printed: an archive is unpacked there and nowhere else.
+        let home = out.lines().find_map(|line| line.strip_prefix("pill-home ")).map(|home| home.trim_end_matches('/')).filter(|home| !home.is_empty() && crate::sandboxes::tar_dest_ok(home));
+        Some(Guest { at, zstd: lines().any(|line| line == "pill-zstd"), home: home.map(str::to_owned), found, times, into })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn seed_with(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], limits: &SeedLimits, retry: SendRetry<'_>) -> Result<String, SeedError> {
+async fn seed_with(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], limits: &SeedLimits, retry: SendRetry<'_>, times: &SeedTimes, into: SeedInto) -> Result<String, SeedError> {
     let until = tokio::time::Instant::now() + limits.total;
-    let (code, out, err) = sandboxes
-        .exec_in(provider, sandbox, &["sh", "-c", PREPARE, "pill", workspace], None, Duration::from_secs(60))
-        .await
-        .map_err(|why| SeedError::sandbox(format!("its workspace could not be made: {why}")))?;
-    let at = out.lines().rev().map(str::trim).find(|l| l.starts_with('/')).map(str::to_owned);
-    let at = match (code, at) {
-        (Some(0), Some(at)) => at,
+    let look = retry.looks[0].as_secs().to_string();
+    let mut prepare = vec!["sh", "-c", PREPARE, "pill", workspace];
+    if !seeds.is_empty() {
+        prepare.push(&look);
+    }
+    prepare.extend(seeds.iter().flat_map(|seed| [seed.dir.as_str(), seed.url.as_str()]));
+    let made = {
+        let _timed = times.prepare.begin();
+        sandboxes.exec_in(provider, sandbox, &prepare, None, PREPARE_WITHIN).await
+    };
+    let (code, out, err) = made.map_err(|why| SeedError::sandbox(format!("its workspace could not be made: {why}")))?;
+    let mut guest = match (code, Guest::said(&out, times, into)) {
+        (Some(0), Some(guest)) => guest,
         (Some(0), None) => {
             let said: String = redact_token(out.trim()).chars().take(300).collect();
             let said = if said.is_empty() { said } else { format!(" (stdout: {said})") };
@@ -2394,27 +3654,41 @@ async fn seed_with(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &
         }
         _ => return Err(SeedError::sandbox(format!("its workspace could not be made: {}", with_cut_exit(exec_failed(code, &out, &err), code, &out)))),
     };
+    if guest.home.is_some() && !sandboxes.takes_tar(provider).await {
+        guest.home = None;
+    }
     use futures_util::StreamExt;
     // Each under its own name in the sandbox (its place in `seeds`), all by
-    // the one deadline. The required ones first, a few at once.
+    // the one deadline. The required ones begun first.
     let (required, optional): (Vec<_>, Vec<_>) = seeds.iter().enumerate().partition(|(_, seed)| seed.required);
-    let at_ref: &str = &at;
-    let needed: Vec<_> = required
+    let guest = &guest;
+    let each: Vec<_> = required
         .into_iter()
+        .chain(optional)
         .map(|(n, seed)| async move {
-            seed_one(sandboxes, provider, sandbox, at_ref, seed, n, limits, until, retry).await.map_err(|fail| not_seeded(seed, &fail.error))
+            let done = match seed.required {
+                true => seed_one(sandboxes, provider, sandbox, guest, seed, n, limits, until, retry).await.map_err(|fail| not_seeded(seed, &fail.error)),
+                false => seed_or_leave_out(sandboxes, provider, sandbox, guest, seed, n, limits, until, retry).await,
+            };
+            (seed.required, done)
         })
         .collect();
-    let needed: Vec<Result<(), SeedError>> = futures_util::stream::iter(needed).buffer_unordered(SEED_CONCURRENCY).collect().await;
-    if let Some(Err(fail)) = needed.into_iter().find(Result::is_err) {
-        return Err(fail);
+    let mut each = futures_util::stream::iter(each).buffer_unordered(SEED_CONCURRENCY);
+    let mut failed = None;
+    while let Some((required, done)) = each.next().await {
+        match done {
+            Ok(()) => {}
+            // The others are let go with `each`: this sandbox is of no use.
+            Err(fail) if required => return Err(fail),
+            // Said only once no required one failed; those begun are waited
+            // for, as the sandbox may be kept (none was required).
+            Err(fail) => drop(failed.get_or_insert(fail)),
+        }
     }
-    let each: Vec<_> = optional.into_iter().map(|(n, seed)| seed_or_leave_out(sandboxes, provider, sandbox, &at, seed, n, limits, until, retry)).collect();
-    let each: Vec<Result<(), SeedError>> = futures_util::stream::iter(each).buffer_unordered(SEED_CONCURRENCY).collect().await;
-    if let Some(Err(fail)) = each.into_iter().find(Result::is_err) {
-        return Err(fail);
+    match failed {
+        Some(fail) => Err(fail),
+        None => Ok(guest.at.clone()),
     }
-    Ok(at)
 }
 
 /// `fail` as the seeding says it: `seed` named, its key hidden.
@@ -2426,12 +3700,15 @@ fn not_seeded(seed: &Seed, fail: &SeedError) -> SeedError {
 /// Seeds one repository the thread does not need. One that would fail
 /// anywhere ([`SeedFailKind::Hub`]), or whose checkout is refused for good,
 /// is said, its key hidden, and left out; the sandbox or the way to it
-/// failing is the seeding's failure. So is the hub's failure once `until`
+/// failing is the seeding's failure. One left out is not left as the sandbox
+/// came with it either, at an old commit and maybe no more the project's to
+/// read: it is taken out ([`TAKE_OUT`]). Nor is one left out of a warm base
+/// ([`SeedInto::Staging`]) but for good ([`left_out_for_good`]): that fails. So is the hub's failure once `until`
 /// has passed: the seeding ran out of time, which says nothing of the
 /// repository (its clone past [`SeedLimits::clone`] with time left does).
 #[allow(clippy::too_many_arguments)]
-async fn seed_or_leave_out(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, at: &str, seed: &Seed, n: usize, limits: &SeedLimits, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), SeedError> {
-    let Err(fail) = seed_one(sandboxes, provider, sandbox, at, seed, n, limits, until, retry).await else { return Ok(()) };
+async fn seed_or_leave_out(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, n: usize, limits: &SeedLimits, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), SeedError> {
+    let Err(fail) = seed_one(sandboxes, provider, sandbox, guest, seed, n, limits, until, retry).await else { return Ok(()) };
     if fail.error.kind == SeedFailKind::Hub && tokio::time::Instant::now() >= until {
         // Said as out of time whatever it was cut in: a start is tried
         // again for that.
@@ -2441,9 +3718,39 @@ async fn seed_or_leave_out(sandboxes: &Sandboxes, provider: &SandboxProvider, sa
     if fail.error.kind == SeedFailKind::Sandbox && !fail.permanent_checkout {
         return Err(not_seeded(seed, &fail.error));
     }
+    if guest.into == SeedInto::Staging && !left_out_for_good(seed, &fail, limits) {
+        return Err(not_seeded(seed, &fail.error));
+    }
     let hidden: Vec<&str> = seed.token.iter().map(String::as_str).collect();
     eprintln!("pill-hub: {} was left out of a thread's sandbox: {}", seed.url, redact_secret(&fail.error.why, &hidden));
+    let hubs = match guest.found.get(&seed.dir) {
+        Some(Found::Clean(_) | Found::Unsure(_)) => true,
+        Some(Found::Own(_)) => guest.into == SeedInto::RepoBase,
+        None => false,
+    };
+    if hubs {
+        let left = until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(5));
+        let why = match sandboxes.exec_in(provider, sandbox, &["sh", "-c", TAKE_OUT, "pill", &guest.at, &seed.dir], None, left.min(Duration::from_secs(60))).await {
+            Ok((Some(0), _, _)) => return Ok(()),
+            Ok((code, out, err)) => with_cut_exit(exec_failed(code, &out, &err), code, &out),
+            Err(why) => why,
+        };
+        return Err(not_seeded(seed, &SeedError::sandbox(format!("the checkout the sandbox came with could not be taken out: {why}"))));
+    }
     Ok(())
+}
+
+/// Whether `seed`, which failed so, would be left out of every sandbox alike:
+/// its forge refuses it or has it no more ([`says_gone`]), it is too large, or
+/// its folder is taken. Told by what
+/// Git said, never by the seeding's own note on its key.
+fn left_out_for_good(seed: &Seed, fail: &SeedOneFail, limits: &SeedLimits) -> bool {
+    let hidden: Vec<&str> = seed.token.iter().map(String::as_str).collect();
+    let why = match &seed.token_note {
+        Some(note) => fail.error.why.replace(&redact_secret(note, &hidden), ""),
+        None => fail.error.why.clone(),
+    };
+    fail.permanent_checkout || why == too_large(limits) || ((says_refused(&why) || says_gone(&why)) && !is_transient_git_error(&why))
 }
 
 /// Why one repository was not seeded ([`seed_one`]).
@@ -2473,21 +3780,89 @@ impl From<SeedError> for SeedOneFail {
 /// fails on what an earlier one left there says why that one was cut off
 /// ([`Attempt::CutOff`]), which may pass, not what was in its way. The clone
 /// on the hub is kept until its checkout is done.
+///
+/// One the sandbox came with is brought forward first ([`bring_forward`]);
+/// where that fails, however it does, all of it is sent in its place. One
+/// with anything of anyone's own is left as it is, said with its commit, and
+/// nothing is cloned or sent for it. One that could not be told of is looked
+/// at again as it is cloned; if it still cannot be, all of it is sent in its
+/// place, said too: a fresh sandbox is never left at an old commit unsaid.
+/// In a sandbox started from a warm base with its repositories, nothing is
+/// anyone's own ([`SeedInto::RepoBase`]): what reads so is replaced too. That
+/// is not noted as the base being behind ([`SeedTimes::sent_whole`]): it would
+/// read so in a newer one as well.
 #[allow(clippy::too_many_arguments)]
-async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, at: &str, seed: &Seed, n: usize, limits: &SeedLimits, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), SeedOneFail> {
+async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, n: usize, limits: &SeedLimits, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), SeedOneFail> {
     let left = until.saturating_duration_since(tokio::time::Instant::now());
     if left.is_zero() {
         return Err(SeedError::hub(SEEDING_TIMED_OUT.into()).into());
     }
-    let cloned = clone_on_hub(seed, limits, left.min(limits.clone)).await.map_err(SeedError::hub)?;
+    let kept = |at: &Option<String>| {
+        eprintln!("pill-hub: {} in a thread's sandbox is left as it came, at {}: it has something of someone's own, or was not seeded there", seed.url, at.as_deref().unwrap_or("a commit not known"));
+    };
+    let mut found = guest.found.get(&seed.dir).cloned();
+    let nobodys = guest.into == SeedInto::RepoBase;
+    if let Some(Found::Own(at)) = found.as_ref().filter(|_| !nobodys) {
+        kept(at);
+        return Ok(());
+    }
+    let clone = async {
+        let _timed = guest.times.clone.begin();
+        clone_on_hub(seed, limits, left.min(limits.clone)).await.map_err(SeedError::hub)
+    };
+    let mut cloned = if let Some(Found::Unsure(at)) = found.clone() {
+        let (cloned, looked) = tokio::join!(clone, look_again(sandboxes, provider, sandbox, guest, seed, retry.looks[1], left));
+        match &looked {
+            Some(Found::Own(at)) if !nobodys => {
+                kept(at);
+                return Ok(());
+            }
+            Some(Found::Clean(_) | Found::Own(_)) => {}
+            _ => eprintln!("pill-hub: whether {} in a thread's sandbox, at {}, has anything of anyone's own could not be told in time, so all of it is sent in its place", seed.url, at.as_deref().unwrap_or("a commit not known")),
+        }
+        found = looked.or(found);
+        cloned?
+    } else {
+        clone.await?
+    };
+    let mut cut_off: Option<SeedError> = None;
+    if let Some(Found::Clean(have)) = &found {
+        let fail = match bring_forward(sandboxes, provider, sandbox, guest, have, seed, n, limits, &cloned, until, retry.piece_backoffs).await {
+            Ok(()) => {
+                guest.times.delta_hit.store(true, std::sync::atomic::Ordering::Relaxed);
+                return Ok(());
+            }
+            Err(Attempt::CutOff(fail)) => {
+                cut_off = Some(fail.clone());
+                fail
+            }
+            // Nor would all of it be taken there.
+            Err(Attempt::Final(fail)) => return Err(fail.into()),
+            Err(Attempt::Again(fail) | Attempt::InTheWay(fail) | Attempt::Refused(fail)) => fail,
+        };
+        let hidden: Vec<&str> = seed.token.iter().map(String::as_str).collect();
+        eprintln!("pill-hub: {} in a thread's sandbox could not be brought forward from {}, so all of it is sent: {}", seed.url, have.oid, redact_secret(&fail.why, &hidden));
+    }
+    let behind = match &found {
+        Some(Found::Own(at)) => {
+            eprintln!("pill-hub: {} in a warm base, at {}, does not read as it was seeded, so all of it is sent in its place", seed.url, at.as_deref().unwrap_or("a commit not known"));
+            false
+        }
+        Some(_) => true,
+        // Not in a base it should be in.
+        None => nobodys,
+    };
+    if behind {
+        guest.times.sent_whole.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    cloned = packed_whole(seed, limits, guest.times, cloned, until).await?;
     let (gname, gmail) = seed.identity.as_ref().map_or(("", ""), |who| (who.name.as_str(), who.email.as_str()));
     let mut attempt = 0;
     let mut reached_checkout = false;
-    let mut cut_off: Option<SeedError> = None;
     loop {
         // What this try hit, where an earlier one's cut is said instead.
         let mut hit: Option<SeedError> = None;
-        let fail = match send_and_check_out(sandboxes, provider, sandbox, at, seed, n, &cloned, (gname, gmail), until, retry.piece_backoffs, &mut reached_checkout).await {
+        let fail = match send_and_check_out(sandboxes, provider, sandbox, guest, seed, n, &cloned, (gname, gmail), until, retry.piece_backoffs, attempt == 0, found.is_some(), &mut reached_checkout).await {
             Ok(()) => break,
             Err(Attempt::Final(fail)) => return Err(fail.into()),
             Err(Attempt::Refused(error)) => return Err(SeedOneFail { error, permanent_checkout: true }),
@@ -2521,6 +3896,80 @@ async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &s
     Ok(())
 }
 
+/// `cloned` with all of it packed to send ([`Cloned::pack`]). Where the hub's
+/// copy of it is found broken, it is cloned afresh, once, and that is packed.
+async fn packed_whole(seed: &Seed, limits: &SeedLimits, times: &SeedTimes, cloned: std::sync::Arc<Cloned>, until: tokio::time::Instant) -> Result<std::sync::Arc<Cloned>, SeedError> {
+    let _timed = times.clone.begin();
+    match cloned.pack(limits, until).await {
+        Ok(()) => return Ok(cloned),
+        Err(PackFail::Other(why)) => return Err(SeedError::hub(why)),
+        Err(PackFail::Broken(why)) => eprintln!("pill-hub: {} is cloned afresh: {why}", seed.url),
+    }
+    let left = until.saturating_duration_since(tokio::time::Instant::now());
+    let again = clone_on_hub(seed, limits, left.min(limits.clone)).await.map_err(SeedError::hub)?;
+    again.pack(limits, until).await.map_err(|fail| SeedError::hub(fail.into()))?;
+    Ok(again)
+}
+
+/// Brings the checkout of `seed` the sandbox came with to `cloned`'s `HEAD`:
+/// nothing is sent where it is there already, else only what changed since
+/// ([`delta_on_hub`]). Err: why not, with nothing half received left;
+/// [`Attempt::CutOff`] where its [`UPDATE`] was cut off, which may have left
+/// part of itself or still run, for what comes after to say so;
+/// [`Attempt::Final`] where all of it could not be sent there either.
+#[allow(clippy::too_many_arguments)]
+async fn bring_forward(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, have: &Have, seed: &Seed, n: usize, limits: &SeedLimits, cloned: &Cloned, until: tokio::time::Instant, piece_backoffs: &[Duration]) -> Result<(), Attempt> {
+    let not = |why: String| Attempt::Again(SeedError::sandbox(why));
+    let head = cloned.head.get().ok_or_else(|| not("its HEAD is not known".into()))?;
+    let (gname, gmail) = seed.identity.as_ref().map_or(("", ""), |who| (who.name.as_str(), who.email.as_str()));
+    let mut name = String::new();
+    if head.oid != have.oid {
+        let delta = {
+            let _timed = guest.times.clone.begin();
+            delta_on_hub(seed, limits, cloned, head, &have.oid, until).await.map_err(not)?
+        };
+        let bytes = std::fs::metadata(&delta.packed).map_or(0, |m| m.len());
+        guest.times.delta_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        let _timed = guest.times.send.begin();
+        // One piece is one call either way.
+        let home = guest.home.as_deref().filter(|_| bytes > PIECE as u64);
+        name = send(sandboxes, provider, sandbox, seed, &delta.packed, n, ".bundle", home, until, piece_backoffs).await.map_err(|fail| match fail {
+            // What changed alone could not be read here: all of it may be.
+            Attempt::Final(fail) if fail.kind == SeedFailKind::Hub => Attempt::Again(fail),
+            fail => fail,
+        })?;
+    } else if have.named || gname.is_empty() {
+        return Ok(());
+    }
+    let left = until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(5));
+    let branch = head.symref.as_deref().and_then(|name| name.strip_prefix("refs/heads/")).unwrap_or_default();
+    let _timed = guest.times.checkout.begin();
+    let why = match sandboxes.exec_in(provider, sandbox, &["sh", "-c", UPDATE, "pill", &guest.at, &seed.dir, &name, &have.oid, &head.oid, branch, gname, gmail], None, left.min(Duration::from_secs(115))).await {
+        Ok((Some(0), _, _)) => return Ok(()),
+        Ok((code, out, err)) => with_cut_exit(format!("its update failed: {}", exec_failed(code, &out, &err)).chars().take(300).collect(), code, &out),
+        Err(why) => format!("its update could not be run: {why}"),
+    };
+    if name.is_empty() {
+        // It is at `HEAD` all the same: only its identity was not set.
+        eprintln!("pill-hub: {} in a thread's sandbox was given no identity: {why}", seed.url);
+        return Ok(());
+    }
+    discard(sandboxes, provider, sandbox, &name).await;
+    let cut_off = crate::runner::sandbox_says_transient(&why.to_lowercase());
+    Err(if cut_off { Attempt::CutOff(SeedError::sandbox(why)) } else { not(why) })
+}
+
+/// The checkout of `seed` the sandbox came with, which [`PREPARE`] had no
+/// time to tell of beside the others, looked at again alone for `look`,
+/// within `left`. None where that said nothing of it.
+async fn look_again(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, look: Duration, left: Duration) -> Option<Found> {
+    let _timed = guest.times.prepare.begin();
+    let look = look.min(left).as_secs().to_string();
+    let command = ["sh", "-c", PREPARE, "pill", &guest.at, &look, &seed.dir, &seed.url];
+    let (_, out, _) = sandboxes.exec_in(provider, sandbox, &command, None, LOOK_WITHIN.min(left)).await.ok().filter(|(code, _, _)| *code == Some(0))?;
+    Guest::said(&out, guest.times, guest.into)?.found.remove(&seed.dir)
+}
+
 /// What the hub's log says of a try that failed ([`seed_one`]), any key
 /// hidden: `fail`, or, where that is an earlier try's cut kept past what
 /// this one `hit`, both.
@@ -2547,29 +3996,35 @@ enum Attempt {
     Refused(SeedError),
 }
 
-/// Sends `cloned` to the sandbox under a name of its own and checks it out.
-/// What was half sent is removed on a failure; a checkout that fails
-/// leaves nothing of itself ([`CHECKOUT`]). `reached_checkout`: whether an
+/// Sends `cloned` to the sandbox ([`send`]) and checks it out. A checkout that
+/// fails leaves nothing of itself ([`CHECKOUT`]). `reached_checkout`: whether an
 /// earlier attempt began its checkout, and then whether this one did.
+/// `first`: it may be sent compressed ([`compressed`]), and in one call
+/// ([`send_whole`]); a try after one that failed never is, so what the sandbox
+/// cannot unpack, or did not get as its plugin said, is sent as it is.
+/// `again`: it takes the place of the checkout the sandbox came with.
 #[allow(clippy::too_many_arguments)]
-async fn send_and_check_out(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, at: &str, seed: &Seed, n: usize, cloned: &Cloned, (gname, gmail): (&str, &str), until: tokio::time::Instant, piece_backoffs: &[Duration], reached_checkout: &mut bool) -> Result<(), Attempt> {
-    let name = format!("repo-{n}-{}.tar", crate::keys::random_hex(6).map_err(|why| Attempt::Final(SeedError::hub(why)))?);
-    if let Err(fail) = send(sandboxes, provider, sandbox, seed, &cloned.packed, &name, until, piece_backoffs).await {
-        // What came of it is not left in the sandbox.
-        let _ = sandboxes.exec_in(provider, sandbox, &["sh", "-c", DISCARD, "pill", &name], None, Duration::from_secs(5)).await;
-        return Err(match fail.kind {
-            SeedFailKind::Sandbox if fail.why != SEEDING_TIMED_OUT => Attempt::Again(fail),
-            _ => Attempt::Final(fail),
-        });
-    }
+async fn send_and_check_out(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, seed: &Seed, n: usize, cloned: &Cloned, (gname, gmail): (&str, &str), until: tokio::time::Instant, piece_backoffs: &[Duration], first: bool, again: bool, reached_checkout: &mut bool) -> Result<(), Attempt> {
+    let sending = guest.times.send.begin();
+    let left = until.saturating_duration_since(tokio::time::Instant::now());
+    let small = if first { compressed(cloned, guest.zstd, left).await } else { None };
+    let (packed, ending) = small.as_ref().map_or((&cloned.packed, ".tar"), |(packed, ending)| (packed, *ending));
+    let home = guest.home.as_deref().filter(|_| first);
+    let sent = send(sandboxes, provider, sandbox, seed, packed, n, ending, home, until, piece_backoffs).await;
+    drop(sending);
+    let name = sent?;
     let left = until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(5));
     let earlier = std::mem::replace(reached_checkout, true);
-    let checked = sandboxes.exec_in(provider, sandbox, &["sh", "-c", CHECKOUT, "pill", at, &seed.dir, &seed.url, &name, gname, gmail], None, left.min(Duration::from_secs(115))).await;
+    let again = if again { "1" } else { "0" };
+    let checked = {
+        let _timed = guest.times.checkout.begin();
+        sandboxes.exec_in(provider, sandbox, &["sh", "-c", CHECKOUT, "pill", &guest.at, &seed.dir, &seed.url, &name, gname, gmail, again], None, left.min(Duration::from_secs(115))).await
+    };
     match checked {
         Ok((Some(0), _, _)) => Ok(()),
         Ok((code, out, err)) => {
             // Removed by the checkout itself; again, where it never ran.
-            let _ = sandboxes.exec_in(provider, sandbox, &["sh", "-c", DISCARD, "pill", &name], None, Duration::from_secs(5)).await;
+            discard(sandboxes, provider, sandbox, &name).await;
             // The plugin's own error (its exit may be 3 too) is never the
             // checkout's word.
             let plugins = plugin_error(&out).is_some();
@@ -2590,7 +4045,7 @@ async fn send_and_check_out(sandboxes: &Sandboxes, provider: &SandboxProvider, s
             })
         }
         Err(why) => {
-            let _ = sandboxes.exec_in(provider, sandbox, &["sh", "-c", DISCARD, "pill", &name], None, Duration::from_secs(5)).await;
+            discard(sandboxes, provider, sandbox, &name).await;
             let why = format!("its checkout could not be run: {why}");
             let cut_off = crate::runner::sandbox_says_transient(&why.to_lowercase());
             Err(if cut_off { Attempt::CutOff(SeedError::sandbox(why)) } else { Attempt::Again(SeedError::sandbox(why)) })
@@ -3634,7 +5089,7 @@ pub(crate) mod tests {
     fn seeding_has_room_for_many_repositories_a_few_at_once() {
         let limits = SeedLimits::default();
         assert_eq!((limits.total, limits.clone, limits.most_bytes), (Duration::from_secs(300), Duration::from_secs(180), 1 << 30));
-        assert_eq!((SEED_CONCURRENCY, SEND_CONCURRENCY, MAX_GIT_ATTEMPTS), (4, 4, 3));
+        assert_eq!((SEED_CONCURRENCY, SEND_CONCURRENCY, MAX_GIT_ATTEMPTS), (4, 8, 3));
         assert_eq!(Retry::PROD.backoffs, &[Duration::from_secs(1), Duration::from_secs(3)]);
         assert_eq!((LS_REMOTE_CAP, LS_REMOTE_STALE_BUDGET), (Duration::from_secs(10), Duration::from_secs(20)));
         assert_eq!((VERIFIED_COALESCE_WINDOW, Retry::PROD.verified_window), (Duration::from_secs(2), Duration::from_secs(2)));
@@ -3706,15 +5161,15 @@ pub(crate) mod tests {
     /// next `<op>.times` calls (every one, where not set); an `ls-remote`
     /// removes the file `ls-remote.rm` names first; each `<op>` then waits
     /// `<op>.sleep` seconds after reading the source, where set, and while
-    /// `<op>.hold` is there.
+    /// `<op>.hold` is there (`<op>.held`: it has read it, and waits).
     const FAKE_GIT: &str = r#"#!/bin/sh
 ctl="$(dirname "$0")/ctl"
 op=""
-for a in "$@"; do case "$a" in clone|ls-remote) op="$a"; break ;; esac; done
-echo "$op" >> "$ctl/calls"
+for a in "$@"; do case "$a" in clone|ls-remote|fetch|pack-objects) op="$a"; break ;; esac; done
+[ -z "$op" ] || echo "$op" >> "$ctl/calls"
 if [ -n "${PILL_GIT_KEY:-}" ] && [ -f "$PILL_GIT_KEY" ]; then echo "$op" >> "$ctl/keys"; fi
 # A prune while the forge is asked: the file named in `ls-remote.rm` goes.
-if [ "$op" = ls-remote ] && [ -f "$ctl/ls-remote.rm" ]; then rm -f "$(cat "$ctl/ls-remote.rm")"; fi
+if [ "$op" = ls-remote ] && [ -f "$ctl/ls-remote.rm" ]; then rm -rf "$(cat "$ctl/ls-remote.rm")"; fi
 mode="$(cat "$ctl/$op.mode" 2>/dev/null || true)"
 left="$(cat "$ctl/$op.times" 2>/dev/null || echo 999)"
 if [ -n "$mode" ] && [ "$left" -gt 0 ]; then
@@ -3722,7 +5177,7 @@ if [ -n "$mode" ] && [ "$left" -gt 0 ]; then
   case "$mode" in
     503) echo "fatal: unable to access 'https://forge.invalid/acme/site.git/': The requested URL returned error: 503" >&2 ;;
     401) echo "remote: Invalid username or token." >&2; echo "fatal: Authentication failed for 'https://forge.invalid/acme/site.git/'" >&2 ;;
-    403) echo "fatal: unable to access 'https://forge.invalid/acme/site.git/': The requested URL returned error: 403" >&2 ;;
+    [34]??) echo "fatal: unable to access 'https://forge.invalid/acme/site.git/': The requested URL returned error: $mode" >&2 ;;
     user) echo "fatal: could not read Username for 'https://forge.invalid': terminal prompts disabled" >&2 ;;
   esac
   exit 128
@@ -3737,12 +5192,15 @@ git -c protocol.file.allow=always "$@"
 rc=$?
 # Slow after reading the forge: `<op>.sleep` seconds.
 if [ -f "$ctl/$op.sleep" ]; then sleep "$(cat "$ctl/$op.sleep")"; fi
-while [ -f "$ctl/$op.hold" ]; do sleep 0.05; done
+while [ -f "$ctl/$op.hold" ]; do : > "$ctl/$op.held"; sleep 0.05; done
 exit $rc
 "#;
 
     const FAST: Retry = Retry { backoffs: &[Duration::ZERO, Duration::ZERO], verified_window: VERIFIED_COALESCE_WINDOW };
     const URL: &str = "https://forge.invalid/acme/site.git";
+    /// Time no clone here runs out of, however slow the machine: less than a
+    /// clone's whole time ([`SeedLimits::clone`]).
+    const PLENTY: Duration = Duration::from_secs(150);
 
     /// A source repository behind [`FAKE_GIT`], and where the hub clones.
     struct Remote {
@@ -3790,7 +5248,7 @@ exit $rc
         }
 
         fn heal(&self) {
-            for op in ["clone", "ls-remote"] {
+            for op in ["clone", "fetch", "ls-remote"] {
                 let _ = std::fs::remove_file(self.ctl.join(format!("{op}.mode")));
                 let _ = std::fs::remove_file(self.ctl.join(format!("{op}.times")));
             }
@@ -3805,10 +5263,10 @@ exit $rc
             std::fs::remove_file(self.ctl.join(format!("{op}.hold"))).unwrap();
         }
 
-        /// Each call to Git since the last asked.
+        /// Each call to Git that asks the forge anything, since the last asked.
         fn calls(&self) -> Vec<String> {
             let path = self.ctl.join("calls");
-            let calls = std::fs::read_to_string(&path).unwrap_or_default().lines().map(str::to_owned).collect();
+            let calls = std::fs::read_to_string(&path).unwrap_or_default().lines().filter(|op| *op != "pack-objects").map(str::to_owned).collect();
             let _ = std::fs::remove_file(&path);
             calls
         }
@@ -3826,12 +5284,15 @@ exit $rc
         }
 
         async fn fetch(&self, seed: &Seed) -> Result<std::sync::Arc<Cloned>, String> {
-            clone_on_hub_with(seed, &self.limits, Duration::from_secs(30), FAST).await
+            clone_on_hub_with(seed, &self.limits, PLENTY, FAST).await
         }
 
         /// Checks out what was cloned as the sandbox does: its README, and
         /// its commit.
-        fn unpack(&self, cloned: &Cloned) -> (String, String) {
+        async fn unpack(&self, cloned: &Cloned) -> (String, String) {
+            if let Err(fail) = cloned.pack(&self.limits, tokio::time::Instant::now() + PLENTY).await {
+                panic!("not packed: {}", String::from(fail));
+            }
             self.n.set(self.n.get() + 1);
             let name = format!("c{}.tar", self.n.get());
             let (home, w) = (self.root.join(format!("home-{name}")), self.root.join(format!("w-{name}")));
@@ -3886,7 +5347,7 @@ exit $rc
         f.fail("clone", "503", Some(2));
         let cloned = run(FAST, Duration::from_secs(30)).await.unwrap();
         assert_eq!(f.calls(), ["clone"; 3], "the third attempt did it");
-        assert_eq!(f.unpack(&cloned).0, "hello\n");
+        assert_eq!(f.unpack(&cloned).await.0, "hello\n");
         drop(cloned);
 
         f.fail("clone", "503", None);
@@ -3923,19 +5384,20 @@ exit $rc
         let first = f.head();
         let cloned = f.fetch(&seed).await.unwrap();
         assert_eq!(f.calls(), ["clone"], "nothing cached: no ls-remote");
-        assert_eq!(files_in(&cloned.dir), std::slice::from_ref(&cloned.packed), "the tarball alone, not the clone it was made of");
         let entry = f.entry(&seed);
+        assert!(!cloned.packed.exists() && !entry.tar().exists(), "packed only once a sandbox needs all of it");
+        assert_eq!(entry.load().unwrap().head, HeadRef { oid: first.clone(), symref: Some("refs/heads/main".into()) });
+        assert_eq!(f.unpack(&cloned).await, ("hello\n".to_owned(), first.clone()));
         assert!(entry.tar().is_file() && entry.meta().is_file());
         let meta = std::fs::read_to_string(entry.meta()).unwrap();
         assert!(meta.starts_with(&format!("pill-seed-cache v2\noid {first}\nsymref refs/heads/main\nbytes {}\nsha256 ", std::fs::metadata(entry.tar()).unwrap().len())), "{meta}");
-        assert_eq!(entry.load().unwrap().sha256, digest(entry.tar()).await.unwrap().1);
-        assert_eq!(f.unpack(&cloned), ("hello\n".to_owned(), first.clone()));
+        assert_eq!(entry.load_tar(cloned.head.get().unwrap()).unwrap().sha256, digest(entry.tar()).await.unwrap().1);
         drop(cloned);
         assert!(files_in(&f.work()).is_empty() && std::fs::read_dir(f.work()).unwrap().next().is_none(), "nothing left where clones are made");
 
         let cloned = f.fetch(&seed).await.unwrap();
         assert_eq!(f.calls(), ["ls-remote"], "the same HEAD: from the cache");
-        assert_eq!(f.unpack(&cloned), ("hello\n".to_owned(), first.clone()));
+        assert_eq!(f.unpack(&cloned).await, ("hello\n".to_owned(), first.clone()));
         drop(cloned);
         assert!(entry.tar().is_file(), "the cache keeps its own");
         assert!(std::fs::read_dir(f.work()).unwrap().next().is_none());
@@ -3943,13 +5405,14 @@ exit $rc
         f.commit("again\n");
         let second = f.head();
         let cloned = f.fetch(&seed).await.unwrap();
-        assert_eq!(f.calls(), ["ls-remote", "clone"], "moved on: cloned again");
-        assert_eq!(f.unpack(&cloned), ("again\n".to_owned(), second.clone()));
+        assert_eq!(f.calls(), ["ls-remote", "fetch"], "moved on: only what is new asked for");
+        assert!(!entry.tar().exists(), "the old commit's tarball let go, no other made yet");
+        assert_eq!(f.unpack(&cloned).await, ("again\n".to_owned(), second.clone()));
         drop(cloned);
-        assert!(std::fs::read_to_string(entry.meta()).unwrap().contains(&second));
+        assert!(std::fs::read_to_string(entry.meta()).unwrap().contains(&second) && entry.load().unwrap().head.oid == second);
         let cloned = f.fetch(&seed).await.unwrap();
         assert_eq!(f.calls(), ["ls-remote"]);
-        assert_eq!(f.unpack(&cloned), ("again\n".to_owned(), second));
+        assert_eq!(f.unpack(&cloned).await, ("again\n".to_owned(), second));
     }
 
     /// Seedings of one repository at once ask its forge once: those that
@@ -3962,13 +5425,13 @@ exit $rc
         assert_eq!(f.calls(), ["clone"], "one clone, and no ls-remote for those that waited");
         let first = f.head();
         for cloned in all {
-            assert_eq!(f.unpack(&cloned.unwrap()), ("hello\n".to_owned(), first.clone()));
+            assert_eq!(f.unpack(&cloned.unwrap()).await, ("hello\n".to_owned(), first.clone()));
         }
         // After them, a new commit is seen at once.
         f.commit("again\n");
         let cloned = f.fetch(&seed).await.unwrap();
-        assert_eq!(f.calls(), ["ls-remote", "clone"]);
-        assert_eq!(f.unpack(&cloned).0, "again\n");
+        assert_eq!(f.calls(), ["ls-remote", "fetch"]);
+        assert_eq!(f.unpack(&cloned).await.0, "again\n");
     }
 
     /// Seedings of one repository at once while its forge fails: the first
@@ -3984,7 +5447,7 @@ exit $rc
         let before = tokio::time::Instant::now();
         let all = futures_util::future::join_all((0..10).map(|_| clone_on_hub_with(&seed, &f.limits, Duration::from_secs(20), Retry::PROD))).await;
         for cloned in all {
-            assert_eq!(f.unpack(&cloned.unwrap()).0, "hello\n");
+            assert_eq!(f.unpack(&cloned.unwrap()).await.0, "hello\n");
         }
         let calls = f.calls();
         assert!(!calls.is_empty() && calls.len() <= 3 && calls.iter().all(|c| c == "ls-remote"), "{calls:?}");
@@ -3993,69 +5456,157 @@ exit $rc
         f.fail("ls-remote", "401", None);
         assert!(f.fetch(&seed).await.is_err());
         assert_eq!(f.calls(), ["ls-remote"]);
-        assert!(!f.entry(&seed).meta().exists());
+        assert!(!f.entry(&seed).mirror().exists() && !f.entry(&seed).meta().exists());
     }
 
-    /// A prune while the forge is asked never takes the cached copy from a
-    /// seeding sending it; one broken or gone is cloned afresh, never sent;
-    /// and none is pruned while a seeding holds it.
+    /// A seeding sends from its own copy of the mirror, whatever becomes of
+    /// that meanwhile; a mirror gone, or found broken, is cloned afresh, never
+    /// sent; and none is pruned while a seeding holds it.
     #[tokio::test]
-    async fn a_cached_copy_pruned_or_broken_meanwhile_is_cloned_afresh_never_sent() {
+    async fn a_mirror_pruned_or_broken_meanwhile_is_cloned_afresh_never_sent() {
         let f = Remote::new("pinned");
         let seed = seed_of(None);
-        drop(f.fetch(&seed).await.unwrap());
-        f.calls();
+        let first = f.fetch(&seed).await.unwrap();
+        f.commit("again\n");
+        let second = f.fetch(&seed).await.unwrap();
         let entry = f.entry(&seed);
+        entry.evict();
+        assert_eq!(f.unpack(&second).await, ("again\n".to_owned(), f.head()), "from its own copy");
+        assert_eq!(f.unpack(&first).await.0, "hello\n");
+        assert!(files_in(&entry.dir).is_empty(), "nothing cached beside a mirror that is gone: {:?}", files_in(&entry.dir));
+        f.calls();
 
-        // Pruned while the forge is asked: sent from what the seeding holds.
-        std::fs::write(f.ctl.join("ls-remote.rm"), entry.tar().display().to_string()).unwrap();
-        let cloned = f.fetch(&seed).await.unwrap();
-        assert_eq!(f.calls(), ["ls-remote"]);
-        assert_eq!(f.unpack(&cloned).0, "hello\n");
-        drop(cloned);
-        std::fs::remove_file(f.ctl.join("ls-remote.rm")).unwrap();
-        // Its description alone is no entry: cloned again, and cached.
-        assert!(entry.load().is_none());
+        // Gone while the forge is asked.
         drop(f.fetch(&seed).await.unwrap());
         assert_eq!(f.calls(), ["clone"]);
-        assert!(entry.load().is_some());
-
-        // Broken in place (the same size): never sent; dropped, cloned.
-        let bytes = std::fs::metadata(entry.tar()).unwrap().len() as usize;
-        std::fs::write(entry.tar(), vec![b'x'; bytes]).unwrap();
+        std::fs::write(f.ctl.join("ls-remote.rm"), entry.mirror().display().to_string()).unwrap();
         let cloned = f.fetch(&seed).await.unwrap();
         assert_eq!(f.calls(), ["ls-remote", "clone"]);
-        assert_eq!(f.unpack(&cloned).0, "hello\n");
-        drop(cloned);
-        assert!(entry.load().is_some_and(|c| c.bytes == std::fs::metadata(entry.tar()).unwrap().len()));
+        assert_eq!(f.unpack(&cloned).await.0, "again\n");
+        std::fs::remove_file(f.ctl.join("ls-remote.rm")).unwrap();
+        assert!(entry.load().is_some());
 
-        // Cut short: no entry at all.
-        let file = std::fs::File::options().write(true).open(entry.tar()).unwrap();
-        file.set_len(bytes as u64 / 2).unwrap();
-        drop(file);
-        assert!(entry.load().is_none());
-        drop(f.fetch(&seed).await.unwrap());
+        // Its packs broken in place (the same size): found as all of it is
+        // packed, noted, and cloned afresh by the next.
+        let wreck = || {
+            entry.evict_tar();
+            for pack in files_in(&entry.mirror().join("objects")).into_iter().filter(|p| p.extension().is_some_and(|e| e == "pack")) {
+                let len = std::fs::metadata(&pack).unwrap().len() as usize;
+                std::fs::remove_file(&pack).unwrap();
+                std::fs::write(&pack, vec![b'x'; len]).unwrap();
+            }
+        };
+        wreck();
+        let cloned = f.fetch(&seed).await.unwrap();
+        assert_eq!(f.calls(), ["ls-remote"]);
+        assert!(matches!(cloned.pack(&f.limits, tokio::time::Instant::now() + Duration::from_secs(30)).await, Err(PackFail::Broken(_))));
+        assert!(entry.load().is_none(), "noted");
+        f.fail("clone", "503", None);
+        assert!(f.fetch(&seed).await.is_err(), "never sent, even with the forge failing");
+        f.heal();
+        f.calls();
+        assert_eq!(f.unpack(&f.fetch(&seed).await.unwrap()).await.0, "again\n");
         assert_eq!(f.calls(), ["clone"]);
 
-        // Broken, with the forge failing: never sent, and dropped.
+        // Broken so that Git cannot fetch into it (its forge neither failing
+        // nor refusing, whatever its key's note says): cloned afresh at once.
+        f.commit("third\n");
+        std::fs::write(entry.mirror().join("config"), "[core\n").unwrap();
+        let noted = Seed { token_note: Some("authentication failed on the laptop".into()), ..seed.clone() };
+        assert_eq!(f.unpack(&f.fetch(&noted).await.unwrap()).await.0, "third\n");
+        assert_eq!(f.calls(), ["ls-remote", "fetch", "clone"]);
+        // What a fetch killed part way left is no such thing.
+        f.commit("fourth\n");
+        std::fs::write(entry.mirror().join("shallow.lock"), "").unwrap();
+        std::fs::write(entry.mirror().join("objects/pack/tmp_pack_x"), "half").unwrap();
+        assert_eq!(f.unpack(&f.fetch(&seed).await.unwrap()).await.0, "fourth\n");
+        assert_eq!(f.calls(), ["ls-remote", "fetch"]);
+        assert!(!entry.mirror().join("objects/pack/tmp_pack_x").exists());
+
+        // Its tarball broken: never sent, made again of the mirror.
         let bytes = std::fs::metadata(entry.tar()).unwrap().len() as usize;
-        std::fs::write(entry.tar(), vec![b'y'; bytes]).unwrap();
-        f.fail("ls-remote", "503", None);
-        let why = f.fetch(&seed).await.err().unwrap();
-        assert!(why.contains("503"), "{why}");
-        assert!(!entry.meta().exists() && !entry.tar().exists());
-        f.heal();
+        std::fs::write(entry.tar(), vec![b'x'; bytes]).unwrap();
+        assert_eq!(f.unpack(&f.fetch(&seed).await.unwrap()).await.0, "fourth\n");
+        assert_eq!(f.calls(), ["ls-remote"]);
 
         // Held by a seeding: never pruned; let go, it may be.
-        drop(f.fetch(&seed).await.unwrap());
-        f.calls();
         let held = cache_slot(&entry.dir, &entry.key);
         prune_cache(&entry.dir, 0, None, false);
         prune_cache(&entry.dir, 0, None, true);
-        assert!(entry.load().is_some(), "held: kept");
+        assert!(entry.load().is_some() && entry.tar().exists(), "held: kept");
         drop(held);
         prune_cache(&entry.dir, 0, None, false);
-        assert!(!entry.tar().exists(), "let go: pruned");
+        assert!(!entry.mirror().exists() && !entry.tar().exists(), "let go: pruned");
+    }
+
+    /// Each commit the forge moves on to is fetched into the one mirror,
+    /// which keeps those before: what is packed whole is the last alone, as
+    /// if just cloned. Past [`MIRROR_HEADS_MOST`], or its size, it is cloned
+    /// afresh. Its config never holds a key.
+    #[tokio::test]
+    async fn a_mirror_is_brought_forward_and_what_is_sent_is_its_head_alone() {
+        let f = Remote::new("mirror");
+        let seed = seed_of(Some("ghp_tokenAlpha123"));
+        std::fs::write(f.src.join("blob"), noise(400_000)).unwrap();
+        ok(git(&f.src, &["add", "blob"]));
+        f.commit("one\n");
+        let entry = f.entry(&seed);
+        drop(f.fetch(&seed).await.unwrap());
+        let made = std::fs::metadata(entry.mirror().join("config")).unwrap().modified().unwrap();
+        let cold = size_of(&entry.mirror());
+        let mut heads = vec![f.head()];
+        f.calls();
+        for text in ["two\n", "three\n", "four\n"] {
+            f.commit(text);
+            heads.push(f.head());
+            let cloned = f.fetch(&seed).await.unwrap();
+            assert_eq!(f.calls(), ["ls-remote", "fetch"], "{text:?}");
+            assert_eq!(f.unpack(&cloned).await, (text.to_owned(), f.head()));
+            let packed = std::fs::metadata(&cloned.packed).unwrap().len();
+            assert!(packed < cold + 100_000, "its HEAD alone: {packed} of {cold}");
+            let alone = f.root.join("alone");
+            std::fs::create_dir_all(&alone).unwrap();
+            assert!(std::process::Command::new("tar").arg("-xf").arg(&cloned.packed).arg("-C").arg(&alone).status().unwrap().success());
+            assert_eq!(ok(git(&alone, &["for-each-ref", "--format=%(refname) %(objectname)"])), format!("refs/heads/main {}", f.head()));
+            assert_eq!(ok(git(&alone, &["rev-list", "--all", "--count"])), "1");
+            ok(git(&alone, &["fsck"]));
+            std::fs::remove_dir_all(&alone).unwrap();
+        }
+        assert_eq!(std::fs::metadata(entry.mirror().join("config")).unwrap().modified().unwrap(), made, "never cloned again");
+        assert!(size_of(&entry.mirror()) < cold + 100_000, "only what was new came");
+        for head in &heads {
+            ok(git(&entry.mirror(), &["cat-file", "-e", &format!("{head}^{{commit}}")]));
+        }
+        let config = std::fs::read_to_string(entry.mirror().join("config")).unwrap();
+        assert!(config.contains("url = ") && !config.contains('@') && !config.contains("ghp_"), "{config}");
+
+        // Back to a commit it was at before, and its branch renamed.
+        ok(git(&f.src, &["reset", "-q", "--hard", &heads[1]]));
+        ok(git(&f.src, &["branch", "-m", "trunk"]));
+        let cloned = f.fetch(&seed).await.unwrap();
+        assert_eq!(cloned.head.get(), Some(&HeadRef { oid: heads[1].clone(), symref: Some("refs/heads/trunk".into()) }));
+        ok(git(&f.src, &["branch", "-m", "main"]));
+        f.calls();
+
+        // Too many kept.
+        for n in 0..MIRROR_HEADS_MOST {
+            std::fs::write(entry.mirror().join(MIRROR_HEADS).join(format!("{n:040x}")), &heads[0]).unwrap();
+        }
+        f.commit("five\n");
+        assert_eq!(f.unpack(&f.fetch(&seed).await.unwrap()).await.0, "five\n");
+        assert_eq!((f.calls(), entry.heads_kept()), (vec!["ls-remote".to_owned(), "clone".to_owned()], 0));
+        // Too large with all it keeps: cloned again, never said to be the
+        // repository's own size.
+        std::fs::write(entry.mirror().join("objects/pack/more"), noise(300_000)).unwrap();
+        let limits = SeedLimits { most_bytes: size_of(&entry.mirror()) - 1, ..f.limits.clone() };
+        assert!(clone_on_hub_with(&seed, &limits, Duration::from_secs(30), FAST).await.is_ok());
+        assert_eq!(f.calls(), ["ls-remote", "clone"]);
+        // Its forge refuses the fetch: dropped, and said.
+        f.commit("six\n");
+        f.fail("fetch", "403", None);
+        assert!(f.fetch(&seed).await.is_err_and(|why| why.contains("403")));
+        assert_eq!(f.calls(), ["ls-remote", "fetch"], "never asked again another way");
+        assert!(!entry.mirror().exists());
     }
 
     /// A seeding that runs out of its own time stops nothing: one that
@@ -4069,7 +5620,7 @@ exit $rc
         let why = short.err().unwrap();
         assert_eq!(why, "its clone was not done in the 1 s this seeding had left (timed out)", "what it had left, never said as a clone's limit");
         assert!(crate::runner::sandbox_says_transient(&why), "tried again");
-        assert_eq!(f.unpack(&long.expect("the one with time is sent it")).0, "hello\n");
+        assert_eq!(f.unpack(&long.expect("the one with time is sent it")).await.0, "hello\n");
         assert_eq!(f.calls(), ["clone"], "never begun again");
         assert!(f.entry(&seed).load().is_some());
     }
@@ -4088,7 +5639,7 @@ exit $rc
         drop(f.fetch(&seed).await.unwrap());
         f.commit("again\n");
         f.calls();
-        f.hold("clone");
+        f.hold("fetch");
         for wave in 0..3 {
             let short = (0..8).map(|n| clone_on_hub_with(&seed, &f.limits, Duration::from_millis(100 + 40 * n), retry));
             for got in futures_util::future::join_all(short).await {
@@ -4099,12 +5650,12 @@ exit $rc
         let long = futures_util::future::join_all((0..25).map(|_| clone_on_hub_with(&seed, &f.limits, Duration::from_secs(60), retry)));
         let (long, ()) = tokio::join!(long, async {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            f.let_go("clone");
+            f.let_go("fetch");
         });
         let long: Vec<_> = long.into_iter().map(|got| got.expect("one with time is sent the clone")).collect();
         assert!(long.iter().all(|cloned| std::sync::Arc::ptr_eq(cloned, &long[0])), "one clone, shared");
-        assert_eq!(f.unpack(&long[0]), ("again\n".to_owned(), f.head()));
-        assert_eq!(f.calls(), ["ls-remote", "clone"], "asked and cloned once for all 49");
+        assert_eq!(f.unpack(&long[0]).await, ("again\n".to_owned(), f.head()));
+        assert_eq!(f.calls(), ["ls-remote", "fetch"], "asked and fetched once for all 49");
         drop(long);
         drop(f.fetch(&seed).await.unwrap());
         assert_eq!(f.calls(), ["ls-remote"], "the cache caught up");
@@ -4122,11 +5673,11 @@ exit $rc
         assert!(clone_on_hub_with(&seed, &f.limits, Duration::ZERO, FAST).await.is_err());
         assert!(f.calls().is_empty(), "no time left: nothing begun");
 
-        f.hold("clone");
+        f.hold("fetch");
         for _ in 0..4 {
             assert!(clone_on_hub_with(&seed, &f.limits, Duration::from_millis(100), FAST).await.is_err());
         }
-        f.let_go("clone");
+        f.let_go("fetch");
         let (entry, head) = (f.entry(&seed), f.head());
         let caught_up = async {
             while entry.load().is_none_or(|cached| cached.head.oid != head) {
@@ -4134,7 +5685,7 @@ exit $rc
             }
         };
         tokio::time::timeout(Duration::from_secs(30), caught_up).await.expect("cached with no one waiting");
-        assert_eq!(f.calls(), ["ls-remote", "clone"]);
+        assert_eq!(f.calls(), ["ls-remote", "fetch"]);
     }
 
     /// Seedings that came too long after the running refresh read the forge
@@ -4172,7 +5723,7 @@ exit $rc
         }
         assert_eq!(f.calls(), ["clone"]);
         f.let_go("clone");
-        assert_eq!(f.unpack(&f.fetch(&seed).await.unwrap()).0, "hello\n");
+        assert_eq!(f.unpack(&f.fetch(&seed).await.unwrap()).await.0, "hello\n");
     }
 
     /// A refresh cut short (its task let go, as by a panic) leaves its
@@ -4202,17 +5753,25 @@ exit $rc
         let seed = seed_of(None);
         let first = f.head();
         let retry = Retry { backoffs: &[Duration::ZERO, Duration::ZERO], verified_window: Duration::from_millis(200) };
-        std::fs::write(f.ctl.join("clone.sleep"), "1").unwrap();
+        f.hold("clone");
         let later = async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            // The first has read the source, and is not done before this one
+            // waits for it, however long either takes.
+            while !f.ctl.join("clone.held").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             f.commit("again\n");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            clone_on_hub_with(&seed, &f.limits, Duration::from_secs(30), retry).await
+            tokio::time::sleep(retry.verified_window + Duration::from_millis(100)).await;
+            let let_go = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                f.let_go("clone");
+            };
+            tokio::join!(clone_on_hub_with(&seed, &f.limits, PLENTY, retry), let_go).0
         };
-        let (holder, waiter) = tokio::join!(clone_on_hub_with(&seed, &f.limits, Duration::from_secs(30), retry), later);
-        assert_eq!(f.unpack(&holder.unwrap()), ("hello\n".to_owned(), first));
-        assert_eq!(f.unpack(&waiter.unwrap()), ("again\n".to_owned(), f.head()), "the new commit, read by the one that waited");
-        assert_eq!(f.calls(), ["clone", "ls-remote", "clone"]);
+        let (holder, waiter) = tokio::join!(clone_on_hub_with(&seed, &f.limits, PLENTY, retry), later);
+        assert_eq!(f.unpack(&holder.unwrap()).await, ("hello\n".to_owned(), first));
+        assert_eq!(f.unpack(&waiter.unwrap()).await, ("again\n".to_owned(), f.head()), "the new commit, read by the one that waited");
+        assert_eq!(f.calls(), ["clone", "ls-remote", "fetch"]);
     }
 
     /// The forge's failure told one that waited is said with its own note,
@@ -4268,49 +5827,47 @@ exit $rc
         f.fail("ls-remote", "503", None);
         let cloned = f.fetch(&seed).await.unwrap();
         assert_eq!(f.calls(), ["ls-remote"; 3], "tried again, then the cache; never cloned");
-        assert_eq!(f.unpack(&cloned).0, "hello\n");
+        assert_eq!(f.unpack(&cloned).await.0, "hello\n");
         drop(cloned);
 
-        // Moved on, and its clone failing for a while: the cache too.
+        // Moved on, and its fetch failing for a while: the cache too.
         f.heal();
         f.commit("again\n");
-        f.fail("clone", "503", None);
+        f.fail("fetch", "503", None);
         let cloned = f.fetch(&seed).await.unwrap();
-        assert_eq!(f.calls(), ["ls-remote", "clone", "clone", "clone"]);
-        assert_eq!(f.unpack(&cloned).0, "hello\n");
+        assert_eq!(f.calls(), ["ls-remote", "fetch", "fetch", "fetch"]);
+        assert_eq!(f.unpack(&cloned).await.0, "hello\n");
         drop(cloned);
 
         // Older than a day: never.
         f.heal();
         f.fail("ls-remote", "503", None);
-        set_age(&f.entry(&seed).meta(), CACHE_STALE_MAX + Duration::from_secs(3600));
+        set_age(&f.entry(&seed).mark(), CACHE_STALE_MAX + Duration::from_secs(3600));
         let why = f.fetch(&seed).await.err().unwrap();
         assert!(why.starts_with("its clone failed: fatal: unable to access") && why.contains("503"), "{why}");
         assert!(std::fs::read_dir(f.work()).unwrap().next().is_none());
+        assert!(f.entry(&seed).load().is_some(), "kept, for once the forge is back");
+        // Nor where it cannot be brought forward: of no more use, let go.
+        f.heal();
+        f.fail("fetch", "503", None);
+        assert!(f.fetch(&seed).await.is_err());
+        assert!(!f.entry(&seed).mirror().exists());
     }
 
-    /// Cached as a plain tarball, described as v2. What an older hub cached
-    /// (gzipped, v1) is never sent, whole as it is: cloned afresh, and gone
-    /// once the hub starts.
+    /// What an older hub cached (a tarball alone, gzipped or not) is never
+    /// sent, whole as it is: cloned afresh, and gone once the hub starts.
     #[tokio::test]
-    async fn an_older_hubs_gzipped_cache_is_never_sent_and_goes_as_the_hub_starts() {
+    async fn an_older_hubs_cache_is_never_sent_and_goes_as_the_hub_starts() {
         let f = Remote::new("legacy");
         let seed = seed_of(None);
         let entry = f.entry(&seed);
-        drop(f.fetch(&seed).await.unwrap());
-        assert_eq!(entry.tar().extension().unwrap(), "tar");
+        f.unpack(&f.fetch(&seed).await.unwrap()).await;
         assert!(!std::fs::read(entry.tar()).unwrap().starts_with(&[0x1f, 0x8b]), "not gzipped");
-        assert!(std::fs::read_to_string(entry.meta()).unwrap().starts_with("pill-seed-cache v2\n"));
         f.calls();
 
-        // As the older hub left it: its tarball gzipped, described as v1.
-        let old = entry.dir.join(format!("{}.tgz", entry.key));
-        let gzipped = std::process::Command::new("gzip").arg("-c").arg(entry.tar()).output().unwrap();
-        assert!(gzipped.status.success());
-        std::fs::write(&old, &gzipped.stdout).unwrap();
-        std::fs::remove_file(entry.tar()).unwrap();
-        let (bytes, sha256) = digest(old.clone()).await.unwrap();
-        std::fs::write(entry.meta(), format!("pill-seed-cache v1\noid {}\nsymref refs/heads/main\nbytes {bytes}\nsha256 {sha256}\n", f.head())).unwrap();
+        // As the older hub left it: its tarball and its description alone.
+        std::fs::remove_dir_all(entry.mirror()).unwrap();
+        std::fs::write(entry.dir.join(format!("{}.tgz", entry.key)), "older still").unwrap();
         assert!(entry.load().is_none());
         f.fail("clone", "503", None);
         assert!(f.fetch(&seed).await.is_err(), "never sent, even with the forge failing");
@@ -4319,8 +5876,7 @@ exit $rc
 
         prune_cache(&entry.dir, CACHE_MAX_BYTES, None, true);
         assert!(files_in(&entry.dir).is_empty(), "{:?}", files_in(&entry.dir));
-        let cloned = f.fetch(&seed).await.unwrap();
-        assert_eq!(f.unpack(&cloned).0, "hello\n");
+        assert_eq!(f.unpack(&f.fetch(&seed).await.unwrap()).await.0, "hello\n");
         assert!(entry.load().is_some());
     }
 
@@ -4334,17 +5890,17 @@ exit $rc
         let first = f.head();
         drop(f.fetch(&seed).await.unwrap());
         f.commit("again\n");
-        std::fs::write(f.ctl.join("clone.sleep"), "30").unwrap();
+        std::fs::write(f.ctl.join("fetch.sleep"), "30").unwrap();
         let within = |secs| SeedLimits { clone: Duration::from_secs(secs), ..f.limits.clone() };
         for failed_first in [false, true] {
             f.calls();
             if failed_first {
-                f.fail("clone", "503", Some(1));
+                f.fail("fetch", "503", Some(1));
             }
             let why = clone_on_hub_with(&seed, &within(3), Duration::from_secs(30), FAST).await.err().expect("never the commit before");
-            assert!(why.starts_with("its clone took longer than"), "{why}");
+            assert!(why.starts_with("its fetch took longer than"), "{why}");
             let calls = f.calls();
-            assert_eq!(calls, if failed_first { vec!["ls-remote", "clone", "clone"] } else { vec!["ls-remote", "clone"] });
+            assert_eq!(calls, if failed_first { vec!["ls-remote", "fetch", "fetch"] } else { vec!["ls-remote", "fetch"] });
             assert_eq!(f.entry(&seed).load().unwrap().head.oid, first, "kept");
             f.heal();
         }
@@ -4357,9 +5913,9 @@ exit $rc
         std::fs::remove_file(f.ctl.join("ls-remote.sleep")).unwrap();
 
         // The forge failing the clone itself: what is cached, as before.
-        f.fail("clone", "503", None);
+        f.fail("fetch", "503", None);
         let cloned = f.fetch(&seed).await.unwrap();
-        assert_eq!(f.unpack(&cloned), ("hello\n".to_owned(), first));
+        assert_eq!(f.unpack(&cloned).await, ("hello\n".to_owned(), first));
     }
 
     /// Nor is the commit before sent to those that stop waiting for the new:
@@ -4371,26 +5927,26 @@ exit $rc
         drop(f.fetch(&seed).await.unwrap());
         f.commit("again\n");
         f.calls();
-        std::fs::write(f.ctl.join("clone.sleep"), "4").unwrap();
+        std::fs::write(f.ctl.join("fetch.sleep"), "4").unwrap();
         let within = |ms| clone_on_hub_with(&seed, &f.limits, Duration::from_millis(ms), FAST);
         let (holder, same, little, long) = tokio::join!(within(3000), within(3005), within(3300), within(40_000));
         for (who, got) in [("the first", holder), ("one with the same time", same), ("one with a little more", little)] {
             let why = got.err().unwrap_or_else(|| panic!("{who} was sent the commit before"));
             assert!(why.contains("took longer than") || why.contains("timed out"), "{who}: {why}");
         }
-        assert_eq!(f.unpack(&long.expect("the one with time is sent it")), ("again\n".to_owned(), f.head()));
-        assert_eq!(f.calls(), ["ls-remote", "clone"], "the one clone, for all");
+        assert_eq!(f.unpack(&long.expect("the one with time is sent it")).await, ("again\n".to_owned(), f.head()));
+        assert_eq!(f.calls(), ["ls-remote", "fetch"], "the one fetch, for all");
 
         // The forge failing the clone: all are sent what is cached, asked once.
-        std::fs::remove_file(f.ctl.join("clone.sleep")).unwrap();
+        std::fs::remove_file(f.ctl.join("fetch.sleep")).unwrap();
         f.commit("third\n");
-        f.fail("clone", "503", None);
+        f.fail("fetch", "503", None);
         f.calls();
         let all = futures_util::future::join_all((0..4).map(|_| f.fetch(&seed))).await;
         for cloned in all {
-            assert_eq!(f.unpack(&cloned.unwrap()).0, "again\n");
+            assert_eq!(f.unpack(&cloned.unwrap()).await.0, "again\n");
         }
-        assert_eq!(f.calls(), ["ls-remote", "clone", "clone", "clone"]);
+        assert_eq!(f.calls(), ["ls-remote", "fetch", "fetch", "fetch"]);
     }
 
     /// A clone cached with one key is never sent for another or none, even
@@ -4402,10 +5958,11 @@ exit $rc
         let (alpha, bravo, none) = (seed_of(Some("ghp_tokenAlpha123")), seed_of(Some("ghp_tokenBravo456")), seed_of(None));
         drop(f.fetch(&alpha).await.unwrap());
         assert_eq!(f.calls(), ["clone"]);
-        assert!(f.entry(&alpha).tar().is_file() && !f.entry(&bravo).meta().exists() && !f.entry(&none).meta().exists());
+        assert!(f.entry(&alpha).load().is_some() && !f.entry(&bravo).mirror().exists() && !f.entry(&none).mirror().exists());
 
         f.fail("ls-remote", "503", None);
         f.fail("clone", "503", None);
+        f.fail("fetch", "503", None);
         for other in [&none, &bravo] {
             let why = f.fetch(other).await.err().unwrap();
             assert!(why.contains("503"), "{why}");
@@ -4416,12 +5973,12 @@ exit $rc
         drop(cloned);
 
         // Refused: never sent from the cache, and dropped from it.
-        for (op, mode) in [("ls-remote", "401"), ("ls-remote", "403"), ("clone", "401"), ("clone", "403")] {
+        for (op, mode) in [("ls-remote", "401"), ("ls-remote", "403"), ("fetch", "401"), ("fetch", "403")] {
             f.heal();
-            drop(f.fetch(&alpha).await.unwrap());
+            f.unpack(&f.fetch(&alpha).await.unwrap()).await;
             assert!(f.entry(&alpha).tar().is_file());
-            if op == "clone" {
-                // Moved on, so it is cloned again.
+            if op == "fetch" {
+                // Moved on, so it is fetched.
                 f.commit(&format!("{mode}\n"));
             }
             f.fail(op, mode, None);
@@ -4429,17 +5986,22 @@ exit $rc
             let why = f.fetch(&alpha).await.err().unwrap();
             assert!(why.starts_with("its clone failed: "), "{op} {mode}: {why}");
             assert!(!why.contains("tokenAlpha"));
-            assert!(!f.entry(&alpha).tar().exists() && !f.entry(&alpha).meta().exists(), "{op} {mode}: dropped from the cache");
+            assert!(files_in(&f.cache()).is_empty(), "{op} {mode}: dropped from the cache");
             assert_eq!(f.calls().iter().filter(|c| *c == op).count(), 1, "{op} {mode}: never tried again");
         }
 
         // The key was there for each of Git's calls, and is nowhere now.
         assert!(std::fs::read_to_string(f.ctl.join("keys")).unwrap().lines().count() >= 4);
         f.heal();
-        drop(f.fetch(&alpha).await.unwrap());
-        drop(f.fetch(&bravo).await.unwrap());
+        for key in [&alpha, &bravo] {
+            f.unpack(&f.fetch(key).await.unwrap()).await;
+            f.commit(&format!("moved on from {}\n", f.head()));
+            f.unpack(&f.fetch(key).await.unwrap()).await;
+        }
         let kept: Vec<PathBuf> = files_in(&f.work()).into_iter().chain(files_in(&f.cache())).collect();
-        assert!(kept.len() == 4, "{kept:?}");
+        for key in [&alpha, &bravo] {
+            assert!([f.entry(key).mirror().join("config"), f.entry(key).tar(), f.entry(key).meta()].iter().all(|file| kept.contains(file)), "{kept:?}");
+        }
         for path in &kept {
             let bytes = std::fs::read(path).unwrap();
             for key in ["ghp_tokenAlpha123", "ghp_tokenBravo456"] {
@@ -4467,8 +6029,9 @@ exit $rc
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&f.cache()), 0o700);
-            for path in &kept {
-                assert_eq!(mode(path), 0o600, "{}", path.display());
+            for key in [&alpha, &bravo] {
+                let entry = f.entry(key);
+                assert_eq!((mode(&entry.mirror()), mode(&entry.tar()), mode(&entry.meta())), (0o700, 0o600, 0o600));
             }
         }
     }
@@ -4484,9 +6047,12 @@ exit $rc
         std::fs::create_dir_all(cache.join("stray")).unwrap();
         let key = |c: char| c.to_string().repeat(64);
         let put = |k: &str, bytes: usize, age: Duration| {
+            let mirror = cache.join(format!("{k}.git"));
+            std::fs::create_dir_all(&mirror).unwrap();
+            std::fs::write(mirror.join(MIRROR_HEAD), "").unwrap();
+            set_age(&mirror.join(MIRROR_HEAD), age);
             std::fs::write(cache.join(format!("{k}.tar")), vec![b'x'; bytes]).unwrap();
             std::fs::write(cache.join(format!("{k}.meta")), "pill-seed-cache v2\n").unwrap();
-            set_age(&cache.join(format!("{k}.meta")), age);
         };
         put(&key('a'), 10, Duration::ZERO);
         put(&key('b'), 10, CACHE_MAX_AGE + Duration::from_secs(60));
@@ -4494,6 +6060,11 @@ exit $rc
         std::fs::write(cache.join(format!("{}.meta", key('d'))), "alone").unwrap();
         std::fs::write(cache.join(format!("{}.tar.tmp-123abc", key('a'))), "half").unwrap();
         std::fs::write(cache.join("junk"), "junk").unwrap();
+        // A mirror never finished, one broken, and one half copied.
+        std::fs::create_dir_all(cache.join(format!("{}.git", key('7')))).unwrap();
+        put(&key('8'), 10, Duration::ZERO);
+        std::fs::write(cache.join(format!("{}.git", key('8'))).join(MIRROR_BROKEN), "").unwrap();
+        std::fs::create_dir_all(cache.join(format!("{}.git.tmp-123abc", key('a'))).join("objects")).unwrap();
         // An older hub's whole entry: gzipped, described as v1.
         std::fs::write(cache.join(format!("{}.tgz", key('b'))), "old").unwrap();
         std::fs::write(cache.join(format!("{}.tgz", key('c'))), "old").unwrap();
@@ -4502,7 +6073,7 @@ exit $rc
         assert!(std::fs::read_dir(&work).unwrap().next().is_none(), "no clone nor key left");
         let mut left: Vec<String> = std::fs::read_dir(&cache).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        assert_eq!(left, [format!("{}.meta", key('a')), format!("{}.tar", key('a'))]);
+        assert_eq!(left, [format!("{}.git", key('a')), format!("{}.meta", key('a')), format!("{}.tar", key('a'))]);
 
         // Within its size, the least recently current first, never the one
         // just written; a half-written file of another is left to it.
@@ -4511,7 +6082,7 @@ exit $rc
         std::fs::write(cache.join(format!("{}.tar.tmp-456def", key('f'))), "half").unwrap();
         prune_cache(&cache, 15, Some(&key('e')), false);
         for (k, kept) in [('a', false), ('e', true), ('f', false)] {
-            assert_eq!(cache.join(format!("{}.tar", key(k))).exists(), kept, "{k}");
+            assert_eq!([".git", ".tar"].map(|ext| cache.join(format!("{}{ext}", key(k))).exists()), [kept; 2], "{k}");
         }
         assert!(cache.join(format!("{}.tar.tmp-456def", key('f'))).exists());
         let _ = std::fs::remove_dir_all(&root);
@@ -4602,8 +6173,8 @@ exit $rc
 
     /// A stand-in provider whose `exec` runs its command for real in a
     /// folder of the sandbox's own (`boxes/<id>`, its `home` the user's),
-    /// noting each kind it ran (`execs`: `prepare`, `receive`, `checkout`
-    /// or `other`); `<kind>.fails` beside it: the next that many of that
+    /// noting each kind it ran (`execs`: `prepare`, `receive`, `checkout`,
+    /// `update` or `other`), what is in `tools` beside it found first; `<kind>.fails` beside it: the next that many of that
     /// kind fail before they run (exit 1), or, where `<kind>.exit` is there,
     /// end with that exit and only `<kind>.says` on stdout. Each `receive`'s
     /// name is noted too (`pieces`): one of the piece `receive.slow` names
@@ -4613,14 +6184,20 @@ exit $rc
     /// where that is there. Each line of `checkout.cut` is a signal the next
     /// `checkout` gets for real once its files are written, before it is
     /// whole ([`CUT_GIT`]); with `checkout.late`, the plugin then says that
-    /// on stderr and exits 124.
+    /// on stderr and exits 124. `update.cut` is the same for `update`; with
+    /// `update.lost`, it runs on once the plugin gave up on it (when
+    /// `update.lost.at` is there), saying that and exiting 124. With
+    /// `tar.takes`, it unpacks an archive in one call, noting where (`tars`);
+    /// the next as `tar.says` has it: `nothing` of it, though it says so,
+    /// `short` of what it says arrived, too `late` to be answered, or an error
+    /// code.
     const SEEDING_PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); c="$1"; shift
 case "$c" in
 exec) shift; id="$1"; shift
   box="$here/boxes/$id"; mkdir -p "$box/home"
   kind=other
-  case "$*" in *"base64 -d"*) kind=receive ;; *"is there already"*) kind=checkout ;; *"pwd -P"*) kind=prepare ;; esac
+  case "$*" in *"base64 -d"*) kind=receive ;; *"is there already"*) kind=checkout ;; *"no longer at the commit"*) kind=update ;; *"pwd -P"*) kind=prepare ;; esac
   echo "$kind" >> "$here/execs"
   n="$here/$kind.fails"
   if [ -f "$n" ] && [ "$(cat "$n")" -gt 0 ]; then echo $(( $(cat "$n") - 1 )) > "$n"; cat > /dev/null; if [ -f "$here/$kind.exit" ]; then cat "$here/$kind.says"; if [ -f "$here/$kind.errs" ]; then cat "$here/$kind.errs" >&2; fi; exit "$(cat "$here/$kind.exit")"; fi; echo "the sandbox dropped it" >&2; exit 1; fi
@@ -4636,13 +6213,31 @@ exec) shift; id="$1"; shift
     if [ -f "$here/receive.bad" ]; then while read -r p; do case "$piece" in $p) bad=1 ;; esac; done < "$here/receive.bad"; fi
     if [ "$bad" -eq 1 ]; then drop; fi
   fi
-  if [ "$kind" = checkout ] && [ -s "$here/checkout.cut" ]; then
-    sig=$(head -n 1 "$here/checkout.cut"); sed 1d "$here/checkout.cut" > "$here/checkout.cut.rest"; mv "$here/checkout.cut.rest" "$here/checkout.cut"
+  if [ "$kind" = update ] && [ -f "$here/update.lost" ]; then
+    (cd "$box" && HOME="$box/home" PATH="$here/tools:$PATH" setsid "$@" > /dev/null 2>&1 < /dev/null &)
+    while [ ! -f "$here/update.lost.at" ]; do sleep 0.02; done
+    cat "$here/update.lost" >&2; exit 124
+  fi
+  if [ -s "$here/$kind.cut" ]; then
+    sig=$(head -n 1 "$here/$kind.cut"); sed 1d "$here/$kind.cut" > "$here/$kind.cut.rest"; mv "$here/$kind.cut.rest" "$here/$kind.cut"
     code=0; (cd "$box" && CUT="$sig" CUT_PATH="$PATH" PATH="$here/cut:$PATH" HOME="$box/home" "$@") || code=$?
     if [ -f "$here/checkout.late" ]; then cat "$here/checkout.late" >&2; exit 124; fi
     exit "$code"
   fi
-  cd "$box" && HOME="$box/home" "$@" ;;
+  cd "$box" && HOME="$box/home" PATH="$here/tools:$PATH" "$@" ;;
+describe) if [ ! -f "$here/tar.takes" ]; then echo '{"error":{"code":"unsupported","message":"no"}}'; exit 3; fi
+  echo '{"api":1,"name":"Mock","fields":{},"capabilities":{"upload_tar":true}}' ;;
+upload-tar) dest="$4"; file="$8"
+  echo "$dest" >> "$here/tars"; says="$(cat "$here/tar.says" 2>/dev/null)"; rm -f "$here/tar.says"
+  case "$says" in ''|late|short) mkdir -p "$dest" && tar -xof "$file" -C "$dest" || exit 1 ;; esac
+  bytes=$(($(wc -c < "$file")))
+  case "$says" in
+  ''|nothing) ;;
+  short) bytes=$((bytes - 1)) ;;
+  late) echo '{"error":{"code":"timeout","message":"no answer in time"}}'; exit 1 ;;
+  *) echo "{\"error\":{\"code\":\"$says\",\"message\":\"not this one\"}}"; exit 1 ;;
+  esac
+  echo "{\"bytes_uploaded\":$bytes}" ;;
 *) echo '{"error":{"code":"unsupported","message":"no"}}'; exit 3 ;;
 esac
 "#;
@@ -4686,6 +6281,8 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
         here: PathBuf,
         sandboxes: Sandboxes,
         provider: SandboxProvider,
+        /// How long what the sandbox came with is looked at.
+        looks: std::cell::Cell<[Duration; 2]>,
     }
 
     impl Seeding {
@@ -4697,7 +6294,7 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
             exec_ready_script(&program, SEEDING_PLUGIN);
             let keys = std::sync::Arc::new(Keys::open(&forge.root.join("keys.db"), &forge.root.join("local.key")).unwrap());
             let provider = mock_provider(&program);
-            Seeding { forge, here, sandboxes: Sandboxes::new(keys), provider }
+            Seeding { forge, here, sandboxes: Sandboxes::new(keys), provider, looks: LOOKS.into() }
         }
 
         fn fail(&self, kind: &str, times: u32) {
@@ -4769,9 +6366,47 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
         /// [`Seeding::seed`], with `total` for all of it and `clone` for
         /// each clone on the hub.
         async fn seed_within(&self, seeds: &[Seed], total: Duration, clone: Duration) -> Result<String, SeedError> {
-            let fast = SendRetry { backoffs: &[Duration::ZERO; 2], piece_backoffs: &[Duration::ZERO; 3] };
+            let fast = SendRetry { backoffs: &[Duration::ZERO; 2], piece_backoffs: &[Duration::ZERO; 3], looks: self.looks.get() };
             let limits = SeedLimits { total, clone, ..self.forge.limits.clone() };
-            seed_with(&self.sandboxes, &self.provider, "sb-1", &self.workspace().display().to_string(), seeds, &limits, fast).await
+            seed_with(&self.sandboxes, &self.provider, "sb-1", &self.workspace().display().to_string(), seeds, &limits, fast, &SeedTimes::default(), SeedInto::Thread).await
+        }
+
+        /// Seeds `seed` alone: whether what the sandbox had was brought
+        /// forward, and how many pieces, whole checkouts and updates that
+        /// took.
+        async fn again(&self, seed: &Seed) -> (bool, [usize; 3]) {
+            let (hit, _, took) = self.started(seed, SeedInto::Thread).await;
+            (hit, took)
+        }
+
+        /// [`Seeding::again`], of such a sandbox: and whether one it came with,
+        /// or was to, was sent whole.
+        async fn started(&self, seed: &Seed, into: SeedInto) -> (bool, bool, [usize; 3]) {
+            let counts = || ["receive", "checkout", "update"].map(|kind| self.execs(kind));
+            let (before, times) = (counts(), SeedTimes::default());
+            let fast = SendRetry { backoffs: &[Duration::ZERO; 2], piece_backoffs: &[Duration::ZERO; 3], looks: self.looks.get() };
+            seed_with(&self.sandboxes, &self.provider, "sb-1", &self.workspace().display().to_string(), std::slice::from_ref(seed), &self.forge.limits, fast, &times, into).await.unwrap();
+            assert_eq!(self.received(), Vec::<String>::new());
+            let after = counts();
+            (times.delta_hit.load(std::sync::atomic::Ordering::Relaxed), times.sent_whole.load(std::sync::atomic::Ordering::Relaxed), std::array::from_fn(|n| after[n] - before[n]))
+        }
+
+        /// A stand-in for the program `name` in the sandbox.
+        fn tool(&self, name: &str, script: &str) {
+            std::fs::create_dir_all(self.here.join("tools")).unwrap();
+            exec_ready_script(&self.here.join("tools").join(name), script);
+        }
+
+        /// The checkout in `dir` is whole: at the forge's `HEAD`, on its
+        /// branch, nothing changed, and noted as seeded there.
+        fn current(&self, dir: &str) {
+            let w = self.workspace().join(dir);
+            assert_eq!(ok(git(&w, &["rev-parse", "HEAD"])), self.forge.head(), "{dir}");
+            assert_eq!(ok(git(&w, &["status", "--short", "--branch"])), "## main...origin/main", "{dir}");
+            assert_eq!(std::fs::read_to_string(w.join(".git").join("pill-seeded")).unwrap().trim(), self.forge.head(), "{dir}");
+            assert!(!w.join(".git").join(".pill-seeding").exists(), "{dir}");
+            assert_eq!(ok(git(&w, &["for-each-ref", "--format=%(refname)", "refs/heads"])), "refs/heads/main", "{dir}");
+            ok(git(&w, &["fsck", "--connectivity-only"]));
         }
     }
 
@@ -5324,13 +6959,16 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
         };
         let s = Seeding::new("seed-out-of-time");
         let limits = SeedLimits { total: Duration::ZERO, ..s.forge.limits.clone() };
-        let fail = seed_with(&s.sandboxes, &s.provider, "sb-1", &s.workspace().display().to_string(), &[required(URL, ".", None)], &limits, SendRetry::PROD).await.unwrap_err();
+        let fail = seed_with(&s.sandboxes, &s.provider, "sb-1", &s.workspace().display().to_string(), &[required(URL, ".", None)], &limits, SendRetry::PROD, &SeedTimes::default(), SeedInto::Thread).await.unwrap_err();
         assert!(fail.why.ends_with(SEEDING_TIMED_OUT), "{}", fail.why);
         timed_out(&fail.why);
 
         let seed = seed_of(None);
         let cloned = clone_on_hub_with(&seed, &s.forge.limits, Duration::from_secs(20), FAST).await.unwrap();
-        match send_and_check_out(&s.sandboxes, &s.provider, "sb-1", "/nowhere", &seed, 0, &cloned, ("", ""), tokio::time::Instant::now(), &PIECE_BACKOFFS, &mut false).await {
+        let times = SeedTimes::default();
+        let cloned = packed_whole(&seed, &s.forge.limits, &times, cloned, tokio::time::Instant::now() + Duration::from_secs(20)).await.unwrap();
+        let guest = Guest::said("/nowhere", &times, SeedInto::Thread).unwrap();
+        match send_and_check_out(&s.sandboxes, &s.provider, "sb-1", &guest, &seed, 0, &cloned, ("", ""), tokio::time::Instant::now(), &PIECE_BACKOFFS, true, false, &mut false).await {
             Err(Attempt::Final(fail)) => assert_eq!(fail, SeedError::sandbox(SEEDING_TIMED_OUT.into())),
             Err(Attempt::Again(fail) | Attempt::Refused(fail) | Attempt::CutOff(fail) | Attempt::InTheWay(fail)) => panic!("not said as out of time: {fail}"),
             Ok(()) => panic!("sent past its deadline"),
@@ -5344,16 +6982,16 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
         assert_eq!(why, "its clone was not done in the 1 s this seeding had left (timed out)");
         assert!(crate::runner::sandbox_says_transient(&why), "{why}");
 
-        // Its clone cut while it ran, with an older commit cached: said by
+        // Its fetch cut while it ran, with an older commit cached: said by
         // the whole seeding, in words a start is tried again for too.
         let s = Seeding::new("seed-clone-cut");
         drop(s.forge.fetch(&seed).await.unwrap());
         s.forge.commit("again\n");
-        std::fs::write(s.forge.ctl.join("clone.sleep"), "30").unwrap();
+        std::fs::write(s.forge.ctl.join("fetch.sleep"), "30").unwrap();
         let limits = SeedLimits { clone: Duration::from_secs(3), ..s.forge.limits.clone() };
-        let fail = seed_with(&s.sandboxes, &s.provider, "sb-1", &s.workspace().display().to_string(), &[required(URL, ".", None)], &limits, SendRetry::PROD).await.unwrap_err();
+        let fail = seed_with(&s.sandboxes, &s.provider, "sb-1", &s.workspace().display().to_string(), &[required(URL, ".", None)], &limits, SendRetry::PROD, &SeedTimes::default(), SeedInto::Thread).await.unwrap_err();
         assert_eq!(fail.kind, SeedFailKind::Hub);
-        assert!(fail.why.contains("its clone took longer than") && fail.why.ends_with("s (timed out)"), "{}", fail.why);
+        assert!(fail.why.contains("its fetch took longer than") && fail.why.ends_with("s (timed out)"), "{}", fail.why);
         assert!(crate::runner::sandbox_says_transient(&fail.why), "{}", fail.why);
         assert_eq!(s.execs("receive"), 0, "the older commit is never sent");
     }
@@ -5364,14 +7002,22 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
     async fn a_clone_that_cannot_be_cached_leaves_nothing_half_written() {
         let f = Remote::new("uncached");
         let entry = f.entry(&seed_of(None));
+        drop(f.fetch(&seed_of(None)).await.unwrap());
+        let mirror = files_in(&entry.dir);
         let packed = f.root.join("packed");
         std::fs::write(&packed, "a clone").unwrap();
         // A folder in the way of its tarball.
         std::fs::create_dir_all(entry.tar().join("in-the-way")).unwrap();
-        let why = entry.publish(&packed, &HeadRef { oid: f.head(), symref: None }).await.unwrap_err();
+        let why = entry.publish_tar(&packed, &HeadRef { oid: f.head(), symref: Some("refs/heads/main".into()) }).await.unwrap_err();
         assert!(why.starts_with("caching its clone: "), "{why}");
-        assert!(files_in(&entry.dir).is_empty(), "{:?}", files_in(&entry.dir));
+        assert_eq!(files_in(&entry.dir), mirror);
         assert_eq!(std::fs::read_to_string(&packed).unwrap(), "a clone", "what is sent is kept");
+
+        // Where nothing may be cached at all, it is sent all the same.
+        std::fs::remove_dir_all(&entry.dir).unwrap();
+        std::fs::write(&entry.dir, "in the way").unwrap();
+        assert_eq!(f.unpack(&f.fetch(&seed_of(None)).await.unwrap()).await.0, "hello\n");
+        assert_eq!(std::fs::read_to_string(&entry.dir).unwrap(), "in the way");
     }
 
     /// A required repository whose address holds a user and key is said
@@ -5593,4 +7239,1249 @@ PATH="$CUT_PATH" exec rm "$@"
         let _ = std::fs::remove_dir_all(&root);
     }
 
+
+    /// A sandbox whose disk came with the repository is sent nothing where
+    /// that is the forge's `HEAD`, else only what changed since, over and
+    /// over, in its workspace or a folder of its own: its files, its branch
+    /// and its remote's are the new commit's, and what Git ignores is kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_the_sandbox_came_with_is_sent_only_what_changed() {
+        for dir in [".", "site"] {
+            let s = Seeding::new("seed-delta");
+            let blob = s.large();
+            std::fs::write(s.forge.src.join("gone"), "gone\n").unwrap();
+            std::fs::write(s.forge.src.join(".gitignore"), "target\n").unwrap();
+            ok(git(&s.forge.src, &["add", "gone", ".gitignore"]));
+            s.forge.commit("one\n");
+            let seed = required(URL, dir, None);
+            assert_eq!(s.again(&seed).await, (false, [5, 1, 0]), "{dir}: all of it");
+            s.current(dir);
+            let w = s.workspace().join(dir);
+            std::fs::create_dir_all(w.join("target")).unwrap();
+            std::fs::write(w.join("target").join("built"), "built").unwrap();
+
+            assert_eq!(s.again(&seed).await, (true, [0, 0, 0]), "{dir}: nothing to send");
+            s.current(dir);
+
+            s.forge.calls();
+            for text in ["two\n", "three\n"] {
+                // Several commits behind.
+                s.forge.commit("between\n");
+                ok(git(&s.forge.src, &["rm", "-q", "--ignore-unmatch", "gone"]));
+                s.forge.commit(text);
+                assert_eq!(s.again(&seed).await, (true, [1, 0, 1]), "{dir}: one small piece");
+                assert_eq!(s.forge.calls(), ["ls-remote", "fetch"], "{dir}: its new commit alone, and what changed worked out here");
+                s.current(dir);
+                assert_eq!(std::fs::read_to_string(w.join("README.md")).unwrap(), text);
+                assert!(!w.join("gone").exists() && std::fs::read(w.join("blob")).unwrap() == blob, "{dir}");
+                assert_eq!(std::fs::read_to_string(w.join("target").join("built")).unwrap(), "built", "what Git ignores is kept");
+                assert_eq!(s.again(&seed).await, (true, [0, 0, 0]), "{dir}: at it now");
+                assert_eq!(s.forge.calls(), ["ls-remote"]);
+            }
+
+            // Its history written over: still only what differs.
+            ok(git(&s.forge.src, &["commit", "-q", "--amend", "-m", "written over"]));
+            assert_eq!(s.again(&seed).await, (true, [1, 0, 1]), "{dir}");
+            s.current(dir);
+
+            // Its branch renamed.
+            ok(git(&s.forge.src, &["branch", "-m", "trunk"]));
+            s.forge.commit("renamed\n");
+            assert!(s.again(&seed).await.0);
+            assert_eq!(ok(git(&w, &["status", "--short", "--branch"])), "## trunk...origin/trunk");
+            assert_eq!(ok(git(&w, &["for-each-ref", "--format=%(refname)", "refs/heads"])), "refs/heads/trunk");
+            assert!(files_in(&s.forge.work()).is_empty(), "nothing of it is left on the hub");
+        }
+    }
+
+    /// Where what changed cannot be worked out (the forge has the commit no
+    /// more, or refuses it) or put in, all of the repository is sent in the
+    /// place of what was there, which nothing of is left but what Git
+    /// ignores. The forge's refusal of that commit drops nothing cached.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_that_cannot_be_brought_forward_is_replaced_whole() {
+        for dir in [".", "site"] {
+            let s = Seeding::new("seed-delta-fails");
+            std::fs::write(s.forge.src.join("gone"), "gone\n").unwrap();
+            std::fs::write(s.forge.src.join(".gitignore"), "target\n").unwrap();
+            ok(git(&s.forge.src, &["add", "gone", ".gitignore"]));
+            s.forge.commit("one\n");
+            let seed = required(URL, dir, None);
+            s.again(&seed).await;
+            let w = s.workspace().join(dir);
+            std::fs::write(w.join("target"), "built").unwrap();
+            ok(git(&s.forge.src, &["rm", "-q", "gone"]));
+            s.forge.commit("two\n");
+
+            // The hub knows nothing of the commit it has any more.
+            s.forge.entry(&seed).evict();
+            s.forge.fail("fetch", "403", Some(1));
+            assert_eq!(s.again(&seed).await, (false, [1, 1, 0]), "{dir}: refused");
+            s.current(dir);
+            assert!(!w.join("gone").exists() && w.join("target").exists(), "{dir}");
+            assert!(s.forge.entry(&seed).load().is_some(), "still cached");
+
+            // Known no more to the hub alone: asked of the forge.
+            s.forge.commit("asked\n");
+            s.forge.entry(&seed).evict();
+            drop(s.forge.calls());
+            assert_eq!(s.again(&seed).await, (true, [1, 0, 1]), "{dir}: worked out all the same");
+            assert_eq!(s.forge.calls(), ["clone", "fetch"]);
+            s.current(dir);
+
+            // The commit it has is none of the forge's any more.
+            s.forge.commit("three\n");
+            std::fs::write(w.join(".git").join("pill-seeded"), "").unwrap();
+            ok(git(&w, &["commit", "-q", "--allow-empty", "-m", "the forge's no more"]));
+            std::fs::write(w.join(".git").join("pill-seeded"), ok(git(&w, &["rev-parse", "HEAD"]))).unwrap();
+            assert_eq!(s.again(&seed).await, (false, [1, 1, 0]), "{dir}: not there");
+            s.current(dir);
+
+            // Sent, and not put in.
+            s.forge.commit("four\n");
+            s.fail("update", 1);
+            assert_eq!(s.again(&seed).await, (false, [2, 1, 1]), "{dir}: not put in");
+            s.current(dir);
+
+            // Not put in, and the whole of it dropped on its way once.
+            s.forge.commit("five\n");
+            s.fail("update", 1);
+            s.fail("checkout", 1);
+            assert_eq!(s.again(&seed).await, (false, [3, 2, 1]), "{dir}: tried again");
+            s.current(dir);
+            assert_eq!(s.again(&seed).await, (true, [0, 0, 0]), "{dir}");
+        }
+    }
+
+    /// A checkout with anything of anyone's own in it (a file changed or
+    /// added, a commit, a branch, a stash, a worktree, another remote), or
+    /// not one seeded, is never brought forward nor replaced: left as it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_with_anything_of_ones_own_is_left_as_it_is() {
+        type Own = (&'static str, fn(&Path));
+        let owns: [Own; 9] = [
+            ("changed", |w| std::fs::write(w.join("README.md"), "mine\n").unwrap()),
+            ("added", |w| std::fs::write(w.join("mine"), "mine\n").unwrap()),
+            ("committed", |w| drop(ok(git(w, &["commit", "-q", "--allow-empty", "-m", "mine"])))),
+            ("branched", |w| {
+                ok(git(w, &["switch", "-q", "-c", "mine"]));
+                ok(git(w, &["commit", "-q", "--allow-empty", "-m", "mine"]));
+                ok(git(w, &["switch", "-q", "main"]));
+            }),
+            ("stashed", |w| {
+                std::fs::write(w.join("README.md"), "mine\n").unwrap();
+                ok(git(w, &["stash", "-q"]));
+            }),
+            ("worktree", |w| drop(ok(git(w, &["worktree", "add", "-q", "--detach", "../elsewhere"])))),
+            ("remote", |w| drop(ok(git(w, &["remote", "set-url", "origin", "https://forge.invalid/acme/other.git"])))),
+            ("not seeded", |w| std::fs::remove_file(w.join(".git").join("pill-seeded")).unwrap()),
+            ("being made", |w| std::fs::write(w.join(".git").join(".pill-seeding"), "").unwrap()),
+        ];
+        for (what, own) in owns {
+            let s = Seeding::new("seed-delta-own");
+            let seed = Seed { dir: "site".into(), ..seed_of(None) };
+            s.again(&seed).await;
+            let w = s.workspace().join("site");
+            own(&w);
+            let (head, readme) = (ok(git(&w, &["rev-parse", "HEAD"])), std::fs::read_to_string(w.join("README.md")).unwrap());
+            s.forge.commit("two\n");
+            let sent = s.execs("receive");
+            drop(s.forge.calls());
+            let seeded = s.seed(&[seed]).await;
+            assert_eq!(seeded.is_ok(), what != "being made", "{what}: {seeded:?}");
+            assert_eq!(s.execs("update"), 0, "{what}");
+            if what != "being made" {
+                assert_eq!((s.execs("receive"), s.forge.calls()), (sent, Vec::new()), "{what}: nothing cloned nor sent for it");
+            }
+            assert_eq!((ok(git(&w, &["rev-parse", "HEAD"])), std::fs::read_to_string(w.join("README.md")).unwrap()), (head, readme), "{what}: as it was");
+        }
+    }
+
+    /// One brought forward, or there already, is given the person's identity
+    /// where Git has none for it, never over one set.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_the_sandbox_came_with_is_given_the_persons_identity() {
+        let s = Seeding::new("seed-delta-identity");
+        s.again(&seed_of(None)).await;
+        let who = |name: &str| Seed { identity: Some(GitIdentity { name: name.into(), email: format!("{name}@users.noreply.github.com") }), ..seed_of(None) };
+        let named = || ok(git(&s.workspace(), &["config", "--local", "--get", "user.name"]));
+        assert_eq!(s.again(&who("ada")).await, (true, [0, 0, 1]), "nothing sent");
+        assert_eq!(named(), "ada");
+        assert_eq!(s.again(&who("grace")).await, (true, [0, 0, 0]));
+        s.forge.commit("two\n");
+        assert_eq!(s.again(&who("grace")).await, (true, [1, 0, 1]));
+        assert_eq!(named(), "ada", "never over one set");
+        s.current(".");
+    }
+
+    /// What a sandbox says it has is read as it is said, and nothing else.
+    #[test]
+    fn what_a_sandbox_came_with_is_read_from_its_prepare() {
+        let times = SeedTimes::default();
+        let oid = "0123456789abcdef0123456789abcdef01234567";
+        let said = format!("motd\npill-zstd\npill-have {oid} 1 site\npill-have {oid} 0 a b\npill-have --upload-pack=x 1 evil\npill-have {oid}\npill-kept {oid} mine\npill-kept - new\npill-unsure {oid} c d\npill-unsure - .\npill-other {oid} x\n/workspace\n");
+        let guest = Guest::said(&said, &times, SeedInto::Thread).unwrap();
+        assert_eq!((guest.at.as_str(), guest.zstd), ("/workspace", true));
+        let mut found: Vec<_> = guest.found.into_iter().collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        let at = Some(oid.to_owned());
+        let want = [
+            (".", Found::Unsure(None)),
+            ("a b", Found::Clean(Have { oid: oid.into(), named: false })),
+            ("c d", Found::Unsure(at.clone())),
+            ("mine", Found::Own(at)),
+            ("new", Found::Own(None)),
+            ("site", Found::Clean(Have { oid: oid.into(), named: true })),
+        ];
+        assert_eq!(found, want.map(|(dir, is)| (dir.to_owned(), is)));
+        let guest = Guest::said("/w\n", &times, SeedInto::Thread).unwrap();
+        assert!(!guest.zstd && guest.found.is_empty());
+        assert!(Guest::said("pill-zstd\n", &times, SeedInto::Thread).is_none(), "no workspace");
+    }
+
+    /// A clone is compressed to send only where that makes it a good deal
+    /// smaller, which one of Git's packs is not; and is whole once unpacked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_clone_is_sent_compressed_only_where_that_is_worth_it() {
+        let root = scratch("compressed");
+        let limits = SeedLimits { work: Some(root.join("seeding")), ..SeedLimits::default() };
+        let long = Duration::from_secs(60);
+        let cloned = |bytes: &[u8]| {
+            let cloned = Cloned::new(&limits, None).unwrap();
+            std::fs::write(&cloned.packed, bytes).unwrap();
+            cloned
+        };
+        let text = "the same words over and over\n".repeat(200_000).into_bytes();
+        assert!(compressed(&cloned(&noise(PIECE * 2)), true, long).await.is_none(), "as Git's packs are");
+        assert!(compressed(&cloned(&text[..PIECE]), true, long).await.is_none(), "one piece either way");
+
+        let one = cloned(&text);
+        let (small, ending) = compressed(&one, false, long).await.unwrap();
+        assert_eq!(ending, ".tgz");
+        let mut whole = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(std::fs::File::open(&small).unwrap()), &mut whole).unwrap();
+        assert!(whole == text && std::fs::metadata(&small).unwrap().len() < text.len() as u64 / 10);
+
+        // By zstd where both have it; this hub may not.
+        let hub_has = std::process::Command::new("zstd").arg("--version").output().is_ok_and(|out| out.status.success());
+        let (small, ending) = compressed(&one, true, long).await.unwrap();
+        assert_eq!(ending, if hub_has { ".tar.zst" } else { ".tgz" });
+        if hub_has {
+            assert!(std::process::Command::new("zstd").arg("-dcq").arg(&small).output().unwrap().stdout == text);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A clone worth it is sent compressed and checked out whole, in fewer
+    /// pieces; where the sandbox cannot unpack that, it is sent again as it
+    /// is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_compressed_clone_the_sandbox_cannot_unpack_is_sent_as_it_is() {
+        // As the sandbox's `tar` and `CHECKOUT` ask of them.
+        const BROKEN: &str = "#!/bin/sh\ncat > /dev/null\nexit 1\n";
+        for broken in [false, true] {
+            let s = Seeding::new("seed-compressed");
+            // Its pack holds its files as they are.
+            ok(git(&s.forge.src, &["config", "core.compression", "0"]));
+            ok(git(&s.forge.src, &["config", "pack.compression", "0"]));
+            let words: String = (0..400_000).map(|n| format!("line {n}\n")).collect();
+            std::fs::write(s.forge.src.join("words"), &words).unwrap();
+            ok(git(&s.forge.src, &["add", "words"]));
+            s.forge.commit("words\n");
+            if broken {
+                s.tool("gzip", BROKEN);
+                s.tool("zstd", BROKEN);
+            }
+            let (_, [receive, checkout, _]) = s.again(&required(URL, ".", None)).await;
+            s.current(".");
+            assert!(std::fs::read_to_string(s.workspace().join("words")).unwrap() == words);
+            let plain = std::fs::metadata(s.forge.entry(&seed_of(None)).tar()).unwrap().len().div_ceil(PIECE as u64) as usize;
+            assert!(plain >= 3, "{plain}");
+            if broken {
+                assert!(checkout == 2 && receive > plain, "{checkout} {receive}");
+            } else {
+                assert!(checkout == 1 && receive < plain, "{checkout} {receive}");
+            }
+        }
+    }
+
+    /// A clone packed by zstd is checked out, whole or in pieces, by a
+    /// sandbox that has it (a stand-in here, over gzip).
+    #[test]
+    fn a_clone_packed_by_zstd_is_checked_out() {
+        let root = scratch("zstd");
+        let (src, home, tools) = (root.join("src"), root.join("home"), root.join("tools"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&tools).unwrap();
+        ok(git(&src, &["init", "-q"]));
+        std::fs::write(src.join("blob"), noise(40_000)).unwrap();
+        ok(git(&src, &["add", "blob"]));
+        ok(git(&src, &["commit", "-q", "-m", "first"]));
+        exec_ready_script(&tools.join("zstd"), "#!/bin/sh\n[ \"$1\" = -dcq ] || exit 9\nif [ \"$2\" = - ]; then exec gzip -dc; fi\nexec gzip -dc < \"$2\"\n");
+        let seed = home.join(".pill").join("seed");
+        for (name, pieces) in [("a.tar.zst", false), ("b.tar.zst", true)] {
+            packed(&root, &src, &home, "one.tgz");
+            let bytes = std::fs::read(seed.join("one.tgz")).unwrap();
+            std::fs::remove_file(seed.join("one.tgz")).unwrap();
+            std::fs::remove_dir_all(root.join("one.tgz.git")).unwrap();
+            if pieces {
+                for (n, piece) in bytes.chunks(4_000).enumerate() {
+                    std::fs::write(seed.join(format!("{name}.p{n:06}")), piece).unwrap();
+                }
+            } else {
+                std::fs::write(seed.join(name), &bytes).unwrap();
+            }
+            let w = root.join(format!("w-{name}"));
+            std::fs::create_dir_all(&w).unwrap();
+            let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+            let ran = std::process::Command::new("sh").args(["-c", CHECKOUT, "pill", w.to_str().unwrap(), ".", URL, name]).env("HOME", &home).env("PATH", path).env_remove("PILL_SANDBOX_HOME").output().unwrap();
+            assert!(ran.status.success(), "{name}: {}", String::from_utf8_lossy(&ran.stderr));
+            assert_eq!(std::fs::read(w.join("blob")).unwrap(), noise(40_000), "{name}");
+            assert!(files_in(&seed).is_empty(), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A required repository and another go at once; the required one
+    /// failing ends the seeding at once, whatever the other still does, and
+    /// is what is said though the other failed before it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn repositories_go_at_once_and_a_required_one_failing_lets_the_others_go() {
+        let other = |url: &str| Seed { url: url.into(), dir: "other".into(), ..seed_of(None) };
+        // The other on its way far longer than the seeding takes to end.
+        let s = Seeding::new("seed-at-once");
+        std::fs::write(s.here.join("receive.slow"), ".tar").unwrap();
+        std::fs::write(s.here.join("receive.slow.for"), "50").unwrap();
+        let seeds = [required("file:///nowhere/site.git", "site", None), other(URL)];
+        let fail = tokio::time::timeout(Duration::from_secs(40), s.seed(&seeds)).await.expect("the other is not waited for").unwrap_err();
+        assert!(fail.why.starts_with("file:///nowhere/site.git could not be seeded: "), "{}", fail.why);
+
+        // The other, small, failing on its way first.
+        let s = Seeding::new("seed-said-first");
+        let small = s.forge.root.join("other.git");
+        ok(git(&s.forge.root, &["clone", "-q", "--bare", s.forge.src.to_str().unwrap(), small.to_str().unwrap()]));
+        s.large();
+        std::fs::write(s.here.join("receive.bad"), "repo-1-*\n").unwrap();
+        s.fail("checkout", 99);
+        let fail = s.seed(&[required(URL, "site", None), other(&format!("file://{}", small.display()))]).await.unwrap_err();
+        assert!(fail.why.starts_with(&format!("{URL} could not be seeded: ")), "the required one's: {}", fail.why);
+    }
+
+    /// Time two were at once is counted once, and time neither was, not.
+    #[test]
+    fn a_step_several_did_at_once_took_the_time_any_did() {
+        let phase = Phase::default();
+        assert_eq!(phase.ms(), 0);
+        let from = std::time::Instant::now();
+        let at = |ms: u64| from + Duration::from_millis(ms);
+        phase.0.lock().unwrap().extend([(at(500), at(600)), (at(0), at(100)), (at(50), at(150)), (at(60), at(70))]);
+        assert_eq!(phase.ms(), 250);
+        drop(phase.begin());
+        assert_eq!(phase.0.lock().unwrap().len(), 5, "noted as it ends");
+    }
+
+    /// A sandbox's `git` whose look for changes takes `secs` seconds.
+    fn slow_status(secs: u32) -> String {
+        format!("#!/bin/sh\ncase \"$*\" in *\"status --porcelain\"*) sleep {secs} ;; esac\nPATH=\"${{PATH#*:}}\" exec git \"$@\"\n")
+    }
+
+    /// A checkout there was no time to tell of beside the others is looked
+    /// at again: brought forward where it has nothing of anyone's own, left
+    /// as it is (and nothing sent) where it does. Where that cannot be told
+    /// either, all of it takes its place: never left at the old commit
+    /// unsaid, though Git's look never ends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_a_slow_disk_tells_nothing_of_is_never_left_at_an_old_commit() {
+        let secs = Duration::from_secs;
+        for (what, slow, looks, sent) in [("told the second time", 3, [secs(1), secs(30)], (true, [1, 0, 1])), ("never told", 60, [secs(1), secs(1)], (false, [1, 1, 0]))] {
+            for dir in [".", "site"] {
+                let s = Seeding::new("seed-slow-look");
+                let seed = required(URL, dir, None);
+                s.again(&seed).await;
+                s.forge.commit("two\n");
+                s.tool("git", &slow_status(slow));
+                s.looks.set(looks);
+                let began = std::time::Instant::now();
+                assert_eq!(s.again(&seed).await, sent, "{what}: {dir}");
+                assert!(began.elapsed() < secs(40), "{what}: {:?}", began.elapsed());
+                s.current(dir);
+            }
+        }
+
+        let s = Seeding::new("seed-slow-look-own");
+        let seed = required(URL, "site", None);
+        s.again(&seed).await;
+        let head = s.forge.head();
+        s.forge.commit("two\n");
+        std::fs::write(s.workspace().join("site").join("README.md"), "mine\n").unwrap();
+        s.tool("git", &slow_status(3));
+        s.looks.set([secs(1), secs(30)]);
+        assert_eq!(s.again(&seed).await, (false, [0, 0, 0]), "told to be someone's own the second time");
+        assert_eq!(std::fs::read_to_string(s.workspace().join("site").join("README.md")).unwrap(), "mine\n");
+        assert_eq!(ok(git(&s.workspace().join("site"), &["rev-parse", "HEAD"])), head);
+    }
+
+    /// Every checkout a sandbox came with is looked at within one time for
+    /// all: however many are slow, its workspace is still said, and each it
+    /// had no time for is said to be so, with its commit.
+    #[test]
+    fn looking_at_many_slow_checkouts_never_keeps_the_workspace_from_being_said() {
+        let root = scratch("slow-looks");
+        let (src, home, w, tools) = (root.join("src"), root.join("home"), root.join("w"), root.join("tools"));
+        for dir in [&src, &w, &tools] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        ok(git(&src, &["init", "-q"]));
+        ok(git(&src, &["commit", "-q", "--allow-empty", "-m", "first"]));
+        let dirs = ["a", "b", "c", "d", "e"];
+        for dir in dirs {
+            packed(&root, &src, &home, &format!("{dir}.tar"));
+            let ran = checkout(&home, &w, dir, &format!("{dir}.tar"));
+            assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        }
+        exec_ready_script(&tools.join("git"), &slow_status(60));
+        let mut args = vec!["-c", PREPARE, "pill", w.to_str().unwrap(), "2"];
+        args.extend(dirs.iter().flat_map(|dir| [*dir, URL]));
+        let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+        let began = std::time::Instant::now();
+        let ran = std::process::Command::new("sh").args(&args).env("HOME", &home).env("PATH", path).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+        let times = SeedTimes::default();
+        let guest = Guest::said(&String::from_utf8_lossy(&ran.stdout), &times, SeedInto::Thread).unwrap();
+        assert_eq!(guest.at, std::fs::canonicalize(&w).unwrap().display().to_string());
+        let head = ok(git(&src, &["rev-parse", "HEAD"]));
+        for dir in dirs {
+            assert_eq!(guest.found.get(dir), Some(&Found::Unsure(Some(head.clone()))), "{dir}");
+        }
+        // The looks end well before the calls they are made in are stopped.
+        assert!(LOOKS[0] + Duration::from_secs(20) <= PREPARE_WITHIN && LOOKS[1] + Duration::from_secs(20) <= LOOK_WITHIN);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An update killed part way, or still running once its call was given
+    /// up on, is taken over by the whole clone at its first try: what ran on
+    /// is ended first, with the Git it started, and changes nothing after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_update_killed_or_still_running_is_taken_over_by_the_whole_clone() {
+        for dir in [".", "site"] {
+            let s = Seeding::new("seed-update-killed");
+            let seed = required(URL, dir, None);
+            s.again(&seed).await;
+            s.forge.commit("two\n");
+            s.cut(&[], None);
+            std::fs::write(s.here.join("update.cut"), "KILL\n").unwrap();
+            assert_eq!(s.again(&seed).await, (false, [2, 1, 1]), "{dir}: the clone sent once");
+            s.current(dir);
+            assert_eq!(s.again(&seed).await, (true, [0, 0, 0]), "{dir}");
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let s = Seeding::new("seed-update-lost");
+            let seed = required(URL, "site", None);
+            s.again(&seed).await;
+            s.forge.commit("two\n");
+            let at = s.here.join("update.lost.at");
+            s.tool("git", &format!("#!/bin/sh\ncase \"$*\" in *\" fetch \"*) echo \"$PPID $$\" > '{0}.now'; mv '{0}.now' '{0}'; sleep 3 ;; esac\nPATH=\"${{PATH#*:}}\" exec git \"$@\"\n", at.display()));
+            std::fs::write(s.here.join("update.lost"), RAN_PAST).unwrap();
+            assert_eq!(s.again(&seed).await, (false, [2, 1, 1]), "the clone sent once");
+            s.current("site");
+            let pids = std::fs::read_to_string(&at).unwrap();
+            for pid in pids.split_whitespace() {
+                // Gone, or dead and not reaped yet.
+                let state = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+                assert!(state.is_empty() || state.contains("State:\tZ"), "{pid} runs on: {state}");
+            }
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            s.current("site");
+        }
+    }
+
+    /// Where the whole clone then finds what a cut update left in its way,
+    /// the seeding says the cut, which may pass, not what was in the way.
+    #[tokio::test]
+    async fn an_update_cut_off_is_what_is_said_where_the_whole_clone_fails_on_what_it_left() {
+        let s = Seeding::new("seed-update-cut-said");
+        let seed = required(URL, "site", None);
+        s.again(&seed).await;
+        s.forge.commit("two\n");
+        s.cut(&[], None);
+        std::fs::write(s.here.join("update.cut"), "KILL\n").unwrap();
+        s.complain("checkout", 99, 1, STILL_MADE);
+        let fail = s.seed(std::slice::from_ref(&seed)).await.unwrap_err();
+        assert_eq!(fail.kind, SeedFailKind::Sandbox);
+        assert!(fail.why.contains("its update failed") && !fail.why.contains(STILL_MADE), "{}", fail.why);
+        assert!(crate::runner::sandbox_says_transient(&fail.why.to_lowercase()), "{}", fail.why);
+    }
+
+    /// A mark says who made it: one whose maker is gone is taken over in
+    /// place of a checkout known, though its number is another process's
+    /// now, which is left alone; one of a checkout that runs, or that names
+    /// none, is not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_mark_is_taken_over_only_from_a_maker_that_is_gone() {
+        let root = scratch("marks");
+        let (src, home, w) = (root.join("src"), root.join("home"), root.join("w"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&w).unwrap();
+        ok(git(&src, &["init", "-q"]));
+        ok(git(&src, &["commit", "-q", "--allow-empty", "-m", "first"]));
+        packed(&root, &src, &home, "first.tar");
+        assert!(checkout(&home, &w, ".", "first.tar").status.success());
+        let mut other = std::process::Command::new("sh").args(["-c", "read -r _", "pill", "its.tar"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let pid = other.id();
+        for (n, (mark, taken)) in [(format!("update:{pid}:repo.bundle"), true), (format!("checkout:{pid}:repo.tar"), true), (format!("checkout:{pid}:its.tar"), false), (String::new(), false), ("update:x:repo.bundle".into(), true)].into_iter().enumerate() {
+            let name = format!("n{n}.tar");
+            packed(&root, &src, &home, &name);
+            std::fs::write(w.join(".git").join(".pill-seeding"), &mark).unwrap();
+            let ran = checkout_as(&home, &w, &name, &["", "", "1"], Path::new("/dev/null"));
+            assert_eq!(ran.status.success(), taken, "{mark}: {}", String::from_utf8_lossy(&ran.stderr));
+            assert_eq!(String::from_utf8_lossy(&ran.stderr).contains(STILL_MADE), !taken, "{mark}");
+            assert!(other.try_wait().unwrap().is_none(), "{mark}: another's process is left alone");
+        }
+        let _ = other.kill();
+        let _ = other.wait();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Compressing gives way to its time: none left, and it is not begun;
+    /// run out, or no one waiting any more, and it stops, with nothing half
+    /// made left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn compressing_a_clone_never_outlasts_its_time() {
+        let root = scratch("compress-time");
+        let limits = SeedLimits { work: Some(root.join("seeding")), ..SeedLimits::default() };
+        let cloned = Cloned::new(&limits, None).unwrap();
+        std::fs::write(&cloned.packed, "the same words over and over\n".repeat(400_000)).unwrap();
+        let left = || files_in(&cloned.dir);
+        for zstd in [false, true] {
+            assert!(compressed(&cloned, zstd, Duration::ZERO).await.is_none());
+            assert_eq!(left(), std::slice::from_ref(&cloned.packed), "{zstd}");
+        }
+        let to = cloned.dir.join("sent");
+        let past = std::time::Instant::now() - Duration::from_millis(1);
+        for zstd in [false, true] {
+            assert_eq!(compress(&cloned.packed, &to, zstd, past).await, None, "{zstd}");
+        }
+        // Stopped part way.
+        let pieces = std::cell::Cell::new(3);
+        assert!(!gzip(&cloned.packed, &to, || pieces.replace(pieces.get() - 1) > 0).unwrap());
+        assert_eq!(pieces.get(), -1, "asked at each piece");
+        assert!(!to.exists(), "nothing half made is left");
+        assert!(gzip(&cloned.packed, &to, || true).unwrap() && to.exists());
+        assert!(gzip(&cloned.dir.join("none"), &to, || true).is_err() && !to.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A checkout's mark that cannot be read, or is empty (its write was
+    /// cut), says it cannot be told of; the workspace is said all the same,
+    /// and all of the repository takes its place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_whose_mark_is_empty_or_unreadable_is_unsure_and_replaced() {
+        let s = Seeding::new("seed-mark-empty");
+        let seed = required(URL, "site", None);
+        s.again(&seed).await;
+        let mark = s.workspace().join("site").join(".git").join("pill-seeded");
+        // As the sandbox's `cat` finds one it may not read (root reads all).
+        s.tool("cat", "#!/bin/sh\nif [ -e \"$HOME/unread\" ]; then case \"$1\" in *pill-seeded) echo 'Permission denied' >&2; exit 1 ;; esac; fi\nPATH=\"${PATH#*:}\" exec cat \"$@\"\n");
+        let unread = s.here.join("boxes").join("sb-1").join("home").join("unread");
+        for empty in [true, false] {
+            s.forge.commit(if empty { "two\n" } else { "three\n" });
+            if empty {
+                std::fs::write(&mark, "").unwrap();
+            } else {
+                std::fs::write(&unread, "").unwrap();
+            }
+            let times = SeedTimes::default();
+            let (_, out, _) = s.sandboxes.exec_in(&s.provider, "sb-1", &["sh", "-c", PREPARE, "pill", &s.workspace().display().to_string(), "20", "site", URL], None, Duration::from_secs(30)).await.unwrap();
+            assert!(matches!(Guest::said(&out, &times, SeedInto::Thread).expect("its workspace").found.get("site"), Some(Found::Unsure(Some(_)))), "{out}");
+            assert_eq!(s.again(&seed).await, (false, [1, 1, 0]), "empty: {empty}");
+            let _ = std::fs::remove_file(&unread);
+            s.current("site");
+        }
+    }
+
+    /// Whether a process runs is never said of no process, of nothing sent,
+    /// or of one whose command line cannot be read; nor does asking end the
+    /// script.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_process_is_taken_for_a_marks_maker_where_it_cannot_be_told() {
+        let from = CHECKOUT.find("runs() {").unwrap();
+        let runs = &CHECKOUT[from..from + CHECKOUT[from..].find("\n}\n").unwrap() + 3];
+        let me = std::process::id().to_string();
+        let own = std::env::args().next().unwrap();
+        for shell in ["sh", "dash", "bash"] {
+            let ask = |pid: &str, sent: &str| std::process::Command::new(shell).args(["-c", &format!("set -eu\n{runs}if runs \"$1\" \"$2\"; then echo yes; else echo no; fi"), "pill", pid, sent]).output();
+            if ask("0", "x").is_err() {
+                assert_ne!(shell, "sh");
+                continue;
+            }
+            for (pid, sent, says) in [(me.as_str(), own.as_str(), "yes"), (&me, "", "no"), (&me, "not-its-own.tar", "no"), ("0", &own, "no"), ("0", "", "no"), ("", &own, "no"), ("x", &own, "no"), ("999999999", &own, "no"), ("99999999999999999999999", &own, "no")] {
+                let ran = ask(pid, sent).unwrap();
+                assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stdout).trim()), (Some(0), says), "{shell}: {pid:?} {sent:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            }
+        }
+    }
+
+    /// A checkout killed at any point as it takes the place of the one there
+    /// never leaves a `.git` without its mark, but one that is whole: the
+    /// next is told so, and makes it whole with nothing left aside.
+    #[test]
+    fn a_checkout_killed_as_it_replaces_one_never_leaves_it_unmarked() {
+        let root = scratch("replace-cut");
+        let (src, cut) = (root.join("src"), root.join("cut"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&cut).unwrap();
+        ok(git(&src, &["init", "-q"]));
+        std::fs::write(src.join("README.md"), "hello\n").unwrap();
+        ok(git(&src, &["add", "README.md"]));
+        ok(git(&src, &["commit", "-q", "-m", "first"]));
+        // Its `n`th call to any of these is killed, with the script, before
+        // or after it did what it was to.
+        for tool in ["mv", "mkdir", "rm"] {
+            exec_ready_script(
+                &cut.join(tool),
+                &format!("#!/bin/sh\nn=$(($(cat \"$CUT_N\") - 1)); echo \"$n\" > \"$CUT_N\"\nif [ \"$n\" = 0 ] && [ \"$CUT_WHEN\" = before ]; then kill -s KILL \"$PPID\"; exit 0; fi\nPATH=\"$CUT_PATH\" {tool} \"$@\" || exit\nif [ \"$n\" = 0 ]; then kill -s KILL \"$PPID\"; fi\n"),
+            );
+        }
+        let real = std::env::var("PATH").unwrap();
+        let mut killed = 0;
+        for dir in [".", "site"] {
+            for when in ["before", "after"] {
+                for nth in 1..12 {
+                    let case = format!("{}-{when}-{nth}", if dir == "." { "root" } else { dir });
+                    let (home, w, count) = (root.join(format!("{case}-home")), root.join(format!("{case}-w")), root.join(format!("{case}-n")));
+                    std::fs::create_dir_all(&w).unwrap();
+                    let run = |name: &str, path: &str| {
+                        std::process::Command::new("sh")
+                            .args(["-c", CHECKOUT, "pill", w.to_str().unwrap(), dir, URL, name, "", "", "1"])
+                            .env("HOME", &home)
+                            .env("PATH", path)
+                            .env("CUT_PATH", &real)
+                            .env("CUT_N", &count)
+                            .env("CUT_WHEN", when)
+                            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                            .env_remove("PILL_SANDBOX_HOME")
+                            .output()
+                            .unwrap()
+                    };
+                    packed(&root, &src, &home, &format!("{case}-0.tar"));
+                    assert!(checkout(&home, &w, dir, &format!("{case}-0.tar")).status.success(), "{case}");
+                    packed(&root, &src, &home, &format!("{case}-1.tar"));
+                    std::fs::write(&count, nth.to_string()).unwrap();
+                    let ran = run(&format!("{case}-1.tar"), &format!("{}:{real}", cut.display()));
+                    let git_dir = w.join(dir).join(".git");
+                    if ran.status.code().is_none() {
+                        killed += 1;
+                        let whole = std::fs::read_to_string(git_dir.join("pill-seeded")).is_ok_and(|oid| is_oid(oid.trim())) && git(&w.join(dir), &["fsck", "--connectivity-only"]).status.success();
+                        assert!(!git_dir.exists() || git_dir.join(".pill-seeding").exists() || whole, "{case}: unmarked, and not whole");
+                    }
+                    packed(&root, &src, &home, &format!("{case}-2.tar"));
+                    let ran = run(&format!("{case}-2.tar"), &real);
+                    assert!(ran.status.success(), "{case}: {}", String::from_utf8_lossy(&ran.stderr));
+                    ok(git(&w.join(dir), &["fsck"]));
+                    assert!(!git_dir.join(".pill-seeding").exists(), "{case}");
+                    for at in [w.clone(), w.join(dir)] {
+                        let left: Vec<_> = std::fs::read_dir(&at).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().contains(".pill-")).collect();
+                        assert!(left.is_empty(), "{case}: {left:?}");
+                    }
+                }
+            }
+        }
+        assert!(killed >= 16, "{killed}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The staging sandbox of a warm base is given a project's repositories
+    /// with no key, no person's identity and nothing received left; a
+    /// sandbox started from its disk is sent nothing while its forge has
+    /// nothing new, else what changed alone, and is given its own person's
+    /// identity then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_warm_base_is_seeded_with_no_key_nor_person_and_its_sandboxes_sent_only_what_changed() {
+        let s = Seeding::new("seed-base");
+        let who = Some(GitIdentity { name: "ada".into(), email: "ada@users.noreply.github.com".into() });
+        let seeds = [Seed { identity: who.clone(), ..required(URL, "site", Some("ghp_tokenAlpha123")) }, Seed { url: "https://forge.invalid/acme/api.git".into(), dir: "api".into(), identity: who, ..seed_of(None) }];
+        let workspace = s.workspace().display().to_string();
+        seed_warm_base(&s.sandboxes, &s.provider, "sb-1", &workspace, &seeds, &s.forge.limits).await.unwrap();
+        let home = s.here.join("boxes").join("sb-1").join("home");
+        assert!(!home.join(".pill").join("seed").exists(), "nothing received is left");
+        for seed in &seeds {
+            let w = s.workspace().join(&seed.dir);
+            for name in ["user.name", "user.email"] {
+                assert!(!git(&w, &["config", "--local", "--get", name]).status.success(), "{}: {name}", seed.dir);
+            }
+            assert_eq!(ok(git(&w, &["config", "--local", "--get-all", "remote.origin.url"])), seed.url);
+            assert!(!w.join(".git").join("FETCH_HEAD").exists());
+        }
+        for file in files_in(&s.workspace()).into_iter().chain(files_in(&home)) {
+            let bytes = std::fs::read(&file).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("ghp_tokenAlpha123") && !text.contains("noreply"), "{}", file.display());
+        }
+
+        std::fs::create_dir_all(home.join(".pill").join("seed")).unwrap();
+        s.forge.calls();
+        let threads = seeds[0].clone();
+        assert_eq!(s.again(&threads).await, (true, [0, 0, 1]), "nothing sent: its identity alone is set");
+        s.forge.commit("two\n");
+        assert_eq!(s.again(&threads).await, (true, [1, 0, 1]));
+        assert_eq!(s.forge.calls(), ["ls-remote", "ls-remote", "fetch"], "what changed worked out on the hub");
+        s.current("site");
+        assert_eq!(ok(git(&s.workspace().join("site"), &["config", "--local", "--get", "user.name"])), "ada");
+    }
+
+    /// A base is not sealed with a repository missing or half made, another
+    /// remote, or anything of a key's or a person's kept for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_warm_base_that_would_keep_anything_of_anyones_is_never_sealed() {
+        type Taint = (&'static str, fn(&Path));
+        let taints: [Taint; 10] = [
+            ("is not its plain address", |w| drop(ok(git(w, &["remote", "set-url", "origin", "https://octo:ghp_kept@forge.invalid/acme/site.git"])))),
+            ("is not its plain address", |w| drop(ok(git(w, &["remote", "set-url", "--add", "origin", "https://elsewhere.invalid/x.git"])))),
+            ("of a person's or a key's", |w| drop(ok(git(w, &["remote", "set-url", "--push", "origin", "https://octo:ghp_kept@forge.invalid/acme/site.git"])))),
+            ("of a person's or a key's", |w| drop(ok(git(w, &["config", "http.https://forge.invalid/.extraheader", "Authorization: Basic x"])))),
+            ("of a person's or a key's", |w| drop(ok(git(w, &["config", "credential.helper", "store"])))),
+            ("of a person's or a key's", |w| drop(ok(git(w, &["config", "url.https://k@forge.invalid/.insteadOf", "https://forge.invalid/"])))),
+            ("of a person's or a key's", |w| drop(ok(git(w, &["config", "user.signingkey", "ABC"])))),
+            ("another remote", |w| drop(ok(git(w, &["config", "remote.backup.url", "https://octo:ghp_kept@forge.invalid/acme/site.git"])))),
+            ("is not whole", |w| std::fs::write(w.join(".git").join(".pill-seeding"), "").unwrap()),
+            ("is not there", |w| std::fs::remove_dir_all(w).unwrap()),
+        ];
+        let s = Seeding::new("seed-base-tainted");
+        let seeds = [required(URL, "site", None), Seed { url: "https://forge.invalid/acme/api.git".into(), dir: "api".into(), ..seed_of(None) }];
+        let at = s.workspace().display().to_string();
+        for (n, (says, taint)) in taints.into_iter().enumerate() {
+            let _ = std::fs::remove_dir_all(s.workspace());
+            s.seed(&seeds[..1]).await.unwrap();
+            assert_eq!(seal(&s.sandboxes, &s.provider, "sb-1", &at, &seeds).await, Ok(()), "{n}: another may be missing");
+            taint(&s.workspace().join("site"));
+            let why = seal(&s.sandboxes, &s.provider, "sb-1", &at, &seeds).await.unwrap_err();
+            assert!(why.contains(says) && !why.contains("ghp_kept"), "{n}: {why}");
+        }
+    }
+
+    /// Another repository its forge refuses now is not left in the sandbox
+    /// as its disk came with it: at an old commit, and no more to be read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn another_repository_no_more_to_be_had_is_taken_out_as_it_came() {
+        let s = Seeding::new("seed-taken-out");
+        let other = Seed { dir: "api".into(), ..seed_of(None) };
+        let site = s.forge.root.join("site.git");
+        ok(git(&s.forge.root, &["clone", "-q", "--bare", s.forge.src.to_str().unwrap(), site.to_str().unwrap()]));
+        let seeds = [required(&format!("file://{}", site.display()), "site", None), other];
+        s.seed(&seeds).await.unwrap();
+        assert!(s.workspace().join("api").join("README.md").exists());
+        s.forge.fail("ls-remote", "403", None);
+        let refused = seeds[1].clone();
+        s.seed(std::slice::from_ref(&refused)).await.unwrap();
+        assert!(!s.workspace().join("api").exists(), "taken out");
+        assert!(s.workspace().join("site").join("README.md").exists());
+
+        // Someone's own is never touched.
+        s.forge.heal();
+        s.seed(std::slice::from_ref(&refused)).await.unwrap();
+        std::fs::write(s.workspace().join("api").join("mine"), "mine").unwrap();
+        s.forge.fail("ls-remote", "403", None);
+        s.seed(std::slice::from_ref(&refused)).await.unwrap();
+        assert!(s.workspace().join("api").join("mine").exists());
+    }
+
+    /// What says which warm base a project's threads may boot from changes
+    /// with its project, its repositories, their folders and what they are
+    /// reached with; not with the order they are planned in, nor who commits.
+    /// It holds no key.
+    #[test]
+    fn a_projects_scope_is_its_repositories_and_what_reaches_them() {
+        let [a, b] = [1, 2].map(|n| pill_proto::IdGen::new().id::<ProjectId>(n));
+        let site = required(URL, "site", Some("ghp_tokenAlpha123"));
+        let api = Seed { url: "https://forge.invalid/acme/api.git".into(), dir: "api".into(), ..seed_of(None) };
+        let of = |project: &ProjectId, seeds: &[&Seed]| repo_scope(project, &seeds.iter().map(|seed| (*seed).clone()).collect::<Vec<_>>());
+        let scope = of(&a, &[&site, &api]).unwrap();
+        assert_eq!(of(&a, &[]), None);
+        let same = [Seed { required: false, ..site.clone() }, Seed { identity: Some(GitIdentity { name: "ada".into(), email: "a@x".into() }), token_note: Some("a note".into()), no_ai_attribution: true, ..site.clone() }];
+        for site in &same {
+            assert_eq!(of(&a, &[&Seed { required: true, ..api.clone() }, site]).as_ref(), Some(&scope));
+        }
+        let cli = |login: &str| Some(GitAccount { id: "gac_01JD0000000000000000000001".parse().unwrap(), ..account(Forge::Github, "forge.invalid", None, login) });
+        let others = [
+            of(&b, &[&site, &api]),
+            of(&a, &[&site]),
+            of(&a, &[&site, &Seed { dir: "api2".into(), ..api.clone() }]),
+            of(&a, &[&site, &Seed { url: "https://forge.invalid/other/api.git".into(), ..api.clone() }]),
+            of(&a, &[&Seed { token: Some("ghp_tokenBravo456".into()), ..site.clone() }, &api]),
+            of(&a, &[&Seed { token: None, ..site.clone() }, &api]),
+            of(&a, &[&Seed { user: "mallory".into(), ..site.clone() }, &api]),
+            of(&a, &[&Seed { token: None, cli_account: cli("octo"), ..site.clone() }, &api]),
+            of(&a, &[&Seed { token: None, cli_account: cli("mallory"), ..site.clone() }, &api]),
+        ];
+        let mut all: Vec<RepoScope> = others.into_iter().map(Option::unwrap).chain([scope]).collect();
+        assert!(all.iter().skip(1).all(|s| s.project == all[1].project) && all[0].project != all[1].project);
+        let said = format!("{all:?}");
+        assert!(!said.contains("ghp_") && !said.contains("forge.invalid") && !said.contains(a.as_str()), "{said}");
+        let many = all.len();
+        all.sort_by(|x, y| x.all.cmp(&y.all));
+        all.dedup_by(|x, y| x.all == y.all);
+        assert_eq!(all.len(), many, "each its own");
+    }
+
+    /// A repository whose files never read as unchanged once checked out (one
+    /// its commit holds with the line ends its attributes say to change) is
+    /// sealed in a warm base all the same; a sandbox started from its disk,
+    /// each file with another inode and time, is brought to the forge's `HEAD`,
+    /// its forge asked, and not left at the base's commit as someone's own. It
+    /// is not noted as the base being behind. In any other sandbox it is left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_that_reads_as_changed_in_a_warm_base_is_never_left_at_its_old_commit() {
+        for dir in [".", "site"] {
+            let s = Seeding::new("seed-crlf");
+            std::fs::write(s.forge.src.join("words.txt"), "one\r\ntwo\r\n").unwrap();
+            ok(git(&s.forge.src, &["add", "words.txt"]));
+            s.forge.commit("crlf\n");
+            std::fs::write(s.forge.src.join(".gitattributes"), "*.txt text\n").unwrap();
+            ok(git(&s.forge.src, &["add", ".gitattributes"]));
+            s.forge.commit("attributes\n");
+            let seed = required(URL, dir, None);
+            let at = s.workspace().display().to_string();
+            // Of no use where it is the only one, though it is as ready as any.
+            assert_eq!(seed_warm_base(&s.sandboxes, &s.provider, "sb-1", &at, std::slice::from_ref(&seed), &s.forge.limits).await, Err(NOTHING_SPARED.into()));
+            std::fs::create_dir_all(s.here.join("boxes").join("sb-1").join("home").join(".pill").join("seed")).unwrap();
+            let restored = || {
+                let copy = s.forge.root.join("copy");
+                assert!(std::process::Command::new("cp").arg("-R").arg(s.workspace()).arg(&copy).status().unwrap().success());
+                std::fs::remove_dir_all(s.workspace()).unwrap();
+                std::fs::rename(&copy, s.workspace()).unwrap();
+            };
+            let w = s.workspace().join(dir);
+            let base = s.forge.head();
+            restored();
+            s.forge.commit("since\n");
+            std::fs::write(s.forge.src.join("new"), "new\n").unwrap();
+            ok(git(&s.forge.src, &["add", "new"]));
+            s.forge.commit("new\n");
+            s.forge.calls();
+
+            assert_eq!(s.again(&seed).await, (false, [0, 0, 0]), "{dir}: the premise: it reads as someone's own");
+            assert_eq!((ok(git(&w, &["rev-parse", "HEAD"])), s.forge.calls()), (base, Vec::new()));
+
+            assert_eq!(s.started(&seed, SeedInto::RepoBase).await, (false, false, [1, 1, 0]), "{dir}: replaced, and the base no more behind for it");
+            assert_eq!(ok(git(&w, &["rev-parse", "HEAD"])), s.forge.head(), "{dir}");
+            assert_eq!(std::fs::read_to_string(w.join("new")).unwrap(), "new\n");
+            assert!(s.forge.calls().contains(&"ls-remote".to_owned()), "{dir}: its forge was asked");
+        }
+    }
+
+    /// Nor is one its forge refuses by now handed over from a warm base, though
+    /// it reads as someone's own there: a required one fails the seeding, any
+    /// other is taken out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_no_more_to_be_read_is_never_handed_over_from_a_warm_base() {
+        for needed in [true, false] {
+            let s = Seeding::new("seed-base-revoked");
+            let seed = Seed { required: needed, ..required(URL, "site", None) };
+            s.again(&seed).await;
+            // As it would read whatever made it so: with no mark of its seeding.
+            let w = s.workspace().join("site");
+            std::fs::write(w.join("README.md"), "reads as changed\n").unwrap();
+            s.forge.fail("ls-remote", "403", None);
+            let fast = SendRetry { backoffs: &[], piece_backoffs: &[], looks: LOOKS };
+            let at = s.workspace().display().to_string();
+            let seeded = seed_with(&s.sandboxes, &s.provider, "sb-1", &at, std::slice::from_ref(&seed), &s.forge.limits, fast, &SeedTimes::default(), SeedInto::RepoBase).await;
+            assert_eq!(seeded.is_err(), needed, "{seeded:?}");
+            assert_eq!(w.exists(), needed, "taken out, or its sandbox let go");
+        }
+    }
+
+    /// A repository no thread needs that its forge fails for a while is not
+    /// left out of a warm base: that is not made, to be tried again. One
+    /// refused, whatever the note on its key says, is left out, and the base
+    /// made; and a sandbox from a base without it says the base lacks it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_warm_base_is_never_made_without_a_repository_missing_for_a_while() {
+        let other = Seed { url: "https://forge.invalid/acme/api.git".into(), dir: "api".into(), ..seed_of(None) };
+        let noted = |note: &str| Seed { token_note: Some(note.into()), ..other.clone() };
+        for (mode, other, made) in [
+            ("503", other.clone(), false),
+            ("503", noted("authentication failed on the laptop"), false),
+            ("403", other.clone(), true),
+            ("401", noted("the laptop timed out"), true),
+            ("301", other.clone(), true),
+            ("410", noted("the laptop timed out"), true),
+            ("451", other.clone(), true),
+            ("418", other.clone(), false),
+        ] {
+            let s = Seeding::new("seed-base-without");
+            let site = required(URL, "site", None);
+            drop(s.forge.fetch(&site).await.unwrap());
+            s.forge.fail("clone", mode, None);
+            let at = s.workspace().display().to_string();
+            let limits = SeedLimits { clone: Duration::from_secs(8), ..s.forge.limits.clone() };
+            let sealed = seed_warm_base(&s.sandboxes, &s.provider, "sb-1", &at, &[site, other.clone()], &limits).await;
+            assert_eq!(sealed.is_ok(), made, "{mode} {:?}: {sealed:?}", other.token_note);
+            if let Err(why) = &sealed {
+                assert!(why.contains("acme/api.git could not be seeded") && why.contains(mode), "{why}");
+                continue;
+            }
+            assert!(s.workspace().join("site").join("README.md").exists() && !s.workspace().join("api").exists());
+            std::fs::create_dir_all(s.here.join("boxes").join("sb-1").join("home").join(".pill").join("seed")).unwrap();
+            s.forge.heal();
+            assert_eq!(s.started(&other, SeedInto::RepoBase).await, (false, true, [1, 1, 0]), "sent whole, so the base is behind");
+            // Where none was to be there, that says nothing.
+            std::fs::remove_dir_all(s.workspace().join("api")).unwrap();
+            assert_eq!(s.started(&other, SeedInto::Thread).await, (false, false, [1, 1, 0]));
+        }
+    }
+
+    /// Files damaged as a base is seeded are written again before it is saved.
+    #[tokio::test]
+    async fn a_checkout_damaged_in_a_warm_base_is_made_whole_before_it_is_saved() {
+        let s = Seeding::new("seed-base-damaged");
+        let seed = required(URL, "site", None);
+        s.again(&seed).await;
+        let (readme, at) = (s.workspace().join("site").join("README.md"), s.workspace().display().to_string());
+        std::fs::write(&readme, "brok").unwrap();
+        std::fs::write(s.workspace().join("site").join("stray"), "stray").unwrap();
+        assert_eq!(seal(&s.sandboxes, &s.provider, "sb-1", &at, std::slice::from_ref(&seed)).await, Ok(()));
+        assert_eq!(std::fs::read_to_string(&readme).unwrap(), "hello\n");
+        assert!(!s.workspace().join("site").join("stray").exists() && !s.workspace().join("site/.git/pill-index").exists());
+        s.current("site");
+    }
+
+    /// The forge refusing a repository, or its `HEAD` moving on, at any moment
+    /// a tarball of it is put in the cache leaves none of it there; nor does a
+    /// slower one of an older commit take the place of a newer's. One left
+    /// without its mirror goes at the next prune, whatever the cache's size.
+    #[tokio::test]
+    async fn a_tarball_is_never_cached_past_its_mirrors_refusal_or_its_next_commit() {
+        let f = Remote::new("publish-race");
+        let seed = seed_of(None);
+        let entry = f.entry(&seed);
+        let slot = cache_slot(&entry.dir, &entry.key);
+        let packed = f.root.join("packed");
+        std::fs::write(&packed, "a clone").unwrap();
+        let next = HeadRef { oid: "f".repeat(40), symref: None };
+        for refused in [true, false] {
+            for at in 1..=2 {
+                drop(f.fetch(&seed).await.unwrap());
+                let head = entry.load().unwrap().head;
+                let looks = std::cell::Cell::new(0);
+                let meanwhile = || {
+                    looks.set(looks.get() + 1);
+                    if looks.get() == at {
+                        if refused {
+                            let_go(&entry.mirror());
+                        } else {
+                            CacheEntry::note_head(&entry.mirror(), &next, 1).unwrap();
+                        }
+                    }
+                };
+                entry.publish_tar_now(&slot, &packed, &head, meanwhile).unwrap();
+                assert_eq!(looks.get(), at, "looked at after each file is named");
+                assert!(!entry.tar().exists() && !entry.meta().exists(), "refused: {refused}, at {at}");
+                entry.evict();
+            }
+        }
+
+        // Late: the newer one's is there.
+        drop(f.fetch(&seed).await.unwrap());
+        let older = entry.load().unwrap().head;
+        f.commit("again\n");
+        f.unpack(&f.fetch(&seed).await.unwrap()).await;
+        let newer = entry.load().unwrap().head;
+        let kept = std::fs::read(entry.tar()).unwrap();
+        entry.publish_tar(&packed, &older).await.unwrap();
+        assert!(entry.load_tar(&newer).is_some() && entry.load_tar(&older).is_none());
+        assert_eq!(std::fs::read(entry.tar()).unwrap(), kept);
+
+        // Left without its mirror: kept while its repository is held, and
+        // counted; gone at the next prune once it is not.
+        std::fs::remove_dir_all(entry.mirror()).unwrap();
+        prune_cache(&entry.dir, CACHE_MAX_BYTES, None, false);
+        assert!(entry.tar().exists());
+        let other = CacheEntry { dir: entry.dir.clone(), key: "a".repeat(64) };
+        std::fs::create_dir_all(other.mirror()).unwrap();
+        CacheEntry::note_head(&other.mirror(), &older, 1).unwrap();
+        prune_cache(&entry.dir, kept.len() as u64 - 1, None, false);
+        assert!(!other.mirror().exists(), "it counts towards the cache's size");
+        drop(slot);
+        prune_cache(&entry.dir, CACHE_MAX_BYTES, None, false);
+        assert!(!entry.tar().exists() && !entry.meta().exists());
+    }
+
+    /// What changed is weighed against the repository's `HEAD` alone, not all
+    /// the commits its mirror keeps; and a failure in the copy made to ask for
+    /// a commit the hub does not know says nothing of the mirror.
+    #[tokio::test]
+    async fn a_delta_is_weighed_against_the_head_alone_and_blames_only_the_mirror_it_used() {
+        let f = Remote::new("delta-size");
+        let seed = seed_of(None);
+        let entry = f.entry(&seed);
+        let until = || tokio::time::Instant::now() + Duration::from_secs(30);
+        drop(f.fetch(&seed).await.unwrap());
+        let (first, cold) = (f.head(), entry.load().unwrap().alone);
+        assert!(cold > 0 && cold <= size_of(&entry.mirror()));
+        // A large file since: what changed is more than all there was.
+        for n in 0..2 {
+            std::fs::write(f.src.join("blob"), noise(200_000 + n)).unwrap();
+            ok(git(&f.src, &["add", "blob"]));
+            f.commit(&format!("blob {n}\n"));
+            drop(f.fetch(&seed).await.unwrap());
+        }
+        let cloned = f.fetch(&seed).await.unwrap();
+        let load = entry.load().unwrap();
+        assert!(load.alone == cold && load.bytes > 200_000, "kept as it moves on");
+        let why = delta_on_hub(&seed, &f.limits, &cloned, cloned.head.get().unwrap(), &first, until()).await.err().unwrap();
+        assert_eq!(why, "what changed is no smaller than all of it");
+
+        for known in [false, true] {
+            entry.evict();
+            let base = if known { f.head() } else { first.clone() };
+            drop(f.fetch(&seed).await.unwrap());
+            f.commit(&format!("then {known}\n"));
+            let cloned = f.fetch(&seed).await.unwrap();
+            f.fail("pack-objects", "503", None);
+            assert!(delta_on_hub(&seed, &f.limits, &cloned, cloned.head.get().unwrap(), &base, until()).await.is_err());
+            std::fs::remove_file(f.ctl.join("pack-objects.mode")).unwrap();
+            assert_eq!(entry.load().is_none(), known, "known: {known}");
+        }
+    }
+
+    /// Where the provider's plugin unpacks archives, a clone goes in one call,
+    /// as one file whose name and folder are its own, and nothing of it over
+    /// `exec`; so does what changed since, where that is more than one piece.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_clone_is_sent_whole_where_archives_are_taken() {
+        let s = Seeding::new("seed-whole");
+        let blob = s.large();
+        std::fs::write(s.here.join("tar.takes"), "").unwrap();
+        let tars = || std::fs::read_to_string(s.here.join("tars")).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>();
+        let seed = Seed { identity: Some(GitIdentity { name: "ada".into(), email: "ada@users.noreply.github.com".into() }), ..required(URL, "site", Some("ghp_tokenAlpha123")) };
+        assert_eq!(s.again(&seed).await, (false, [0, 1, 0]));
+        s.current("site");
+        assert!(std::fs::read(s.workspace().join("site").join("blob")).unwrap() == blob);
+        let home = s.here.join("boxes").join("sb-1").join("home").join(".pill").display().to_string();
+        let [dest] = <[String; 1]>::try_from(tars()).unwrap();
+        assert!(dest.starts_with(&format!("{home}/seed/repo-0-")) && dest.ends_with(".tar"), "{dest}");
+
+        // One piece is one call either way.
+        s.forge.commit("two\n");
+        assert_eq!(s.again(&seed).await, (true, [1, 0, 1]));
+        assert_eq!(tars().len(), 1);
+        std::fs::write(s.forge.src.join("more"), noise(PIECE + 5)).unwrap();
+        ok(git(&s.forge.src, &["add", "more"]));
+        s.forge.commit("three\n");
+        assert_eq!(s.again(&seed).await, (true, [0, 0, 1]));
+        s.current("site");
+        assert!(tars().len() == 2 && tars()[1].ends_with(".bundle"), "{:?}", tars());
+        // What changed not taken so either: in pieces, still that alone.
+        std::fs::write(s.forge.src.join("most"), noise(PIECE + 6)).unwrap();
+        ok(git(&s.forge.src, &["add", "most"]));
+        s.forge.commit("four\n");
+        std::fs::write(s.here.join("tar.says"), "unsafe_archive").unwrap();
+        assert_eq!(s.again(&seed).await, (true, [2, 0, 1]));
+        s.current("site");
+        assert!(!s.forge.work().exists() || files_in(&s.forge.work()).is_empty(), "nothing left on the hub");
+    }
+
+    /// Whatever keeps a clone from going whole, it goes in pieces from the one
+    /// clone, under another name, and nothing of the try before is left. One
+    /// that its plugin said is there and is not is sent so once alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_clone_that_cannot_be_sent_whole_goes_in_pieces() {
+        for (says, checkouts) in [("unsupported", 1), ("unsafe_archive", 1), ("network", 1), ("late", 1), ("short", 1), ("nothing", 2)] {
+            let s = Seeding::new("seed-whole-not");
+            let blob = s.large();
+            std::fs::write(s.here.join("tar.takes"), "").unwrap();
+            std::fs::write(s.here.join("tar.says"), says).unwrap();
+            assert_eq!(s.again(&required(URL, ".", None)).await, (false, [5, checkouts, 0]), "{says}");
+            assert!(std::fs::read(s.workspace().join("blob")).unwrap() == blob, "{says}");
+            s.current(".");
+            assert_eq!(std::fs::read_to_string(s.here.join("tars")).unwrap().lines().count(), 1, "{says}: tried once");
+            assert_eq!(s.forge.calls().iter().filter(|call| *call == "clone").count(), 1, "{says}: cloned on the hub once");
+        }
+    }
+
+    /// Where Pill's own folder is in a sandbox is taken only as a full path,
+    /// and only said where there is something to seed.
+    #[tokio::test]
+    async fn a_sandbox_says_where_an_archive_may_be_unpacked() {
+        let times = SeedTimes::default();
+        for (said, home) in [("/root/.pill", Some("/root/.pill")), ("/a b/", Some("/a b")), (".pill", None), ("/a/../b", None), ("/", None)] {
+            let guest = Guest::said(&format!("pill-zstd\npill-home {said}\n/w\n"), &times, SeedInto::Thread).unwrap();
+            assert_eq!((guest.home.as_deref(), guest.found.len()), (home, 0), "{said}");
+        }
+        let s = Seeding::new("seed-home");
+        let at = s.workspace().display().to_string();
+        for (seeds, says) in [(&["5", "site", URL][..], true), (&[], false)] {
+            let command: Vec<&str> = ["sh", "-c", PREPARE, "pill", &at].into_iter().chain(seeds.iter().copied()).collect();
+            let (code, out, err) = s.sandboxes.exec_in(&s.provider, "sb-1", &command, None, Duration::from_secs(20)).await.unwrap();
+            assert_eq!((code, out.contains("pill-home /")), (Some(0), says), "{err}");
+        }
+    }
+
+    /// Only the forge's word that a repository is no more there is taken for
+    /// it, never an address that reads like one.
+    #[test]
+    fn a_repository_that_moved_or_is_gone_is_told_by_the_forges_word() {
+        for code in ["301", "307", "308", "410", "451"] {
+            let said = format!("fatal: unable to access 'https://f.example/a.git/': The requested URL returned error: {code}");
+            assert!(says_gone(&said) && !says_refused(&said) && !is_transient_git_error(&said), "{said}");
+        }
+        for said in ["The requested URL returned error: 503", "The requested URL returned error: 429", "The requested URL returned error: 3010", "error: 301", "unable to access https://f.example/returned error: 5", ""] {
+            assert!(!says_gone(said), "{said}");
+        }
+    }
+
+    /// A repository with no commit yet keeps no other from a warm base, and is
+    /// held to all else one is; one its threads need does. A base none of
+    /// whose repositories a sandbox is spared is of no use.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_repository_with_no_commit_keeps_no_other_from_a_warm_base() {
+        let s = Seeding::new("seed-base-empty");
+        let bare = s.forge.root.join("empty.git");
+        ok(git(&s.forge.root, &["init", "-q", "--bare", bare.to_str().unwrap()]));
+        let (site, empty) = (required(URL, "site", None), Seed { url: format!("file://{}", bare.display()), dir: "empty".into(), ..seed_of(None) });
+        let at = s.workspace().display().to_string();
+        let made = |seeds: Vec<Seed>| {
+            let (s, at) = (&s, &at);
+            async move { seed_warm_base(&s.sandboxes, &s.provider, "sb-1", at, &seeds, &s.forge.limits).await }
+        };
+        made(vec![site.clone(), empty.clone()]).await.unwrap();
+        s.current("site");
+        let kept = s.workspace().join("empty").join(".git");
+        assert!(kept.is_dir() && !kept.join("pill-seeded").exists());
+        // Its forge has something by now: sent, and the base no more behind.
+        std::fs::create_dir_all(s.here.join("boxes").join("sb-1").join("home").join(".pill").join("seed")).unwrap();
+        assert_eq!(s.started(&empty, SeedInto::RepoBase).await, (false, false, [1, 1, 0]));
+
+        let sealed = |seeds: Vec<Seed>| {
+            let (s, at) = (&s, &at);
+            async move { seal(&s.sandboxes, &s.provider, "sb-1", at, &seeds).await }
+        };
+        assert_eq!(sealed(vec![site.clone(), empty.clone()]).await, Ok(()));
+        assert!(sealed(vec![site.clone(), Seed { required: true, ..empty.clone() }]).await.unwrap_err().contains("empty is not whole"));
+        assert_eq!(sealed(vec![empty.clone()]).await, Err(NOTHING_SPARED.into()));
+        // One left out may be had again soon: none is saved without it, but
+        // that is no word that a base is of no use.
+        let none = Seed { dir: "none".into(), ..empty.clone() };
+        for seeds in [vec![empty.clone(), none.clone()], vec![none.clone()]] {
+            let why = sealed(seeds).await.unwrap_err();
+            assert!(why != NOTHING_SPARED && why.contains("that could be had"), "{why}");
+        }
+        assert_eq!(sealed(vec![site.clone(), none]).await, Ok(()), "beside one that is spared");
+        ok(git(&s.workspace().join("empty"), &["config", "http.extraheader", "Authorization: Basic x"]));
+        assert!(sealed(vec![site.clone(), empty.clone()]).await.unwrap_err().contains("of a person's or a key's"));
+        ok(git(&s.workspace().join("empty"), &["config", "--unset", "http.extraheader"]));
+        // One damaged is not one with nothing in it.
+        std::fs::remove_file(s.workspace().join("site/.git/pill-seeded")).unwrap();
+        assert!(sealed(vec![Seed { required: false, ..site }, empty]).await.unwrap_err().contains("site is not whole"));
+    }
+
+    /// One a seeding began with as the cache was being looked through is not
+    /// pruned for its size, mirror or none; the next goes in its place.
+    #[test]
+    fn the_cache_never_lets_go_of_one_begun_as_it_is_pruned() {
+        let root = scratch("prune-begun");
+        let cache = root.join("cache");
+        let key = |c: char| c.to_string().repeat(64);
+        for (c, age) in [('a', 3), ('b', 2), ('c', 1)] {
+            let mirror = cache.join(format!("{}.git", key(c)));
+            std::fs::create_dir_all(&mirror).unwrap();
+            std::fs::write(mirror.join(MIRROR_HEAD), "x".repeat(10)).unwrap();
+            set_age(&mirror.join(MIRROR_HEAD), Duration::from_secs(3600 * age));
+        }
+        // No mirror of its own yet, and held as the first look is taken.
+        std::fs::write(cache.join(format!("{}.tar", key('d'))), "y".repeat(10)).unwrap();
+        let mut held = Some(cache_slot(&cache, &key('d')));
+        let begun = std::cell::RefCell::new(Vec::new());
+        prune_cache_while(&cache, 15, None, false, || begun.borrow_mut().push(cache_slot(&cache, &key('a'))));
+        let left = |c: char, ext: &str| cache.join(format!("{}.{ext}", key(c))).exists();
+        assert_eq!([left('a', "git"), left('b', "git"), left('c', "git"), left('d', "tar")], [true, false, false, true]);
+        begun.borrow_mut().clear();
+        held.take();
+        prune_cache(&cache, 15, None, false);
+        assert_eq!([left('a', "git"), left('d', "tar")], [true, false]);
+
+        // Nor for its age: another as old, not begun, goes.
+        for c in ['e', 'f'] {
+            let mirror = cache.join(format!("{}.git", key(c)));
+            std::fs::create_dir_all(&mirror).unwrap();
+            std::fs::write(mirror.join(MIRROR_HEAD), "x").unwrap();
+            set_age(&mirror.join(MIRROR_HEAD), CACHE_MAX_AGE + Duration::from_secs(60));
+        }
+        prune_cache_while(&cache, u64::MAX, None, false, || begun.borrow_mut().push(cache_slot(&cache, &key('e'))));
+        assert_eq!([left('e', "git"), left('f', "git")], [true, false]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Where pieces would fail as the one call did, none is sent, and nothing
+    /// tried again: not of what changed, nor of all of it after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_clone_refused_for_good_is_never_sent_in_pieces() {
+        for says in ["not_found", "unauthorized", "forbidden", "no_credential"] {
+            let s = Seeding::new("seed-whole-ends");
+            s.large();
+            std::fs::write(s.here.join("tar.takes"), "").unwrap();
+            let seed = required(URL, "site", Some("ghp_tokenAlpha123"));
+            let tried = || std::fs::read_to_string(s.here.join("tars")).unwrap_or_default().lines().count();
+            let refused = || async {
+                std::fs::write(s.here.join("tar.says"), says).unwrap();
+                let before = (tried(), ["receive", "checkout", "update", "other"].map(|kind| s.execs(kind)));
+                let fail = s.seed(std::slice::from_ref(&seed)).await.unwrap_err();
+                assert_eq!(fail.kind, SeedFailKind::Sandbox, "{fail:?}");
+                assert!(fail.why.contains(&format!("its clone could not be sent: {says}: ")) && fail.why.contains("not this one"), "{says}: said with its code: {}", fail.why);
+                assert_eq!((tried(), ["receive", "checkout", "update", "other"].map(|kind| s.execs(kind))), (before.0 + 1, before.1), "{says}: asked once, and nothing after");
+            };
+            refused().await;
+            s.seed(std::slice::from_ref(&seed)).await.unwrap();
+            std::fs::write(s.forge.src.join("more"), noise(PIECE + 5)).unwrap();
+            ok(git(&s.forge.src, &["add", "more"]));
+            s.forge.commit("more\n");
+            refused().await;
+        }
+    }
+
+    /// A seeding out of time packs nothing to send, and asks nothing of the
+    /// sandbox: the clone named here is not even there.
+    #[tokio::test]
+    async fn nothing_is_packed_to_be_sent_once_a_seeding_is_out_of_time() {
+        let s = Seeding::new("seed-whole-late");
+        std::fs::write(s.here.join("tar.takes"), "").unwrap();
+        let packed = s.forge.root.join("not-there");
+        let send_by = |until| {
+            let (s, packed) = (&s, &packed);
+            async move { send(&s.sandboxes, &s.provider, "sb-1", &seed_of(None), packed, 0, ".tar", Some("/nowhere"), until, &[]).await }
+        };
+        let Err(Attempt::Final(fail)) = send_by(tokio::time::Instant::now()).await else { panic!("it was sent") };
+        assert_eq!(fail, SeedError::sandbox(SEEDING_TIMED_OUT.into()));
+        assert!(!s.here.join("tars").exists() && !s.here.join("execs").exists());
+        // In time, that is what fails it.
+        let Err(Attempt::Final(fail)) = send_by(tokio::time::Instant::now() + Duration::from_secs(30)).await else { panic!("it was sent") };
+        assert_eq!(fail.kind, SeedFailKind::Hub, "{fail:?}");
+        // Packed too late: not sent either.
+        std::fs::write(&packed, "x").unwrap();
+        let why = send_whole(&s.sandboxes, &s.provider, "sb-1", &packed, "/nowhere", tokio::time::Instant::now()).await.unwrap_err();
+        assert_eq!(why.message, SEEDING_TIMED_OUT);
+        assert!(!s.here.join("tars").exists());
+        assert!(files_in(&s.forge.root).iter().all(|path| !path.file_name().unwrap().to_string_lossy().starts_with("whole-")), "its archive removed");
+    }
+
+    /// A checkout made, or brought forward, is not failed by what it was sent
+    /// not being removable: neither is done again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_made_is_never_failed_by_what_cannot_be_removed() {
+        let s = Seeding::new("seed-unremovable");
+        let path = std::env::var_os("PATH").unwrap();
+        let rm = std::env::split_paths(&path).map(|dir| dir.join("rm")).find(|rm| rm.is_file()).unwrap();
+        // Removed all the same, so nothing is left for the next.
+        s.tool("rm", &format!("#!/bin/sh\n'{}' \"$@\" || exit\ncase \"$*\" in *'/seed/repo-'*) echo 'rm: cannot remove it' >&2; exit 1 ;; esac\n", rm.display()));
+        let seed = required(URL, "site", None);
+        assert_eq!(s.again(&seed).await, (false, [1, 1, 0]));
+        s.forge.commit("two\n");
+        assert_eq!(s.again(&seed).await, (true, [1, 0, 1]));
+        s.current("site");
+    }
 }

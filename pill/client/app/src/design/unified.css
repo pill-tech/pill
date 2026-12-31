@@ -68,6 +68,15 @@
   --u-switch-track: color-mix(in srgb, var(--u-text) var(--u-switch-mix), transparent);
   --u-switch-track-hover: color-mix(in srgb, var(--u-text) var(--u-switch-mix-hover), transparent);
 
+  /* What a filled control takes under the pointer (hover-fill.css): a wash of the text over whatever fill it has, and its
+     quiet ink and the fault's come toward the text, so each still reads on the step. A primary's wash is its own words'
+     colour; where those would stop reading (an accent, a member's own button) the palette says another (`fillWash`,
+     appearance/color.ts). */
+  --u-wash: color-mix(in srgb, var(--u-text) 6%, transparent);
+  --u-wash-pri: color-mix(in srgb, var(--u-on-button) 14%, transparent);
+  --u-lit-2: color-mix(in srgb, var(--u-text) 50%, var(--u-text-2));
+  --u-lit-fault: color-mix(in srgb, var(--u-text) 40%, var(--u-fault));
+
   /* Only what floats has a shadow; nothing has a border and a shadow. */
   --u-shadow-pop: 0 1px 2px var(--u-shade), 0 8px 16px -8px var(--u-shade);
   --u-shadow-float: 0 1px 2px var(--u-shade), 0 12px 28px -8px var(--u-shade);
@@ -83,7 +92,7 @@
   --u-t-code: 400 13px/20px var(--u-mono); /* code, output, paths */
   --u-t-small: 500 12px/16px var(--u-sans); /* a time, a count */
   --u-t-page: 600 26px/32px var(--u-sans); /* a root screen's own name on the phone, before it folds into the bar */
-  --u-t-bar: 600 15px/20px var(--u-sans); /* a pushed screen's name in its bar, on a phone */
+  --u-t-bar: 600 15px/20px var(--u-sans); /* a pushed screen's name in its bar, on a phone; after a trail it is the trail's size (kit/crumbs.css) */
   --u-t-head: 600 13px/20px var(--u-sans); /* a section's head, in the second colour */
   --u-t-val: 500 13px/20px var(--u-sans); /* what a row ends with: a value, in the second colour */
   --u-t-dock: 500 11px/14px var(--u-sans); /* a label under a dock icon */
@@ -201,6 +210,10 @@ html[data-mode="paper"] .pd[data-mode="ink"] {
   --u-find-current-fg: var(--u-ground);
   --u-switch-track: color-mix(in srgb, var(--u-text) var(--u-switch-mix), transparent);
   --u-switch-track-hover: color-mix(in srgb, var(--u-text) var(--u-switch-mix-hover), transparent);
+  --u-wash: color-mix(in srgb, var(--u-text) 6%, transparent);
+  --u-wash-pri: color-mix(in srgb, var(--u-on-button) 14%, transparent);
+  --u-lit-2: color-mix(in srgb, var(--u-text) 50%, var(--u-text-2));
+  --u-lit-fault: color-mix(in srgb, var(--u-text) 40%, var(--u-fault));
   --u-shadow-pop: 0 1px 2px var(--u-shade), 0 8px 16px -8px var(--u-shade);
   --u-shadow-float: 0 1px 2px var(--u-shade), 0 12px 28px -8px var(--u-shade);
   --u-shadow-window: 0 2px 4px var(--u-shade), 0 24px 48px -16px var(--u-shade);
@@ -525,6 +538,10 @@ html[data-u-at="desk"] .u-bar[data-trail-room="one"] > .u-bar-who {
   overflow: clip;
   font: var(--u-t-title);
 }
+/* (The name's own line is less than the chip's 24: centred in it, it stands on the trail's line with the chip or without.) */
+html[data-u-at="desk"] .u-bar[data-trail-room="one"] > .u-bar-who > .u-bar-t {
+  margin-block: calc((max(1lh, 24px) - 1lh) / 2);
+}
 .u-body {
   min-width: 0;
   min-height: 0;
@@ -764,13 +781,10 @@ html[data-u-at="phone"] {
   background: var(--u-step);
   color: var(--u-text);
 }
-@media (hover: hover) {
-  .u-btn:hover:not(:disabled) {
-    opacity: 0.84;
-  }
-  .u-btn.quiet:hover:not(:disabled) {
+/* Every other button's fill steps on under the pointer, and its words stay: hover-fill.css. */
+@media (hover: hover), (any-hover: hover) and (any-pointer: fine) {
+  .u-btn.quiet:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--u-step);
-    opacity: 1;
   }
 }
 /* An icon button's hover: a mouse's, or a trackpad's beside a finger (an iPad's, whose primary pointer does not hover);
@@ -822,6 +836,10 @@ html[data-u-at="phone"] .u-btn {
   @media (hover: hover) {
     .u-btn.quiet:hover:not(:disabled, [aria-disabled="true"]) {
       box-shadow: inset 0 0 0 1px var(--u-rule);
+    }
+    /* No tone steps here: the edge says it, in the system's own colour. */
+    .u-btn:not(.quiet, .pri):hover:not(:disabled, [aria-disabled="true"]) {
+      --u-rule: Highlight;
     }
   }
   /* The system's disabled ink says it, never a dimmed one (`--u-dim`: K21's rule below and the wizard's read it). */
@@ -2676,6 +2694,7 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
   --u-toast-ok: var(--u-text);
   --u-toast-shadow: var(--u-shadow-float);
   --u-toast-shadow-back: var(--u-shadow-pop);
+  --u-toast-shadow-held: var(--u-shadow-window);
   --u-toast-spring: cubic-bezier(0.22, 1, 0.36, 1);
   /* Before the deck comes back from behind a menu: the press that closes one menu to open the next takes about 100ms. */
   --u-toast-wait: 120ms;
@@ -2693,6 +2712,7 @@ html[data-ground="paper"] .u-toasts {
   --u-toast-edge: color-mix(in srgb, var(--u-text) 16%, transparent);
   --u-toast-shadow: 0 1px 2px color-mix(in srgb, var(--u-text) 10%, transparent), 0 12px 28px -8px color-mix(in srgb, var(--u-text) 18%, transparent);
   --u-toast-shadow-back: 0 1px 2px color-mix(in srgb, var(--u-text) 10%, transparent), 0 6px 14px -6px color-mix(in srgb, var(--u-text) 14%, transparent);
+  --u-toast-shadow-held: 0 2px 4px color-mix(in srgb, var(--u-text) 10%, transparent), 0 20px 40px -12px color-mix(in srgb, var(--u-text) 30%, transparent);
 }
 /* The host: a manual popover in the top layer, so it stands over an open sheet. It takes no room and no press. */
 .u-toasts {
@@ -2781,13 +2801,18 @@ html[data-ground="paper"] .u-toasts {
   transform: translate3d(var(--u-toast-dx, 0px), calc(var(--u-toast-y, 0px) + var(--u-toast-dy, 0px)), 0) scale(var(--u-toast-scale, 1));
   opacity: var(--u-toast-o, 1);
   pointer-events: auto;
-  touch-action: pan-y;
+  /* Swiped up or right on every screen: a touch or a pen on a card is the card's, never the page's scroll. */
+  touch-action: none;
+  cursor: grab;
   user-select: none;
   will-change: transform, opacity;
   transition:
     transform 320ms var(--u-toast-spring),
     opacity 240ms ease,
     width 240ms var(--u-toast-spring);
+}
+.u-toast-item :where(button, a) {
+  cursor: pointer;
 }
 /* A one-line word with nothing to press hugs its words; one with an action, or two cards stacked, fills the width. */
 .u-toast-item[data-compact] {
@@ -2802,7 +2827,7 @@ html[data-ground="paper"] .u-toasts {
   opacity: 0;
   transform: translate3d(24px, calc(var(--u-toast-y, 0px) - 6px), 0) scale(0.96);
 }
-/* Down: it takes no press and is heard no more (P1-1), and slides out right (up, swiped up on the phone). */
+/* Down: it takes no press and is heard no more (P1-1), and slides out right (up, swiped up). */
 .u-toast-item[data-leaving] {
   pointer-events: none;
   opacity: 0;
@@ -2814,9 +2839,14 @@ html[data-ground="paper"] .u-toasts {
 .u-toast-item[data-tucked] {
   pointer-events: none;
 }
+/* Held: over every other card, whole and opaque, its shadow a step deeper (kit/toastSwipe.ts). */
 .u-toast-item[data-dragging] {
+  z-index: 60;
   transition: none;
   cursor: grabbing;
+}
+.u-toast-item[data-dragging] .u-toast-card {
+  box-shadow: var(--u-toast-shadow-held);
 }
 /* At rest the cards behind are inert: the 10px strips they peek are held by the front card instead, so a hover or a
    tap there fans the deck out rather than falling through to the page (Review 2, P2-A). */
@@ -2860,7 +2890,7 @@ html[data-ground="paper"] .u-toasts {
   overflow: visible;
   transition: background-color 200ms ease;
 }
-.u-toast-item:not([data-index="0"]) .u-toast-card {
+.u-toast-item:not([data-index="0"], [data-dragging]) .u-toast-card {
   box-shadow: var(--u-toast-shadow-back);
 }
 /* What is in a card, at its own height: never shrunk to a card cut to the deck, so the card's whole height is always
@@ -2870,6 +2900,14 @@ html[data-ground="paper"] .u-toasts {
   flex: none;
   flex-direction: column;
   width: 100%;
+}
+/* At rest a card behind is a blank one: lifting the front card shows the next one's shape, never half its words and a
+   button that takes no press yet. Its words come up as it takes the front, or as the deck fans out. */
+.u-toast-item :is(.u-toast-main, .u-toast-foot) {
+  transition: opacity 160ms ease;
+}
+.u-toast-stack[data-expanded="0"] .u-toast-item:not([data-index="0"]):not([data-leaving]):not([data-dragging]) :is(.u-toast-main, .u-toast-details, .u-toast-foot) {
+  opacity: 0;
 }
 /* At rest, a card behind taller than the front one stands from the stack's top, cut from above to the deck's height
    (`--u-toast-cap`): only its foot peeks under the front card, and nothing of it rises over the page's bar. Never the
@@ -3075,7 +3113,8 @@ html[data-ground="paper"] .u-toasts {
   height: 13px;
   stroke-width: var(--ic-w-s, 2.25);
 }
-/* 2. Details: one calm recessed panel, full width, above the footer; its trace under a hairline, never a box in a box. */
+/* 2. Details: one calm recessed panel, full width, above the footer, a tone step and no edge; its trace under a
+   hairline, never a box in a box. */
 .u-toast-details {
   display: grid;
   grid-template-rows: 0fr;
@@ -3092,9 +3131,9 @@ html[data-ground="paper"] .u-toasts {
   display: flex;
   flex-direction: column;
   margin: 0 12px 10px;
-  padding: 10px 11px;
-  border: 1px solid var(--u-rule);
-  border-radius: 9px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--u-r-panel);
   background: var(--u-step);
 }
 .u-toast-details-summary {
@@ -3126,21 +3165,24 @@ html[data-ground="paper"] .u-toasts {
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
+  /* Its words scroll under a finger, though the card around them takes every other touch. */
+  touch-action: pan-y;
+  cursor: text;
 }
 .u-toast-details-copy {
   position: relative;
   flex: none;
   height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--u-rule);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--u-text-2);
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-toast-btn);
+  color: var(--u-text);
   font: 500 11px/14px var(--u-sans);
   cursor: pointer;
 }
 .u-toast-details-copy:hover {
-  color: var(--u-text);
+  background: var(--u-toast-btn-hover);
 }
 /* 3. The footer: actions on the left, the quiet Details disclosure at the far right. */
 .u-toast-foot {
@@ -3161,7 +3203,7 @@ html[data-ground="paper"] .u-toasts {
   margin-left: auto;
   padding: 0 4px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--u-r-pill);
   background: transparent;
   color: var(--u-text-2);
   font: 500 12px/16px var(--u-sans);
@@ -3228,7 +3270,13 @@ html[data-u-at="phone"] .u-toast-item,
 html[data-u-at="phone"] .u-toast-item[data-compact] {
   width: 100%;
   max-width: none;
-  touch-action: none;
+}
+/* The phone's come down from the top edge and go back up over it, the way a finger sends them: no mark is drawn for it. */
+html[data-u-at="phone"] .u-toast-item[data-entering] {
+  transform: translate3d(0, calc(var(--u-toast-y, 0px) - 32px), 0) scale(0.98);
+}
+html[data-u-at="phone"] .u-toast-item[data-leaving] {
+  transform: translate3d(var(--u-toast-exit-x, 0px), calc(var(--u-toast-y, 0px) + var(--u-toast-exit-y, -48px)), 0) scale(0.98);
 }
 html[data-u-at="phone"] .u-toast-foot,
 html[data-u-at="phone"] .u-toast-right {
@@ -3273,6 +3321,7 @@ html[data-u-at="phone"] :is(.u-toast-a, .u-toast-x, .u-toast-det-toggle, .u-toas
 @media (prefers-reduced-motion: reduce) {
   .u-toast-item,
   .u-toast-item[data-leaving],
+  .u-toast-item :is(.u-toast-main, .u-toast-foot),
   .u-toast-fill,
   .u-toast-details,
   .u-toast-chev {

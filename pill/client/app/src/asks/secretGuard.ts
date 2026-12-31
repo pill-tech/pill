@@ -41,21 +41,30 @@ const oneCase = (w: string): boolean => /^(?:[a-z0-9]{24,}|[A-Z0-9]{24,})$/.test
 const LOG_LINE = /^\s*\[?(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|\d{2}:\d{2}:\d{2}|(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b)/;
 /** This many such lines are a log, not a line or two copied with a secret in them. */
 const LOG_LINES = 20;
+/** What stands between a name and its id: `=`, or the closing quote and `:` of a JSON key, escaped or not. */
+const BEFORE_ID = `(?:\\s*=|\\\\?["']\\s*:)\\s*\\\\?["']?`;
 /** Words that say what stands on their line may be a secret: anywhere in a word, then the short ones as a word or a part of
- *  a name (`x_sig`, never `design`), then those that say so only right before an id (`access=<id>`, never `GET /access` or
- *  `last_access=2026…`; `pin=` before a UUID alone, for a commit is pinned so), then a name and its password
- *  (`curl -u admin:…`, `://user:…`). */
+ *  a name (`x_sig`, never `design`), then those that say so only right before an id (`access=<id>` or `"access":"<id>"`,
+ *  never `GET /access`, `access: <id>` or `last_access=2026…`; `pin` before a UUID alone, for a commit is pinned so), then
+ *  a name and its password (`curl -u admin:…`, `://user:…`). */
 const SAYS_SECRET = new RegExp(
   [
     "key|token|secret|pass|pwd|auth|bearer|cred|cookie|sess|signature|private|seed|hmac|csrf|xsrf|nonce|salt|totp|mnemonic|licen[cs]e|hook|api[_-]?id|heroku_api|_api\\s*=",
     "(?<![a-z])(?:sig|signing|pat|otp|sid|jwt|tok)(?![a-z])",
-    "(?<![a-z])(?:dd_app\\s*=|access\\s*=\\s*[\"']?(?:[0-9a-f]{8}-[0-9a-f]{4}-|[0-9a-f]{40})|pin\\s*=\\s*[\"']?[0-9a-f]{8}-[0-9a-f]{4}-)",
+    `(?<![a-z])(?:dd_app\\s*=|access${BEFORE_ID}(?:[0-9a-f]{8}-[0-9a-f]{4}-|[0-9a-f]{40})|pin${BEFORE_ID}[0-9a-f]{8}-[0-9a-f]{4}-)`,
     "\\s(?:-u|--user)(?:\\s+|=)?\\S+:|://[^\\s/@:]*:(?!\\d{1,5}\\b)[^\\s/]",
   ].join("|"),
   "i",
 );
-/** The short ones as a later part of a name in camelCase (`userOtp`, `reqSig`; never `design`, `filePath`, `requestId`). */
-const SAYS_SHORT = /(?<=[a-z0-9])(?:Sig|Signing|Pat|Otp|Sid|Jwt|Tok)(?![a-z])/;
+/** The short ones as a part of a name in camelCase: a later one (`userOtp`; never `design`, `filePath`, `requestId`), the
+ *  first (`otpCode`; never `pathName`), or in capitals (`userOTP`, `JWTValue`; never `filePATH`, `outSIDE`, `SIGNAL`). */
+const SAYS_SHORT = new RegExp(
+  [
+    "(?<=[a-z0-9])(?:Sig|Signing|Pat|Otp|Sid|Jwt|Tok)(?![a-z])",
+    "(?<![A-Za-z])(?:[Ss]ig|[Ss]igning|[Pp]at|[Oo]tp|[Ss]id|[Jj]wt|[Tt]ok)(?=[A-Z])",
+    "(?<![A-Z])(?:SIG|SIGNING|PAT|OTP|SID|JWT|TOK)(?![a-z]|[A-Z](?:[A-Z]|s?(?![A-Za-z0-9])))",
+  ].join("|"),
+);
 /** A line that ends on a label, its value still to come (`api_key:`, `TOKEN="`, `the token is`). */
 const ENDS_ON_LABEL = /(?:[:=]|\bis)\s?["'{[|>]*$/i;
 /** A UUID or a full commit hash standing by itself: never a part of more (`x.<hex>`, `<hex>.sig`, `sha256:<hex>`,

@@ -33,7 +33,7 @@ fn provider_named(w: &World, name: &str) -> SandboxProviderId {
 }
 
 fn in_sandbox(thread: &ThreadId, sandbox: JobSandbox) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 fn kept_for(ttl: u32) -> JobSandbox {
@@ -1369,7 +1369,7 @@ fn an_asked_sandbox_job_says_what_held_it_and_nothing_of_others() {
     w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
     assert_eq!(why(&mut w, &worker, JobSandbox::default()), "this thread's approval policy requires asking before running sandbox jobs");
     // A job in no sandbox says its own reason.
-    let plain = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let plain = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     let applied = w.ok(World::agent(&worker), plain);
     assert_eq!(why_asked(&applied), "approvals for this thread ask before running commands");
 }
@@ -1499,4 +1499,80 @@ fn a_sandbox_job_at_a_place_out_of_reach_is_refused_and_told_nothing_of_it() {
         assert!(refusals[0].contains("`place` can't be set on a sandbox job") && !refusals[0].contains("Quiet room") && !refusals[0].contains("Ops"), "{refusals:?}");
     }
     assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "nothing was asked");
+}
+
+fn held_to(providers: &[&SandboxProviderId], sandbox: JobSandbox) -> JobSandbox {
+    JobSandbox { providers: Some(providers.iter().map(|id| (*id).clone()).collect()), ..sandbox }
+}
+
+/// Only the providers a job lists bear on whether its kept sandbox is
+/// bounded: one not listed that does not end its sandboxes never makes it
+/// asked, and one listed does, taking heavy jobs or not.
+#[test]
+fn a_kept_sandbox_job_held_to_its_providers_is_asked_for_those_alone() {
+    for lab_heavy in [true, false] {
+        let mut w = World::new();
+        let boat = boat(&mut w);
+        let lab = custom(&mut w, lab_heavy);
+        let (_, _, worker) = project(&mut w, "Web");
+        assert_eq!(tried_why(&mut w, &worker, kept_for(7_200)), if lab_heavy { "asked" } else { "ran" }, "the premise: Lab is not known to end it");
+        assert_eq!(tried_why(&mut w, &worker, held_to(&[&boat], kept_for(7_200))), "ran", "Lab heavy: {lab_heavy}");
+        for listed in [&[&lab][..], &[&boat, &lab], &[&lab, &boat]] {
+            assert_eq!(tried_why(&mut w, &worker, held_to(listed, kept_for(7_200))), "asked", "{listed:?}, Lab heavy: {lab_heavy}");
+        }
+        assert_eq!(tried_why(&mut w, &worker, held_to(&[&boat], JobSandbox { keep: true, ..JobSandbox::default() })), "asked", "kept with no time to live");
+    }
+}
+
+/// The ask of a job held to its `providers` names those alone, in its
+/// order; the job the yes starts is held to them still, pinned to none.
+#[test]
+fn a_sandbox_jobs_ask_names_its_providers_in_its_order() {
+    let mut w = World::new();
+    let boat = boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, _, worker) = project(&mut w, "Web");
+    let kept = || JobSandbox { keep: true, ..JobSandbox::default() };
+    for (listed, says) in [
+        (vec![&lab, &boat], "Runs in a new Lab sandbox (or boat.dev if unavailable)"),
+        (vec![&boat, &lab], "Runs in a new boat.dev sandbox (or Lab if unavailable)"),
+        (vec![&lab], "Runs in a new Lab sandbox"),
+    ] {
+        let ask = raised_ask(&w.ok(World::agent(&worker), in_sandbox(&worker, held_to(&listed, kept()))));
+        assert!(asked_words(&ask).lines().any(|line| line == says), "{says:?}: {}", asked_words(&ask));
+        let sandbox = member_approves(&mut w, &ask).sandbox.unwrap();
+        assert_eq!((sandbox.provider, sandbox.providers), (None, Some(listed.into_iter().cloned().collect())));
+    }
+}
+
+/// A list the job may not be held to is refused as it is asked, never
+/// asked of the member: beside a `provider` or a running `sandbox`, empty,
+/// naming one twice or one not set up, or holding one its work does not
+/// reach, said by its id alone.
+#[test]
+fn a_sandbox_job_with_providers_it_may_not_have_is_refused_unasked() {
+    let mut w = World::new();
+    let boat = boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, _, worker) = project(&mut w, "Web");
+    let (ops, _, in_ops) = project(&mut w, "Ops");
+    kept_on(&mut w, &worker, &boat, "sb-kept", JobState::Done);
+    let gone = SandboxProviderId::parse("sbx_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
+    for (sandbox, says) in [
+        (held_to(&[&boat], JobSandbox { provider: Some(boat.clone()), ..JobSandbox::default() }), "name `provider` or `providers`, not both".to_owned()),
+        (held_to(&[&boat], running("sb-kept")), "a sandbox already running is on one provider: name `provider`, not `providers`".into()),
+        (held_to(&[], JobSandbox::default()), "name at least one provider in `providers`, or leave it out".into()),
+        (held_to(&[&boat, &boat], JobSandbox::default()), format!("`providers` names `{boat}` more than once")),
+        (held_to(&[&boat, &gone], JobSandbox::default()), format!("no such sandbox provider `{gone}`: add it in Places first")),
+    ] {
+        assert_eq!(tried_why(&mut w, &worker, sandbox), format!("refused: {says}"));
+    }
+    only_for(&mut w, &lab, &ops);
+    for listed in [&[&lab][..], &[&boat, &lab]] {
+        for sandbox in [JobSandbox::default(), kept_for(7_200)] {
+            assert_eq!(tried_why(&mut w, &worker, held_to(listed, sandbox)), format!("refused: {}", pill_proto::sandbox_jobs::job_unreached(&lab)), "{listed:?}");
+        }
+    }
+    assert_eq!(tried_why(&mut w, &worker, held_to(&[&boat], JobSandbox::default())), "ran");
+    assert_eq!(tried_why(&mut w, &in_ops, held_to(&[&lab, &boat], JobSandbox::default())), "ran", "Lab still reaches Ops");
 }

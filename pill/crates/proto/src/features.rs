@@ -187,7 +187,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub takes `vault.replace_secret_for_ask` whatever is said here; one
     // from before does not know it, so the app asks for the password only
     // where this is said, and is refused in the ask as before where it is not.
-    redpill("vault_ask_replace_unlock", "A login the Vault password locks replaced from its ask, with the password typed there"),
+    stable("vault_ask_replace_unlock", "A login the Vault password locks replaced from its ask, with the password typed there"),
     // The hub holds its tool, commands and read to this too: unsaid, no
     // thread is offered `secret_store`, and one sent is refused.
     stable("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
@@ -324,6 +324,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // before them refuses each, so the app draws and sends them only where
     // this is said.
     stable("update_controls_v2", "Update notifications (in-app and push), scheduled auto-updates, and updates downloaded in the background"),
+    // The hub keeps `in_app` and `push` whatever is said here (it says that
+    // it can as `notifications::NOTIFICATION_CHANNELS_FEATURE`). Unsaid, it
+    // weighs neither (`pill-hub`'s `notifications::FEATURE`), and the app
+    // draws one list of switches for both ways and sends neither.
+    redpill("notification_channels", "Separate In-app and Push notification toggles globally and per device"),
     stable("roles_ux_v2", "A project's Roles redesigned: a tighter list, and a page for each role with what it is doing now"),
     // The desktop app adds itself whatever is said here, when asked: unsaid,
     // nothing in the app asks it to.
@@ -361,7 +366,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // thread's tool names it, only where this is said
     // (`ui_prefs::I18N_CHINESE_FEATURE`). `/pill.json` says it too, so a
     // screen not paired yet speaks its device's language (`front::HubIds`).
-    redpill("i18n_chinese", "Chinese localization (zh-CN & zh-TW) and multi-language UI foundation"),
+    stable("i18n_chinese", "Chinese localization (zh-CN & zh-TW) and multi-language UI foundation"),
     // The hub takes a reference to one whatever is said here
     // (`client::VIEW_REF_FEATURE`); one from before refuses the message, so
     // the app offers a View only where both are said.
@@ -378,12 +383,17 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // record keeps the kit each needs. Unsaid, the hub publishes no View that
     // needs kit 3, and its guide and its lint are kit 2's
     // (`sidebar_pages::SidebarPages::with_kit`).
-    redpill("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
+    stable("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
     // The app opens the page, once the person has pressed for it and said
     // yes to the site; the hub keeps who publishes a View
     // (`SidebarPage::author`) whatever is said here. Unsaid, the app refuses
     // `pill.open` an address, and the guide has a View copy it.
     hidden("view_open_links", "Views: a web page opened from a press, asked about the first time for each site"),
+    // The hub waits for it too (`sidebar_pages::VIEW_CUSTOMIZE_FEATURE`):
+    // unsaid, it changes no View's settings, whoever asks, `sidebar_page.read`
+    // and the guide say nothing of them, and no agent is offered the tool. A
+    // View's `pill-customize` block is held to its lint rule either way.
+    hidden("view_customize", "Views: settings of a View's own, changed with no new version, and Customize in its bar"),
     // The app's alone: nothing new is asked of the hub. The rest of the redesign
     // (the answers at an ask's head, its figures and money first, one foot to
     // answer in) is drawn whatever is said here. Unsaid, files stand under each
@@ -398,17 +408,25 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // one that does not say it names the kind in no tool, and raises none
     // (`vault::VAULT_CARD_SAVE_FEATURE`).
     stable("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
-    // Merged ahead of its tools and its screens: nothing of it is served or
-    // drawn yet. It moves on once a sandbox's screen can be started, watched
-    // and taken over from the app.
-    hidden("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
+    // Its tools and its takeover are the hub's, and offered only where this is
+    // said, as is what the app draws of them: a screen in its thread, watched
+    // and taken over, and Windows, allowed in Settings. Unsaid, a session's row
+    // draws nothing.
+    redpill("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
     // Unsaid, a browser goes on keeping its token as it did, and a hub takes
     // tokens from every device whatever is said here.
     hidden("web_token_hardening", "A browser's sign-in kept in an HttpOnly cookie or a key that never leaves it, not as a token a page can read"),
     // The record takes and keeps a provider's routing, and the scheduler holds
     // to it, whatever is said here; a hub from before it drops the fields
     // unsaid, so the app draws and sends them only where this is said.
-    redpill("sandbox_provider_pinned_only", "Pinned-only routing mode with optional auto-expiry timer for heavy-job sandbox providers"),
+    stable("sandbox_provider_pinned_only", "Pinned-only routing mode with optional auto-expiry timer for heavy-job sandbox providers"),
+    // Unsaid, an action's line and what it opens to read as they did; its
+    // entry's `row_hint` is sent and kept either way.
+    hidden("native_action_ui", "An action's line with what it was about and how much came back, opened to a view in the shape of its answer"),
+    // The app's alone: the page reads what the sidebar's list did, and puts
+    // it in order with the same `outcome.reorder`. Unsaid, the sidebar lists
+    // the outcomes and a project's Overview is as it was.
+    redpill("project_overview_v2", "A project's Overview redesigned: what waits and works now in one band, and every outcome in priority order, put in order there"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -591,7 +609,8 @@ mod tests {
             crate::spotlight::SPOTLIGHT_UI_FEATURE, "linux_appimage_integration", "sidebar_view_badges",
             "outward_email_cal_drafts", "vault_login_anywhere", crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE, crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE,
             "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active", "view_references",
-            crate::vault::VAULT_CARD_SAVE_FEATURE, "multimodal_input_controls",
+            crate::vault::VAULT_CARD_SAVE_FEATURE, "multimodal_input_controls", "vault_ask_replace_unlock", "views_kit_3",
+            crate::ui_prefs::I18N_CHINESE_FEATURE, "sandbox_provider_pinned_only",
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
@@ -604,6 +623,20 @@ mod tests {
                     assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
                 }
             }
+        }
+    }
+
+    /// A sandbox's screen, until it has been lived with on Redpill: a public
+    /// build offers neither its tools nor what the app draws of it.
+    #[test]
+    fn a_sandboxs_screen_is_offered_by_a_redpill_build_and_no_public_one() {
+        let id = crate::sandbox_jobs::SANDBOX_SCREENS_FEATURE;
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let token = format!("{FEATURE_PREFIX}{id}");
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
+        assert!(offers("1.0.3-redpill.1", None) && !offers("1.0.3-redpill.1", Some("-sandbox_screens")));
+        for public in ["1.0.3", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(id)), "{public}");
         }
     }
 
@@ -654,34 +687,16 @@ mod tests {
         }
     }
 
-    /// Approved for Redpill by the owner, and lived with there first: a public
-    /// build speaks English alone unless told to by name or with the track.
+    /// Lived with on Redpill and approved: every build offers kit 3, told its
+    /// track or nothing, and one told to leave it out by name does not.
     #[test]
-    fn chinese_is_offered_by_a_redpill_build_and_no_public_one() {
-        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == crate::ui_prefs::I18N_CHINESE_FEATURE).expect("in the table");
-        assert_eq!(at.stage, FeatureStage::Redpill);
-        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:i18n_chinese");
-        for redpill in ["1.0.2-redpill.2", "1.0.3-redpill.1"] {
-            assert!(offers(redpill, None) && offers(redpill, Some("redpill")), "{redpill}");
-            assert!(!offers(redpill, Some("-i18n_chinese")) && !offers(redpill, Some("stable")), "{redpill}, told not to");
-        }
-        for public in ["0.1.1", "1.0.0", "1.0.2", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && !offers(public, Some("stable")) && !offers(public, Some("all,-i18n_chinese")), "{public}");
-            assert!(offers(public, Some("i18n_chinese")) && offers(public, Some("feat:i18n_chinese")) && offers(public, Some("redpill")), "{public}, told to");
-        }
-    }
-
-    /// Approved for Redpill by the owner, and lived with there first: a public
-    /// build offers kit 3 only when told to by its name or with the track.
-    #[test]
-    fn views_kit_3_is_offered_by_a_redpill_build_and_no_public_one() {
+    fn views_kit_3_is_offered_by_every_build_and_turned_off_by_name() {
         const ID: &str = "views_kit_3";
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Stable));
         let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
-        assert!(offers("1.0.4-redpill.7", None) && !offers("1.0.4-redpill.7", Some(&format!("-{ID}"))));
-        for public in ["0.1.1", "1.0.4", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && !offers(public, Some("stable")), "{public}");
-            assert!(offers(public, Some(ID)) && offers(public, Some("redpill")), "{public}, told to");
+        for version in ["0.1.1", "1.0.4", "0.1.0-0123456789ab", "1.0.4-redpill.7"] {
+            assert!(offers(version, None) && offers(version, Some("stable")) && offers(version, Some("redpill")), "{version}");
+            assert!(!offers(version, Some(&format!("-{ID}"))) && !offers(version, Some(&format!("stable,-{ID}"))), "{version}, told not to");
         }
     }
 
@@ -699,6 +714,19 @@ mod tests {
         }
     }
 
+    /// Merged ahead of its panel: on neither track until that is whole and
+    /// the owner has seen it, and only where a hub is told to by name.
+    #[test]
+    fn view_customize_is_a_hidden_feature_on_every_track_until_named() {
+        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == "view_customize").expect("in the table");
+        assert_eq!(at.stage, FeatureStage::Hidden);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:view_customize");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("views_kit_3")), "{channel:?}");
+            assert!(says(channel, Some("view_customize")) && !says(channel, Some("all,-view_customize")), "{channel:?}");
+        }
+    }
+
     #[test]
     fn pill_link_cards_are_said_on_redpill_and_never_on_stable_unless_told() {
         let cards = |channel, told| resolve_features(channel, told).tokens.iter().any(|token| token == "feat:pill_link_cards");
@@ -713,6 +741,18 @@ mod tests {
     #[test]
     fn low_bandwidth_mode_is_offered_only_where_told() {
         let id = "low_bandwidth_mode";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Hidden));
+        for channel in [Stable, Redpill] {
+            let says = |told: Option<&str>| resolve_features(channel, told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+            assert!(!says(None) && says(Some(id)), "{channel:?}");
+        }
+    }
+
+    /// Hidden until its visual sign-off: no build draws a native action
+    /// drawer of its own accord, and one told to by name does.
+    #[test]
+    fn native_action_ui_is_offered_only_where_told() {
+        let id = "native_action_ui";
         assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Hidden));
         for channel in [Stable, Redpill] {
             let says = |told: Option<&str>| resolve_features(channel, told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));

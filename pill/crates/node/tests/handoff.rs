@@ -1101,3 +1101,99 @@ async fn a_switch_back_whose_harness_starts_another_session_fails_and_runs_whole
     hub.wait("its answer", SOON, |seen| shown(seen, &thread).contains("ANSWER-OF-LAUNCH-4").then_some(())).await;
     node.stop();
 }
+
+/// Claude Code with a background command from its first turn on, whose turn on
+/// the message `LONG-COMMAND` stays in a command that never returns, until it
+/// is stopped where it stands (its process and what it left running go on).
+/// Every line it is given is kept in `heard`.
+#[cfg(unix)]
+fn busy_claude(dir: &Path) -> std::path::PathBuf {
+    let exe = dir.join("claude");
+    let script = r#"#!/bin/sh
+case "$1" in --version) echo '2.1.355 (Claude Code)'; exit 0 ;; esac
+while read -r line; do
+  printf '%s\n' "$line" >> '@DIR@/heard'
+  case "$line" in
+    *'"request_id":"zeron_initialize"'*)
+      printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"zeron_initialize","response":{}}}' ;;
+    *'"subtype":"interrupt"'*)
+      id="${line#*\"request_id\":\"}"
+      id="${id%%\"*}"
+      printf '%s\n' "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":{}}}"
+      printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_tools","usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-claude"}' ;;
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"system","subtype":"init","model":"a-model","tools":[],"cwd":"/","session_id":"sess-claude"}'
+      printf '%s\n' '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Watch the build"}]}'
+      case "$line" in
+        *LONG-COMMAND*)
+          printf '%s\n' '{"type":"assistant","message":{"id":"msg_1","type":"message","role":"assistant","model":"a-model","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"sleep 600"}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}},"session_id":"sess-claude"}' ;;
+        *)
+          printf '%s\n' '{"type":"result","subtype":"success","result":"Watching.","usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-claude"}' ;;
+      esac ;;
+  esac
+done
+"#
+    .replace("@DIR@", dir.to_str().unwrap());
+    write_executable(&exe, script);
+    exe
+}
+
+/// A message held behind an action as the thread is handed over, its harness
+/// left draining: it never reaches the harness the conversation leaves, though
+/// that one's turn is stopped and its process goes on, and it runs in the
+/// thread's new chat behind the handoff's own turn, never ahead of what that
+/// says came before.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_held_as_its_harness_is_left_draining_goes_behind_the_handoff() {
+    let scratch = Scratch::new("handoff-drain-held");
+    let log = scratch.dir.join("prompts.jsonl");
+    let claude = busy_claude(&scratch.dir);
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(
+        &scratch.dir,
+        &hub.address(),
+        free_port(),
+        &[("ZERON_MOCK_DELAY_MS", "5"), ("ZERON_MOCK_PROMPT_LOG", log.to_str().unwrap()), ("CLAUDE_CODE_EXECUTABLE", claude.to_str().unwrap())],
+    );
+    hub.hellos(1, SOON).await;
+    let heard = || std::fs::read_to_string(scratch.dir.join("heard")).unwrap_or_default();
+    let thread = hub.create("Busy as it is handed over", "claude-code").await;
+    let first_chat = chat_of(&node, &thread);
+    for text in ["Watch the build", "Now the LONG-COMMAND"] {
+        let (id, mut frame) = hub.turn_frame(&thread, text, None);
+        if let HubFrame::StartTurn(order) = &mut frame {
+            order.harness = Some("claude-code".into());
+            order.slot_id = Some(pill_proto::wire::foreground_slot("claude-code"));
+        }
+        let applied = hub.order(&id, &frame).await;
+        assert!(applied.ok, "{:?}\n{}", applied.error, node.log_tail());
+        if text == "Watch the build" {
+            assert_eq!(hub.turns_ended(&thread, 1, SOON).await, [TurnOutcome::Completed], "{}", node.log_tail());
+            at_rest(&hub, &thread).await;
+        }
+    }
+    hub.wait("its command in progress", SOON, |seen| shown(seen, &thread).contains("sleep 600").then_some(())).await;
+    let held = hub.steer(&thread, "HELD-MARKER").await;
+    hub.wait("the message held behind the command", SOON, |seen| (seen.held(&thread) == [held.clone()]).then_some(())).await;
+
+    let away = HandoffPayload { earlier: "Member: FULL-HISTORY-MARKER".into(), ..draining(7, "claude-code", STAND_IN) };
+    let applied = turn(&hub, &thread, "Go on in the stand-in", STAND_IN, Some(away), None).await;
+    assert!(applied.ok, "{:?}\n{}", applied.error, node.log_tail());
+    assert_eq!(state_of(&node, &thread, "fg:claude-code").as_deref(), Some("draining"), "left draining, not ended");
+    assert_ne!(chat_of(&node, &thread), first_chat, "the foreground runs in a chat of its own");
+
+    hub.wait("the held message run", SOON, |_| runs(&log).iter().any(|run| run["prompt"].as_str().unwrap().contains("HELD-MARKER")).then_some(())).await;
+    let prompts: Vec<String> = runs(&log).iter().map(|run| run["prompt"].as_str().unwrap().to_owned()).collect();
+    assert!(prompts[0].contains("FULL-HISTORY-MARKER") && prompts[0].ends_with("Go on in the stand-in"), "the handoff's own turn first: {prompts:?}");
+    assert!(!prompts[0].contains("HELD-MARKER"), "behind it, not in it: {prompts:?}");
+    assert_eq!(prompts.iter().filter(|prompt| prompt.contains("HELD-MARKER")).count(), 1, "once: {prompts:?}");
+    hub.wait("nothing held any more", SOON, |seen| seen.held(&thread).is_empty().then_some(())).await;
+    // Whatever would still have reached the harness left draining.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let heard = heard();
+    assert!(heard.contains("LONG-COMMAND") && heard.contains("\"subtype\":\"interrupt\""), "its turn was stopped where it stood: {heard}");
+    assert!(!heard.contains("HELD-MARKER"), "never into the chat the conversation left: {heard}");
+    assert_eq!(state_of(&node, &thread, "fg:claude-code").as_deref(), Some("draining"), "still at its background work");
+    node.stop();
+}

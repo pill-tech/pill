@@ -740,7 +740,7 @@ async fn read_by(hub: &pill_hub::Hub, thread: &ThreadId, at: i64, tool: &str) {
         at,
         block: 1,
         open: false,
-        entry: Some(EntryBody::Action { label: "Searched the drive for zephyrine".into(), state: ActionState::Done, output: Some("zephyrine revenue sheet".into()), job: None, subagent: None, category: None, tool_id: Some(tool.into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Searched the drive for zephyrine".into(), state: ActionState::Done, output: Some("zephyrine revenue sheet".into()), job: None, subagent: None, category: None, tool_id: Some(tool.into()), visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         detail: Some(ActionDetail { tool: tool.into(), input: Some(json!({ "q": "zephyrine" })), output: Some("zephyrine revenue sheet".into()), ..ActionDetail::default() }),
         turn: None,
         ask: None,
@@ -812,7 +812,7 @@ async fn a_fork_cut_before_the_call_carries_nothing() {
         seq: 2,
         block: 2,
         at: later,
-        entry: Some(EntryBody::Action { label: "Searched the drive".into(), state: ActionState::Done, output: Some("zephyrine".into()), job: None, subagent: None, category: None, tool_id: Some("drive_search".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Searched the drive".into(), state: ActionState::Done, output: Some("zephyrine".into()), job: None, subagent: None, category: None, tool_id: Some("drive_search".into()), visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..plan.clone()
     };
     assert_eq!(hub.transcripts.take(&node, &call_piece), pill_hub::transcripts::Taken::Next);

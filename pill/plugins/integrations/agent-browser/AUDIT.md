@@ -116,6 +116,15 @@ Read in the source at tag v0.45.0, and run on the pinned linux_x64 binary (SHA-2
 
 Run on the same binary, and still let through: `open`, `snapshot`, `fill`, `type`, `click`, `get`, `wait --state`, `eval`, `screenshot`, `pdf`, `tab`, `cookies`, `batch` and `close`.
 
+## Its guides (`skills`, added 2026-12-31)
+
+`skills list` and `skills get core` print files, which the npm package carries (`skill-data/`) and the release binary does not: on a new install each ended with "Skills directory not found". The node ships that folder of v0.45.0 unchanged (27 text files, the same in the npm package, whose published checksum was checked, and at the tag `f0a9835`), in `crates/node/src/integrations/agent_browser_skills/`.
+
+- **Where.** Written once to a folder of the node's own (`<data>/integrations/runtime/agent-browser-skills-<version>-<sha>`), read-only, checked before each use and named in `AGENT_BROWSER_SKILLS_DIR`. A `HOME` would not do: a call from elsewhere has an empty one, or on macOS is denied the person's.
+- **For whom.** A `skills` command of Pill's own install at that version, from this machine or elsewhere. A sandboxed one may read that folder and not write it. A member's own Agent Browser, or another version, looks for its own.
+- **What they say that Pill refuses.** They are upstream's words, and tell of `connect`, `--cdp`, `--profile` and others blocked here. Those stay blocked.
+- **A new version.** Its guides are replaced with it: a test fails while the manifest pins another version than theirs.
+
 ## Sockets and temporary files (2026-12-26)
 
 Each profile has one short private folder (`/var/tmp/pill-<uid>/<hash>`, `0700`) for its temporary files and, in `AGENT_BROWSER_SOCKET_DIR`, its service's sockets. The profile's own folder is too deep for either: Chrome's `SingletonSocket` went past the 107 bytes a Unix socket's path holds on Linux (`Socket path too long`). On macOS the sockets were in the person's `~/.agent-browser`, which a call from elsewhere may not touch (`File exists (os error 17)`).
@@ -167,7 +176,7 @@ One integration alone has this sandbox (`dev.pill.agent-browser`; a custom plugi
 - **One room for each profile**, kept between calls: its proxy, its namespaces, its processes. It ends when the last browser is closed, 30 minutes after the last call, with the profile and with the node. What a killed node left on macOS is ended as the next one starts, before any call, by a mark every room of that node has. On macOS each session's own processes end with it, and its ports are let go.
 - **Chrome's own sandbox is off** (`--no-sandbox`): it needs namespaces or a Seatbelt profile of its own, which this one refuses. A page that escapes its renderer has what the browser has, all of it above, and other pages open in the same profile's browser.
 - **What it is told is the node's.** Every `AGENT_BROWSER_*` variable of a manifest, a profile or a caller is dropped and the node's own set; the profile's secrets (`BROWSER_USE_API_KEY`) are not passed on.
-- **Never the profile's folder.** On Linux this machine's own runs keep their browser there and run it unconfined; a call that could write there could change it. That is so of every call of this integration from elsewhere: one that drives no held browser (`-p`, or from a hub that offers none) has empty folders of its own for its `HOME` and the rest, gone with it.
+- **Never the profile's folder.** On Linux this machine's own runs keep their browser there and run it unconfined; a call that could write there could change it. That is so of every call of this integration from elsewhere: one that drives no held browser (`-p`, one sure to open none such as `skills` or `--help`, or from a hub that offers none) has empty folders of its own for its `HOME` and the rest, gone with it.
 
 Refused by the node in a call from elsewhere, to say so plainly (the walls hold without it): `--executable-path`, `--engine`, `--device`, `-p`/`--provider`, `--cdp`, `--cdp-headers`, `--auto-connect`, `--proxy`, `--proxy-bypass`, `--args`, `--extension`, `--headed`, `--profile`, `--state`, `--config`, `--init-script`, `--action-policy`, `--ca-cert`, `--allow-file-access`, `--namespace`, `--download-path`, `--screenshot-dir`, `--state` after `wait` with anything but how an element is to be, and the commands `install`, `connect`, `mcp`, `chat` and `inspect`; and each of `batch`'s own commands, in its words and piped to it (both, whichever it then runs), is held to the same, to no word that names a file, and to no other `batch`. `state` and `auth` are let through: they read and write its own folders alone. Of these, this machine's own runs are refused what reaches the member's own Chrome, in a `batch` too ("The member's own Chrome", above), and take the rest.
 

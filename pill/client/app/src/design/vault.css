@@ -1250,13 +1250,13 @@ html[data-u-at="phone"] .vt-sec > .us-row.us-add:not(:has(> .ic)) {
   z-index: -1;
   border-radius: var(--u-r-pill);
 }
-@media (hover: hover) {
+@media (hover: hover), (any-hover: hover) and (any-pointer: fine) {
   .vt-cap-in > .vt-cur:hover::before {
     background: color-mix(in srgb, var(--u-text) 8%, transparent);
   }
-  /* Its fill says the mouse is on it: the shared fade over a quiet ink would read as disabled. */
+  /* The pill drawn inside says the mouse is on it: the shared step (hover-fill.css) would be a second, wider one round it. */
   .vt-cap-in > .vt-cur.sel.pd-sel > select:hover:not(:disabled) {
-    opacity: 1;
+    --u-wash: transparent;
   }
 }
 .vt-cap-in > .vt-cur:has(> select:focus-visible)::before {

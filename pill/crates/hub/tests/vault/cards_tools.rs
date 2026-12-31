@@ -3635,7 +3635,19 @@ async fn his_word_opens_a_public_card(case: &str) {
             apply(&s.hub, Actor::Thread { thread: peer }, "thread.ask_peer", json!({ "thread": home, "text": "Can you share it?" })).await;
         }
         "over" => {
+            // The turn took his message, as one that ran has: left in the
+            // queue, it starts another turn of his as this one ends.
+            for message in before.queued {
+                apply(&s.hub, Actor::Hub, "hub.queued_sent", json!({ "thread": home, "message": message.id })).await;
+            }
             apply(&s.hub, Actor::Hub, "hub.turn_ended", json!({ "thread": home })).await;
+            // Long enough for the hub to start one, were anything waiting.
+            for _ in 0..30 {
+                let now = row(home.clone()).await;
+                assert!(now.queued.is_empty() && now.turn.is_none() && now.directed_by.is_none(), "the premise: over, and nothing waits: {now:?}");
+                assert!(!matches!(now.state, ThreadState::Running | ThreadState::Queued), "the premise: over: {:?}", now.state);
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         }
         "revoked" => {
             // No command makes a second member, nor takes one's access.

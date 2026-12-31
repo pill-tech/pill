@@ -410,5 +410,7 @@ export async function openShowcase({ dist = "", signal = null } = {}) {
   };
   /** `w.files.deck`, `w.files.deckProposed` and `w.files.signed` (`seedDecks`), once. */
   const decks = async () => void (w.files.deck || (await seedDecks(app.hub, w)));
-  return { app, w, decks, key, turn, device, open, press, find, closeFind, editPdf, pull, saveFailed, forgetEdits, letGo, slideTools, fade, waiting, measure, lines, drawn, close };
+  /** `kind` (`md` or `pdf`) as a file of its own under its own name, at its first revision, new each time: open it with `open(kind, "own")`. */
+  const fresh = (kind) => seedOwn(app.hub, w, kind, w.files[kind].name);
+  return { app, w, decks, fresh, key, turn, device, open, press, find, closeFind, editPdf, pull, saveFailed, forgetEdits, letGo, slideTools, fade, waiting, measure, lines, drawn, close };
 }

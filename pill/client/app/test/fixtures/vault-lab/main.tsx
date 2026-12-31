@@ -1,7 +1,8 @@
 // The vault lab's page (test/vault-lab.mjs): one surface in one state, as its address says, drawn by the real
 // components inside the markup of the screen they live in.
 //   ?surface=form    the `/secret` page: `kind=` card|password|totp|custom|api_key, `state=` form|filled|errors|done|
-//                    confirm|fault|loading
+//                    confirm|fault|loading; `fields=optional` a custom secret's fields all optional. What it sends is
+//                    kept in `__vault.formSent`, and not taken while `__vault.formDown` is true
 //   ?surface=ask     a `secret` part asking for a typed secret: `kind=`, `at=` inbox|card, `fill=1`
 //   ?surface=spend   a `spend` part naming a vault card: `at=` inbox|card
 //   ?surface=vault   Settings > Vault: `path=` "" or a secret's name, `add=` card|password|api_key|totp (its sheet open),
@@ -548,7 +549,7 @@ const FORM_SPEC = (k: string) => ({
   name: k === "card" ? "TRAVEL_CARD" : k === "password" ? "GITHUB_LOGIN" : k === "totp" ? "AWS_ROOT_TOTP" : k === "custom" ? "BANK_PORTAL" : "STRIPE_SECRET_KEY",
   secret_kind: k,
   label: k === "card" ? "Travel card" : k === "password" ? "GitHub" : k === "totp" ? "AWS root" : k === "custom" ? "Bank portal" : "",
-  fields: k === "custom" ? CUSTOM : [],
+  fields: k === "custom" ? (q.get("fields") === "optional" ? CUSTOM.map((f) => ({ ...f, required: false })) : CUSTOM) : [],
   scope: "workspace",
   expires_at: Date.now() + 14 * 60_000 + 30_000,
 });
@@ -566,7 +567,12 @@ function FormSurface() {
             : { at: "form", spec: FORM_SPEC(kind) as never };
   const intake = {
     spec: async () => FORM_SPEC(kind) as never,
-    submit: async () => ({ name: "TRAVEL_CARD", kind: "card", label: "Travel card", meta: { brand: "visa", last4: "4242", exp_month: 12, exp_year: 2028 } }),
+    submit: async (_link: unknown, body: unknown) => {
+      const w = (globalThis as unknown as { __vault: { formSent?: unknown[]; formDown?: boolean } }).__vault;
+      (w.formSent ??= []).push(body);
+      if (w.formDown) throw new Error("the line is down");
+      return { name: "TRAVEL_CARD", kind: "card", label: "Travel card", meta: { brand: "visa", last4: "4242", exp_month: 12, exp_year: 2028 } };
+    },
   };
   return <SecretForm parts={null} mode={mode} phone={phone} intake={intake} start={start} />;
 }

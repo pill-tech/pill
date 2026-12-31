@@ -1599,6 +1599,15 @@ function inlineKind(q: Row, text: string, thread?: string): { kind: "sys"; summa
   return { kind: "agent", senderThread: sender };
 }
 
+/** The ids of the messages a queued one holds besides its own, which a turn took with it (`coalesced_ids`). */
+const joinedIds = (q: Row): string[] => (Array.isArray(q.coalesced_ids) ? (q.coalesced_ids as unknown[]).filter((id): id is string => typeof id === "string") : []);
+
+/** What a queued message holds where it is several agents' (`coalesced_from`: its `by` is the first's alone); none for one sender's. */
+function batchOf(q: Row): { messages: number; from: string[] } | undefined {
+  const from = (Array.isArray(q.coalesced_from) ? (q.coalesced_from as (Row | null)[]) : []).map((by) => (typeof by?.thread === "string" ? by.thread : ""));
+  return from.length > 1 ? { messages: joinedIds(q).length + 1, from } : undefined;
+}
+
 /** An attachment's id, as `blocks.ts::filesOf` reads one: any other a queued message lists is no file its copy has. */
 const ATT_ID = /^att_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 
@@ -1629,8 +1638,9 @@ function inlineTurn(q: Row, thread: string | undefined, now: number): InlineTurn
   const files = queuedFiles(q.attachments, split.files);
   const more = { ...(files.length ? { files } : {}), ...attached };
   const mentions = Array.isArray(q.mentions) ? (q.mentions as Row[]) : [];
+  const batch = batchOf(q);
   if (k.kind === "sys") return { kind: "sys", key: `qy-${id}`, summary: k.summary, text: split.text, at, from: { kind: "system", summary: k.summary }, ...more, ...(mentions.length ? { mentions } : {}) };
-  return { kind: "agent", key: `qt-${id}`, senderThread: k.senderThread, text: split.text, at, from: { kind: "thread", thread: k.senderThread }, mentions, ...more };
+  return { kind: "agent", key: `qt-${id}`, senderThread: k.senderThread, text: split.text, at, from: { kind: "thread", thread: k.senderThread }, mentions, ...more, ...(batch ? { batch } : {}) };
 }
 
 /**
@@ -1847,6 +1857,13 @@ export function inlinePendingFor(
 
   // What the queue holds now, read once: by id, as each is drawn inline (null for the member's and the like).
   const inQueue = new Set(queued.map((q) => String(q.id)));
+  // Those another now holds (`coalesced_ids`): drawn in its row, and no copy of their own ever comes.
+  const joined = new Set(queued.flatMap(joinedIds));
+  // The first of those keeps its id until the hub puts them back, under a new one that no list says is the same
+  // message: it is, where its sender sent it at the same moment (`at`, which the hub keeps).
+  const sentAs = (sender: unknown, at: unknown) => `${String(sender)} ${Number(at)}`;
+  const firsts = new Set(queued.filter((q) => putBack(String(q.id)) && joinedIds(q).length > 0).map((q) => sentAs((q.by as Row | null | undefined)?.thread, q.at)));
+  const heldByBack = (x: InlineTurn) => x.kind === "agent" && firsts.has(sentAs(x.senderThread, x.at));
   // One the transcript shows already (`in_transcript`: put back by the hub once the turn that wrote it there failed) is
   // its row there, never drawn a second time while it waits, nor kept for a copy once a turn takes it: none comes.
   const live = queued.map((q) => ({ id: String(q.id), text: textOf(q), x: shownAlready(q) ? null : inlineTurn(q, thread, now) }));
@@ -1893,8 +1910,8 @@ export function inlinePendingFor(
   // Those a turn took before, the oldest first: kept until their copies come.
   const held: Held[] = [];
   for (const h of was?.held ?? []) {
-    // Back in the queue under its own id: drawn from there, once.
-    if (inQueue.has(h.qid)) continue;
+    // Back in the queue under its own id, or held by another there: drawn from there, once.
+    if (inQueue.has(h.qid) || joined.has(h.qid)) continue;
     // A wake drawn ahead of the hub: kept only until the hub's copy comes (drawn from there alone), it was refused, or a
     // beat has passed; a told one only while a turn starts or runs (the hub steers into a running turn).
     if (h.ahead) {
@@ -1922,14 +1939,14 @@ export function inlinePendingFor(
         continue;
       }
     }
-    if (putBackFor(h.turn)) continue;
+    if (putBackFor(h.turn) || heldByBack(h.turn)) continue;
     if (now - h.left > GIVE_UP_MS || (ready && h.since >= 0 && windowStart > h.since) || !holding) continue;
     held.push(h);
   }
 
   // Those the queue held and no longer does, not taken back here: handed to a turn.
   for (const [id, x] of was?.queued ?? []) {
-    if (inQueue.has(id) || dropped.has(id)) continue;
+    if (inQueue.has(id) || dropped.has(id) || joined.has(id)) continue;
     // A wake drawn ahead of the hub, gone from the queue: its copy is the hub's (in the queue or the transcript now, drawn
     // from there alone), or still to come. The hub queues a told one with the command's own answer: with none here and
     // no turn to steer it into, the command was refused, and nothing is kept. A message of its own (a deliverable's
@@ -1959,7 +1976,7 @@ export function inlinePendingFor(
         continue;
       }
     }
-    if (!holding || putBackFor(x)) continue;
+    if (!holding || putBackFor(x) || heldByBack(x)) continue;
     held.push({ turn: x, qid: id, left: now, ...(ready ? mark() : { since: -1 }) });
   }
 

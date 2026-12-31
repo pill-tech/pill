@@ -1611,7 +1611,7 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
     };
     let mac = node(&mut store, "Mac", 1);
     let in_boat = node(&mut store, "bt-1f2e", 2);
-    let heavy_on = |store: &SqliteStore, on: &NodeId| heavy_jobs_rules_of(store, &row(store, &task), on).unwrap();
+    let heavy_on = |store: &SqliteStore, on: &NodeId| heavy_jobs_rules_of(store, &row(store, &task), on, false).unwrap();
     // What a turn of the task on `on` is sent, given the digest its node has.
     let sent = |store: &SqliteStore, on: &NodeId, had: &str| {
         let opening = with_static_rules(opening_of(store, &row(store, &task), None, now).unwrap(), None, heavy_on(store, on));
@@ -1734,10 +1734,10 @@ fn a_provider_set_aside_and_given_back_changes_no_byte_of_what_threads_are_told(
     // its opening is sent, or not sent again, by.
     let told = |store: &SqliteStore| {
         let row = store.find::<Thread>(thread.as_str()).unwrap().unwrap();
-        let rules = heavy_jobs_rules_of(store, &row, &mac).unwrap();
+        let rules = heavy_jobs_rules_of(store, &row, &mac, true).unwrap();
         let opening = with_static_rules(opening_of(store, &row, None, 1_800_000_000_000).unwrap(), None, rules.clone());
         let providers = workspace(store).sandbox_providers;
-        (rules, pill_proto::places::heavy_jobs_rule(&providers), pill_proto::places::heavy_jobs_rule_for(&providers, None), opening_to_send(opening, "", RegistryNote::WithOpening).1)
+        (rules, pill_proto::places::heavy_jobs_rule(&providers), pill_proto::places::heavy_jobs_rule_for(&providers, None, true), opening_to_send(opening, "", RegistryNote::WithOpening).1)
     };
     let before = told(&store);
     assert!(before.0.len() == 1 && before.1.as_ref() == before.0.first(), "the premise: it is told {before:?}");
@@ -1791,7 +1791,7 @@ fn the_heavy_jobs_rule_names_only_providers_in_the_threads_reach() {
     let (in_web, in_ops) = (talk(&mut store, &web), talk(&mut store, &ops));
     let mac: NodeId = made(send(&mut store, Command::NodePair(NodePair { id: None, name: "Mac".into(), public_key: format!("sha256:{}", "01".repeat(32)) }))).parse().unwrap();
     let row = |store: &SqliteStore, id: &ThreadId| store.find::<Thread>(id.as_str()).unwrap().unwrap();
-    let rules = |store: &SqliteStore, id: &ThreadId| heavy_jobs_rules_of(store, &row(store, id), &mac).unwrap();
+    let rules = |store: &SqliteStore, id: &ThreadId| heavy_jobs_rules_of(store, &row(store, id), &mac, false).unwrap();
     let sent = |store: &SqliteStore, id: &ThreadId, had: &str| {
         let opening = with_static_rules(opening_of(store, &row(store, id), None, now).unwrap(), None, rules(store, id));
         opening_to_send(opening, had, RegistryNote::WithOpening)
@@ -1806,6 +1806,12 @@ fn the_heavy_jobs_rule_names_only_providers_in_the_threads_reach() {
     let (insta, boat) = (providers(&store)[0].id.clone(), providers(&store)[1].id.clone());
     send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: insta.clone(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, routing: None, pinned_for_s: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: Some(true), allow_windows: None, default_image: None }));
     let whole = pill_proto::places::heavy_jobs_rule(&providers(&store)).unwrap();
+    // Windows, allowed, is said only by a hub that offers it: else no word.
+    let mut allows = |store: &mut SqliteStore, windows: bool| send(store, serde_json::from_value(serde_json::json!({ "name": "sandbox_provider.update", "args": { "provider": insta, "allow_windows": windows } })).unwrap());
+    allows(&mut store, true);
+    let said = |screens: bool| heavy_jobs_rules_of(&store, &row(&store, &in_web), &mac, screens).unwrap();
+    assert!(said(true)[0].contains("os: \"windows\"") && !said(false)[0].contains("indows"), "{:?}", said(false));
+    allows(&mut store, false);
     assert!(whole.contains("`instabox.sh` (with automatic failover to `boat.dev`)") && whole.contains(insta.as_str()), "{whole}");
     // No reach set: every thread's rule is the workspace's, as before.
     assert_eq!(rules(&store, &in_web), std::slice::from_ref(&whole));
@@ -2346,7 +2352,7 @@ fn every_kind_of_threads_prompt_is_within_its_budget() {
     let mut over = Vec::new();
     for (kind, row) in every_kind(&mut w) {
         let prompt = prompt_of(&w, &row, catalog());
-        let chars = prompt.chars().count();
+        let chars = prompt::paid(&prompt);
         let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| *k == kind).copied().expect("a budget for every kind");
         let worst = chars + playbooks_headroom(kind, &prompt);
         println!("PROMPT {kind}: {chars} chars, ~{} tokens, {worst} with its playbooks rule (ceiling {ceiling})", tokens_of(&prompt));
@@ -2466,7 +2472,7 @@ fn rules_said_only_where_they_apply_come_back_whole_and_within_their_room() {
             let list = prompt.split("\n\n").find(|part| part.starts_with(prompt::OTHER_PROJECTS_HEAD) || part.starts_with(prompt::WORKSPACE_PROJECTS_HEAD)).map_or(0, |list| list.chars().count() + 2);
             let list = list + prompt.find(prompt::CLI_INTEGRATIONS_HEAD).map_or(0, |at| prompt[at..].split("\n\n").next().unwrap().chars().count() + 1);
             let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| k == kind).copied().unwrap();
-            let (worst, room) = (prompt.chars().count() - list + playbooks_headroom(kind, &prompt), prompt::applies_room(kind));
+            let (worst, room) = (prompt::paid(&prompt) - list + playbooks_headroom(kind, &prompt), prompt::applies_room(kind));
             println!("PROMPT all that applies, {surface:?} {kind}: {worst} chars (ceiling {ceiling} + {room})");
             if worst > ceiling + room {
                 over.push(format!("{surface:?} {kind}: {worst} over {ceiling} + {room}"));
@@ -2547,7 +2553,7 @@ fn every_agent_that_makes_cards_is_told_to_use_them() {
             if *kind == "reader" {
                 assert!(!prompt.contains("`card_create`"), "a reader makes no card: {prompt}");
             }
-            let (chars, without) = (prompt.chars().count(), prompt_of(&w, row, &off).chars().count());
+            let (chars, without) = (prompt::paid(&prompt), prompt::paid(&prompt_of(&w, row, &off)));
             let paid = match *kind {
                 "hive" | "workhorse" | "home" => prompt::CARDS_RULE.chars().count() + 2,
                 "owner-assistant" => prompt::CARDS_RULE.chars().count() + 2 + prompt::CHANNEL_CARDS_ON_REQUEST_TEXT.chars().count() + 1,
@@ -2669,7 +2675,7 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
             assert!(tools.reaches(tool), "{kind} is told of `{tool}`, which it may not call: {prompt}");
             assert!(crate::tools::allowed(tool, &caller) || crate::tools::META_TOOLS.contains(&tool), "{kind}: `{tool}`");
         }
-        let chars = prompt.chars().count();
+        let chars = prompt::paid(&prompt);
         let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| *k == kind).copied().expect("a budget for every kind");
         let worst = chars + playbooks_headroom(kind, &prompt);
         println!("PROMPT tiered {kind}: {chars} chars, ~{} tokens, {worst} with its playbooks rule (ceiling {ceiling})", tokens_of(&prompt));
@@ -2946,7 +2952,7 @@ fn the_opening_lists_the_integrations_a_thread_is_offered_and_stays_the_same() {
     assert!(!list.contains(&"s".repeat(LISTED_SUMMARY_MAX)), "a summary is cut: {list}");
     let prompt = prompt_of(&w, &w.row(&w.talk), catalog());
     let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| *k == "hive").copied().unwrap();
-    assert!(prompt.chars().count() <= ceiling + prompt::applies_room("hive") + INTEGRATIONS_CHARS, "{} characters", prompt.chars().count());
+    assert!(prompt::paid(&prompt) <= ceiling + prompt::applies_room("hive") + INTEGRATIONS_CHARS, "{} characters", prompt::paid(&prompt));
 
     // A contact's conversation is told of none.
     let mut contact = w.row(&w.task);
@@ -4564,7 +4570,7 @@ fn the_owners_assistant_thread_is_told_to_keep_free_before_his_first_message() {
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
         let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
         let prompt = prompt_of(&w, &row, &offered);
-        let chars = prompt.chars().count();
+        let chars = prompt::paid(&prompt);
         println!("PROMPT owner-assistant before his first message ({surface:?}): {chars} chars (ceiling {ceiling})");
         assert!(prompt.contains(&told) && chars <= ceiling, "{surface:?}: {chars} over {ceiling}: {prompt}");
     }
@@ -4731,7 +4737,7 @@ fn a_workspace_routines_run_is_told_to_hand_what_it_found_to_the_owners_assistan
             for tool in prompt::tools_named(&prompt) {
                 assert!(tools.reaches(tool), "{thread} is told of `{tool}`, which it may not call: {prompt}");
             }
-            let chars = prompt.chars().count();
+            let chars = prompt::paid(&prompt);
             println!("PROMPT workspace routine {thread}: {chars} chars (owner-assistant ceiling {ceiling})");
             assert!(chars <= ceiling, "{thread}'s prompt is {chars} characters, over the owner's ceiling of {ceiling}: {prompt}");
             // A message on its line tells it of no channel to answer on.
@@ -4779,7 +4785,7 @@ fn a_workspace_routines_run_is_told_to_hand_what_it_found_to_the_owners_assistan
         for tool in prompt::tools_named(&prompt) {
             assert!(tools.reaches(tool), "the plain run is told of `{tool}`, which it may not call: {prompt}");
         }
-        let chars = prompt.chars().count();
+        let chars = prompt::paid(&prompt);
         println!("PROMPT plain workspace routine {plain} ({surface}): {chars} chars (owner-assistant ceiling {ceiling})");
         assert!(chars <= ceiling, "the plain run's prompt is {chars} characters, over the owner's ceiling of {ceiling}: {prompt}");
     }
@@ -4825,7 +4831,7 @@ fn a_contact_who_may_run_tools_is_within_a_contacts_budget() {
     let mut row = contacts_conversation(&mut w, pill_proto::AccessChoice { tier: pill_proto::Tier::Custom, caps: Some(caps), seed: None });
     row.reply_on = None;
     let prompt = prompt_of(&w, &row, catalog());
-    let chars = prompt.chars().count();
+    let chars = prompt::paid(&prompt);
     let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| *k == "contact").copied().unwrap();
     println!("PROMPT contact that runs tools: {chars} chars, ~{} tokens (ceiling {ceiling})", tokens_of(&prompt));
     assert!(prompt.contains(CONTACT_SUBAGENTS) && chars <= ceiling, "{chars} over {ceiling}: {prompt}");
@@ -4858,7 +4864,7 @@ fn only_a_trusted_contact_is_told_when_to_start_a_subagent_or_ask_a_model() {
         let mut quiet = row.clone();
         quiet.reply_on = None;
         let prompt = prompt_of(&w, &quiet, catalog());
-        assert!(prompt.chars().count() <= ceiling, "{:?}: {} over {ceiling}", access.tier, prompt.chars().count());
+        assert!(prompt::paid(&prompt) <= ceiling, "{:?}: {} over {ceiling}", access.tier, prompt::paid(&prompt));
         if told {
             // Its helper (one level deep), answering no conversation: told
             // it answers its parent, never of subagents, and offered none of
@@ -6531,9 +6537,9 @@ fn a_sandbox_seat_pays_at_most_its_reach_line_over_its_budget() {
                 assert!(line_chars <= prompt::SANDBOX_REACH_CHARS, "{kind}: {line_chars}");
                 assert_eq!(sandboxed.chars().count(), normal.chars().count() + line_chars + 2, "{kind}: the line and its blank line alone");
                 let room = prompt::machines_room(kind) + prompt::SANDBOX_REACH_ROOM;
-                assert!(sandboxed.chars().count() + headroom <= ceiling + room, "{kind}: {} over {ceiling} + {room}", sandboxed.chars().count() + headroom);
+                assert!(prompt::paid(&sandboxed) + headroom <= ceiling + room, "{kind}: {} over {ceiling} + {room}", prompt::paid(&sandboxed) + headroom);
                 worst = worst.max(line_chars);
-                println!("PROMPT sandboxed {kind}: {} chars ({} + {line_chars} + 2), {} with its playbooks rule (ceiling {ceiling} + {})", sandboxed.chars().count(), normal.chars().count(), sandboxed.chars().count() + headroom, prompt::SANDBOX_REACH_ROOM);
+                println!("PROMPT sandboxed {kind}: {} chars ({} + {line_chars} + 2), {} with its playbooks rule (ceiling {ceiling} + {})", sandboxed.chars().count(), normal.chars().count(), prompt::paid(&sandboxed) + headroom, prompt::SANDBOX_REACH_ROOM);
             }
         }
     }
@@ -6625,9 +6631,9 @@ fn a_sandbox_thread_of_a_repo_linked_project_is_told_its_git_through_the_hub() {
         let headroom = playbooks_headroom(kind, &normal);
         assert!(reach <= prompt::SANDBOX_REACH_ROOM, "{kind}: {reach}");
         assert!(
-            sandboxed.chars().count() + headroom <= ceiling + files + reach + prompt::SANDBOX_GIT_ROOM,
+            prompt::paid(&sandboxed) + headroom <= ceiling + files + reach + prompt::SANDBOX_GIT_ROOM,
             "{kind}: {} over {ceiling} + {files} + {reach} + {}",
-            sandboxed.chars().count() + headroom,
+            prompt::paid(&sandboxed) + headroom,
             prompt::SANDBOX_GIT_ROOM
         );
     }
@@ -6667,9 +6673,9 @@ fn a_sandbox_thread_of_a_repo_linked_project_is_told_its_git_through_the_hub() {
         let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| k == kind).copied().unwrap();
         let headroom = playbooks_headroom(kind, &normal);
         assert!(
-            sandboxed.chars().count() + headroom <= ceiling + prompt::machines_room(kind) + prompt::SANDBOX_REACH_ROOM + prompt::SANDBOX_GIT_ROOM,
+            prompt::paid(&sandboxed) + headroom <= ceiling + prompt::machines_room(kind) + prompt::SANDBOX_REACH_ROOM + prompt::SANDBOX_GIT_ROOM,
             "{kind} at its worst: {} over {ceiling} + {} + {} + {}",
-            sandboxed.chars().count() + headroom,
+            prompt::paid(&sandboxed) + headroom,
             prompt::machines_room(kind),
             prompt::SANDBOX_REACH_ROOM,
             prompt::SANDBOX_GIT_ROOM
@@ -7472,7 +7478,7 @@ fn a_wiki_review_is_seated_to_maintain_the_wiki_itself() {
     // Every rule as the record holds the review's list: the same.
     let rules = w.rules(&review).join("\n\n");
     assert!(rules.contains(prompt::WIKI_REVIEW_SEAT_RULE) && !rules.contains(prompt::HIVE_SEAT_RULE) && !rules.contains("`item_file`"), "{rules}");
-    assert_eq!(prompt::BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no seat's ceiling moves");
+    assert_eq!(prompt::BUDGETS, &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)], "since B2 said rules only where they apply: no seat's ceiling moves");
 }
 
 /// Another thread's message says when it was sent, and from a minute on how

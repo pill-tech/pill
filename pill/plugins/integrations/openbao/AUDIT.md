@@ -4,20 +4,31 @@
 |---|---|
 | Upstream | https://github.com/openbao/openbao (`bao`, Go; Linux Foundation fork of HashiCorp Vault) |
 | License | `MPL-2.0` |
-| Install | `github_release` v2.7.3 (latest at audit, 2026-11-19; commit `0439ef5812538733afb277b4445a54706edc1db7`) |
+| Install | `github_release` v2.7.4 (published 2026-12-17; commit `d4c90227aed1b223f313500d5aaccef7c39fdc3f`) |
 | Sign-in | `session_vault`: the member's token, checked with `bao token lookup`, kept as `BAO_TOKEN` for 300 s |
-| Audited | 2026-12-13, linux_amd64 build run in a sandbox (`--help`, `version`, `login`, `read`, `token lookup`; its `BAO_*`/`VAULT_*` variables read from the binary) |
+| Audited | 2026-12-13 on 2.7.3, again on 2.7.4 on 2026-12-30 (see Advisories); linux_amd64 build run in a sandbox (`--help`, `version`, `login`, `read`, `token lookup`; its `BAO_*`/`VAULT_*` variables read from the binary) |
 
 ## Pinned artifacts
 
-Downloaded and hashed in a clean cloud sandbox. Every sum matches both GitHub's asset `digest` and OpenBao's own `checksums.txt` for v2.7.3 (signed: `checksums.txt.gpgsig`).
+Downloaded and hashed in a clean cloud sandbox. Every sum matches both GitHub's asset `digest` and OpenBao's own `checksums.txt` for v2.7.4 (upstream signs it, `checksums.txt.gpgsig`; the signature was not checked).
 
 | Platform | File | SHA-256 | Program |
 |---|---|---|---|
-| darwin_arm64 | `openbao_2.7.3_darwin_arm64.tar.gz` | `1189f85499b36c0134e8e6bf0bffe71dfe1b085ab5d223324a5bccc2a59d62f7` | `bao` (archive root) |
-| darwin_x86_64 | `openbao_2.7.3_darwin_amd64.tar.gz` | `fff61d45dd5ca7bbae8668fc07e9d6c7a6662e94e5cdf729b798a8cfcb3a8196` | `bao` (archive root) |
-| linux_x86_64 | `openbao_2.7.3_linux_amd64.tar.gz` | `131df9a21cf3dd2dff47107110b369c9974cbdaa482bcbc723b81b3403c68ecd` | `bao` (archive root) |
-| linux_arm64 | `openbao_2.7.3_linux_arm64.tar.gz` | `b505b07af4206fdf0e81b747fcb7e9e63f2c2b05e26ead973cce62d0ed07d0e0` | `bao` (archive root) |
+| darwin_arm64 | `openbao_2.7.4_darwin_arm64.tar.gz` | `b6eeaff4e61f884b497ce7eaf5324e9689747b93f5138dac9f53fdc915859791` | `bao` (archive root) |
+| darwin_x86_64 | `openbao_2.7.4_darwin_amd64.tar.gz` | `e2a123f91a24b9c068ad5709c3fc5f81b716190a7129b7ec3497a55fc746115e` | `bao` (archive root) |
+| linux_x86_64 | `openbao_2.7.4_linux_amd64.tar.gz` | `07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4` | `bao` (archive root) |
+| linux_arm64 | `openbao_2.7.4_linux_arm64.tar.gz` | `983ce6e4c9bc431d2f8767f72286bb4989859c3526ecc30c529d2c36a7c098b8` | `bao` (archive root) |
+
+## Advisories: why 2.7.4 (2026-12-30)
+
+2.7.4 fixes seven advisories that cover 2.7.3: two high (`GHSA-6746-jjxj-w8mv`, `GHSA-g232-fw5f-824v`), two medium (`GHSA-cqgp-rm3g-rc9g`, `GHSA-vpjc-grhc-rqh6`) and three low (`GHSA-p9wc-mwjq-cj66`, `GHSA-w9fh-5cq3-gq56`, `GHSA-xjrm-7q3h-qvj3`). They are in the server, which this integration never starts: moving the pin does not patch the member's own server, which its owner updates. None published covers 2.7.4.
+
+The sections below were written from 2.7.3. What they rest on was checked again on 2.7.4:
+
+- The help of all 123 commands is the same, and of the client's own code (`internal/command`, `internal/helper`) only `debug.go`, which is not on the Read-only list, changed between the tags.
+- With the pinned linux_amd64 2.7.4 against a throwaway `bao server -dev`, an empty `HOME` and no token: `kv get` was refused (403), and printed the secret with each `-header` spelling below; `unwrap <wrapping token>` printed it too. `-mfa`, `?token=`, `token lookup <token>`, `write sys/wrapping/unwrap` and `read cubbyhole/response` were refused (403), and `-HEADER` and `-head` are no flags. A token file in `HOME` was used. `operator generate-root` and `operator rekey` with no token were refused.
+- 16 of the 20 Read-only commands were run, and none printed a secret. `list` on a path with `../` or `?list=false` in it was still a list.
+- `status -format=json` ends with 0 unsealed and 2 sealed, with `sealed` and `version` in both.
 
 ## Checks
 

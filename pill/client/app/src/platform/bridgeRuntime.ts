@@ -7,7 +7,7 @@
 import type { Row } from "@pill/sync";
 
 import { isNotificationLink, parseDeepLink } from "./deepLink";
-import { MAX_REPLY_LABEL, MAX_REPLY_PLACEHOLDER, replyChannel, replyRetryMs } from "./quickReply";
+import { MAX_REPLY_LABEL, MAX_REPLY_PLACEHOLDER, REPLY_HUB_ID, replyChannel, replyRetryMs } from "./quickReply";
 import type { DeepLinkTarget, PendingAppIntent, PendingShare, PlatformBridge, PushSound, QuickAnswer, QuickReply, QuickReplyAction, ResumeInfo, Unlisten } from "./types";
 import "../i18n/catalogs/en/platform";
 import { t } from "../i18n/t";
@@ -25,7 +25,22 @@ export interface NotifyIn {
   sound?: string;
   /** A reply field on the assistant's In-app message (`in_app_assistant`). */
   quick_reply?: { channel?: unknown; reply_label?: unknown; placeholder?: unknown } | null;
+  /**
+   * How the hub means it shown (`NotificationChannel`): `in_app` to a screen in use (a toast), `push` to one that is
+   * not (the system's own). Left out by a hub from before channels, and in a sealed push.
+   */
+  channel?: "in_app" | "push";
 }
+
+/** What a notification said in the app is, beyond its title: its kind, the id a later one or a dismissal names, and its body. */
+export interface SaidMeta {
+  kind: string;
+  collapseId?: string;
+  body?: string;
+}
+
+/** The kinds a hub from before channels (no `channel` on the line) still has said in the app while it is in use. */
+const SAID_BEFORE_CHANNELS = new Set(["agent_ping", "inbox_ask_blocking", "inbox_ask_nonblocking"]);
 
 /** Notifications that leave the screen, and what still waits. */
 export interface DismissIn {
@@ -152,11 +167,14 @@ export interface RuntimeDeps {
   /** Called once the device's copy is caught up, then again each time it is (lock-screen answers wait for it). */
   onCaughtUp(fn: () => void): Unlisten;
   /**
-   * Says a notification in the app, with an Open action when it links somewhere: an agent's ping (and Send a test)
-   * that comes while this screen is in front, which the hub sends nowhere else then. `body` is what it says under its
+   * Says a notification in the app, with an Open action when it links somewhere: whatever the hub sends this screen in
+   * front as an in-app notification (`channel: "in_app"`, every category the member keeps on for it), and from a hub
+   * that does not tune the ways apart an agent's ping (Send a test) or an ask. `said.body` is what it says under its
    * title, never run on into it (`Redpill?: Publish`). Left out: nothing is said.
    */
-  say?(title: string, open?: DeepLinkTarget, body?: string): void;
+  say?(title: string, open: DeepLinkTarget | undefined, said: SaidMeta): void;
+  /** Takes down what was said in the app under this collapse id: dismissed on another device, or answered. */
+  unsay?(collapseId: string): void;
   /**
    * Whether the App lock is up: a locked screen is not in use (the hub is told it is away, nothing is said over the
    * lock) and lock-screen answers wait until it opens. Left out: never locked.
@@ -212,14 +230,58 @@ export const APP_LOCK_KEY = "pill.appLock";
 export const APP_LOCK_EVENT = "pill:applock";
 
 /**
- * Whether this device takes pushes, from the member's row: the master switch and this device's override. A device's
- * own push switch (`device.push.enabled`) is not read: off, it stays registered and the hub sends it nothing.
+ * Whether this device takes pushes, from the member's row: the master switch and this device's override. Its push
+ * channel switched off (the member's `push.enabled`, the device's own, or `device.push.enabled`) is not read: off, it
+ * stays registered and the hub sends it nothing, so switching it on again from another device works at once.
  */
 export function pushWantedFrom(member: Row | null, device: string): boolean {
   const prefs = (member?.notification_prefs as Row | undefined) ?? {};
   if (prefs.enabled === false) return false;
   const over = ((prefs.device_overrides as Row | undefined)?.[device] as Row | undefined) ?? {};
   return over.enabled !== false;
+}
+
+/** A hub's id as a push registration names it, or null for anything else. */
+function hubIdOf(v: unknown): string | null {
+  const id = typeof v === "string" ? v.trim() : "";
+  return REPLY_HUB_ID.test(id) ? id : null;
+}
+
+/** The kept pairing (`pill.hub`) as an object; null when none is kept, or what is kept is no pairing. */
+function heldPairing(heldRaw: string | null): Row | null {
+  try {
+    const held: unknown = JSON.parse(heldRaw ?? "null");
+    return held && typeof held === "object" && !Array.isArray(held) ? (held as Row) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The hub's own id as its workspace row says it, whether or not the relay is on; null when it says none. */
+export function workspaceHubId(workspace: Row | null | undefined): string | null {
+  const connection = workspace?.connection as { relay?: { hub_id?: unknown } | null } | null | undefined;
+  return hubIdOf(connection?.relay?.hub_id);
+}
+
+/**
+ * Which hub and device this is, for a push registration. A pill.link pairing keeps the hub's id; one made directly
+ * (the local network, Tailscale, an address of one's own) keeps none, and the workspace row says it. Null with no
+ * pairing kept, whatever row is still in memory: signed out, this device is no hub's.
+ */
+export function pushIdsFrom(heldRaw: string | null, device: string, workspace?: Row | null): { hub: string; device: string } | null {
+  const held = heldPairing(heldRaw);
+  if (!held || !device) return null;
+  const hub = hubIdOf(held.hubId) ?? workspaceHubId(workspace);
+  return hub ? { hub, device } : null;
+}
+
+/**
+ * Whether the hub's id is still on its way: a pairing is kept without one, and the workspace row has not come. The copy
+ * answers null, not undefined, for a row it does not hold yet, and every hub has this one: null is not come either.
+ */
+export function pushIdsPending(heldRaw: string | null, workspace: Row | null | undefined): boolean {
+  const held = heldPairing(heldRaw);
+  return !!held && !hubIdOf(held.hubId) && !workspace;
 }
 
 /** The surface the hub reads as the assistant's In-app chat on screen (`pill_proto::notifications::IN_APP_SURFACE`). */
@@ -448,19 +510,26 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
       if (n.kind === "dismiss") return;
       const link = n.deep_link && isNotificationLink(n.deep_link) ? n.deep_link : undefined;
       if (focused) {
-        // An ask raised while the app is in front is said in it too: the toast names it, with Answer.
-        if ((n.kind === "agent_ping" || n.kind === "inbox_ask_blocking" || n.kind === "inbox_ask_nonblocking") && deps.say && !locked()) {
+        // Meant for a screen not in use (its focus changed on the way): the hub showed it nowhere in the app, nor here.
+        if (n.channel === "push") return;
+        // In use: said in the app, every kind the hub sends in-app; from a hub that names no way, an agent's ping or an
+        // ask (the toast names it, with Answer), its page saying the rest.
+        const inApp = n.channel === "in_app" || (n.channel === undefined && SAID_BEFORE_CHANNELS.has(n.kind));
+        if (inApp && deps.say && !locked()) {
           const [title, body] = [n.title, n.body].map((v) => (v ?? "").trim()).filter(Boolean);
-          deps.say(title || n.project_name?.trim() || "Pill", (link && tapTarget(link)) || undefined, body);
+          deps.say(title || n.project_name?.trim() || "Pill", (link && tapTarget(link)) || undefined, { kind: n.kind, ...(n.collapse_id ? { collapseId: n.collapse_id } : {}), ...(body ? { body } : {}) });
         }
         return;
       }
+      // Meant for a screen in use (its focus changed on the way): no OS alert for an in-app one.
+      if (n.channel === "in_app") return;
       if (!showsOwn) return;
       // The body is the hub's for this device: a private preview's "New message" stays as it came, never the words.
       const sound = soundOf(n.sound);
-      // A reply field only with the hub it goes to: typed after pairing anew, it never goes to the other hub.
-      const hubId = deps.ids()?.hub;
-      const reply = deps.reply && platform.push.onQuickReply && hubId ? replyOf(n) : undefined;
+      // A reply field only with the hub it goes to: typed after pairing anew, it never goes to the other hub. Read only
+      // where the device takes replies: in a browser, `ids()` would make another tab's newer pairing this tab's to forget.
+      const hubId = deps.reply && platform.push.onQuickReply ? deps.ids()?.hub : undefined;
+      const reply = hubId ? replyOf(n) : undefined;
       void platform.push.notifyLocal({
         title: n.title ?? "",
         body: n.body ?? "",
@@ -476,6 +545,7 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
   offs.push(
     line.onNotifyDismiss((d) => {
       if (d.collapse_id) void platform.push.dismiss?.(d.collapse_id);
+      if (d.collapse_id) deps.unsay?.(d.collapse_id);
       if (typeof d.badge === "number") void platform.push.setBadge?.(d.badge);
     }),
   );

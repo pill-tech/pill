@@ -68,9 +68,23 @@ pub fn network(provider: &'static Provider, why: String) -> ApiError {
     ApiError::Network { provider, why }
 }
 
+/// A request with no answer, and whether a connection was made for it:
+/// with none, it never left.
+#[derive(Debug)]
+pub struct OpenError {
+    pub err: ApiError,
+    pub connected: bool,
+}
+
+impl From<OpenError> for ApiError {
+    fn from(failed: OpenError) -> ApiError {
+        failed.err
+    }
+}
+
 /// A request sent: its answer's head, its body still to read.
-pub async fn open(client: &HttpClient, provider: &'static Provider, req: Request<Full<Bytes>>) -> Result<Response<Incoming>, ApiError> {
-    client.request(req).await.map_err(|err| network(provider, describe(&err)))
+pub async fn open(client: &HttpClient, provider: &'static Provider, req: Request<Full<Bytes>>) -> Result<Response<Incoming>, OpenError> {
+    client.request(req).await.map_err(|err| OpenError { connected: !err.is_connect(), err: network(provider, describe(&err)) })
 }
 
 /// A request sent and its whole answer read, at most `most` bytes.

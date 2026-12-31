@@ -16,7 +16,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::OptionalExtension;
 use serde_json::json;
 
-use crate::ctx::{self, invalid, no, not_allowed, Ctx, R};
+use crate::ctx::{self, invalid, no, not_allowed, Ctx, R, Stop};
 use crate::wiki::Wiki;
 
 /// The project a wiki command is about, for the one sending it
@@ -120,6 +120,8 @@ pub(crate) fn seed_rules(ctx: &mut Ctx, project: &ProjectId) -> R<bool> {
         stale_at: None,
         needs_review: false,
         review_paths: Vec::new(),
+        review_commits: Vec::new(),
+        review_paths_cut: false,
         archived: false,
         updated_by: ctx.actor.clone(),
         rev: Revision::ZERO,
@@ -175,16 +177,64 @@ fn note(text: Option<&str>) -> Option<String> {
     text.map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned)
 }
 
+/// The key a repository a caller named is kept and compared by
+/// ([`watch_repo_key`]), once it is one ([`super::git::repo_ok`]): never
+/// said back when it is not, as it may be a key.
+fn repo_named(repo: &str) -> R<String> {
+    super::git::repo_ok(repo)?;
+    match watch_repo_key(repo) {
+        Some(key) => Ok(key),
+        None => invalid("name the repository as `owner/name`, or its address"),
+    }
+}
+
+/// `path`, once it is a path in a repository: an address where only a path
+/// belongs may hold a key, so it is refused, and never said back.
+fn plain_path(path: &str) -> R<&str> {
+    match path_may_be_address(path) {
+        true => invalid("a path is relative to its repository: `src/a.rs`, or `owner/name:src/a.rs` in one of several"),
+        false => Ok(path),
+    }
+}
+
+/// [`plain_path`] for a mark to withdraw, named as the page's `review_paths`
+/// lists it: `owner/name:@scope/a.ts` is one too where the project has no such
+/// repository. It is only compared with the marks, never kept or said back.
+fn marked_path(path: &str) -> R<&str> {
+    match split_watch_path(path) {
+        (Some(repo), inside) if !path_may_be_address(repo) => plain_path(inside),
+        _ => plain_path(path),
+    }
+}
+
+/// What a caller is told of the entry at `at` of its `list`, refused for what
+/// may hold a key: which one it is, as it is never said back.
+fn in_entry<T>(list: &str, at: usize, read: R<T>) -> R<T> {
+    match read {
+        Err(Stop::No(Rejected::Invalid { reason })) => invalid(format!("entry {} of `{list}`: {reason}", at + 1)),
+        read => read,
+    }
+}
+
+/// The paths a page watches, as it keeps them: each normalized, one in a
+/// repository of its own under that repository's key (`owner/name:src/**`).
 fn paths(given: &[String]) -> R<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
-    for path in given {
-        let path = norm_path(path);
+    for (at, path) in given.iter().enumerate() {
+        let (repo, path) = split_watch_path(path);
+        let repo = in_entry("watch_paths", at, repo.map(repo_named).transpose())?;
+        let path = norm_path(in_entry("watch_paths", at, plain_path(path))?);
         if path.is_empty() {
             return invalid("a watched path cannot be empty");
         }
         if path.split('/').any(|part| part == "..") {
-            return invalid(format!("a watched path stays inside the repository: `{path}`"));
+            // Never said back: what is before the `..` may be a key.
+            return invalid("a watched path stays inside the repository: leave out `..`");
         }
+        let path = match repo {
+            Some(repo) => format!("{repo}:{path}"),
+            None => path,
+        };
         if !out.contains(&path) {
             // Refused at the first path past the most: a long list costs
             // `WIKI_LIST_MOST` comparisons per path, never its own length.
@@ -444,8 +494,8 @@ pub(crate) fn retention_purge(ctx: &mut Ctx, page: &mut WikiPage, takes: &dyn Fn
         )?
         .execute(rusqlite::params![RETENTION_REMOVED_LINE, RowKind::WikiPage.as_str(), id, EventKind::WikiWritten.as_str()])?;
     ctx.conn
-        .prepare_cached("UPDATE events SET detail = json_replace(detail, '$.reason', ?1) WHERE row_kind = ?2 AND row_id = ?3 AND kind = ?4")?
-        .execute(rusqlite::params![RETENTION_REMOVED_LINE, RowKind::WikiPage.as_str(), id, EventKind::WikiFlaggedStale.as_str()])?;
+        .prepare_cached("UPDATE events SET detail = json_replace(detail, '$.reason', ?1) WHERE row_kind = ?2 AND row_id = ?3 AND kind IN (?4, ?5)")?
+        .execute(rusqlite::params![RETENTION_REMOVED_LINE, RowKind::WikiPage.as_str(), id, EventKind::WikiFlaggedStale.as_str(), EventKind::WikiReviewCleared.as_str()])?;
     ctx.emit(
         EventKind::WikiWritten,
         ctx::row_ref(&*page),
@@ -475,6 +525,9 @@ fn checked(page: &mut WikiPage, now: Millis) {
     page.stale_at = None;
     page.needs_review = false;
     page.review_paths.clear();
+    page.review_paths_cut = false;
+    // Seen now, with the page: its own sources from here on.
+    page.review_commits.clear();
 }
 
 pub(crate) fn write(ctx: &mut Ctx, a: &WikiWrite) -> R<Output> {
@@ -605,6 +658,8 @@ pub(crate) fn write(ctx: &mut Ctx, a: &WikiWrite) -> R<Output> {
                 stale_at: None,
                 needs_review: false,
                 review_paths: Vec::new(),
+                review_commits: Vec::new(),
+                review_paths_cut: false,
                 archived: false,
                 updated_by: ctx.actor.clone(),
                 rev: Revision::ZERO,
@@ -674,7 +729,7 @@ pub(crate) fn write(ctx: &mut Ctx, a: &WikiWrite) -> R<Output> {
             let directed = match page.pinned && !same && matches!(ctx.actor, Actor::Thread { .. }) && asked_page {
                 true => match directed_in(ctx, &wiki)? {
                     Some(auth) => Some(auth),
-                    None => return ask_for_pinned(ctx, &wiki, &page, a, &summary, trimmed),
+                    None => return ask_for_pinned(ctx, &wiki, &page, a, &summary, watch, trimmed),
                 },
                 false => None,
             };
@@ -738,7 +793,7 @@ pub(crate) fn write(ctx: &mut Ctx, a: &WikiWrite) -> R<Output> {
 /// says now and what it would say; the member's yes writes it as the
 /// member, if the page is still at the version the thread read. If it has
 /// moved on, the ask is closed and the thread told to read it again.
-fn ask_for_pinned(ctx: &mut Ctx, wiki: &Wiki, page: &WikiPage, a: &WikiWrite, summary: &str, trimmed: Option<(Vec<ThreadId>, Vec<String>)>) -> R<Output> {
+fn ask_for_pinned(ctx: &mut Ctx, wiki: &Wiki, page: &WikiPage, a: &WikiWrite, summary: &str, watch: Option<Vec<String>>, trimmed: Option<(Vec<ThreadId>, Vec<String>)>) -> R<Output> {
     let Actor::Thread { thread } = ctx.actor.clone() else {
         return not_allowed("only a thread's write of a pinned page is asked");
     };
@@ -747,6 +802,9 @@ fn ask_for_pinned(ctx: &mut Ctx, wiki: &Wiki, page: &WikiPage, a: &WikiWrite, su
     command.contact = wiki.contact_id();
     // The summary it would land with, as the member's yes writes it.
     command.summary = Some(summary.to_owned());
+    // And its watched paths as the page would keep them, so a repository
+    // written another way is shown as no change.
+    command.watch_paths = watch;
     // Sources over `WIKI_LIST_MOST` are kept as the write trimmed them.
     if let Some((threads, commits)) = trimmed {
         command.source_threads = threads;
@@ -1293,26 +1351,32 @@ fn open_wiki_asks(ctx: &Ctx, of: &WikiOf) -> R<Vec<Command>> {
 /// unpinned page only a single-page move takes stays writable: neither is
 /// held. None when no ask holds it.
 fn open_ask_holding_page(ctx: &Ctx, of: &WikiOf, page: &WikiPage) -> R<Option<String>> {
-    for command in open_wiki_asks(ctx, of)? {
-        match &command {
-            Command::WikiWrite(w) if w.slug.trim() == page.slug => return Ok(Some(page.slug.clone())),
+    Ok(held_by_one_of(&open_wiki_asks(ctx, of)?, page))
+}
+
+/// [`open_ask_holding_page`], for one who looks at many pages and has read
+/// the wiki's open asks once ([`open_wiki_asks`]).
+fn held_by_one_of(asks: &[Command], page: &WikiPage) -> Option<String> {
+    for command in asks {
+        match command {
+            Command::WikiWrite(w) if w.slug.trim() == page.slug => return Some(page.slug.clone()),
             Command::WikiMove(m) => {
                 let (from, to) = (m.from.trim().trim_end_matches('/'), m.to.trim().trim_end_matches('/'));
                 if m.recursive && wiki_under(&page.slug, from) {
-                    return Ok(Some(from.to_owned()));
+                    return Some(from.to_owned());
                 }
                 let named = match &m.expect {
                     Some(expect) => expect.pages.iter().any(|moving| moving.page == page.id) || expect.pinned_links.contains(&page.id),
                     None => !m.recursive && (page.slug == from || page.slug == to),
                 };
                 if page.pinned && named {
-                    return Ok(Some(page.slug.clone()));
+                    return Some(page.slug.clone());
                 }
             }
             _ => {}
         }
     }
-    Ok(None)
+    None
 }
 
 /// The folder of an open ask in the wiki `of` to move a whole folder that a
@@ -1684,6 +1748,8 @@ pub(crate) fn split(ctx: &mut Ctx, a: &WikiSplit) -> R<Output> {
             stale_at: page.stale_at,
             needs_review: page.needs_review,
             review_paths: page.review_paths.clone(),
+            review_commits: page.review_commits.clone(),
+            review_paths_cut: page.review_paths_cut,
             archived: false,
             updated_by: ctx.actor.clone(),
             rev: Revision::ZERO,
@@ -2149,15 +2215,20 @@ pub(crate) fn check_watch_paths(ctx: &mut Ctx, a: &WikiCheckWatchPaths) -> R<Out
     if a.paths.len() > 1_000 {
         return invalid("at most 1000 paths at once");
     }
-    let commit = a.commit.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
+    let known = known_repos(&project);
+    let (repo, touched) = touched_in(&project, &known, a.repo.as_deref(), &a.paths, plain_path)?;
+    let commit = note(a.commit.as_deref());
     let pages = ctx.list::<WikiPage>("project = ? AND archived = 0", &[Sql::Text(project.id.to_string())])?;
     let (mut flagged, mut watched) = (0, 0);
+    // A page watches one of them in a repository the call did not name.
+    let mut elsewhere = false;
     for mut page in pages {
         if page.watch_paths.is_empty() {
             continue;
         }
-        let hit = page.watches_any(a.paths.iter().map(String::as_str));
+        let hit = page.watches(&touched);
         if hit.is_empty() {
+            elsewhere = elsewhere || (repo.is_none() && page.watches_in_a_repo_unnamed(&touched));
             continue;
         }
         watched += 1;
@@ -2172,14 +2243,28 @@ pub(crate) fn check_watch_paths(ctx: &mut Ctx, a: &WikiCheckWatchPaths) -> R<Out
         page.needs_review = true;
         page.review_paths = merged(&page.review_paths, &hit);
         if let Some(commit) = &commit {
+            // Only a check has named it: it goes with the marks it made.
+            if !page.source_commits.iter().any(|seen| same_commit(seen, commit)) {
+                page.review_commits = merged(&page.review_commits, std::slice::from_ref(commit));
+            }
             page.source_commits = merged(&page.source_commits, std::slice::from_ref(commit));
         }
         ctx.put(&mut page)?;
-        ctx.emit(EventKind::WikiNeedsReview, ctx::row_ref(&page), with_contact(&page.contact, json!({ "project": page.project, "slug": page.slug, "paths": hit, "commit": commit, "by": ctx.actor })));
+        let mut detail = json!({ "project": page.project, "slug": page.slug, "paths": hit, "commit": commit, "by": ctx.actor });
+        if let Some(repo) = &repo {
+            detail["repo"] = json!(repo);
+        }
+        ctx.emit(EventKind::WikiNeedsReview, ctx::row_ref(&page), with_contact(&page.contact, detail));
         flagged += 1;
     }
     if flagged == 0 && watched > 0 {
         return Ok(Output::Skipped { reason: "every watching wiki page is already up to date for that commit".into() });
+    }
+    if flagged == 0 && elsewhere {
+        return Ok(Output::Skipped { reason: "no unscoped wiki page watches those paths; pass `repo` (`owner/name`) to check repository-scoped watch paths".into() });
+    }
+    if flagged == 0 && !known.is_empty() && repo.as_ref().is_some_and(|repo| !known.contains(repo)) {
+        return Ok(Output::Skipped { reason: "no wiki page watches those paths there: `repo` is not one of the project's repositories, so check its name (`owner/name`)".into() });
     }
     if flagged == 0 {
         return Ok(Output::Skipped { reason: "no wiki page of the project watches those paths".into() });
@@ -2187,6 +2272,141 @@ pub(crate) fn check_watch_paths(ctx: &mut Ctx, a: &WikiCheckWatchPaths) -> R<Out
     if project.state == ProjectState::Active {
         bring_review_forward(ctx, &project.id)?;
     }
+    Ok(Output::Done)
+}
+
+/// The repository a call names for its paths, by its key, and the paths,
+/// each in the repository it names itself, else in that one. With none
+/// named, a project's only repository is the one they are in, though they
+/// are not said with it. A path names a repository by its address, or by the
+/// call's name or one the project has (`known`): any other `:` is part of a
+/// file's name. One naming another repository than the call's is refused, as
+/// is one `plain` refuses ([`plain_path`], [`marked_path`]).
+fn touched_in(project: &Project, known: &[String], repo: Option<&str>, paths: &[String], plain: fn(&str) -> R<&str>) -> R<(Option<String>, Vec<TouchedPath>)> {
+    let repo = repo.map(str::trim).filter(|repo| !repo.is_empty()).map(repo_named).transpose()?;
+    let only = only_repo(project);
+    let names: Vec<String> = known.iter().chain(&repo).cloned().collect();
+    let mut touched = Vec::with_capacity(paths.len());
+    for (at, path) in paths.iter().enumerate() {
+        let (own, inside) = split_known_path(path, &names);
+        let own = in_entry("paths", at, own.map(repo_named).transpose())?;
+        in_entry("paths", at, plain(inside))?;
+        if own.is_some() && repo.is_some() && own != repo {
+            return invalid("one of `paths` names another repository than `repo`: leave out `repo`, and write each path as `owner/name:path`");
+        }
+        touched.extend(TouchedPath::read_among(path, repo.as_deref(), &names).map(|path| path.assumed_in(only.as_deref())));
+    }
+    Ok((repo, touched))
+}
+
+/// The keys of a project's repositories.
+fn known_repos(project: &Project) -> Vec<String> {
+    project.settings.repos.iter().filter_map(|link| watch_repo_key(&link.repo)).collect()
+}
+
+/// The key of a project's repository, when it has exactly one.
+fn only_repo(project: &Project) -> Option<String> {
+    match project.settings.repos.as_slice() {
+        [only] => watch_repo_key(&only.repo),
+        _ => None,
+    }
+}
+
+/// Withdraws review marks a mistaken `wiki.check_watch_paths` made. It is
+/// no check of the page: `verified_at`, `stale_reason` and `stale_at` stay
+/// as they are, and a page with other marks still needs review. A page an
+/// open ask holds keeps its marks against a thread acting on its own, as
+/// [`verify`] leaves it: refused where it is named, passed over where the
+/// marks of many are withdrawn.
+pub(crate) fn clear_review(ctx: &mut Ctx, a: &WikiClearReview) -> R<Output> {
+    let project = project_for(ctx, a.project.as_ref())?;
+    if a.paths.len() > 1_000 {
+        return invalid("at most 1000 paths at once");
+    }
+    let known = known_repos(&project);
+    let (repo, named) = touched_in(&project, &known, a.repo.as_deref(), &a.paths, marked_path)?;
+    if a.slug.is_none() && a.paths.is_empty() && repo.is_none() {
+        return invalid("name the marks to withdraw: a page's `slug`, the `paths` marked, or their `repo`");
+    }
+    let commit = note(a.commit.as_deref());
+    let reason = note(a.reason.as_deref());
+    let only = only_repo(&project);
+    let id = project.id.clone();
+    let wiki = Wiki::Project(project);
+    // Read once, however many pages are marked.
+    let asks = match held_by_open_asks(ctx, &wiki)? {
+        true => open_wiki_asks(ctx, &wiki.of())?,
+        false => Vec::new(),
+    };
+    let pages = match &a.slug {
+        Some(slug) => {
+            let page = need_page(ctx, &wiki, slug)?;
+            if page.archived {
+                return invalid("the page is archived: unarchive it first");
+            }
+            if !page.needs_review {
+                return Ok(Output::Skipped { reason: "the page is not marked for review".into() });
+            }
+            vec![page]
+        }
+        None => ctx.list::<WikiPage>("project = ? AND archived = 0", &[Sql::Text(id.to_string())])?,
+    };
+    // Every mark of the page: only `slug` was named.
+    let whole = a.paths.is_empty() && repo.is_none();
+    let withdrawn = |mark: &str| {
+        whole
+            || TouchedPath::read_among(mark, None, &known).map(|mark| mark.assumed_in(only.as_deref())).is_some_and(|mark| match &repo {
+                Some(repo) if a.paths.is_empty() => mark.is_in(repo),
+                _ => named.iter().any(|one| one.is_same(&mark)),
+            })
+    };
+    let mut cleared_any = false;
+    let mut left = None;
+    for mut page in pages {
+        if !page.needs_review {
+            continue;
+        }
+        let was_full = page.review_paths.len() >= WIKI_LIST_MOST;
+        let (cleared, remaining): (Vec<String>, Vec<String>) = std::mem::take(&mut page.review_paths).into_iter().partition(|mark| withdrawn(mark));
+        // A mark with no paths kept is withdrawn whole or not at all.
+        if cleared.is_empty() && !(whole && remaining.is_empty()) {
+            continue;
+        }
+        if let Some(on) = held_by_one_of(&asks, &page) {
+            left.get_or_insert(on);
+            continue;
+        }
+        // A full list keeps the newest marks alone: one of another change may
+        // have been pushed out, so the page is looked at all the same.
+        page.review_paths_cut = !whole && (page.review_paths_cut || was_full);
+        page.needs_review = !remaining.is_empty() || page.review_paths_cut;
+        page.review_paths = remaining;
+        if let Some(commit) = &commit {
+            page.source_commits.retain(|seen| !same_commit(seen, commit));
+            page.review_commits.retain(|seen| !same_commit(seen, commit));
+        }
+        if !page.needs_review {
+            // No mark is left, and no one checked the page for the commits
+            // behind them: a later check for one marks it again, by its full
+            // or its short SHA.
+            let unseen = std::mem::take(&mut page.review_commits);
+            page.source_commits.retain(|seen| !unseen.iter().any(|one| same_commit(seen, one)));
+        }
+        ctx.put(&mut page)?;
+        ctx.emit(
+            EventKind::WikiReviewCleared,
+            ctx::row_ref(&page),
+            json!({ "project": page.project, "slug": page.slug, "cleared_paths": cleared, "remaining_paths": page.review_paths, "needs_review": page.needs_review, "commit": commit, "reason": reason, "by": ctx.actor }),
+        );
+        cleared_any = true;
+    }
+    if !cleared_any {
+        if let Some(on) = left {
+            return left_for_the_member(&on);
+        }
+        return Ok(Output::Skipped { reason: "no wiki page is marked for review for those: name each path as the page's `review_paths` lists it (`owner/name:path` where it says so)".into() });
+    }
+    put_review_back(ctx, &id)?;
     Ok(Output::Done)
 }
 
@@ -2272,6 +2492,24 @@ fn bring_review_forward(ctx: &mut Ctx, project: &ProjectId) -> R<()> {
         sched.next_run_at = Some(next);
         ctx.put(&mut sched)?;
     }
+    Ok(())
+}
+
+/// Marks were withdrawn: an early wake still pending, with no flagged page
+/// left it may act on, goes back to the member's grid
+/// ([`bring_review_forward`] undone). One whose slot has passed runs that
+/// slot's review, and stays.
+fn put_review_back(ctx: &mut Ctx, project: &ProjectId) -> R<()> {
+    let mut sched = schedule_of(ctx, project)?;
+    let (Some(every), Some(at), Some(base)) = (sched.cadence.every_ms(), sched.next_run_at, sched.set_at) else {
+        return Ok(());
+    };
+    let slot_passed = next_slot(base, every, at) <= ctx.now;
+    if !off_grid(&sched, at, every) || slot_passed || any_actionable(ctx, project)? {
+        return Ok(());
+    }
+    sched.next_run_at = Some(next_slot(base, every, ctx.now));
+    ctx.put(&mut sched)?;
     Ok(())
 }
 
@@ -2810,7 +3048,8 @@ fn rows_told<T: ctx::Stored>(ctx: &Ctx, project: &ProjectId, cond: &str, mut tel
 }
 
 /// An ask in full: its question, the choices it gave, what was answered and
-/// by whom, or why it was withdrawn and the rule that answers it.
+/// by whom, or why it was withdrawn (as a thread is told it,
+/// [`super::run::withdrawal_told`]) and the rule that answers it.
 /// Only one made of plain questions, whose every word fits here; any other (a
 /// draft, a setting's change, a payment, a sign-in, a private answer, blocks,
 /// figures or files) is its tool's to show.
@@ -2861,7 +3100,10 @@ fn ask_told(ask: &Ask) -> R<Told> {
     told["on"] = json!(day(ask.parts.iter().filter_map(|part| part.answer.as_ref().map(|answer| answer.at)).max().unwrap_or(ask.raised.at)));
     told["parts"] = json!(parts);
     if let Some(withdrawn) = &ask.withdrawn {
-        let why = facts(withdrawn, &["note", "rule"])?;
+        let mut why = facts(withdrawn, &["note", "rule"])?;
+        if let Some(serde_json::Value::String(note)) = why.get_mut("note") {
+            *note = super::run::withdrawal_told(note).to_owned();
+        }
         if why.as_object().is_some_and(|why| !why.is_empty()) {
             told["withdrawn"] = why;
         }
@@ -3607,6 +3849,12 @@ mod tests {
         };
         let Told::Whole(told) = ask_told(&dismissed(json!({}))).unwrap() else { panic!("a dismissal in words is told") };
         assert_eq!(told["withdrawn"], json!({ "note": "Not now" }));
+        // Withdrawn with its turn by a hub from before, never why that turn
+        // was cut short.
+        let mut cut = dismissed(json!({ "explicit": false }));
+        cut.withdrawn.as_mut().unwrap().note = "the turn it was asked in was cut short (SECRET Office Mac went away)".into();
+        let Told::Whole(told) = ask_told(&cut).unwrap() else { panic!("one cut short is told") };
+        assert_eq!(told["withdrawn"], json!({ "note": "the turn it was asked in was cut short" }));
         for with in [
             json!({ "note_files": ["att_01M97EWDP5QCEZDEZM20FGYDE0"] }),
             json!({ "note": "", "note_files": ["att_01M97EWDP5QCEZDEZM20FGYDE0"] }),

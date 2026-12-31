@@ -751,8 +751,8 @@ fn describe_answers_at_once_without_a_key_or_the_network() {
     );
     // v1.1: what a thread's sandbox needs, outside `fields` (a v1 hub
     // refuses a field it does not know), and `create`'s new options.
-    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true, "renew": true }));
-    assert_eq!(out.json["create"], json!(["project", "ttl", "from", "inbound", "isolated", "size", "job", "ephemeral"]));
+    assert_eq!(out.json["capabilities"], json!({ "endpoint": true, "resume": true, "renew": true, "daemon": true }));
+    assert_eq!(out.json["create"], json!(["project", "ttl", "from", "inbound", "isolated", "size", "job", "ephemeral", "endpoint_port"]));
 }
 
 #[test]
@@ -1235,7 +1235,7 @@ fn resume_moves_a_thread_s_auto_stop_on_and_never_a_job_s() {
     let out = mock.run(&["resume", "--", "sbx_t"]);
     assert_eq!((out.code, out.json.clone()), (0, json!({ "id": "sbx_t", "state": "running" })), "{}", out.stdout);
     assert_eq!(bodies(&mock, "PATCH", "/sandboxes/sbx_t").len(), 3);
-    assert!(out.stderr.starts_with("warning: the sandbox's auto-stop was not moved on: boat.dev answered 500"), "{}", out.stderr);
+    assert!(out.stderr.starts_with("warning: sandbox sbx_t's auto-stop was not moved on: boat.dev answered 500"), "{}", out.stderr);
 }
 
 /// Where each request was in the order boat.dev saw them.
@@ -2500,8 +2500,16 @@ fn create_asks_a_transient_post_failure_again_under_the_same_key() {
     assert_eq!(mock.state.lock().unwrap().made, 1);
 }
 
+/// `create`'s answer for a sandbox that failed (`why`) and could not be deleted:
+/// `starting`, with its id, and both reasons on one line of stderr.
+fn kept(out: &Out, id: &str, why: &str) {
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": id, "state": "starting", "image": "default" })), "{}", out.stdout);
+    let said = out.stderr.lines().collect::<Vec<_>>();
+    assert!(said.len() == 1 && said[0].starts_with(&format!("warning: sandbox {id} failed and could not be deleted")) && said[0].contains(why) && said[0].contains("; its delete: "), "{}", out.stderr);
+}
+
 /// A failed sandbox boat.dev will not delete ends the tries: no fresh one
-/// runs beside it, and the failure names it so it can be deleted.
+/// runs beside it, and it is answered by its id so pill can destroy it.
 #[test]
 fn create_asks_no_fresh_sandbox_when_the_failed_one_cannot_be_deleted() {
     // Failed to start, and its delete refused.
@@ -2513,9 +2521,8 @@ fn create_asks_no_fresh_sandbox_when_the_failed_one_cannot_be_deleted() {
         s.delete_answer = Some(500);
     }
     let out = mock.run(&["create", "--image", "default", "--thread", "thr_d"]);
-    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("create_failed")), "{}", out.stdout);
-    let message = out.json["error"]["message"].as_str().unwrap();
-    assert!(message.contains("sbx_1 did not start (it is error); it could not be deleted (") && message.contains("500") && message.ends_with(", so no fresh one was asked"), "{message}");
+    kept(&out, "sbx_1", "sbx_1 did not start (it is error)");
+    assert!(out.stderr.contains("500"), "{}", out.stderr);
     let Asked { posts, deletes, .. } = asked(&mock);
     assert_eq!((posts, deletes.len()), (1, 1));
     assert_eq!(mock.state.lock().unwrap().made, 1);
@@ -2529,15 +2536,12 @@ fn create_asks_no_fresh_sandbox_when_the_failed_one_cannot_be_deleted() {
         s.delete_answer = Some(500);
     }
     let out = mock.run(&["create", "--image", "default", "--thread", "thr_e"]);
-    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("create_failed")), "{}", out.stdout);
-    let message = out.json["error"]["message"].as_str().unwrap();
-    assert!(message.contains("sbx_1 could not make /home/user/work") && message.contains("; it could not be deleted (") && message.ends_with(", so no fresh one was asked"), "{message}");
+    kept(&out, "sbx_1", "sbx_1 could not make /home/user/work");
     let Asked { posts, .. } = asked(&mock);
     assert_eq!(posts, 1);
     assert_eq!(mock.state.lock().unwrap().made, 1);
 
-    // The last attempt's sandbox not deleted: said, with why, and never as
-    // a fresh one held back.
+    // The last attempt's sandbox not deleted: that one is answered.
     let mock = Mock::start();
     {
         let mut s = mock.state.lock().unwrap();
@@ -2547,9 +2551,7 @@ fn create_asks_no_fresh_sandbox_when_the_failed_one_cannot_be_deleted() {
         s.delete_answer = Some(500);
     }
     let out = mock.run(&["create", "--image", "default", "--thread", "thr_f"]);
-    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("create_failed")), "{}", out.stdout);
-    let message = out.json["error"]["message"].as_str().unwrap();
-    assert!(message.contains("sbx_3 did not start (it is error); it could not be deleted (") && message.ends_with(") (after 3 attempts)") && !message.contains("no fresh one"), "{message}");
+    kept(&out, "sbx_3", "sbx_3 did not start (it is error)");
     assert_eq!(asked(&mock).posts, 3);
 
     // Already gone (404 or 410) is deleted: a fresh one is asked.
@@ -2699,9 +2701,7 @@ fn create_ends_its_calls_after_the_post_within_the_wait() {
         s.delete_hangs = true;
     }
     let out = mock.run_with(&["create", "--image", "default", "--thread", "thr_x"], None, &short);
-    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("create_failed")), "{}", out.stdout);
-    let message = out.json["error"]["message"].as_str().unwrap();
-    assert!(message.contains("sbx_1 did not start (it is error); it could not be deleted (") && !message.contains("attempts"), "{message}");
+    kept(&out, "sbx_1", "sbx_1 did not start (it is error)");
     assert!(out.took < Duration::from_secs(5), "{:?}", out.took);
     assert_eq!((asked(&mock).posts, mock.state.lock().unwrap().made), (1, 1));
 }
@@ -2915,7 +2915,8 @@ fn resume_says_overloaded_when_boat_dev_is_busy_and_exec_does_not() {
 }
 
 /// A sandbox boat.dev made and then refuses to show is there all the same:
-/// deleted, and said by its id, never as a refusal to make it.
+/// deleted, and never told as a refusal to make it. One that cannot be deleted
+/// is answered by its id.
 #[test]
 fn a_look_refused_once_made_deletes_the_sandbox_and_says_its_id() {
     for status in [401, 403] {
@@ -2927,10 +2928,14 @@ fn a_look_refused_once_made_deletes_the_sandbox_and_says_its_id() {
                 s.delete_answer = (!deletes).then_some(500);
             }
             let out = mock.run(&["create", "--image", "default", "--thread", "thr_l", "--ttl", "4500", "--job", "job_l"]);
-            assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("create_failed")), "{status}: {}", out.stdout);
-            let message = out.json["error"]["message"].as_str().unwrap();
-            assert!(message.contains("sandbox sbx_1") && message.contains(&status.to_string()), "{message}");
-            assert_eq!(message.contains("could not be deleted"), !deletes, "{message}");
+            if deletes {
+                assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("create_failed")), "{status}: {}", out.stdout);
+                let message = out.json["error"]["message"].as_str().unwrap();
+                assert!(message.contains("sandbox sbx_1") && message.contains(&status.to_string()), "{message}");
+                assert_eq!(out.stderr, "");
+            } else {
+                kept(&out, "sbx_1", &format!("could not be looked at: boat.dev answered {status}"));
+            }
             assert_eq!(mock.state.lock().unwrap().sandboxes.contains_key("sbx_1"), !deletes, "{status}");
             assert_eq!(asked(&mock).posts, 1, "no fresh one is asked");
         }

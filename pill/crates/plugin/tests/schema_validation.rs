@@ -1156,6 +1156,12 @@ fn the_new_kinds_are_closed() {
         m["capabilities"]["closed_inbound"] = json!("private-only");
         m["capabilities"]["create"] = json!(["inbound"]);
     });
+    // The v1.2 and v1.4 capabilities; a misspelt one is still refused.
+    for key in ["bind_all_interfaces", "endpoint_revoke"] {
+        cases.valid(&format!("a place that says {key}"), place(), |m| m["capabilities"][key] = json!(true));
+        cases.refused(&format!("a place whose {key} is no boolean"), place(), |m| m["capabilities"][key] = json!("yes"), &format!("/capabilities/{key}"), "type");
+    }
+    cases.refused("a misspelt capability", place(), |m| m["capabilities"]["endpoint_revokes"] = json!(true), "/capabilities/endpoint_revokes", "propertyNames");
 }
 
 /// The hub's `CREATE_OPTIONS`, read from its source: this crate does not
@@ -3324,6 +3330,55 @@ fn a_secret_config_file_reads_alike_in_the_schema_and_the_validator() {
         m["runtime"]["blocked_flags"] = json!([{ "flag": "--config" }]);
         m["profiles"]["secret_config_file"] = json!({ "flag": "--config", "entries": { "token": { "secret": "token" } } });
     }, at, "false");
+}
+
+/// `itm_01MA5TKEHPPHYTZ38Y4XRV0RAG`: `profiles.pinned_config_file`
+/// (Conftest's `conftest --config-file`), as the schema and
+/// `IntegrationManifest::check` both read it.
+#[test]
+fn a_pinned_config_file_reads_alike_in_the_schema_and_the_validator() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let conftest = read_json(&pill_dir().join("plugins/integrations/conftest/pill-plugin.json"));
+    assert_eq!(conftest["profiles"]["pinned_config_file"], json!({ "flag": "--config-file", "extension": "toml" }));
+    let set = |key: &'static str, value: Value| move |m: &mut Value| m["profiles"]["pinned_config_file"][key] = value.clone();
+    cases.valid("Conftest as shipped", conftest.clone(), |_| {});
+    cases.valid("a joined flag", conftest.clone(), set("flag", json!("--config-file=")));
+    cases.valid("a text of its own", conftest.clone(), set("content", json!("[a]\r\n\tb = \"é\"\n")));
+    let at = "/profiles/pinned_config_file";
+    cases.refused("a key the file does not take", conftest.clone(), set("path", json!("x.toml")), &format!("{at}/path"), "propertyNames");
+    cases.refused("a flag that is no flag", conftest.clone(), set("flag", json!("config-file")), &format!("{at}/flag"), "pattern");
+    cases.refused("a flag with a value", conftest.clone(), set("flag", json!("--config-file=/tmp/x")), &format!("{at}/flag"), "pattern");
+    for extension in ["", ".toml", "TOML", "tar.gz", "../x", "abcdefghijklmnopq"] {
+        cases.refused("an extension that is none", conftest.clone(), set("extension", json!(extension)), &format!("{at}/extension"), "pattern");
+    }
+    for content in ["a\u{0}b", "a\u{1b}[31m", "a\u{85}b"] {
+        cases.refused("a control character", conftest.clone(), set("content", json!(content)), &format!("{at}/content"), "pattern");
+    }
+    cases.refused("a text past its cap", conftest.clone(), set("content", json!("x".repeat(65_537))), &format!("{at}/content"), "maxLength");
+    for key in ["flag", "extension"] {
+        cases.refused("one left out", conftest.clone(), move |m| {
+            m["profiles"]["pinned_config_file"].as_object_mut().unwrap().remove(key);
+        }, at, "required");
+    }
+    let pinned = |m: &mut Value| {
+        m["runtime"]["blocked_flags"] = json!([{ "flag": "--config" }]);
+        m["profiles"]["pinned_config_file"] = json!({ "flag": "--config", "extension": "toml" });
+    };
+    // An audited built-in's alone.
+    cases.refused("a custom plugin's file", template(), pinned, at, "false");
+    cases.refused("a file of one that is not built in", conftest.clone(), |m| m["built_in"] = json!(false), at, "false");
+    cases.refused("a stdio MCP server's file", template(), |m| {
+        m["runtime"]["mode"] = json!("stdio_mcp");
+        m.as_object_mut().unwrap().remove("triggers");
+        pinned(m);
+    }, at, "false");
+    // A run has one config file.
+    let contabo = read_json(&pill_dir().join("plugins/integrations/contabo/pill-plugin.json"));
+    cases.refused("both config files", contabo, |m| {
+        m["runtime"]["blocked_flags"].as_array_mut().unwrap().push(json!({ "flag": "--settings" }));
+        m["profiles"]["pinned_config_file"] = json!({ "flag": "--settings", "extension": "toml" });
+    }, "/profiles", "not");
 }
 
 /// `itm_01MAXR18ZPA5CN0MSC5XQDS0MB`: `profiles.session_scope_env`, a `cli`'s

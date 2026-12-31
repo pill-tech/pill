@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ENDS, ROUND } from "./pill-ends.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -268,7 +269,7 @@ test("an ask with a web page, a text page and a Markdown page, each drawn as wha
       // from the ask with no edge drawn round it, the web page's sheet set into its tray with corners of its own.
       const soft = await app.run(`(() => {
         const h = ${board}, cs = (el) => getComputedStyle(el);
-        const pill = (el) => { const r = el.getBoundingClientRect(); return parseFloat(cs(el).borderTopLeftRadius) >= Math.min(r.width, r.height) / 2 - 1; };
+        const pill = (el) => ${ENDS}(el).off <= ${ROUND};
         const parts = [...h.querySelectorAll('.pgr-v [data-slot=segmented-control-item]')], acts = [...h.querySelectorAll('.pgr-a > button')];
         const tray = h.querySelector('.pgr-c.is-html .vhv > .vpw'), ts = cs(tray), tr = tray.getBoundingClientRect(), sheet = tray.querySelector('iframe.vfr').getBoundingClientRect();
         const others = [${section("Release notes")}, ${section("Launch plan")}].map((x) => cs(x.querySelector('.pgr-c')));
@@ -1274,7 +1275,7 @@ const surfaceAt = `(() => {
     over: t.scrollWidth > t.clientWidth + 1 || (t.closest('.dlv-tool-row, .dlv-bottom, .dlv-bar-slot')?.scrollWidth ?? 0) > (t.closest('.dlv-tool-row, .dlv-bottom, .dlv-bar-slot')?.clientWidth ?? 0) + 1,
     ownRow: dlv.querySelectorAll('.dla-html .dla-tools').length,
     // Soft and flat here too: each track a pill, its parts and Full screen pills, none ringed.
-    pills: tracks.every((x) => parseFloat(getComputedStyle(x, '::before').borderTopLeftRadius) >= 16) && tools.every((x) => { const r = x.getBoundingClientRect(); return parseFloat(getComputedStyle(x).borderTopLeftRadius) >= Math.min(r.width, r.height) / 2 - 1; }),
+    pills: tracks.every((x) => parseFloat(getComputedStyle(x, '::before').borderTopLeftRadius) >= 16) && tools.every((x) => ${ENDS}(x).off <= ${ROUND}),
     rings: tools.filter((x) => x.getAttribute('aria-checked') === 'true').map((x) => getComputedStyle(x).boxShadow).filter((x) => x !== 'none'),
   };
 })()`;

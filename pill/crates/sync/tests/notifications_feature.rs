@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use pill_proto::client::{ClientFrame, FeedFrame, Hello, Ping};
-use pill_proto::notifications::{ClientNotification, Focus, NotifyDismiss, PushProvider, PushSecret, RegisterPush, NOTIFICATIONS_FEATURE};
+use pill_proto::notifications::{ClientNotification, Focus, NotifyDismiss, PushProvider, PushSecret, RegisterPush, NOTIFICATIONS_FEATURE, NOTIFICATION_CHANNELS_FEATURE};
 use pill_sync::DeviceNotice;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -38,6 +38,7 @@ fn notification() -> ClientNotification {
         sound: Some("default".into()),
         quick_approve: None,
         quick_reply: None,
+        channel: None,
     }
 }
 
@@ -62,6 +63,25 @@ async fn hang_up(hub: &Hub, mut client: Client) {
         assert!(Instant::now() < end, "the line was never let go");
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
+}
+
+/// The welcome says `notification_channels_v1` to an app that said it, beside
+/// `notifications_v1`; an app from before it is told only what it said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_welcome_says_in_app_and_push_are_apart_to_an_app_that_knows_it() {
+    let hub = Hub::start(quick()).await;
+    let both = vec![NOTIFICATIONS_FEATURE.to_owned(), NOTIFICATION_CHANNELS_FEATURE.to_owned()];
+    let mut app = Client::dial(hub.addr, Hello { token: "owner".into(), features: both.clone(), ..Hello::default() }).await;
+    app.catch_up().await;
+    let mut said = app.welcomed.as_ref().map(|w| w.features.clone()).expect("a welcome");
+    said.sort();
+    let mut want = both;
+    want.sort();
+    assert_eq!(said, want);
+    let mut older = Client::dial(hub.addr, Hello { token: "owner".into(), features: vec![NOTIFICATIONS_FEATURE.into()], ..Hello::default() }).await;
+    older.catch_up().await;
+    assert_eq!(older.welcomed.as_ref().map(|w| w.features.clone()), Some(vec![NOTIFICATIONS_FEATURE.to_owned()]));
+    hub.stop();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

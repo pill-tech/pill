@@ -204,7 +204,7 @@ pub fn short_path(path: &str) -> String {
 
 /// A word that is a raw id (`thr_01M9...`, `itm_...`): a short lower-case
 /// prefix, `_`, and an id of at least 20 letters and digits.
-fn is_raw_id(word: &str) -> bool {
+pub(crate) fn is_raw_id(word: &str) -> bool {
     let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
     match word.split_once('_') {
         Some((prefix, id)) => (2..=4).contains(&prefix.len()) && prefix.chars().all(|c| c.is_ascii_lowercase()) && id.len() >= 20 && id.chars().all(|c| c.is_ascii_alphanumeric()),
@@ -966,10 +966,9 @@ fn personal(program: &str, args: &[String]) -> Option<Found> {
         "commerce" if has(&["order", "checkout", "place", "buy"]) => said("Placing an order", "Placed an order", C::Integration),
         "commerce" if has(&["search"]) => said("Searching products", "Searched products", C::Search),
         "commerce" => said("Checking orders", "Checked orders", C::Integration),
-        "himalaya" if has(&["send", "write", "reply", "forward"]) => said("Sending an email", "Sent an email", C::Message),
-        "himalaya" => said("Checking email", "Checked email", C::Message),
-        "imsg" if has(&["send"]) => said("Sending an iMessage", "Sent an iMessage", C::Message),
-        "imsg" => said("Checking iMessage", "Checked iMessage", C::Message),
+        "himalaya" => mail(args).map_or_else(|| said("Checking email", "Checked email", C::Message), |(active, done)| said(active, done, C::Message)),
+        "imsg" => imessage(args).map_or_else(|| said("Checking iMessage", "Checked iMessage", C::Message), |(active, done)| said(active, done, C::Message)),
+        "wacli" => whatsapp(args).map_or_else(|| said("Checking WhatsApp", "Checked WhatsApp", C::Message), |(active, done)| said(active, done, C::Message)),
         "wa" if has(&["send"]) => said("Sending a WhatsApp message", "Sent a WhatsApp message", C::Message),
         "wa" => said("Checking WhatsApp", "Checked WhatsApp", C::Message),
         "msgs" => said("Searching messages", "Searched messages", C::Search),
@@ -1131,22 +1130,197 @@ fn js_tool(tool: &str, args: &[String]) -> Said {
     }
 }
 
+/// What `gh` was asked to do, by its subcommand: whether it looked at one
+/// thing or many, and what it changed. Never which: no number, name or
+/// address it was given. A subcommand nobody has words for is read as any
+/// integration's command line is ([`cli`]).
 fn github(args: &[String]) -> Said {
-    use ActionCategory as C;
-    let positional = positionals(args, &["-R", "--repo", "-L", "--limit", "--json", "-q", "--jq", "-b", "--body", "-t", "--title", "-H", "--head", "-B", "--base"]);
-    match (positional.first().copied().unwrap_or_default(), positional.get(1).copied().unwrap_or_default()) {
-        ("pr", "create") => said("Opening a pull request", "Opened a pull request", C::Integration),
-        ("pr", "merge") => said("Merging a pull request", "Merged a pull request", C::Integration),
-        ("pr", "comment" | "review") => said("Commenting on a pull request", "Commented on a pull request", C::Integration),
-        ("pr", _) => said("Checking pull requests", "Checked pull requests", C::Integration),
-        ("run", _) => said("Checking CI runs", "Checked CI runs", C::Integration),
-        ("issue", "create") => said("Opening an issue", "Opened an issue", C::Integration),
-        ("issue", _) => said("Checking issues", "Checked issues", C::Integration),
-        ("release", _) => said("Checking releases", "Checked releases", C::Integration),
-        ("api", _) => said("Calling GitHub", "Called GitHub", C::Integration),
-        ("repo", _) => said("Checking the repository", "Checked the repository", C::Integration),
-        _ => said("Using GitHub", "Used GitHub", C::Integration),
-    }
+    #[rustfmt::skip]
+    const TAKES: &[&str] = &[
+        "-R", "--repo", "-L", "--limit", "--json", "-q", "--jq", "-b", "--body", "-F", "--body-file", "-t", "--title", "--template", "-H", "--head", "-B", "--base", "-s", "--state", "-l", "--label",
+        "-a", "--assignee", "-A", "--author", "-S", "--search", "-w", "--workflow", "-j", "--job", "-n", "--name", "-m", "--milestone", "-p", "--project",
+    ];
+    let args = args.strip_prefix(&["gh".to_owned()]).unwrap_or(args);
+    let positional = positionals(args, TAKES);
+    let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
+    let (active, done) = match (positional.first().copied().unwrap_or_default(), positional.get(1).copied().unwrap_or_default()) {
+        ("api", _) => return github_api(args.iter().position(|arg| arg == "api").map_or(args, |at| &args[at + 1..])),
+        ("pr", "" | "list" | "ls" | "status") => ("Checking pull requests", "Checked pull requests"),
+        ("pr", "view") => ("Checking a pull request", "Checked a pull request"),
+        ("pr", "checks") => ("Checking pull request checks", "Checked pull request checks"),
+        ("pr", "diff") => ("Reading a pull request diff", "Read a pull request diff"),
+        ("pr", "create" | "new") => ("Opening a pull request", "Opened a pull request"),
+        ("pr", "merge") => ("Merging a pull request", "Merged a pull request"),
+        ("pr", "comment" | "review") => ("Commenting on a pull request", "Commented on a pull request"),
+        ("pr", "close") => ("Closing a pull request", "Closed a pull request"),
+        ("pr", "reopen") => ("Reopening a pull request", "Reopened a pull request"),
+        ("pr", "edit" | "ready" | "update-branch") => ("Updating a pull request", "Updated a pull request"),
+        ("pr", "checkout" | "co") => ("Checking out a pull request", "Checked out a pull request"),
+        ("run", "" | "list" | "ls") => ("Checking CI runs", "Checked CI runs"),
+        ("run", "view") if has(&["--log", "--log-failed"]) => ("Reading CI logs", "Read CI logs"),
+        ("run", "view") => ("Checking a CI run", "Checked a CI run"),
+        ("run", "watch") => ("Watching a CI run", "Watched a CI run"),
+        ("run", "rerun") => ("Rerunning a CI run", "Reran a CI run"),
+        ("run", "cancel") => ("Canceling a CI run", "Canceled a CI run"),
+        ("run", "download") => ("Downloading CI artifacts", "Downloaded CI artifacts"),
+        ("workflow", "" | "list" | "ls" | "view") => ("Checking CI workflows", "Checked CI workflows"),
+        ("workflow", "run") => ("Starting a CI workflow", "Started a CI workflow"),
+        ("issue", "" | "list" | "ls" | "status") => ("Checking issues", "Checked issues"),
+        ("issue", "view") => ("Checking an issue", "Checked an issue"),
+        ("issue", "create" | "new") => ("Opening an issue", "Opened an issue"),
+        ("issue", "comment") => ("Commenting on an issue", "Commented on an issue"),
+        ("issue", "close") => ("Closing an issue", "Closed an issue"),
+        ("issue", "reopen") => ("Reopening an issue", "Reopened an issue"),
+        ("issue", "edit") => ("Updating an issue", "Updated an issue"),
+        ("release", "" | "list" | "ls") => ("Checking releases", "Checked releases"),
+        ("release", "view") => ("Checking a release", "Checked a release"),
+        ("release", "create" | "new") => ("Creating a release", "Created a release"),
+        ("release", "edit") => ("Updating a release", "Updated a release"),
+        ("release", "upload") => ("Uploading release files", "Uploaded release files"),
+        ("release", "download") => ("Downloading release files", "Downloaded release files"),
+        ("repo", "" | "view") => ("Checking the repository", "Checked the repository"),
+        ("repo", "list" | "ls") => ("Checking repositories", "Checked repositories"),
+        ("repo", "clone") => ("Cloning a repository", "Cloned a repository"),
+        ("repo", "create" | "new") => ("Creating a repository", "Created a repository"),
+        ("repo", "fork") => ("Forking a repository", "Forked a repository"),
+        ("search", "prs") => ("Searching pull requests", "Searched pull requests"),
+        ("search", "issues") => ("Searching issues", "Searched issues"),
+        ("search", "code") => ("Searching code on GitHub", "Searched code on GitHub"),
+        ("search", "repos") => ("Searching repositories", "Searched repositories"),
+        ("search", "commits") => ("Searching commits", "Searched commits"),
+        _ => return cli("github", "GitHub", args),
+    };
+    said(active, done, ActionCategory::Integration)
+}
+
+/// What `gh api` read or changed, by its method and the kinds of thing its
+/// address is made of: never whose they are, nor which.
+fn github_api(args: &[String]) -> Said {
+    #[rustfmt::skip]
+    const TAKES: &[&str] = &[
+        "-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input", "-q", "--jq", "-t", "--template", "-p", "--preview", "--hostname", "--cache",
+    ];
+    // What each of `flags` was given: after it, after its `=`, or, one of a
+    // letter, written on to it (`-XDELETE`, `-iXDELETE`).
+    let all = |flags: &'static [&'static str]| {
+        args.iter().enumerate().flat_map(move |(at, arg)| {
+            flags.iter().filter_map(move |flag| {
+                if flag.starts_with("--") {
+                    return if arg == flag { args.get(at + 1).map(String::as_str) } else { arg.strip_prefix(flag)?.strip_prefix('=') };
+                }
+                let letters = arg.strip_prefix('-').filter(|letters| !letters.starts_with('-'))?.trim_start_matches('i');
+                let rest = letters.strip_prefix(&flag[1..])?;
+                if rest.is_empty() { args.get(at + 1).map(String::as_str) } else { Some(rest.strip_prefix('=').unwrap_or(rest)) }
+            })
+        })
+    };
+    const FIELDS: &[&str] = &["-f", "--raw-field", "-F", "--field"];
+    let from_file = all(&["--input"]).next().is_some();
+    // As `gh` picks it: a call given fields is a POST unless it says.
+    let method = all(&["-X", "--method"]).last().map_or_else(|| (if from_file || all(FIELDS).next().is_some() { "POST" } else { "GET" }).to_owned(), str::to_ascii_uppercase);
+    let address = positionals(args, TAKES).first().copied().unwrap_or_default();
+    let path = address.split(['?', '#']).next().unwrap_or_default().trim_start_matches("https://api.github.com").trim_matches('/');
+    let parts: Vec<&str> = path.split('/').collect();
+    // Past whose repository it is of: `repos/{owner}/{repo}/pulls/7/files`.
+    let of = if parts.first() == Some(&"repos") { parts.get(3..).unwrap_or_default() } else { &parts[..] };
+    let reads = method == "GET" || method == "HEAD";
+    let unsaid = ("Calling GitHub", "Called GitHub");
+    let (active, done) = match (reads, of) {
+        // A query reads whatever its method, and a mutation changes: one kept
+        // in a file, or known to the shell alone, may be either.
+        (_, ["graphql"]) => match all(FIELDS).find_map(|field| field.strip_prefix("query=")).map(str::trim_start).filter(|_| !from_file) {
+            Some(query) if query.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == "mutation") => ("Sending a change to GitHub", "Sent a change to GitHub"),
+            Some(query) if ["{", "query", "fragment", "subscription"].iter().any(|start| query.starts_with(start)) && !query.contains("$(") => ("Reading from GitHub", "Read from GitHub"),
+            _ => unsaid,
+        },
+        // So may a method only the shell knows (`-X "$METHOD"`).
+        _ if !matches!(method.as_str(), "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE") => unsaid,
+        (true, ["pulls"]) => ("Checking pull requests", "Checked pull requests"),
+        (true, ["pulls", _]) => ("Checking a pull request", "Checked a pull request"),
+        (true, ["pulls", _, "files" | "commits"]) => ("Reading a pull request diff", "Read a pull request diff"),
+        (true, ["pulls", _, "comments" | "reviews", ..]) => ("Reading pull request comments", "Read pull request comments"),
+        (true, ["issues"]) => ("Checking issues", "Checked issues"),
+        (true, ["issues", _]) => ("Checking an issue", "Checked an issue"),
+        (true, ["issues", _, "comments", ..]) => ("Reading issue comments", "Read issue comments"),
+        (true, ["actions", "runs"] | ["actions", "workflows", _, "runs"]) => ("Checking CI runs", "Checked CI runs"),
+        (true, ["actions", "runs" | "jobs", _, "logs"]) => ("Reading CI logs", "Read CI logs"),
+        (true, ["actions", "runs" | "jobs", _, ..]) => ("Checking a CI run", "Checked a CI run"),
+        (true, ["actions", "workflows", ..]) => ("Checking CI workflows", "Checked CI workflows"),
+        (true, ["commits", _, "check-runs" | "check-suites" | "status" | "statuses"]) => ("Checking CI runs", "Checked CI runs"),
+        (true, ["commits", ..] | ["compare", ..]) => ("Checking commits", "Checked commits"),
+        (true, ["branches", ..]) => ("Checking branches", "Checked branches"),
+        (true, ["releases"]) => ("Checking releases", "Checked releases"),
+        (true, ["releases", ..]) => ("Checking a release", "Checked a release"),
+        (true, ["contents", ..]) => ("Reading files from GitHub", "Read files from GitHub"),
+        (true, []) if !path.is_empty() => ("Checking the repository", "Checked the repository"),
+        (true, _) => ("Reading from GitHub", "Read from GitHub"),
+        (false, ["pulls"]) if method == "POST" => ("Opening a pull request", "Opened a pull request"),
+        (false, ["pulls", _, "merge"]) if method == "PUT" => ("Merging a pull request", "Merged a pull request"),
+        (false, ["pulls", _, "comments" | "reviews", ..]) if method == "POST" => ("Commenting on a pull request", "Commented on a pull request"),
+        (false, ["issues"]) if method == "POST" => ("Opening an issue", "Opened an issue"),
+        (false, ["actions", "runs", _, "rerun" | "rerun-failed-jobs"]) => ("Rerunning a CI run", "Reran a CI run"),
+        (false, ["actions", "workflows", _, "dispatches"]) => ("Starting a CI workflow", "Started a CI workflow"),
+        _ if method == "DELETE" => ("Deleting from GitHub", "Deleted from GitHub"),
+        _ => ("Sending a change to GitHub", "Sent a change to GitHub"),
+    };
+    said(active, done, ActionCategory::Integration)
+}
+
+/// What a mail program (`himalaya`) was asked to do. None for what nobody
+/// has words for.
+fn mail(args: &[String]) -> Option<(&'static str, &'static str)> {
+    let args = args.strip_prefix(&["himalaya".to_owned()]).unwrap_or(args);
+    let positional = positionals(args, &["-a", "--account", "-f", "--folder", "-s", "--page-size", "-p", "--page", "-o", "--output", "-c", "--config", "-w", "--max-width"]);
+    Some(match (positional.first().copied().unwrap_or_default(), positional.get(1).copied().unwrap_or_default()) {
+        // A listing given more is given what to look for.
+        ("envelope" | "envelopes", "list" | "thread") if positional.len() > 2 => ("Searching email", "Searched email"),
+        ("envelope" | "envelopes", "" | "list" | "thread") | ("list", _) => ("Checking email", "Checked email"),
+        ("search", _) => ("Searching email", "Searched email"),
+        ("message" | "messages", "read" | "thread" | "export") | ("read", _) => ("Reading an email", "Read an email"),
+        ("message" | "messages", "send" | "write" | "reply" | "forward") | ("template" | "templates", "send") | ("send" | "write" | "reply" | "forward", _) => ("Sending an email", "Sent an email"),
+        ("message" | "messages" | "template" | "templates", "save") | ("template" | "templates", "write" | "reply" | "forward") => ("Drafting an email", "Drafted an email"),
+        ("message" | "messages", "move" | "mv") => ("Moving an email", "Moved an email"),
+        ("message" | "messages", "copy" | "cp") => ("Copying an email", "Copied an email"),
+        ("message" | "messages", "delete" | "remove" | "rm") => ("Deleting an email", "Deleted an email"),
+        ("flag" | "flags", "add" | "set" | "remove") => ("Marking an email", "Marked an email"),
+        ("attachment" | "attachments", _) => ("Downloading email attachments", "Downloaded email attachments"),
+        ("folder" | "folders", "" | "list") => ("Checking email folders", "Checked email folders"),
+        ("account" | "accounts", "" | "list") => ("Checking email accounts", "Checked email accounts"),
+        _ => return None,
+    })
+}
+
+/// What iMessage's program (`imsg`) was asked to do. None for what nobody
+/// has words for.
+fn imessage(args: &[String]) -> Option<(&'static str, &'static str)> {
+    let args = args.strip_prefix(&["imsg".to_owned()]).unwrap_or(args);
+    Some(match positionals(args, &["--db", "--limit", "--chat-id"]).first().copied().unwrap_or_default() {
+        "send" => ("Sending an iMessage", "Sent an iMessage"),
+        "react" => ("Reacting to an iMessage", "Reacted to an iMessage"),
+        "chats" => ("Checking iMessage chats", "Checked iMessage chats"),
+        "history" => ("Reading an iMessage chat", "Read an iMessage chat"),
+        "search" => ("Searching iMessage", "Searched iMessage"),
+        "watch" => ("Watching iMessage", "Watched iMessage"),
+        _ => return None,
+    })
+}
+
+/// What WhatsApp's program (`wacli`) was asked to do. None for what nobody
+/// has words for.
+fn whatsapp(args: &[String]) -> Option<(&'static str, &'static str)> {
+    let args = args.strip_prefix(&["wacli".to_owned()]).unwrap_or(args);
+    let positional = positionals(args, &["--store", "--timeout", "--account"]);
+    Some(match (positional.first().copied().unwrap_or_default(), positional.get(1).copied().unwrap_or_default()) {
+        ("send", "react" | "reaction") => ("Reacting to a WhatsApp message", "Reacted to a WhatsApp message"),
+        ("send", _) => ("Sending a WhatsApp message", "Sent a WhatsApp message"),
+        ("messages", "search") => ("Searching WhatsApp", "Searched WhatsApp"),
+        ("messages", "" | "list" | "show" | "context") => ("Reading WhatsApp messages", "Read WhatsApp messages"),
+        ("chats", "" | "list" | "show") => ("Checking WhatsApp chats", "Checked WhatsApp chats"),
+        ("contacts", "" | "list" | "search" | "show") => ("Checking WhatsApp contacts", "Checked WhatsApp contacts"),
+        ("groups", "" | "list" | "info") => ("Checking WhatsApp groups", "Checked WhatsApp groups"),
+        ("media", "download") => ("Downloading WhatsApp media", "Downloaded WhatsApp media"),
+        _ => return None,
+    })
 }
 
 /// A JS Code Mode call (Pi's `codemode`, OpenCode's `execute`, Claude
@@ -1851,7 +2025,28 @@ fn integration_exec(args: &Value, outer: Option<&Value>) -> Said {
         return said("Using an integration", "Used an integration", ActionCategory::Integration);
     };
     let argv: Vec<String> = args.get("args").and_then(Value::as_array).map(|words| words.iter().map(|word| word.as_str().unwrap_or_default().to_owned()).collect()).unwrap_or_default();
-    if id == "github" { github(&argv) } else { cli(id, name, &argv) }
+    let own = match id {
+        "github" => return github(&argv),
+        "emails" => mail(&argv),
+        "imessage" => imessage(&argv),
+        "wacli" => whatsapp(&argv),
+        _ => None,
+    };
+    own.map_or_else(|| cli(id, name, &argv), |(active, done)| said(active, done, ActionCategory::Integration))
+}
+
+/// What a run of `integration`'s program is said as once it ended with an
+/// error of its own: that it ran, never that what it was run for was done
+/// (`Purged the cache` beside `Exit 1`). Its call went well, so nothing else
+/// on its line says it did not. `tool_id`: the call's own ([`NarratedAction`]):
+/// one typed in a shell that names no integration (`himalaya`, `imsg`) is a
+/// command that ran.
+pub fn ended_badly(integration: Option<&str>, tool_id: Option<&str>) -> String {
+    match integration.and_then(integration_display_name) {
+        Some(name) => tidy(&format!("Ran a command on {name}")),
+        None if tool_id == Some("exec") => "Ran command".to_owned(),
+        None => "Used an integration".to_owned(),
+    }
 }
 
 /// The verbs that say only that something is used.
@@ -1928,7 +2123,7 @@ const TOKEN_PREFIXES: &[&str] = &["sk-", "pk-", "rk-", "xoxa-", "xoxb-", "xoxp-"
 
 /// Whether a word is a key or a token by its start (`sk-live-abc123`), and
 /// not a name that starts the same way (`sk-learn`).
-fn is_token(word: &str) -> bool {
+pub(crate) fn is_token(word: &str) -> bool {
     word.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|word| {
         let word = word.trim_start_matches('-').to_ascii_lowercase();
         TOKEN_PREFIXES.iter().find_map(|prefix| word.strip_prefix(prefix)).is_some_and(|rest| {
@@ -1939,7 +2134,7 @@ fn is_token(word: &str) -> bool {
 
 /// Whether a word of an intent is a value, not a word a member reads: a
 /// file's path, a hash, a UUID, a token.
-fn is_value(word: &str) -> bool {
+pub(crate) fn is_value(word: &str) -> bool {
     if is_token(word) {
         return true;
     }
@@ -2508,7 +2703,7 @@ const KINDS: &[&str] = &[
 /// Whether a word is a kind of thing ([`KINDS`], a service, an acronym), as
 /// one or many; every part of one put together (`payment_intents`,
 /// `load-balancer`) is.
-fn is_kind(word: &str) -> bool {
+pub(crate) fn is_kind(word: &str) -> bool {
     let known = |word: &str| KINDS.contains(&word);
     !word.is_empty()
         && word.split(['-', '_']).all(|part| {
@@ -3753,13 +3948,15 @@ mod tests {
             ("head -n 40 README.md", "Reading README.md", "Read README.md"),
             ("cat pill/crates/node/src/lib.rs | grep mod", "Reading src/lib.rs", "Read src/lib.rs"),
             ("curl -s https://api.github.com/repos/x/y", "Fetching api.github.com", "Fetched api.github.com"),
-            ("gh pr checks 12", "Checking pull requests", "Checked pull requests"),
-            ("gh run view 99 --log-failed", "Checking CI runs", "Checked CI runs"),
+            ("gh pr checks 12", "Checking pull request checks", "Checked pull request checks"),
+            ("gh run view 99 --log-failed", "Reading CI logs", "Read CI logs"),
             ("python3 ~/.local/bin/whoop.py sync", "Checking WHOOP data", "Checked WHOOP data"),
             ("food.py today --json", "Checking the nutrition log", "Checked the nutrition log"),
             ("/Users/rowan/.local/bin/pill-card send-file --to owner --file a.png", "Sending a card", "Sent a card"),
             ("uber rides status --json", "Checking Uber", "Checked Uber"),
             ("himalaya envelope list", "Checking email", "Checked email"),
+            ("himalaya message read 4182", "Reading an email", "Read an email"),
+            ("wacli messages list --chat x", "Reading WhatsApp messages", "Read WhatsApp messages"),
             ("imsg send --to x 'hi'", "Sending an iMessage", "Sent an iMessage"),
             ("apw pw get example.com me", "Getting a saved password", "Got a saved password"),
             ("mkdir -p out && cargo build -p pill-node", "Building pill-node", "Built pill-node"),
@@ -4522,12 +4719,12 @@ mod tests {
             ("vercel", "login", "Signing in to Vercel", "Signed in to Vercel"),
             ("sentry", "api organizations/", "Calling API on Sentry", "Called API on Sentry"),
             ("uber", "rides request --from home", "Requesting rides on Uber", "Requested rides on Uber"),
-            ("wacli", "send text --to 15551234567", "Sending text on WhatsApp", "Sent text on WhatsApp"),
+            ("wacli", "send text --to 15551234567", "Sending a WhatsApp message", "Sent a WhatsApp message"),
             ("com.example.desk", "tickets list", "Listing tickets on Desk", "Listed tickets on Desk"),
             ("my-tool", "tickets list", "Listing tickets on My Tool", "Listed tickets on My Tool"),
             // `gh`'s own words.
             ("github", "pr create --fill", "Opening a pull request", "Opened a pull request"),
-            ("github", "run view 12", "Checking CI runs", "Checked CI runs"),
+            ("github", "run view 12", "Checking a CI run", "Checked a CI run"),
             // Nothing it can say.
             ("cloudflare", "", "Using Cloudflare", "Used Cloudflare"),
             ("cloudflare", "--version", "Using Cloudflare", "Used Cloudflare"),
@@ -4543,6 +4740,103 @@ mod tests {
         // No arguments at all, or ones the hub refuses.
         for input in [json!({ "integration": "cloudflare" }), json!({ "integration": "cloudflare", "args": "zones list" }), json!({ "integration": "cloudflare", "args": [7, null] })] {
             assert_eq!(pair(json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": input })), both("Using Cloudflare", "Used Cloudflare"));
+        }
+    }
+
+    /// The flagships' everyday commands each say what they do, one thing
+    /// apart from many and a look from a change, and none says only that an
+    /// integration was used or called.
+    #[test]
+    fn a_flagships_everyday_commands_are_never_only_used_or_called() {
+        for (integration, line, done) in [
+            ("github", "gh pr list --repo northwind/core", "Checked pull requests"),
+            ("github", "pr view 771 --json title", "Checked a pull request"),
+            ("github", "pr checks 771 --watch", "Checked pull request checks"),
+            ("github", "pr diff 771", "Read a pull request diff"),
+            ("github", "pr merge 771 --squash", "Merged a pull request"),
+            ("github", "pr close 771", "Closed a pull request"),
+            ("github", "pr edit 771 --title x", "Updated a pull request"),
+            ("github", "--repo northwind/core pr view 771", "Checked a pull request"),
+            ("github", "run list --branch main", "Checked CI runs"),
+            ("github", "run view 99 --log", "Read CI logs"),
+            ("github", "run rerun 99 --failed", "Reran a CI run"),
+            ("github", "run cancel 99", "Canceled a CI run"),
+            ("github", "workflow run release.yml", "Started a CI workflow"),
+            ("github", "issue view 12", "Checked an issue"),
+            ("github", "issue close 12", "Closed an issue"),
+            ("github", "issue comment 12 --body x", "Commented on an issue"),
+            ("github", "release create v1", "Created a release"),
+            ("github", "search prs rounding", "Searched pull requests"),
+            ("github", "label list", "Listed labels on GitHub"),
+            ("github", "api repos/northwind/core/pulls", "Checked pull requests"),
+            ("github", "api repos/northwind/core/pulls/771/files --paginate", "Read a pull request diff"),
+            ("github", "api -H Accept:x /repos/northwind/core/pulls/771/comments", "Read pull request comments"),
+            ("github", "api repos/northwind/core/actions/runs?branch=main", "Checked CI runs"),
+            ("github", "api repos/northwind/core/commits/abc/check-runs", "Checked CI runs"),
+            ("github", "api repos/northwind/core/contents/src/main.rs", "Read files from GitHub"),
+            ("github", "api repos/northwind/core", "Checked the repository"),
+            ("github", "api user", "Read from GitHub"),
+            ("github", "api graphql -f query=query{viewer{login}}", "Read from GitHub"),
+            ("github", "api graphql -f query=mutation{x}", "Sent a change to GitHub"),
+            ("github", "api repos/northwind/core/pulls -f title=x", "Opened a pull request"),
+            ("github", "api -X PUT repos/northwind/core/pulls/771/merge", "Merged a pull request"),
+            ("github", "api --method=DELETE repos/northwind/core/git/refs/heads/x", "Deleted from GitHub"),
+            ("github", "api repos/northwind/core/labels -f name=x", "Sent a change to GitHub"),
+            ("emails", "envelope list --page-size 20", "Checked email"),
+            ("emails", "envelope list from maya", "Searched email"),
+            ("emails", "message read 4182", "Read an email"),
+            ("emails", "-a work message send x", "Sent an email"),
+            ("emails", "template reply 4182", "Drafted an email"),
+            ("emails", "message delete 4182", "Deleted an email"),
+            ("emails", "folder list", "Checked email folders"),
+            ("imessage", "chats --limit 5", "Checked iMessage chats"),
+            ("imessage", "history --chat-id 3", "Read an iMessage chat"),
+            ("imessage", "send --to x --text y", "Sent an iMessage"),
+            ("wacli", "chats list", "Checked WhatsApp chats"),
+            ("wacli", "messages search dinner", "Searched WhatsApp"),
+            ("cloudflare", "zones list", "Listed zones on Cloudflare"),
+            ("cloudflare", "dns records list --zone x", "Listed DNS records on Cloudflare"),
+            ("cloudflare", "api /zones", "Called API on Cloudflare"),
+            ("aws", "ec2 describe-instances --region x", "Checked EC2 instances on AWS"),
+            ("aws", "s3 ls", "Listed S3 on AWS"),
+            ("aws", "sts get-caller-identity", "Checked STS caller identity on AWS"),
+        ] {
+            let said = says(exec_of(integration, line));
+            assert_eq!(said.done, done, "{integration} {line}");
+            assert_eq!(settle(&said.active), done, "{integration} {line}: its running words settle to it");
+            discreet(&said.active);
+            discreet(&said.done);
+            for vague in ["Called GitHub", "Used "] {
+                assert!(!said.done.starts_with(vague), "{line}: {}", said.done);
+            }
+            for given in ["northwind", "maya", "771", "4182", "rounding", "dinner"] {
+                assert!(!says_phrase(&said.done, given), "{line}: {:?} says {given}", said.done);
+            }
+        }
+    }
+
+    /// What `gh api` changed is never said to be read, however its method is
+    /// written; and where the call does not say which it did, nor do its words.
+    #[test]
+    fn a_github_api_call_never_says_a_change_was_a_read() {
+        let api = |args: &[&str]| {
+            let args: Vec<&str> = std::iter::once("api").chain(args.iter().copied()).collect();
+            pair(json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "integration": "github", "args": args } })).1
+        };
+        let at = "repos/northwind/core/git/refs/heads/x";
+        for delete in [&["-XDELETE", at][..], &["-X=DELETE", at], &[at, "-X", "delete"], &["-iXDELETE", at], &["--method=DELETE", at], &[at, "--method", "DELETE"], &["-XGET", at, "-XDELETE"]] {
+            assert_eq!(api(delete), "Deleted from GitHub", "{delete:?}");
+        }
+        assert_eq!(api(&["-XPOST", "repos/northwind/core/pulls"]), "Opened a pull request");
+        assert_eq!(api(&["-XPUT", "repos/northwind/core/pulls/771/merge"]), "Merged a pull request");
+        for change in [&["-XPATCH", "repos/northwind/core/pulls/771"][..], &["-XPOST", "repos/northwind/core/labels"], &["repos/northwind/core/labels", "-fname=x"], &["repos/northwind/core/labels", "--input", "x.json"], &["graphql", "-f", "query=mutation { x }"], &["graphql", "-fquery=mutation($id: ID!) { x }"], &["graphql", "--raw-field=query=fragment F on X { id } mutation { x }"]] {
+            assert_eq!(api(change), "Sent a change to GitHub", "{change:?}");
+        }
+        for unsaid in [&["graphql", "-F", "query=@m.graphql"][..], &["graphql", "-Fquery=@m.graphql"], &["graphql", "--field", "query=@-"], &["graphql", "--input", "m.json"], &["graphql"], &["graphql", "-f", "query=$QUERY"], &["graphql", "-f", "query=$(cat m.graphql)"], &["-X", "$METHOD", at], &["-X", "", at]] {
+            assert_eq!(api(unsaid), "Called GitHub", "{unsaid:?}");
+        }
+        for read in [&["graphql", "-f", "query={ viewer { login } }"][..], &["graphql", "-f", "query=query { __schema { mutationType { name } } }"], &["graphql", "-F", "n=5", "-f", "query=query($n: Int!) { x }"], &["user"], &["-XGET", "user", "-f", "per_page=5"]] {
+            assert_eq!(api(read), "Read from GitHub", "{read:?}");
         }
     }
 

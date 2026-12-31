@@ -1,0 +1,497 @@
+/* A project's outcomes on its Overview (outcome/OutcomeLedger.tsx). A flat list on the page's ground: no card, no
+   outline, no shadow. One hairline between rows, from the names' edge to the row's end; a row under a pointer, pressed or
+   held is one filled band, and hides the hairlines beside it.
+   Every cell stands on the name's first line and in a column of its own, so handles, ranks and figures read straight
+   down whatever a name wraps to. Laid out by the list's own width (its container, `led`), never the window's:
+     720 and wider  one line: handle, rank, name, Copy ID, meter, count, flag. The flag ends on the row's edge, where the
+                    band's buttons and the hairlines do.
+     under 720      two: the figures under the name.
+     under 440      the same, the rank closer to the name (the overview's own width, `gl`).
+   A mouse has the handle first, its dots on the page's text edge. A finger has the handle last, as wide
+   as a finger and as tall as the row, clear of the edge a phone's swipe back starts from, and no Copy ID. */
+
+.led {
+  container: led / inline-size;
+}
+
+/* ---------- its head ---------- */
+.led {
+  /* What stands before a name: the rank, and with a mouse the handle too. The settled names start where the others do. */
+  --_rank: 40px;
+  --_lead: var(--_rank);
+  --_copy: 32px;
+  --_meter: 72px;
+  min-width: 0;
+}
+.led-g {
+  --_lead: calc(24px + 12px + var(--_rank));
+}
+@media (pointer: coarse) {
+  .led-g {
+    --_lead: var(--_rank);
+  }
+}
+/* 32px and 8 to the name: with the row's own 12 between columns, 28. */
+@container gl (max-width: 440px) {
+  .led {
+    --_rank: 28px;
+  }
+}
+/* The narrowest phones: the meter gives way to the figures, which say the same; at 320 it goes, and they take its place. */
+@container gl (max-width: 350px) {
+  .led {
+    --_meter: 44px;
+  }
+}
+@container gl (max-width: 300px) {
+  .led {
+    --_meter: 0px;
+  }
+  .led .led-r > .gl-d {
+    display: none;
+  }
+  .led .led-r > .gl-of {
+    margin-inline-start: -12px;
+  }
+}
+.led > .led-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--u-tap);
+  margin-bottom: 4px;
+}
+.led .led-h > h2 {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.led-hn {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.led-hs {
+  margin-inline-start: auto;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  white-space: nowrap;
+}
+/* The (i): a finger's 44px in the room its glyph takes. */
+.bd .app .led-h > .inf.pri-i {
+  margin-block: -9px;
+  margin-inline: -9px;
+}
+@media (pointer: coarse) {
+  .bd .app .led-h > .inf.pri-i {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    margin-block: -15px;
+    margin-inline: -15px;
+  }
+}
+/* A window as narrow as a phone gives it a finger's 44px under a mouse too. */
+.bd .app:is(.phn, .phw) .led-h > .inf.pri-i {
+  margin-block: -15px;
+  margin-inline: -15px;
+}
+
+/* ---------- the list ---------- */
+/* The rows' band stands 8px out of the page's column on both sides, so what is in it stands on the column's own edges. */
+.led .led-l {
+  --_grip: 0px;
+  position: relative;
+  margin-inline: -8px;
+}
+.led .led-ord {
+  --_grip: 24px;
+}
+.led-r {
+  --_name: calc(8px + var(--_grip) + 12px + var(--_rank) + 12px);
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--_grip) var(--_rank) minmax(0, 1fr) var(--_copy) 96px 120px 72px;
+  grid-template-areas: "grip rank name copy meter count flag";
+  column-gap: 12px;
+  align-items: start;
+  min-height: 40px;
+  padding: 10px 8px;
+  border-radius: var(--u-r-panel);
+  /* A row brought into view stands clear of what fades out under the bar and over the composer. */
+  scroll-margin-block: 28px;
+}
+/* With no order to change there is no handle, nor the gap after it. */
+.led-l:not(.led-ord) > .led-r {
+  --_name: calc(8px + var(--_rank) + 12px);
+  grid-template-columns: var(--_rank) minmax(0, 1fr) var(--_copy) 96px 120px 72px;
+  grid-template-areas: "rank name copy meter count flag";
+}
+.led-r + .led-r::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: var(--_name) 8px;
+  height: 1px;
+  background: var(--u-rule);
+}
+
+/* The name: a link whose press is the whole row's. Handle and Copy ID stand over it. */
+.led-t {
+  grid-area: name;
+  min-width: 0;
+}
+.led-go {
+  color: var(--u-text);
+  font: var(--u-t-name);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Four lines at most; how many parts it has follows its last word. */
+.led-t:not(:has(> .led-p)) > .led-go,
+.led-t:has(> .led-p) {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+.led-go::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--u-r-panel);
+}
+/* Each its own run: right to left, how many parts there are stands after the name, clear of it. */
+.led-go,
+.led-p {
+  unicode-bidi: isolate;
+}
+.led-p {
+  margin-inline-start: 8px;
+  color: var(--u-text-2);
+  white-space: nowrap;
+}
+.led-n {
+  grid-area: rank;
+  color: var(--u-text-2);
+  white-space: nowrap;
+}
+.led-r .gl-d {
+  grid-area: meter;
+}
+.led-r .gl-of b {
+  color: var(--u-text);
+  font-weight: 600;
+}
+.led-r .gl-of {
+  grid-area: count;
+}
+.led-r .gl-st {
+  grid-area: flag;
+}
+
+/* The handle: a pill that says it can be held. The page never pans from it, and WebKit opens nothing on a hold. */
+.led .led-grip {
+  grid-area: grip;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 32px;
+  margin-block: -6px;
+  margin-inline-start: -8px;
+  padding: 0 2px 0 0;
+  padding-inline: 0 2px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  cursor: grab;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.led-grip > .ic {
+  width: 16px;
+  height: 16px;
+}
+.led .led-c {
+  grid-area: copy;
+  z-index: 1;
+  width: 32px;
+  height: 32px;
+  margin-block: -6px;
+  opacity: 0;
+}
+.led-r:has(:focus-visible) > .led-c,
+.led-c[data-copied] {
+  opacity: 1;
+}
+
+/* ---------- a row under a pointer, pressed, or held ---------- */
+.led-r.lift,
+:root:not([data-dragging]) .led-r:active {
+  background: var(--u-control-g);
+}
+.led-r.lift::before,
+.led-r.lift + .led-r::before,
+:root:not([data-dragging]) .led-r:active::before,
+:root:not([data-dragging]) .led-r:active + .led-r::before {
+  opacity: 0;
+}
+.led-r:is(.lift, :active) .gl-d {
+  background: color-mix(in srgb, var(--u-text) 12%, transparent);
+}
+.led-r.lift > .led-n,
+.led-r.lift > .led-grip {
+  color: var(--u-text);
+}
+.led-r.lift {
+  z-index: 2;
+}
+/* None on a row held: it is being moved, and its end is the flag's. */
+.led-l > .led-r.led-r.lift > .led-c {
+  opacity: 0;
+}
+@media (hover: hover) {
+  :root:not([data-dragging]) .led-r:hover {
+    background: var(--u-control-g);
+  }
+  :root:not([data-dragging]) .led-r:hover::before,
+  :root:not([data-dragging]) .led-r:hover + .led-r::before {
+    opacity: 0;
+  }
+  .led-r:hover .gl-d {
+    background: color-mix(in srgb, var(--u-text) 12%, transparent);
+  }
+  .led-r:hover > .led-c {
+    opacity: 1;
+  }
+  .led .led-grip:hover {
+    background: var(--u-control);
+    color: var(--u-text);
+  }
+}
+:root[data-dragging="ref"] :is(.led, .led-grip) {
+  cursor: grabbing;
+}
+:root[data-dragging="ref"] .led {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* ---------- the row the keyboard is on, or whose Move menu is open ---------- */
+/* No rings in the app (design/no-focus-outline.css): a step in tone says it, on what is pressed. High Contrast, which paints
+   the tones one colour, has the ring there. */
+.led-r:has(> .led-t > .led-go:focus-visible, > .led-grip[aria-expanded="true"]) {
+  background: var(--u-control-g);
+}
+.led-r:has(> .led-t > .led-go:focus-visible, > .led-grip[aria-expanded="true"])::before,
+.led-r:has(> .led-t > .led-go:focus-visible, > .led-grip[aria-expanded="true"]) + .led-r::before {
+  opacity: 0;
+}
+.led-r:has(> .led-t > .led-go:focus-visible, > .led-grip[aria-expanded="true"]) .gl-d {
+  background: color-mix(in srgb, var(--u-text) 12%, transparent);
+}
+.led .led-c:focus-visible {
+  background: var(--u-control);
+  color: var(--u-text);
+}
+.led .led-grip:is(:focus-visible, [aria-expanded="true"]) {
+  color: var(--u-text);
+}
+@media (pointer: fine) {
+  .led .led-grip:is(:focus-visible, [aria-expanded="true"]) {
+    background: var(--u-control);
+  }
+}
+.led :is(.led-fold, .led-more):focus-visible {
+  background: var(--u-control-g);
+  color: var(--u-text);
+}
+
+/* On a phone its Move menu is a sheet headed by the outcome's name, which starts where the items' icons do. */
+.u-menu.u-menu-sheet.led-move .u-menu-g {
+  padding: 4px 16px 8px;
+}
+
+/* WebKit drags a row as a whole, and a finger's hold drags it rather than opening the link's preview: the sidebar's own
+   three rules for its rows (shell/sidebar-reorder.css says why each). */
+.led-r[draggable="true"] {
+  -webkit-user-drag: element;
+}
+.led-go {
+  -webkit-user-drag: none;
+}
+@media (any-pointer: coarse) {
+  .led-r[draggable="true"],
+  .led-r[draggable="true"] .led-go {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+@media (any-hover: none) and (any-pointer: coarse) {
+  .led-r[draggable="true"] {
+    -webkit-user-drag: none;
+  }
+}
+
+/* ---------- a finger: the handle ends the row ---------- */
+@media (pointer: coarse) {
+  .led-l > .led-r,
+  .led-l:not(.led-ord) > .led-r {
+    --_name: calc(8px + var(--_rank) + 12px);
+    grid-template-columns: var(--_rank) minmax(0, 1fr) 96px 120px 72px 44px;
+    grid-template-areas: "rank name meter count flag end";
+    min-height: 44px;
+    padding: 12px 0 12px 8px;
+    padding-inline: 8px 0;
+  }
+  .led .led-grip {
+    grid-area: 1 / -2 / -1 / -1;
+    align-self: stretch;
+    width: 44px;
+    height: auto;
+    min-height: 44px;
+    margin-block: -12px;
+    margin-inline-start: 0;
+    padding: 0;
+  }
+  .led .led-c {
+    display: none;
+  }
+}
+
+/* A phone's rows have no Copy ID, under a mouse either (a narrow window), nor room for one. */
+.phn .led {
+  --_copy: 0px;
+}
+.phn .led .led-c {
+  display: none;
+}
+/* On a phone the head's own height is room enough over the first row. */
+.phn .led > .led-h {
+  margin-bottom: 0;
+}
+/* A phone's bar stands over the page's head and its dock over the foot. */
+.phn .led-r {
+  scroll-margin-block: 72px calc(var(--u-dock) + 12px);
+}
+
+/* ---------- narrow: the figures under the name ---------- */
+@container led (width < 720px) {
+  .led-l > .led-r,
+  .led-l:not(.led-ord) > .led-r {
+    grid-template-columns: var(--_grip) var(--_rank) var(--_meter) max-content minmax(0, 1fr) var(--_copy);
+    grid-template-areas: "grip rank name name name copy" ". . meter count flag flag";
+    row-gap: 4px;
+  }
+  .led-l:not(.led-ord) > .led-r {
+    grid-template-columns: var(--_rank) var(--_meter) max-content minmax(0, 1fr) var(--_copy);
+    grid-template-areas: "rank name name name copy" ". meter count flag flag";
+  }
+  .led-r .gl-d {
+    width: 100%;
+  }
+  .led-r .gl-st {
+    text-align: start;
+  }
+}
+@media (pointer: coarse) {
+  @container led (width < 720px) {
+    .led-l > .led-r,
+    .led-l:not(.led-ord) > .led-r {
+      grid-template-columns: var(--_rank) var(--_meter) max-content minmax(0, 1fr) 44px;
+      grid-template-areas: "rank name name name end" ". meter count flag end";
+    }
+  }
+}
+
+/* ---------- settled: a fold at the foot, its names on the others' edge ---------- */
+.led-done {
+  margin-top: 16px;
+}
+.led .led-done > h3 {
+  margin: 0;
+}
+.led .led-fold {
+  display: grid;
+  grid-template-columns: max-content max-content 16px;
+  column-gap: 8px;
+  align-items: center;
+  height: var(--u-tap);
+  margin-inline: var(--_lead) 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  text-align: start;
+  cursor: pointer;
+}
+.led-fold > .ic {
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+  transition: transform var(--u-fast) var(--u-ease-out);
+}
+.led-fold[aria-expanded="true"] > .ic {
+  transform: rotate(90deg);
+}
+.led-fold-n {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.led-done .led-go {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.led .led-done .led-r {
+  --_name: calc(8px + var(--_lead) + 12px);
+  grid-template-columns: var(--_lead) minmax(0, 1fr) var(--_copy);
+  grid-template-areas: "rank name copy";
+}
+.led .led-more {
+  height: var(--u-tap);
+  margin-inline-start: var(--_lead);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .led .led-fold:hover,
+  .led .led-more:hover {
+    background: var(--u-control-g);
+    color: var(--u-text);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .led-fold > .ic,
+  .led-r .gl-d > i {
+    transition: none;
+  }
+}
+/* Windows' High Contrast drops every fill: the meter keeps its share, and a row held, or being moved from its menu, an edge
+   of its own. */
+@media (forced-colors: active) {
+  .led-r .gl-d {
+    outline: 1px solid CanvasText;
+  }
+  .led-r .gl-d > i {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+  .led-r.lift,
+  .led-r:has(> .led-grip[aria-expanded="true"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

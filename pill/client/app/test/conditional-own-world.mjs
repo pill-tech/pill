@@ -115,6 +115,14 @@ export const sent = (root) => `!!${root}?.querySelector('.um-secret[data-mode=se
 export const errOf = (root) => `(${root}?.querySelector('.um-secret-err:not([hidden])')?.textContent.trim() ?? '')`;
 export const pick = (app, id, label) => app.run(`(() => { [...${part(id, "p1")}.querySelectorAll('.aop-o')].find((o) => o.textContent.includes(${J(label)})).querySelector('input').click(); return true; })()`);
 export const barSend = (id) => `${view(id)}?.querySelector('.akb .btn.pri')`;
+/**
+ * Makes the page's copy of an ask lag behind the hub, as when an answer given on another device is a moment away: while
+ * `window.__behind`, `p1` reads as not answered in every row the copy gives; and an ask in `window.__held` stays the row kept
+ * there. `__hear()` ends it, as the news coming in does. What the hub's record says is never touched.
+ */
+export const lag = `(() => { const t = __pill.the(); if (t.__lag) return true; t.__lag = true; const was = new WeakMap(); const seen = new Set(); const old = (k, r) => { if (k !== 'ask' || !r) return r; if (window.__held?.id === r.id) return window.__held; if (!window.__behind) return r; if (!was.has(r)) was.set(r, { ...r, parts: r.parts.map((p) => (p.id === 'p1' ? { ...p, answer: null } : p)) }); return was.get(r); }; const row = t.row.bind(t); t.row = (k, id) => old(k, row(k, id)); const watch = t.watchRow.bind(t); t.watchRow = (k, id, fn) => { const w = {}; seen.add(w); const stop = watch(k, id, (r, pending) => { w.tell = () => fn(old(k, r), pending); w.tell(); }); return () => { seen.delete(w); stop(); }; }; window.__hear = () => { window.__behind = false; window.__held = null; for (const w of [...seen]) w.tell?.(); return true; }; return true; })()`;
+/** The next read of `id`'s record never comes back (`window.__hung` once it is asked for): a line that is up and slow. */
+export const hang = (id) => `(() => { const t = __pill.the(); const r = t.read; window.__hung = false; t.read = (n, a) => { if (n !== 'record.rows' || a?.id !== ${J(id)}) return r(n, a); t.read = r; window.__hung = true; return new Promise(() => {}); }; return true; })()`;
 /** The ask opened as its row in the Inbox's list opens it, so an answer moves on to the next one. */
 export async function fromList(app, id, ready = `!!${part(id, "p2")}`) {
   await app.run(`__pill.go({ project: null, screen: { kind: "needs" } }); true`);

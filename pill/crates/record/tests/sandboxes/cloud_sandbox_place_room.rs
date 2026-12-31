@@ -67,7 +67,7 @@ fn pair(w: &mut World, name: &str, key: &str) -> NodeId {
 fn lab() -> Lab {
     let mut w = World::new();
     let pool = provider(&mut w, "Pool", None);
-    let cloud = provider(&mut w, "Cloud", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }));
+    let cloud = provider(&mut w, "Cloud", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }));
     let ws = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
     assert!(!ws.sandbox_providers.iter().find(|p| p.id == pool).unwrap().supports_threads(), "the premise: Pool runs no thread of its own");
     let mac = pair(&mut w, "MacBook Pro", "1a");
@@ -598,7 +598,7 @@ fn sealed_work_with_no_pool_to_be_kept_out_of_is_told_no_place_reaches_it() {
             let what = format!("provider removed {removed}, named {named}, lived on the Mac {lived}");
             let mut lab = lab();
             let (project, mac, cloud) = (lab.project.clone(), lab.mac.clone(), lab.cloud.clone());
-            let other = provider(&mut lab.w, "Other", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }));
+            let other = provider(&mut lab.w, "Other", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }));
             let target = match named {
                 "alone" => lab.in_cloud(),
                 "auto" => ExecTarget::SandboxAuto,

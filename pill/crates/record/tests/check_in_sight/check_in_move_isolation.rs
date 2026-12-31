@@ -395,7 +395,7 @@ fn a_check_in_kept_in_another_project_is_never_told_the_projects_work() {
     // there, `reduce/ask.rs` fails loudly: the pre-check and the Hive told
     // drifted apart).
     names_check_in(&w, &db, &launch, &moved);
-    let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: careful.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None });
+    let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: careful.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false });
     let applied = w.ok(World::agent(&careful), job);
     let ask = raised(&applied);
     let hive_of = ask.for_hive.clone().or(ask.via.clone()).expect("Hive's");

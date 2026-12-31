@@ -22,10 +22,17 @@ pub(super) const STDERR_DRAIN: Duration = crate::EXIT_DRAIN_TIMEOUT;
 /// How the host is launched.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
-    /// A coding session: the workspace is trusted (its rules and skills
-    /// load; the MCP servers it names are kept out, [`super::own_servers`]),
-    /// sandboxed unless the run auto-approves everything.
-    Session { sandbox: bool },
+    /// A coding session, sandboxed unless the run auto-approves everything.
+    ///
+    /// `trusted`: the workspace's rules and skills load, and Muse has its
+    /// subagents; the commands in its `.muse/hooks.json` run, outside the
+    /// sandbox and unasked; the MCP servers it names are kept out
+    /// ([`super::own_servers`]). Never said for a run in an Isolated VM, whose
+    /// folder is not trusted: `pill-node vm-exec` gives the trust there itself,
+    /// where a policy in the VM keeps those hooks from running, and where it is
+    /// not there Muse goes without all four, also in a session a trusted one
+    /// stored. Live-probed on 1.5.1, 1.5.4 and 1.5.5.
+    Session { sandbox: bool, trusted: bool },
     /// Model discovery and title generation: no shell, no writes, no log.
     ReadOnly,
 }
@@ -33,8 +40,11 @@ pub(super) enum Mode {
 impl Mode {
     fn args(self) -> Vec<&'static str> {
         match self {
-            Mode::Session { sandbox } => {
-                let mut args = vec!["serve", "--trust-workspace"];
+            Mode::Session { sandbox, trusted } => {
+                let mut args = vec!["serve"];
+                if trusted {
+                    args.push("--trust-workspace");
+                }
                 if !sandbox {
                     args.push("--disable-sandbox");
                 }

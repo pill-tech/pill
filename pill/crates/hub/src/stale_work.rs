@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use pill_proto::{
-    Actor, Command, DecisionAuthor, DecisionRow, DecisionStatus, Deliverable, DeliverableId, DeliverableScope, DeliverableSource, Envelope, Event, EventKind, HowEnded, ItemId, Millis, Project, ProjectId, ProjectState, ReactionScope, Rejected, Revision, RoleId, Rule, RuleState, Scope, Thread, ThreadId, ThreadOrigin, ThreadState, Tier, WikiCheckWatchPaths, WikiPage,
+    Actor, Command, DecisionAuthor, DecisionRow, DecisionStatus, Deliverable, DeliverableId, DeliverableScope, DeliverableSource, Envelope, Event, EventKind, HowEnded, ItemId, Millis, Project, ProjectId, ProjectState, ReactionScope, Rejected, Revision, RoleId, Rule, RuleState, Scope, Thread, ThreadId, ThreadOrigin, ThreadState, Tier, TouchedPath, WikiCheckWatchPaths, WikiPage,
     WikiReadArgs,
 };
 use pill_record::SqliteStore;
@@ -218,12 +218,14 @@ pub fn watched_deliverable_change(event: &Event) -> Option<DeliverableId> {
 
 /// One project's check of a burst: the paths, relative to the project's
 /// folders, that some page watches and is not yet flagged for; the pages
-/// that would be flagged; and the thread it is committed as (none: the
-/// hub).
+/// that would be flagged; the thread it is committed as (none: the hub);
+/// and, in a project of several repositories, the one the paths are in,
+/// where that is known ([`repo_written_in`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchCheck {
     pub project: ProjectId,
     pub thread: Option<ThreadId>,
+    pub repo: Option<String>,
     pub paths: Vec<String>,
     pub pages: Vec<String>,
     /// The record took every piece of it.
@@ -242,7 +244,8 @@ pub fn falls_back_to_hub(why: &Rejected) -> bool {
 }
 
 /// Checks a burst of writes: each named relative to its project's folders,
-/// grouped by project and by the thread that wrote it, and handed to
+/// grouped by project, by the thread that wrote it and by repository, and
+/// handed to
 /// `wiki.check_watch_paths` (at most [`WIKI_CHECK_PATHS_MOST`] paths at a
 /// time) only when some page of the project watches one of its paths and
 /// is not flagged for it already. A write outside any project, or under no
@@ -266,7 +269,7 @@ pub async fn check_written(record: &Record, writes: Vec<Written>) -> Result<Vec<
                 Some(thread) => format!("stale-watch:{}:{}:{seq}:{WATCH_WRITER}{thread}", check.project, crate::files::process_nonce()),
                 None => format!("stale-watch:{}:{}:{seq}", check.project, crate::files::process_nonce()),
             };
-            let command = Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: Some(check.project.clone()), paths: piece.to_vec(), commit: None });
+            let command = Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: Some(check.project.clone()), paths: piece.to_vec(), repo: check.repo.clone(), commit: None });
             let applied = match &check.thread {
                 Some(thread) => match record.apply(Envelope::new(id.clone(), Actor::Thread { thread: thread.clone() }, command.clone())).await {
                     Err(why) if falls_back_to_hub(&why) => record.hub(format!("{id}:hub"), command).await,
@@ -287,22 +290,38 @@ pub async fn check_written(record: &Record, writes: Vec<Written>) -> Result<Vec<
 /// What [`check_written`] would commit, read in one state of the record.
 pub fn plan_checks(store: &SqliteStore, writes: &[Written]) -> Result<Vec<WatchCheck>, pill_record::StoreError> {
     let mut roots = ProjectFolders::default();
-    let mut groups: BTreeMap<(ProjectId, Option<ThreadId>), BTreeSet<String>> = BTreeMap::new();
+    let mut groups: BTreeMap<(ProjectId, Option<ThreadId>, Option<String>), BTreeSet<String>> = BTreeMap::new();
     for written in writes {
-        let Some((project, thread, paths)) = resolve(store, &mut roots, written)? else { continue };
-        groups.entry((project, thread)).or_default().extend(paths);
+        let Some(Resolved { project, thread, repo, paths }) = resolve(store, &mut roots, written)? else { continue };
+        if let Some((repo, path)) = repo {
+            groups.entry((project.clone(), thread.clone(), Some(repo))).or_default().insert(path);
+        }
+        groups.entry((project, thread, None)).or_default().extend(paths);
     }
     if groups.is_empty() {
         return Ok(Vec::new());
     }
-    let projects: BTreeSet<&ProjectId> = groups.keys().map(|(project, _)| project).collect();
+    let projects: BTreeSet<&ProjectId> = groups.keys().map(|(project, ..)| project).collect();
     let pages: Vec<WikiPage> = store.all::<WikiPage>()?.into_iter().filter(|page| !page.archived && !page.watch_paths.is_empty() && page.project.as_ref().is_some_and(|project| projects.contains(project))).collect();
     let mut checks = Vec::new();
-    for ((project, thread), paths) in groups {
+    for ((project, thread, repo), paths) in groups {
+        // Matched as the record will: in the repository known, said with it;
+        // else in the project's only one, if it has one, and said without.
+        let only = match roots.repos(store, &project)?.as_slice() {
+            [only] => pill_proto::watch_repo_key(only),
+            _ => None,
+        };
+        let touched: Vec<TouchedPath> = paths
+            .iter()
+            // One the record refuses, with every path beside it.
+            .filter(|path| !pill_proto::path_may_be_address(path))
+            .filter_map(|path| TouchedPath::at(path, repo.as_deref()))
+            .map(|path| path.assumed_in(only.as_deref()))
+            .collect();
         let mut flagged_paths: BTreeSet<String> = BTreeSet::new();
         let mut flagged_pages: Vec<String> = Vec::new();
         for page in pages.iter().filter(|page| page.project.as_ref() == Some(&project)) {
-            let hit = page.watches_any(paths.iter().map(String::as_str));
+            let hit = page.watches(&touched);
             // Flagged already for every one of these: flagging it again
             // would only spend a revision.
             let fresh: Vec<String> = hit.into_iter().filter(|path| !(page.needs_review && page.review_paths.contains(path))).collect();
@@ -315,16 +334,17 @@ pub fn plan_checks(store: &SqliteStore, writes: &[Written]) -> Result<Vec<WatchC
         if flagged_pages.is_empty() {
             continue;
         }
-        checks.push(WatchCheck { project, thread, paths: flagged_paths.into_iter().collect(), pages: flagged_pages, committed: false });
+        checks.push(WatchCheck { project, thread, repo, paths: flagged_paths.into_iter().collect(), pages: flagged_pages, committed: false });
     }
     Ok(checks)
 }
 
-/// The folders each project says it works in (its sent folders), read once
-/// per check.
+/// The folders each project says it works in (its sent folders), and its
+/// repositories, read once per check.
 #[derive(Default)]
 struct ProjectFolders {
     by_project: Option<BTreeMap<ProjectId, Vec<String>>>,
+    repos: BTreeMap<ProjectId, Vec<String>>,
 }
 
 impl ProjectFolders {
@@ -338,7 +358,8 @@ impl ProjectFolders {
                 let mut folders: Vec<String> = project.settings.sent.folders.iter().map(|f| f.path.clone()).collect();
                 folders.sort();
                 folders.dedup();
-                by.insert(project.id.clone(), folders);
+                self.repos.insert(project.id.clone(), project.settings.repos.into_iter().map(|link| link.repo).collect());
+                by.insert(project.id, folders);
             }
             self.by_project = Some(by);
         }
@@ -347,6 +368,11 @@ impl ProjectFolders {
 
     fn of(&mut self, store: &SqliteStore, project: &ProjectId) -> Result<Vec<String>, pill_record::StoreError> {
         Ok(self.all(store)?.get(project).cloned().unwrap_or_default())
+    }
+
+    fn repos(&mut self, store: &SqliteStore, project: &ProjectId) -> Result<Vec<String>, pill_record::StoreError> {
+        self.all(store)?;
+        Ok(self.repos.get(project).cloned().unwrap_or_default())
     }
 }
 
@@ -359,9 +385,78 @@ fn thread_roots(thread: &Thread) -> Vec<String> {
     roots
 }
 
-/// A write's project, the thread it is committed as, and its
-/// project-relative paths.
-type Resolved = (ProjectId, Option<ThreadId>, Vec<String>);
+/// A write's project, the thread it is committed as, the repository it is
+/// in and its path there, where known ([`repo_written_in`]), and its other
+/// project-relative paths, which are in no repository by those names.
+struct Resolved {
+    project: ProjectId,
+    thread: Option<ThreadId>,
+    repo: Option<(String, String)>,
+    paths: Vec<String>,
+}
+
+impl Resolved {
+    fn of(project: ProjectId, thread: Option<ThreadId>, repo: Option<(String, String)>, mut paths: Vec<String>) -> Resolved {
+        if let Some((_, inside)) = &repo {
+            paths.retain(|path| path != inside);
+        }
+        Resolved { project, thread, repo, paths }
+    }
+}
+
+/// Which of a project's several repositories (`repos`) a written `path` is
+/// in, by its key (`pill_proto::repo_key`), and its path there: the one a
+/// folder holding it is named for (the project's folders, else the writer's
+/// `own`, as [`relative_paths`] names it), or the folder just below one named
+/// for none (`web` in `/ws`, beside `/ws/api`); and the one the open items its
+/// `threads` claim are in, the path then as the closest folder names it (the
+/// last of `paths`). Never a guess, which would flag another repository's
+/// pages: none when neither says, either says two, or the two disagree; and
+/// none for a project of one repository or none, whose paths need no telling
+/// apart.
+#[allow(clippy::too_many_arguments)]
+fn repo_written_in(store: &SqliteStore, project: &ProjectId, repos: &[String], path: &str, folders: &[String], own: &[String], threads: &[Option<&ThreadId>], paths: &[String]) -> Result<Option<(String, String)>, pill_record::StoreError> {
+    if repos.len() < 2 {
+        return Ok(None);
+    }
+    let path = plain(path);
+    let keys: BTreeSet<String> = repos.iter().filter_map(|repo| pill_proto::watch_repo_key(repo)).collect();
+    let named = |folder: &str| -> Vec<&String> {
+        let folder = folder.to_lowercase();
+        keys.iter().filter(|key| key.rsplit('/').next() == Some(folder.as_str())).collect()
+    };
+    // Each folder that holds the path, and the path in it.
+    let holding = |roots: &[String]| -> Vec<(String, String)> { roots.iter().filter_map(|root| under(&path, root).map(|inside| (plain(root), inside))).collect() };
+    let mut held = holding(folders);
+    if held.is_empty() {
+        held = holding(own);
+    }
+    // Each repository a folder is named for, and the path in the closest.
+    let mut by_folder: BTreeMap<&String, &str> = BTreeMap::new();
+    for (root, inside) in &held {
+        let mut found: Vec<(&String, &str)> = named(root.rsplit('/').next().unwrap_or_default()).into_iter().map(|key| (key, inside.as_str())).collect();
+        if let (true, Some((below, rest))) = (found.is_empty(), inside.split_once('/')) {
+            found = named(below).into_iter().map(|key| (key, rest)).collect();
+        }
+        for (key, inside) in found {
+            let closest = by_folder.entry(key).or_insert(inside);
+            if inside.len() < closest.len() {
+                *closest = inside;
+            }
+        }
+    }
+    let mut claimed: BTreeSet<String> = BTreeSet::new();
+    for thread in threads.iter().flatten().collect::<BTreeSet<_>>() {
+        let items = store.open_items_claimed_by(thread)?;
+        claimed.extend(items.iter().filter(|item| item.project.as_ref() == Some(project)).filter_map(|item| item.repo.as_deref()).filter_map(pill_proto::watch_repo_key));
+    }
+    let closest = held.iter().map(|(_, inside)| inside).min_by_key(|inside| inside.len()).or(paths.last());
+    Ok(match (by_folder.len(), by_folder.pop_first()) {
+        (1, Some((folder, inside))) if claimed.is_empty() || claimed.contains(folder) => Some((folder.clone(), inside.to_owned())),
+        (0, _) if claimed.len() == 1 => claimed.pop_first().zip(closest.cloned()),
+        _ => None,
+    })
+}
 
 /// The thread a check is committed as: `acted_by`, when it is the
 /// project's own; else none (the hub).
@@ -388,8 +483,12 @@ fn resolve(store: &SqliteStore, roots: &mut ProjectFolders, written: &Written) -
                 if paths.is_empty() && project_folders.is_empty() && own.is_empty() {
                     paths = unrooted(path);
                 }
+                if paths.is_empty() {
+                    return Ok(None);
+                }
                 let actor = acting_thread(store, acted_by.as_ref(), &project)?;
-                Ok((!paths.is_empty()).then_some((project, actor, paths)))
+                let repo = repo_written_in(store, &project, &roots.repos(store, &project)?, path, &project_folders, &own, &[actor.as_ref(), Some(&row.id)], &paths)?;
+                Ok(Some(Resolved::of(project, actor, repo, paths)))
             }
             None => {
                 // A member's save for no thread: the project whose folder
@@ -401,7 +500,9 @@ fn resolve(store: &SqliteStore, roots: &mut ProjectFolders, written: &Written) -
                         best = Some((depth, project.clone(), relative_paths(path, folders, &[])));
                     }
                 }
-                Ok(best.filter(|(_, _, paths)| !paths.is_empty()).map(|(_, project, paths)| (project, None, paths)))
+                let Some((_, project, paths)) = best.filter(|(_, _, paths)| !paths.is_empty()) else { return Ok(None) };
+                let repo = repo_written_in(store, &project, &roots.repos(store, &project)?, path, &roots.of(store, &project)?, &[], &[], &paths)?;
+                Ok(Some(Resolved::of(project, None, repo, paths)))
             }
         },
         Written::Deliverable { deliverable, acted_by } => {
@@ -419,8 +520,13 @@ fn resolve(store: &SqliteStore, roots: &mut ProjectFolders, written: &Written) -
                     own.extend(thread_roots(&thread));
                 }
             }
-            let paths = relative_paths(path, &roots.of(store, &project)?, &own);
-            Ok((!paths.is_empty()).then_some((project, actor, paths)))
+            let project_folders = roots.of(store, &project)?;
+            let paths = relative_paths(path, &project_folders, &own);
+            if paths.is_empty() {
+                return Ok(None);
+            }
+            let repo = repo_written_in(store, &project, &roots.repos(store, &project)?, path, &project_folders, &own, &[actor.as_ref(), row.thread.as_ref()], &paths)?;
+            Ok(Some(Resolved::of(project, actor, repo, paths)))
         }
     }
 }
@@ -871,16 +977,21 @@ const TOPIC_STOPWORDS: &[&str] = &[
     "already", "back", "always", "actually", "ago", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "main", "led", "target", "targets", "code", "approve", "approved", "approving",
     "pass", "passed", "passing", "fail", "failed", "failing", "verify", "verified", "verifying", "status", "round", "rounds", "gate", "gates", "issue", "issues", "tool", "tools", "post", "posts", "path", "paths", "surface",
     "surfaces", "spec", "specs", "receipt", "receipts",
-    // How a piece of work looks or is captured, never what it is about
-    // (a [Pill Issue] of 2026-12-21): a theme, a screenshot's file type, a
-    // viewport or pointer class, a capture. Most UI threads say them all,
-    // so a screenshot named `Row fix - Desktop (Light).png` shares them
-    // with every other. Words that can name a subject (`sheet`, `theme`)
-    // stay topic words: `Share sheet - Tablet (Dark).png` still matches
-    // the share sheet thread on both of its words, and one shared word
-    // alone, without a shared value, never makes a topic match. A size in
-    // pixels is left out too, as a word (`1440x900`, [`is_dimensions`]) and
-    // as a value (`Desktop 1440`, `1440×900`, [`pixel_sizes`]).
+];
+
+/// Words for how a piece of work looks or is captured, never what it is
+/// about (a [Pill Issue] of 2026-12-21): a theme, a screenshot's file type,
+/// a viewport or pointer class, a capture. Left out of a topic match as the
+/// [`TOPIC_STOPWORDS`] are: most UI threads say them all, so a screenshot
+/// named `Row fix - Desktop (Light).png` shares them with every other.
+/// Words that can name a subject (`sheet`, `theme`) stay topic words:
+/// `Share sheet - Tablet (Dark).png` still matches the share sheet thread on
+/// both of its words, and one shared word alone, without a shared or
+/// contradicted value, never makes a topic match. A size in pixels is left
+/// out too, as a word (`1440x900`, [`is_dimensions`]), as a value
+/// (`Desktop 1440`, `1440×900`, [`pixel_sizes`]) and as a file's name
+/// (`desktop-1440.png`, [`names_only_a_size`]).
+const PRESENTATION_WORDS: &[&str] = &[
     "dark", "light", "png", "jpg", "jpeg", "webp", "gif", "avif", "heic", "mp4", "mov", "webm", "desktop", "tablet", "phone", "portrait",
     "landscape", "coarse", "fine", "viewport", "screenshot", "shot",
 ];
@@ -927,45 +1038,88 @@ const VIEWPORTS: &[(&str, &str)] = &[
 ];
 
 /// Words that make a [`VIEWPORTS`] number right after them a viewport's
-/// (`Desktop 1440`, `iPad at 834`).
-const BEFORE_VIEWPORT: &[&str] = &["desktop", "tablet", "phone", "mobile", "ipad", "iphone", "viewport", "screenshot", "shot", "dark", "light", "portrait", "landscape", "coarse"];
+/// (`Desktop 1440`, `iPad at 834`). No word for a capture, which is counted:
+/// `Screenshots: 900` states an amount.
+const BEFORE_VIEWPORT: &[&str] = &["desktop", "tablet", "phone", "mobile", "ipad", "iphone", "viewport", "dark", "light", "portrait", "landscape", "coarse"];
 
 /// Words that make a [`VIEWPORTS`] number right before them a viewport's
 /// (`1440 dark`). No noun that can be counted: `900 screenshots` and
 /// `844 desktop installs` state an amount.
 const AFTER_VIEWPORT: &[&str] = &["viewport", "wide", "dark", "light", "portrait", "landscape", "coarse"];
 
+/// A width or height without its `px`.
+fn without_px(side: &str) -> &str {
+    side.strip_suffix("px").unwrap_or(side)
+}
+
+/// Whether a number is a width or a height of the [`VIEWPORTS`].
+fn is_viewport_side(number: &str) -> bool {
+    VIEWPORTS.iter().any(|(w, h)| number == *w || number == *h)
+}
+
+/// Whether two numbers are one of the [`VIEWPORTS`], in either order.
+fn is_viewport(a: &str, b: &str) -> bool {
+    VIEWPORTS.iter().any(|(w, h)| (a, b) == (*w, *h) || (a, b) == (*h, *w))
+}
+
+/// The [`VIEWPORTS`] number at `chunks[at]`, if one is there: how many
+/// chunks it takes (`1440 px` is two), and whether it is said in `px`.
+fn viewport_side(chunks: &[&str], at: usize) -> Option<(usize, bool)> {
+    let chunk = chunks.get(at)?;
+    if !is_viewport_side(without_px(chunk)) {
+        return None;
+    }
+    let apart = chunks.get(at + 1) == Some(&"px");
+    Some((1 + usize::from(apart), apart || chunk.ends_with("px")))
+}
+
 /// Which of a phrase's `chunks` are sizes in pixels, never a value two
-/// texts share: both sides of `1440 x 900`, both of a common viewport said
-/// side by side (`1440/900`), and a common viewport's width or height
-/// beside a word that says it is one (`Desktop 1440`, `390/834 dark`). The
-/// same number anywhere else (a port, a count) stays a value.
+/// texts share: both sides of `1440 x 900` (three digits or more, so
+/// `2 x 1440 workers` is a count), both of a common viewport said side by
+/// side (`1440/900`), and a common viewport's width or height beside a word
+/// that says it is one (`Desktop 1440`, `390/834 dark`). In `px`, also
+/// after `at` (`at 1440px`) or alone in its phrase (`1440px, 390px`). The
+/// same number anywhere else (a port, a count, a `320px` sidebar) stays a
+/// value.
 fn pixel_sizes(chunks: &[&str]) -> Vec<bool> {
     let mut sizes = vec![false; chunks.len()];
     for (i, sides) in chunks.windows(3).enumerate() {
-        if sides[1] == "x" && is_dimensions(&sides.concat()) {
+        let (w, h) = (without_px(sides[0]), without_px(sides[2]));
+        if sides[1] == "x" && w.len() >= 3 && h.len() >= 3 && is_dimensions(&format!("{w}x{h}")) {
             (sizes[i], sizes[i + 2]) = (true, true);
         }
     }
-    let is_side = |chunk: &str| VIEWPORTS.iter().any(|(w, h)| chunk == *w || chunk == *h);
-    let is_viewport = |a: &str, b: &str| VIEWPORTS.iter().any(|(w, h)| (a, b) == (*w, *h) || (a, b) == (*h, *w));
     let says = |words: &[&str], word: Option<&str>| word.is_some_and(|word| words.contains(&stem(word).as_str()));
     let mut start = 0;
     while start < chunks.len() {
-        // A run of viewport numbers is read as one: `Desktop 1440/900`.
-        let end = start + chunks[start..].iter().take_while(|chunk| is_side(chunk)).count();
+        // A run of viewport numbers is read as one: `Desktop 1440/900`,
+        // `at 1440px and 390px`.
+        let (mut end, mut in_px, mut sides) = (start, false, Vec::new());
+        loop {
+            let joined = in_px && matches!(chunks.get(end), Some(&("and" | "or")));
+            let at = end + usize::from(joined);
+            match viewport_side(chunks, at) {
+                Some((len, px)) if px || !joined => {
+                    sides.push(at);
+                    end = at + len;
+                    in_px |= px;
+                }
+                _ => break,
+            }
+        }
         if end == start {
             start += 1;
             continue;
         }
         let before = chunks[..start].iter().rev().find(|chunk| **chunk != "at").and_then(|chunk| chunk.rsplit(|c: char| !c.is_alphanumeric()).next());
         let after = chunks.get(end).and_then(|chunk| chunk.split(|c: char| !c.is_alphanumeric()).next());
-        if says(BEFORE_VIEWPORT, before) || says(AFTER_VIEWPORT, after) {
+        let said_in_px = in_px && (chunks[..start].last() == Some(&"at") || end - start == chunks.len());
+        if said_in_px || says(BEFORE_VIEWPORT, before) || says(AFTER_VIEWPORT, after) {
             sizes[start..end].fill(true);
         }
-        for i in start + 1..end {
-            if is_viewport(chunks[i - 1], chunks[i]) {
-                (sizes[i - 1], sizes[i]) = (true, true);
+        for pair in sides.windows(2) {
+            if is_viewport(without_px(chunks[pair[0]]), without_px(chunks[pair[1]])) {
+                (sizes[pair[0]], sizes[pair[1]]) = (true, true);
             }
         }
         start = end;
@@ -973,13 +1127,27 @@ fn pixel_sizes(chunks: &[&str]) -> Vec<bool> {
     sizes
 }
 
+/// Whether a joined chunk (`1440x900.png`, `desktop-1440.png`) is a size in
+/// pixels and how it was captured, nothing else: no name two texts share.
+/// `issue-1440` and `share-sheet-1440.png` still are.
+fn names_only_a_size(chunk: &str) -> bool {
+    let is_size = |part: &str| is_dimensions(part) || is_viewport_side(without_px(part));
+    let is_capture = |part: &str| {
+        let part = stem(part);
+        PRESENTATION_WORDS.contains(&part.as_str()) || BEFORE_VIEWPORT.contains(&part.as_str()) || AFTER_VIEWPORT.contains(&part.as_str())
+    };
+    let parts = || chunk.split(|c: char| !c.is_alphanumeric()).filter(|part| !part.is_empty());
+    parts().any(is_size) && parts().all(|part| is_size(part) || is_capture(part))
+}
+
 fn is_stopword(word: &str) -> bool {
     STOPWORDS.contains(&word)
 }
 
-/// [`is_stopword`], or one of the [`TOPIC_STOPWORDS`] when `topic`.
+/// [`is_stopword`], or one of the [`TOPIC_STOPWORDS`] or
+/// [`PRESENTATION_WORDS`] when `topic`.
 fn says_nothing(word: &str, topic: bool) -> bool {
-    is_stopword(word) || (topic && TOPIC_STOPWORDS.contains(&word))
+    is_stopword(word) || (topic && (TOPIC_STOPWORDS.contains(&word) || PRESENTATION_WORDS.contains(&word)))
 }
 
 /// Whether a term is shaped like an id, never shown in a notice: a
@@ -1142,13 +1310,13 @@ pub fn terms_of(text: &str) -> Terms {
     terms_with(text, true)
 }
 
-/// [`terms_of`]; `topic`: the [`TOPIC_STOPWORDS`] and [`pixel_sizes`] are
-/// left out too.
+/// [`terms_of`]; `topic`: the [`TOPIC_STOPWORDS`], [`PRESENTATION_WORDS`]
+/// and [`pixel_sizes`] are left out too.
 fn terms_with(text: &str, topic: bool) -> Terms {
     let mut terms = Terms::default();
     let mut lower = text.to_lowercase();
-    if topic && lower.contains('×') {
-        lower = ascii_times(&lower);
+    if topic {
+        lower = bracketed_sizes(&ascii_times(&lower));
     }
     let kept = |c: char| c.is_alphanumeric() || CURRENCIES.contains(&c) || matches!(c, '.' | '%' | '_' | '-' | ',');
     // By phrase, so a number is never read beside another one's word or
@@ -1163,15 +1331,52 @@ fn terms_with(text: &str, topic: bool) -> Terms {
     terms
 }
 
-/// `text` with every `×` before a number written `x`, as a size in pixels
-/// is typed (`1440×900` → `1440x900`); any other parts words, as before.
+/// `text` with the `×` of a size in pixels written `x`, as it is typed
+/// (`1440×900`, `1440 × 900` → `1440x900`): one between two whole numbers,
+/// of three digits or more if spaced. Any other parts words (`×1.334`,
+/// `30× faster`, `3 × 1440 workers`).
 fn ascii_times(text: &str) -> String {
+    let blank = |c: char| c.is_whitespace() && c != '\n';
+    let digit = |c: char| c.is_ascii_digit();
     let mut parts = text.split('×');
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        out.push(if part.trim_start().starts_with(|c: char| c.is_ascii_digit()) { 'x' } else { ' ' });
-        out.push_str(part);
+        let (left, right) = (out.trim_end_matches(blank), part.trim_start_matches(blank));
+        let (before, after) = (left.trim_end_matches(digit), right.trim_start_matches(digit));
+        let (w, h) = (left.len() - before.len(), right.len() - after.len());
+        let whole = !before.ends_with(['.', 'x']) && !after.strip_prefix('.').is_some_and(|rest| rest.starts_with(digit));
+        let least = if left.len() == out.len() && right.len() == part.len() { 1 } else { 3 };
+        if whole && w >= least && h >= least {
+            let end = left.len();
+            out.truncate(end);
+            out.push('x');
+            out.push_str(right);
+        } else {
+            out.push(' ');
+            out.push_str(part);
+        }
     }
+    out
+}
+
+/// `text` with one of the [`VIEWPORTS`] in brackets (`(1440, 900)`) written
+/// `1440x900`, so its comma never parts it in two phrases.
+fn bracketed_sizes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find(['(', '[']) {
+        let (head, tail) = rest.split_at(open + 1);
+        out.push_str(head);
+        rest = tail;
+        let Some(close) = tail.find([')', ']']) else { break };
+        let Some((w, h)) = tail[..close].split_once(',') else { continue };
+        let (w, h) = (without_px(w.trim()).trim_end(), without_px(h.trim()).trim_end());
+        if is_viewport(w, h) {
+            out.push_str(&format!("{w}x{h}"));
+            rest = &tail[close..];
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -1185,7 +1390,7 @@ fn read_chunk(chunk: &str, topic: bool, terms: &mut Terms) {
         terms.identifiers.insert(chunk.to_owned());
         return;
     }
-    if is_identifier(chunk) && !(topic && is_dimensions(chunk)) {
+    if is_identifier(chunk) && !(topic && (is_dimensions(chunk) || names_only_a_size(chunk))) {
         terms.identifiers.insert(chunk.to_owned());
     }
     for word in chunk.split(|c: char| !c.is_alphanumeric()) {
@@ -4262,6 +4467,10 @@ pub fn read_change(store: &SqliteStore, event: &Event) -> Result<Option<ReadChan
                     (None, page.watch_paths.clone(), actor_thread)
                 }
             };
+            // Matched against threads' own paths, which name no repository.
+            let mut known: Vec<String> = store.find::<Project>(project.as_str())?.map(|row| row.settings.repos.iter().filter_map(|link| pill_proto::watch_repo_key(&link.repo)).collect()).unwrap_or_default();
+            known.extend(event.detail["repo"].as_str().map(str::to_owned));
+            let watch_paths = watch_paths.iter().flat_map(|path| pill_proto::watch_path_readings(path, &known)).map(str::to_owned).collect();
             let watch_triggered = event.kind == EventKind::WikiNeedsReview;
             Some((project, StaleSourceEvent::WikiChanged { slug: page.slug.clone(), title: page.title.clone(), stale_reason, watch_triggered, watch_paths, source_thread, rev }))
         }
@@ -7252,8 +7461,172 @@ mod watch_glob_tests {
         let wrote = |path: &str| Written::File { acted_by: Some(thread.clone()), context: Some(thread.clone()), path: path.into() };
 
         let checks = plan_checks(&store, &[wrote("graphics/github-social/README.md"), wrote("graphics/github-social-v2/README.md"), wrote("docs/old/a.md")]).unwrap();
-        assert_eq!(checks, [WatchCheck { project, thread: Some(thread.clone()), paths: vec!["graphics/github-social/README.md".into()], pages: vec!["social".into()], committed: false }]);
+        assert_eq!(checks, [WatchCheck { project, thread: Some(thread.clone()), repo: None, paths: vec!["graphics/github-social/README.md".into()], pages: vec!["social".into()], committed: false }]);
         assert!(plan_checks(&store, &[wrote("graphics/github-social-v2/README.md"), wrote("docs/old/a.md")]).unwrap().is_empty());
+    }
+
+    /// A project of the repositories `repos` with a page watching `src` in
+    /// `acme/api`, one in `acme/web` and one in none, whose sent folders are
+    /// `folders`, and two threads.
+    struct Repos {
+        store: SqliteStore,
+        member: pill_proto::MemberId,
+        n: u32,
+        now: Millis,
+        project: ProjectId,
+        threads: Vec<ThreadId>,
+    }
+
+    impl Repos {
+        fn new(repos: &[&str], folders: &[&str]) -> Repos {
+            let now: Millis = 1_800_000_000_000;
+            let mut store = SqliteStore::in_memory().unwrap();
+            let member = store.init("A workspace", "The owner", now).unwrap();
+            let project = pill_proto::IdGen::new().id(now);
+            let mut w = Repos { store, member, n: 0, now, project, threads: Vec::new() };
+            w.project = w.made("project.create", serde_json::json!({ "name": "Exchange" })).parse().unwrap();
+            let project = w.project.clone();
+            let account = w.made("git_account.add", serde_json::json!({ "forge": "github", "host": "github.com", "login": "docs-bot", "sign_in": { "kind": "app", "secret_ref": "git:docs-bot", "how": "token" } }));
+            w.done("project.set_repos", serde_json::json!({ "project": project, "repos": repos.iter().map(|repo| serde_json::json!({ "repo": repo, "git_account": account })).collect::<Vec<_>>() }));
+            w.done("project.set_sent", serde_json::json!({ "project": project, "sent": { "folders": folders } }));
+            for (slug, watched) in [("api", "acme/api:src"), ("web", "acme/web:src"), ("any", "src")] {
+                w.done("wiki.write", serde_json::json!({ "project": project, "slug": slug, "title": slug, "summary": "As built", "body": "As built.", "watch_paths": [watched] }));
+            }
+            for title in ["Builder", "Helper"] {
+                let thread = w.made("thread.create", serde_json::json!({ "project": project, "title": title }));
+                w.threads.push(thread.parse().unwrap());
+            }
+            w
+        }
+
+        fn done(&mut self, name: &str, args: serde_json::Value) -> pill_proto::Applied {
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+            self.n += 1;
+            self.store.apply(&Envelope::new(format!("r{}", self.n), Actor::Member { member: self.member.clone() }, command), self.now).unwrap_or_else(|why| panic!("{name}: {why}"))
+        }
+
+        fn made(&mut self, name: &str, args: serde_json::Value) -> String {
+            match self.done(name, args).output {
+                Output::Created { row } => row.id,
+                Output::Filed { item, .. } => item.to_string(),
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+
+        /// An open item in `repo`, claimed by the thread `at`.
+        fn claims(&mut self, at: usize, repo: &str) {
+            let item = self.made("item.file", serde_json::json!({ "project": self.project, "title": format!("Work in {repo}"), "repo": repo, "body": "Do it." }));
+            self.done("item.claim", serde_json::json!({ "item": item, "thread": self.threads[at] }));
+        }
+
+        /// Each check of a write of `path`: its repository, paths and pages.
+        fn checks(&self, by: Option<usize>, path: &str) -> Vec<(Option<String>, Vec<String>, Vec<String>)> {
+            let thread = by.map(|at| self.threads[at].clone());
+            let mut checks = plan_checks(&self.store, &[Written::File { acted_by: thread.clone(), context: thread, path: path.into() }]).unwrap();
+            checks.iter_mut().for_each(|check| check.pages.sort());
+            checks.into_iter().map(|check| (check.repo, check.paths, check.pages)).collect()
+        }
+    }
+
+    fn check(repo: Option<&str>, path: &str, pages: &[&str]) -> Vec<(Option<String>, Vec<String>, Vec<String>)> {
+        vec![(repo.map(str::to_owned), vec![path.to_owned()], pages.iter().map(|page| (*page).to_owned()).collect())]
+    }
+
+    /// In a project of several repositories a write is checked in the one
+    /// its folder is named for, or its thread's claimed item names, and in
+    /// none where that is a guess: it then flags no repository's own page.
+    #[test]
+    fn a_write_in_one_of_several_repositories_never_flags_anothers_page() {
+        let mut w = Repos::new(&["acme/api", "https://github.com/Acme/Web.git"], &["/ws/API", "/ws/web", "/ws/tree"]);
+        let (api, web) = ("acme/api:src/a.rs", "acme/web:src/a.rs");
+        // By the folder's name, whoever wrote.
+        assert_eq!(w.checks(Some(0), "/ws/API/src/a.rs"), check(Some("acme/api"), api, &["any", "api"]));
+        assert_eq!(w.checks(None, "/ws/web/src/a.rs"), check(Some("acme/web"), web, &["any", "web"]));
+        // Neither a folder nor an item says: the pages of any repository.
+        assert_eq!(w.checks(Some(0), "/ws/tree/src/a.rs"), check(None, "src/a.rs", &["any"]));
+        // By the item its thread claims, and no other thread's.
+        w.claims(0, "acme/api");
+        assert_eq!(w.checks(Some(0), "/ws/tree/src/a.rs"), check(Some("acme/api"), api, &["any", "api"]));
+        assert_eq!(w.checks(Some(1), "/ws/tree/src/a.rs"), check(None, "src/a.rs", &["any"]));
+        assert_eq!(w.checks(Some(0), "/ws/API/src/a.rs"), check(Some("acme/api"), api, &["any", "api"]));
+        // The folder says one and the item another: no guess.
+        assert_eq!(w.checks(Some(0), "/ws/web/src/a.rs"), check(None, "src/a.rs", &["any"]));
+        // Items in two: the folder alone says.
+        w.claims(0, "https://github.com/Acme/Web.git");
+        assert_eq!(w.checks(Some(0), "/ws/tree/src/a.rs"), check(None, "src/a.rs", &["any"]));
+        assert_eq!(w.checks(Some(0), "/ws/web/src/a.rs"), check(Some("acme/web"), web, &["any", "web"]));
+    }
+
+    /// A folder that holds several checkouts: a write is in the one its
+    /// folder just below is named for, whatever item its thread claims, and
+    /// only its path there is said with the repository.
+    #[test]
+    fn a_checkout_beside_the_claimed_one_is_its_own() {
+        let mut w = Repos::new(&["acme/api", "acme/web"], &["/ws"]);
+        assert_eq!(w.checks(Some(0), "/ws/web/src/a.rs"), check(Some("acme/web"), "acme/web:src/a.rs", &["any", "web"]));
+        w.claims(0, "acme/api");
+        assert_eq!(w.checks(Some(0), "/ws/api/src/a.rs"), check(Some("acme/api"), "acme/api:src/a.rs", &["any", "api"]));
+        assert!(w.checks(Some(0), "/ws/web/src/a.rs").is_empty(), "the item says one and the folder another: `web/src/a.rs`, in none");
+        // Named from both folders, it is in the repository from the closest.
+        let project = w.project.clone();
+        w.done("wiki.write", serde_json::json!({ "project": project, "slug": "tree", "title": "tree", "summary": "As built", "body": "As built.", "watch_paths": ["api/src"] }));
+        let checks = [check(None, "api/src/a.rs", &["tree"]), check(Some("acme/api"), "acme/api:src/a.rs", &["any", "api"])].concat();
+        assert_eq!(w.checks(Some(0), "/ws/api/src/a.rs"), checks);
+        w.done("project.set_sent", serde_json::json!({ "project": project, "sent": { "folders": ["/ws", "/ws/api"] } }));
+        assert_eq!(w.checks(Some(0), "/ws/api/src/a.rs"), checks);
+    }
+
+    /// A file with a `:` in its name flags what watches it, in one
+    /// repository or several, as the record then flags it.
+    #[test]
+    fn a_written_file_with_a_colon_in_its_name_is_checked_whole() {
+        for (repos, repo) in [(vec!["acme/api"], None), (vec!["acme/api", "acme/web"], Some("acme/api"))] {
+            let mut w = Repos::new(&repos, &["/ws/api"]);
+            let project = w.project.clone();
+            for file in ["logs/2026-12-30T10:00:00Z.json", "spec/cassettes/Foo::Bar/list.yml"] {
+                let slug = &file[..4];
+                w.done("wiki.write", serde_json::json!({ "project": project, "slug": slug, "title": slug, "summary": "As built", "body": "As built.", "watch_paths": [format!("{}/**", file.split('/').next().unwrap())] }));
+                let said = repo.map_or(file.to_owned(), |repo| format!("{repo}:{file}"));
+                assert_eq!(w.checks(Some(0), &format!("/ws/api/{file}")), check(repo, &said, &[slug]));
+                w.done("wiki.check_watch_paths", serde_json::json!({ "project": project, "repo": repo, "paths": [said] }));
+                assert!(w.checks(Some(0), &format!("/ws/api/{file}")).is_empty(), "flagged for it already");
+            }
+            // A path the record would refuse is left out, not all beside it.
+            w.done("wiki.write", serde_json::json!({ "project": project, "slug": "all", "title": "all", "summary": "As built", "body": "As built.", "watch_paths": ["**"] }));
+            assert!(w.checks(Some(0), "/ws/api/pack@2x/a.png").is_empty());
+            assert_eq!(w.checks(Some(0), "/ws/api/b.md").len(), 1);
+        }
+    }
+
+    /// Two repositories of one name: the folder's says neither.
+    #[test]
+    fn a_folder_named_as_two_repositories_names_neither() {
+        let w = Repos::new(&["acme/api", "other/api"], &["/ws/api"]);
+        assert_eq!(w.checks(Some(0), "/ws/api/src/a.rs"), check(None, "src/a.rs", &["any"]));
+    }
+
+    /// In a project of one repository paths are said as before, and a page
+    /// watching them in that repository is checked too.
+    #[test]
+    fn a_projects_only_repository_is_the_one_written_in() {
+        let w = Repos::new(&["acme/api"], &["/ws/api"]);
+        assert_eq!(w.checks(Some(0), "/ws/api/src/a.rs"), check(None, "src/a.rs", &["any", "api"]));
+        let none = Repos::new(&[], &["/ws/api"]);
+        assert_eq!(none.checks(Some(0), "/ws/api/src/a.rs"), check(None, "src/a.rs", &["any"]));
+    }
+
+    /// A page flagged in a repository is matched to threads by its paths
+    /// alone, its reason still naming the repository.
+    #[test]
+    fn a_change_flagged_in_a_repository_meets_threads_by_its_path() {
+        let mut w = Repos::new(&["acme/api", "acme/web"], &["/ws/api"]);
+        let project = w.project.clone();
+        let flagged = w.done("wiki.check_watch_paths", serde_json::json!({ "project": project, "repo": "acme/api", "paths": ["src/a.rs"] }));
+        let event = flagged.events.iter().find(|event| event.kind == EventKind::WikiNeedsReview && event.detail["slug"] == "api").expect("flagged");
+        let change = read_change(&w.store, event).unwrap().expect("a change to react to");
+        let StaleSourceEvent::WikiChanged { watch_paths, stale_reason, .. } = change.source else { panic!("{:?}", change.source) };
+        assert_eq!(watch_paths, ["src/a.rs"]);
+        assert_eq!(stale_reason.as_deref(), Some("files it watches changed: acme/api:src/a.rs"));
     }
 }
 

@@ -1150,7 +1150,9 @@ pub(crate) const RECALL_STOPWORDS: &[&str] = &[
 /// The words of a question as the wiki's index takes them (letters,
 /// digits and `_-./` inside a word; nothing that reads as query syntax),
 /// lower case, never one of [`RECALL_STOPWORDS`], a plural as its
-/// singular (`crate::inflect::plural_stem`), each once.
+/// singular (`crate::inflect::plural_stem`), each once. A word with a `.`
+/// or a `/` in it is a file, a path or a host, looked for as it is written:
+/// `store.rs` is no plural of `store.r`.
 fn recall_terms(query: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for word in query.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))) {
@@ -1158,7 +1160,7 @@ fn recall_terms(query: &str) -> Vec<String> {
         if word.is_empty() || RECALL_STOPWORDS.contains(&word.as_str()) {
             continue;
         }
-        let term = crate::inflect::plural_stem(&word);
+        let term = if word.contains(['.', '/']) { word } else { crate::inflect::plural_stem(&word) };
         if !out.contains(&term) {
             out.push(term);
         }
@@ -1853,6 +1855,30 @@ mod tests {
         let terms = recall_terms("go webhooks acme.test");
         assert_eq!(said_terms("We go to the webhook relay on acme.test", &terms), [true, true, true]);
         assert_eq!(said_terms("Going nowhere; the hooks", &terms), [false, false, false], "a short word whole only");
+    }
+
+    /// A file, a path or a host is looked for as it is written: its last
+    /// `s` is no plural's. Asked of the index the wiki keeps.
+    #[test]
+    fn a_file_name_that_ends_in_s_is_no_plural() {
+        assert_eq!(recall_terms("store.rs index.ts app.js main.css crates/record/src/store.rs docs/rules"), ["store.rs", "index.ts", "app.js", "main.css", "crates/record/src/store.rs", "docs/rules"]);
+        assert_eq!(recall_terms("rules check-ins policies job_starts rules."), ["rule", "check-in", "policy", "job_start"], "words are");
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE VIRTUAL TABLE t USING fts5 (b, tokenize = \"unicode61 remove_diacritics 2 tokenchars '_-./'\");").unwrap();
+        let page = "The rule: `store.rs` asks, index.ts and app.js show, main.css paints (crates/record/src/store.rs:12).";
+        conn.execute("INSERT INTO t VALUES (?1)", [page]).unwrap();
+        let finds = |query: &str| {
+            let clauses: Vec<String> = recall_terms(query).iter().map(|term| recall_clause(term)).collect();
+            conn.query_row("SELECT count(*) FROM t WHERE t MATCH ?1", [clauses.join(" ")], |row| row.get::<_, i64>(0)).unwrap() == 1
+        };
+        for query in ["store.rs", "index.ts", "app.js", "main.css", "crates/record/src/store.rs", "rules in store.rs", "index.ts app.js store.rs:12"] {
+            assert!(finds(query), "{query}");
+            assert!(said_terms(page, &recall_terms(query)).iter().all(|&said| said), "{query}");
+        }
+        for query in ["store.r", "store.ts", "record/src/store.rs"] {
+            assert!(!finds(query), "{query}");
+        }
     }
 
     /// Asked of the bundled SQLite itself, one character a row.

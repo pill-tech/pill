@@ -5,6 +5,12 @@
 img.pg.pgi{flex:none;width:16px;height:16px;object-fit:contain}
 /* Where it runs: a place's word ("Where new runs start", "Unavailable") wraps where it has no room, never cut. */
 .plp :is(.pkpv,.pka){overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+/* A task's holders: a role's harness keeps its whole word, and a name with no room beside it wraps between its own, the
+   lines under each other past its mark. Every name that fits takes its own width, as before. */
+.bd .pkp.plp.hdp:not(.pkp-lock) .pkl{grid-template-columns:minmax(0,max-content) minmax(max-content,1fr)}
+.pkp.plp.hdp .pkl :is(ui-listbox-item,[data-slot="listbox-item"]){padding-block:4px}
+.pkp.plp.hdp .pkn{min-width:0;white-space:normal;overflow-wrap:anywhere;text-wrap:pretty}
+.pkp.plp.hdp .pka{white-space:nowrap}
 
 /* ---- the choice line: the model chip, then where it runs (spec 7.2) ------------------------------------------------
    Never wraps. Where the two do not fit, thread/Picker.tsx steps the row they stand in (`data-pk-fit`): 1, the effort's

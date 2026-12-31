@@ -47,7 +47,7 @@ what a group's tests change must be harmless to one another:
 | `deliverables` | Deliverables and the office documents they hold |
 | `duplicate_work` | Work done twice: collisions told, duplicates folded, calls admitted once, claims handed on whole |
 | `files` | Files: read, written, attached, and walled |
-| `fleet` | Releases rolled out over the fleet |
+| `fleet` | Releases rolled out over the fleet, and what a hub says it is as it looks for them |
 | `hive` | The Hive and its projects: jobs, check-ins, the board and the ledger |
 | `integrations` | Integrations: called, suggested and watched |
 | `limits` | Limits met, waited out and lifted, and the leases and claims kept meanwhile |
@@ -79,5 +79,6 @@ what a group's tests change must be harmless to one another:
 | `integration_mcp_triggers`, `integration_static_headers`, `integration_subscriptions`, `integration_triggers`, `oauth_broker_cli`, `oauth_pkce_cli`, `retention_e2e` | Each names a catalog of its own (`PILL_HUB_PLUGINS`), which a process reads once |
 | `oauth_capture`, `oauth_flows` | Names a token host (`PILL_HUB_TOKEN_HOSTS`), read once, and a sign-in of its own in the process's providers |
 | `approved_hub_settings`, `fleet_check`, `release_check_default`, `sandbox_node_follows_fleet` | Each points every hub of its process at releases of its own (`PILL_RELEASE_URL`) |
+| `sandbox_screens` | Puts a stand-in sandbox plugin on the whole process's `PATH` |
 | `agent_managed_nodes` | Puts stand-ins in place of `ssh` for the whole process |
 | `test_inventory` | Checks the groups' lists, so is in none |

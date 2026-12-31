@@ -71,7 +71,8 @@ test("each chosen row, cell and chip takes the focus tone, in a wide View and a 
   for (const t of TARGETS)
     for (const [narrow, light] of [[false, false], [true, false], [false, true], [true, true]]) {
       const who = `${t.id} ${t.sel}${t.on}${narrow ? ", narrow" : ""}${light ? ", Light" : ""}`;
-      const tone = (light && LIGHT[`${t.id} ${t.sel}`]) || LIT;
+      // The kit 3 sheet names the kit's tone alone: every app that draws it has it.
+      const tone = t.kit3 ? "var(--_lit)" : (light && LIGHT[`${t.id} ${t.sel}`]) || LIT;
       const rest = painted(t, [], { narrow, light });
       const focus = painted(t, [":focus-visible"], { narrow, light });
       assert.ok(rest && focus, who);
@@ -96,6 +97,14 @@ test("a red word on what is in focus takes the ink that reads there, by its own 
       assert.ok(said.includes(inner.trim().replace(/^> /, "")), `${t.id} ${t.sel}: ${word}`);
       assert.ok(plain.length && lit.every((l) => plain.every((p) => weight(l.sel) > weight(p.sel) || (weight(l.sel) === weight(p.sel) && l.rule > p.rule))), `${t.id} ${t.sel}: ${word} outweighs the plain red`);
     }
+  }
+});
+
+test("on kit 3 an ink in a hue is lifted on what is in focus, over what it is at rest", () => {
+  assert.ok(VIEWS.get("cybersecurity.coverage").some((r) => r.sel === ".sk-cell"));
+  for (const [id, rules] of VIEWS) {
+    const lit = (tone) => rules.filter((r) => r.sel === `:is(.sk-row, .sk-cell):focus-visible [data-tone="${tone}"]`).map((r) => declOf(r.body, "color"));
+    if (rules.some((r) => r.sel === ".sk-cell")) for (const tone of ["fault", "warn", "info"]) assert.deepEqual(lit(tone), [`var(--_${tone}-lit)`], `${id} ${tone}`);
   }
 });
 

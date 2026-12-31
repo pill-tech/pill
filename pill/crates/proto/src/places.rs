@@ -626,11 +626,23 @@ pub struct SandboxCapabilities {
     /// (`endpoint-revoke`, v1.4).
     #[serde(default, skip_serializing_if = "is_false")]
     pub endpoint_revoke: bool,
+    /// Its sandboxes have a screen an agent drives and a person takes over
+    /// (`screen-start`, `screen-action`, `screen-takeover`, `screen-stop`,
+    /// v1.6). The two below say how it is watched live.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen: bool,
+    /// By an address of the provider's own viewer (`screen-stream`,
+    /// `screen-stream-revoke`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_stream: bool,
+    /// By VNC, which the hub carries (`screen-vnc`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_vnc: bool,
 }
 
 impl SandboxCapabilities {
     pub fn is_empty(&self) -> bool {
-        !self.endpoint && !self.resume && !self.isolated && self.closed_inbound.is_none() && !self.endpoint_revoke
+        *self == SandboxCapabilities::default()
     }
 }
 
@@ -2097,7 +2109,7 @@ pub(crate) fn name_in_rule(name: &str) -> String {
 /// take heavy jobs. None while none does. Every provider's, whoever it
 /// reaches: a thread is told [`heavy_jobs_rule_for`].
 pub fn heavy_jobs_rule(providers: &[SandboxProvider]) -> Option<String> {
-    heavy_jobs_rule_for(providers, None)
+    heavy_jobs_rule_for(providers, None, true)
 }
 
 /// As [`heavy_jobs_rule`], for work that reaches as `reaching` (none: the
@@ -2105,8 +2117,10 @@ pub fn heavy_jobs_rule(providers: &[SandboxProvider]) -> Option<String> {
 /// jobs run on (`sandbox_jobs::job_providers_for`) are named, sized or
 /// listed with their GPUs, macOS and ids. One whose reach leaves the work
 /// out ([`crate::targets::provider_covers`]) is never said, as if it took
-/// no heavy jobs; with none left, nothing is.
-pub fn heavy_jobs_rule_for(providers: &[SandboxProvider], reaching: Option<&crate::rows::Reaching>) -> Option<String> {
+/// no heavy jobs; with none left, nothing is. `screens`: whether the hub
+/// offers [`crate::sandbox_jobs::SANDBOX_SCREENS_FEATURE`]; where it does not,
+/// a job on Windows is refused, so nothing is said of one.
+pub fn heavy_jobs_rule_for(providers: &[SandboxProvider], reaching: Option<&crate::rows::Reaching>, screens: bool) -> Option<String> {
     let mut heavy = heavy_job_sandboxes(providers);
     heavy.retain(|p| crate::targets::provider_covers(reaching, p));
     let names: Vec<String> = heavy.iter().map(|p| format!("`{}`", name_in_rule(&p.name))).collect();
@@ -2123,10 +2137,10 @@ pub fn heavy_jobs_rule_for(providers: &[SandboxProvider], reaching: Option<&crat
 dependency install, and Docker, container or compose run goes there. Start it there with `job_start` and `sandbox: {{}}` (`sandbox: {{folder: \"...\"}}` if outside your thread's folder) \
 then end your turn (or do other work): Pill wakes you once when it finishes, with its exit status, `output_bytes`, `next` cursor and failure tail \
 (use `job_output` only to read more of its output). A folder is sent without `.git`, so `git` finds no repository in the job: \
-check out the commit you want before you start it (`PILL_JOB_GIT_*` says which it was). Never run background `Bash(sleep ...)` timers or fixed-interval polling wakes to wait on a job. \
+check out the commit you want (a `git worktree` will do) before you start it (`PILL_JOB_GIT_HEAD`, `PILL_JOB_GIT_TREE`, `PILL_JOB_GIT_DIRTY` say which it was). Never run background `Bash(sleep ...)` timers or fixed-interval polling wakes to wait on a job. \
 Do not run it here, and do not fall back to here when it is slow. Only quick commands (reading files, git, \
 one small test, a short script) stay local. If it cannot run there, stop and say why instead of running it here.{}",
-        sizing_said(&heavy)
+        sizing_said(&heavy, screens)
     ))
 }
 
@@ -2134,7 +2148,7 @@ one small test, a short script) stay local. If it cannot run there, stop and say
 /// for the same settings, so a turn's prompt cache holds): each heavy-job
 /// provider's max job size, and the GPUs a job may ask for where one
 /// allows them. Nothing while none names a size.
-fn sizing_said(heavy: &[&SandboxProvider]) -> String {
+fn sizing_said(heavy: &[&SandboxProvider], screens: bool) -> String {
     let sized: Vec<String> = heavy.iter().filter(|p| p.effective_resources().sizes_linux()).map(|p| format!("`{}` {}", name_in_rule(&p.name), p.max_job_words())).collect();
     let mut said = String::new();
     if !sized.is_empty() {
@@ -2152,6 +2166,9 @@ fn sizing_said(heavy: &[&SandboxProvider]) -> String {
     }
     said.push_str(&templates_said(heavy));
     said.push_str(&macos_said(heavy));
+    if screens {
+        said.push_str(&windows_said(heavy));
+    }
     said
 }
 
@@ -2202,6 +2219,29 @@ fn macos_said(heavy: &[&SandboxProvider]) -> String {
 ({reuse}) one running macOS sandbox across commands rather than creating a new one per command, and destroy it when done.",
         list.join(", ")
     )
+}
+
+/// What the rule says of Windows sandboxes, only while a heavy-job provider
+/// allows them, as [`macos_said`]: each by name and id, its sizes, and that
+/// a licence is billed on top where it says so.
+fn windows_said(heavy: &[&SandboxProvider]) -> String {
+    let list: Vec<String> = heavy
+        .iter()
+        .filter(|p| p.allows_windows())
+        .filter_map(|p| {
+            let windows = p.effective_resources().windows?;
+            let mut words: Vec<String> = windows.sizes.iter().map(|s| format!("{} {}c/{}G", s.name, s.vcpu, s.ram_gb)).collect();
+            if windows.license_surcharge {
+                words.push("licence billed on top".into());
+            }
+            let words = if words.is_empty() { String::new() } else { format!("; {}", words.join(", ")) };
+            Some(format!("`{}` (`{}`{words})", name_in_rule(&p.name), p.id))
+        })
+        .collect();
+    if list.is_empty() {
+        return String::new();
+    }
+    format!(" Windows sandboxes: {}; ask with `sandbox: {{ os: \"windows\" }}` when a task needs Windows (commands run in Git Bash).", list.join(", "))
 }
 
 // ------------------------------------------------------------ plugins
@@ -2702,13 +2742,14 @@ pub fn integrated_setup_url(id: &str) -> Option<&'static str> {
 
 /// What an integrated provider's sandboxes can do, as pill.dev knows its
 /// plugin: a thread's private `endpoint`, `resume`, `--isolated`,
-/// boat.dev's own most closed inbound mode, and whose links into one port
-/// can be revoked (Blaxel's).
+/// boat.dev's own most closed inbound mode, whose links into one port can be
+/// revoked (Blaxel's), and whose sandboxes have screens (instabox.sh's).
 pub fn integrated_capabilities(id: &str) -> SandboxCapabilities {
-    let caps = |endpoint: bool, resume: bool, isolated: bool| SandboxCapabilities { endpoint, resume, isolated, closed_inbound: None, endpoint_revoke: false };
+    let caps = |endpoint: bool, resume: bool, isolated: bool| SandboxCapabilities { endpoint, resume, isolated, ..SandboxCapabilities::default() };
     match id {
         "boat.dev" => SandboxCapabilities { closed_inbound: Some("boat-only".into()), ..caps(true, true, true) },
-        "instabox.sh" | "daytona.io" | "e2b.dev" => caps(true, true, true),
+        "instabox.sh" => SandboxCapabilities { screen: true, screen_stream: true, screen_vnc: true, ..caps(true, true, true) },
+        "daytona.io" | "e2b.dev" => caps(true, true, true),
         "boxd.sh" => caps(false, true, true),
         "sprites.dev" => caps(true, true, false),
         "blaxel.ai" => SandboxCapabilities { endpoint_revoke: true, ..caps(true, true, false) },
@@ -3269,12 +3310,12 @@ mod tests {
         let mut lab = SandboxProvider { kind: SandboxKind::Custom, plugin: "/opt/lab".into(), ..provider("Lab", false) };
         assert!(!lab.supports_threads() && !lab.supports_isolated_threads());
         // An endpoint without isolation runs the owner's threads, never a contact's.
-        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: false, closed_inbound: None, endpoint_revoke: false };
+        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: false, closed_inbound: None, endpoint_revoke: false, ..Default::default() };
         assert!(lab.supports_threads() && !lab.supports_isolated_threads());
         lab.capabilities.isolated = true;
         assert!(lab.supports_isolated_threads());
         // Isolation alone, with no endpoint, runs no thread.
-        lab.capabilities = SandboxCapabilities { endpoint: false, resume: false, isolated: true, closed_inbound: None, endpoint_revoke: false };
+        lab.capabilities = SandboxCapabilities { endpoint: false, resume: false, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() };
         assert!(!lab.supports_threads() && !lab.supports_isolated_threads());
         let caps: SandboxCapabilities = serde_json::from_str(r#"{"endpoint":true}"#).unwrap();
         assert_eq!(caps, SandboxCapabilities { endpoint: true, ..Default::default() });
@@ -3301,7 +3342,7 @@ mod tests {
         assert!(serde_json::from_str::<SandboxProvider>(&text).unwrap().sets_ttl(), "a row kept before reads back the same");
         let mut lab = SandboxProvider { kind: SandboxKind::Custom, plugin: "/opt/lab".into(), ..provider("Lab", true) };
         assert!(!lab.sets_ttl());
-        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: Some("private-only".into()), endpoint_revoke: false };
+        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: Some("private-only".into()), endpoint_revoke: false, ..Default::default() };
         assert!(!lab.sets_ttl(), "what a plugin says of itself never makes a kept sandbox unasked");
         // A custom plugin at a path named like the integrated one is not it.
         let named = SandboxProvider { kind: SandboxKind::Custom, plugin: "boat.dev".into(), ..provider("boat.dev", true) };
@@ -3317,7 +3358,7 @@ mod tests {
         // A plugin that names none (its default is closed already) has none:
         // nothing is passed for it, never another provider's mode.
         let mut lab = SandboxProvider { kind: SandboxKind::Custom, plugin: "/opt/pill-sandbox-lab".into(), ..provider("Lab Sandbox", false) };
-        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false };
+        lab.capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() };
         assert_eq!(lab.closed_inbound(), None);
         assert!(lab.supports_isolated_threads());
         lab.capabilities.closed_inbound = Some("private-only".into());
@@ -3350,8 +3391,15 @@ mod tests {
         assert!(one.contains("Pill wakes you once when it finishes") && one.contains("Never run background `Bash(sleep ...)`"), "it says to wait for the wake, never to sleep-poll: {one}");
         assert!(!one.contains("wait for its result with `job_output`"), "never told to wait with `job_output`: {one}");
         // Every project's threads are told that no `.git` is sent, what to do
-        // instead, and what names the commit in the job.
-        assert!(one.contains("A folder is sent without `.git`") && one.contains("check out the commit you want before you start it (`PILL_JOB_GIT_*` says which it was)."), "{one}");
+        // instead (a linked worktree serves one that may not move its own
+        // checkout), and each variable that names the commit in the job, by
+        // its whole name: one told `PILL_JOB_GIT_*` guessed at `..._SHA`.
+        assert!(one.contains("A folder is sent without `.git`") && one.contains("check out the commit you want (a `git worktree` will do) before you start it"), "{one}");
+        let [head, tree, dirty] = {
+            use crate::sandbox_jobs::{JOB_GIT_DIRTY_VAR, JOB_GIT_HEAD_VAR, JOB_GIT_TREE_VAR};
+            [JOB_GIT_HEAD_VAR, JOB_GIT_TREE_VAR, JOB_GIT_DIRTY_VAR]
+        };
+        assert!(one.contains(&format!("(`{head}`, `{tree}`, `{dirty}` say which it was).")) && !one.contains("PILL_JOB_GIT_*"), "{one}");
         let two = heavy_jobs_rule(&[provider("boat.dev", true), provider("Fly", true)]).unwrap();
         assert!(two.contains("Heavy jobs run on the cloud sandbox `boat.dev` (with automatic failover to `Fly`), never on the machine"), "{two}");
         // Three or more: the first, then the rest in the order they are kept.
@@ -4012,27 +4060,27 @@ mod tests {
         let whole = heavy_jobs_rule(&all).unwrap();
         assert!(whole.contains("the cloud sandbox `Secret Lab` (with automatic failover to `Secret Mac`, `boat.dev`)"), "{whole}");
         assert!(whole.contains(" GPU heavy jobs: `Secret Lab`") && whole.contains(" macOS sandboxes: `Secret Mac` (`sbx_01JD0000000000000000000007`"), "{whole}");
-        assert_eq!(heavy_jobs_rule_for(&all, None).as_ref(), Some(&whole));
-        assert_eq!(heavy_jobs_rule_for(&all, Some(&mine)).as_ref(), Some(&whole));
+        assert_eq!(heavy_jobs_rule_for(&all, None, true).as_ref(), Some(&whole));
+        assert_eq!(heavy_jobs_rule_for(&all, Some(&mine), true).as_ref(), Some(&whole));
         // Out of reach: the rule of a workspace that never had them, so no
         // name, id, size, GPU or macOS of theirs is in it.
-        let told = heavy_jobs_rule_for(&all, Some(&other)).unwrap();
+        let told = heavy_jobs_rule_for(&all, Some(&other), true).unwrap();
         assert_eq!(Some(&told), heavy_jobs_rule(std::slice::from_ref(&boat)).as_ref());
         assert!(told.starts_with("Heavy jobs run on the cloud sandbox `boat.dev`, never on the machine"), "{told}");
         assert!(!told.contains("Secret") && !told.contains("sbx_") && !told.contains("macOS") && !told.contains("GPU heavy jobs") && !told.contains("failover"), "{told}");
         // The Mac alone out of reach: only what is said of it goes.
         let mut open_lab = lab.clone();
         open_lab.reach = None;
-        assert_eq!(heavy_jobs_rule_for(&[open_lab.clone(), mac.clone(), boat.clone()], Some(&other)), heavy_jobs_rule(&[open_lab, boat]));
+        assert_eq!(heavy_jobs_rule_for(&[open_lab.clone(), mac.clone(), boat.clone()], Some(&other), true), heavy_jobs_rule(&[open_lab, boat]));
         // None in reach: nothing is said, naming none.
-        assert_eq!(heavy_jobs_rule_for(&[lab, mac], Some(&other)), None);
+        assert_eq!(heavy_jobs_rule_for(&[lab, mac], Some(&other), true), None);
         // A sealed compartment's work: a reach of every project stops at the
         // seal; a provider with no reach of its own is still told.
         let sealed = work(P1, true);
         let everywhere = SandboxProvider { name: "All open".into(), reach: Some(Reach::everywhere()), ..integrated("e2b.dev", true) };
-        assert_eq!(heavy_jobs_rule_for(std::slice::from_ref(&everywhere), Some(&sealed)), None);
+        assert_eq!(heavy_jobs_rule_for(std::slice::from_ref(&everywhere), Some(&sealed), true), None);
         let unset = integrated("boat.dev", true);
-        assert_eq!(heavy_jobs_rule_for(&[everywhere, unset.clone()], Some(&sealed)), heavy_jobs_rule(&[unset]));
+        assert_eq!(heavy_jobs_rule_for(&[everywhere, unset.clone()], Some(&sealed), true), heavy_jobs_rule(&[unset]));
     }
 
     /// A plugin with macOS sandboxes alone is never asked a Linux job
@@ -4106,6 +4154,31 @@ mod tests {
         assert_eq!(insta.check_job_request(&sized("large")), Ok(android(Some("large"))));
         insta.sizing.max_size = Some("small".into());
         assert!(insta.check_job_request(&phone()).unwrap_err().contains("need 4c/8G at least"), "a max under what Android needs: none");
+    }
+
+    /// The rule says Windows only once the member allows it, so nobody
+    /// else's prompt moves; Android, which needs no switch, is not said.
+    #[test]
+    fn the_rule_says_windows_only_once_one_allows_it() {
+        let mut insta = integrated("instabox.sh", true);
+        let off = heavy_jobs_rule(std::slice::from_ref(&insta)).unwrap();
+        assert!(!off.contains("Windows") && !off.contains("Android"), "{off}");
+        insta.sizing.allow_windows = true;
+        let on = heavy_jobs_rule(std::slice::from_ref(&insta)).unwrap();
+        assert!(on.starts_with(&off) && on.contains("`sandbox: { os: \"windows\" }`") && on.contains("default 4c/8G") && on.contains("licence billed on top"), "{on}");
+    }
+
+    /// v1.6: a provider's screens are part of what it can do, left out of
+    /// the wire where it has none.
+    #[test]
+    fn screens_are_capabilities_said_only_where_they_are() {
+        let insta = integrated("instabox.sh", true).effective_capabilities();
+        assert!(insta.screen && insta.screen_stream && insta.screen_vnc);
+        assert!(!integrated("boat.dev", true).effective_capabilities().screen);
+        assert_eq!(serde_json::to_value(SandboxCapabilities::default()).unwrap(), serde_json::json!({}));
+        let screen = SandboxCapabilities { screen: true, ..Default::default() };
+        assert!(!screen.is_empty());
+        assert_eq!(serde_json::to_value(&screen).unwrap(), serde_json::json!({ "screen": true }));
     }
 
     /// C6: a plugin with Windows or Android sandboxes alone is never asked a

@@ -477,6 +477,11 @@ test("a plugin's file that does not pass says the field, the value and what may 
     [reads('runtime: invalid type: string "npx x, expected y", expected struct IntegrationRuntime'), "runtime must be an object."],
     [reads("runtime: invalid length 0, expected struct IntegrationRuntime with 40 elements"), "runtime must be an object."],
     [reads('auth.env: invalid type: string "x", expected a map'), "auth.env must be an object."],
+    // A map's own key is said as the file has it: an adapter's contract id holds an `@`.
+    [reads('adapters.work.items@1: invalid type: string "x", expected struct ContractAdapterSpec'), "adapters.work.items@1 must be an object."],
+    [reads('adapters.work.items@1.ops: invalid type: string "x", expected a map'), "adapters.work.items@1.ops must be an object."],
+    [reads("adapters.work.items@1: missing field `mode`"), "adapters.work.items@1.mode is missing."],
+    [reads("adapters.work.items@1.mode: unknown variant `rw`, expected `read_only` or `read_write`"), 'adapters.work.items@1.mode cannot be "rw". Use one of: read_only, read_write.'],
     [reads('spec: invalid type: string "one", expected u32'), "spec must be a number."],
     [reads('built_in: invalid type: string "no", expected a boolean'), "built_in must be true or false."],
     [reads('aliases: invalid type: string "x", expected a sequence'), "aliases must be a list."],
@@ -559,7 +564,129 @@ test("Check file waits for its machines to be heard from, and never says there i
   machines = [mac({ heard: false })];
   assert.deepEqual([await hostSoon(host, heard, 60), heard()], ["", false]);
   // The form says which: no machine only once they were heard from.
-  assert.match(add, /const node = await hostSoon\(host, heard\);\s*if \(!node\) \{\s*setChecking\(false\);\s*setError\(heard\(\) \? /);
+  assert.match(add, /const node = await hostSoon\(host, heard\);\s*if \(my !== checkGen\) return;\s*if \(!node\) \{\s*setChecking\(false\);\s*setError\(heard\(\) \? /);
+});
+
+/**
+ * "From a file" with no page: its own code, its checks answered by hand. `checks` holds each asked for, in turn;
+ * `now()` is what the form shows at that moment.
+ */
+function fileForm({ machines = [{ id: "nod_a", name: "Mac mini" }], hostSoon = async (host) => host() } = {}) {
+  const signal = (value) => [() => value, (next) => void (value = next)];
+  const listed = Object.assign(() => machines.map((m) => ({ connected: true, cloud: false, ...m })), { loaded: () => true });
+  const checks = [];
+  const pluginCheck = (file, node) => new Promise((answer) => void checks.push({ file, node, answer }));
+  const modules = {
+    "solid-js": { Show: "Show", createSignal: signal, createMemo: (f) => f },
+    "../../kit": { Btn: "Btn", Facts: "Facts", Field: "Field", Seg: "Seg" },
+    "../DetailParts": { LActs: "LActs", LPage: "LPage", LRows: "LRows", LSection: "LSection" },
+    "../Form": { LChoice: "LChoice", Why: "Why" },
+    "./api": { PLUGINS_NOT_HERE: "plugins-not-here", hereMachine: () => "", pluginCheck, readRuns: () => undefined, useMachines: () => listed },
+    "./catalog": { categoryOf: () => undefined, machineIn: (all, id) => all.find((m) => m.id === id)?.name ?? "", machineName: () => "" },
+    "./pluginFault": { fileFault: () => "", isFileFault: () => false },
+    "./pluginMachine": { hostSoon, machinesHeard: () => true, pluginShut: () => undefined },
+    "../../shell/refusals": { plainWords: (r, f) => r || f },
+  };
+  // Drawn when asked, not once: with no page, nothing else draws it again.
+  const from = 'return (\n    <>\n      <form\n        class="us-form"\n        onSubmit={(e) => {\n          e.preventDefault();\n          void check();';
+  assert.equal(add.split(from).length, 2, "the form's own drawing");
+  const js = ts.transpileModule(`${add.replace(from, from.replace("return (", "return () => ("))}\nexport { FromFile };`, {
+    fileName: "AddPlugin.tsx",
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: "h", jsxFragmentFactory: "F" },
+  }).outputText;
+  const h = (tag, props, ...kids) => {
+    if (tag === "Show") return props.when ? kids.map((k) => (typeof k === "function" ? k(() => props.when) : k)) : [];
+    return { tag, props: props ?? {}, kids };
+  };
+  const exports = {};
+  new Function("exports", "require", "h", "F", js)(exports, (name) => modules[name] ?? stub, h, "F");
+  const draw = exports.FromFile({ go: () => {}, notHere: () => assert.fail("the hub can add plugins") });
+  const all = (node, is) => (Array.isArray(node) ? node.flatMap((n) => all(n, is)) : node?.kids ? [...(is(node) ? [node] : []), ...all(node.kids, is)] : []);
+  const one = (tag) => all(draw(), (n) => n.tag === tag)[0];
+  const field = { focused: 0, focus: () => void field.focused++ };
+  one("Field").props.ref(field);
+  const settled = () => new Promise((done) => setTimeout(done));
+  return {
+    checks,
+    settled,
+    type: (path) => one("Field").props.onInput(path),
+    pick: (id) => one("LChoice").props.onChange(id),
+    press: async () => {
+      one("form").props.onSubmit({ preventDefault: () => {} });
+      await settled();
+    },
+    answer: async (n, a) => {
+      checks[n].answer(a);
+      await settled();
+    },
+    now: () => ({ path: one("Field").props.value, error: one("Field").props.error, busy: one("Btn").props.disabled, passed: one("Facts")?.props.facts[0].v, focused: field.focused }),
+  };
+}
+
+test("a check's answer is left out once the path or machine it was asked of has changed", async () => {
+  const [one, two] = ["/w/one/pill-plugin.json", "/w/two/pill-plugin.json"];
+  const ok = (name) => ({ ok: true, output: { name } });
+  const no = { ok: false, reason: "No such file or directory" };
+  const blank = { path: two, error: undefined, busy: false, passed: undefined, focused: 0 };
+
+  // Unchanged, it is said: passed, or what is wrong, with the field focused.
+  let f = fileForm();
+  f.type(one);
+  await f.press();
+  assert.deepEqual([f.checks.map((c) => [c.file, c.node]), f.now().busy], [[[one, "nod_a"]], true]);
+  await f.answer(0, ok("One"));
+  assert.deepEqual(f.now(), { ...blank, path: one, passed: "One" });
+  await f.press();
+  await f.answer(1, no);
+  assert.deepEqual(f.now(), { ...blank, path: one, error: "No file at that path on Mac mini.", focused: 1 });
+
+  // Changed mid-check: the new path can be checked at once, and the old one's answer, either way, says nothing of it.
+  for (const late of [ok("One"), no, { ok: false, reason: "plugins-not-here" }]) {
+    f = fileForm();
+    f.type(one);
+    await f.press();
+    f.type(two);
+    assert.deepEqual(f.now(), blank);
+    await f.answer(0, late);
+    assert.deepEqual(f.now(), blank);
+  }
+
+  // Nor does it end or speak over the new path's own check, whichever answers first.
+  for (const order of [[0, 1], [1, 0]]) {
+    f = fileForm();
+    f.type(one);
+    await f.press();
+    f.type(two);
+    await f.press();
+    assert.deepEqual(f.checks.map((c) => c.file), [one, two]);
+    for (const n of order) {
+      await f.answer(n, [no, ok("Two")][n]);
+      if (n === 0 && order[0] === 0) assert.deepEqual(f.now(), { ...blank, busy: true });
+    }
+    assert.deepEqual(f.now(), { ...blank, passed: "Two" });
+  }
+
+  // Changed while its machine is waited for: the old path is never asked of it, and no machine is said to be missing.
+  for (const node of ["nod_a", ""]) {
+    let heard;
+    f = fileForm({ hostSoon: () => new Promise((r) => (heard = r)) });
+    f.type(one);
+    await f.press();
+    f.type(two);
+    heard(node);
+    await f.settled();
+    assert.deepEqual([f.checks.length, f.now()], [0, blank]);
+  }
+
+  // Another machine picked is another check too.
+  f = fileForm({ machines: [{ id: "nod_a", name: "Mac mini" }, { id: "nod_b", name: "Studio" }] });
+  f.type(two);
+  await f.press();
+  f.pick("nod_b");
+  await f.answer(0, ok("Two"));
+  assert.deepEqual(f.now(), blank);
+  await f.press();
+  assert.equal(f.checks[1].node, "nod_b");
 });
 
 // ------------------------------------------------------------------ the area's addresses, names, finds and sentence (2)

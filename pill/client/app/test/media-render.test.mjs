@@ -108,6 +108,37 @@ describe("errors and refusals, said plainly", () => {
     for (const e of ["C:\\Users\\sam\\out.png missing", "~/renders/out.png missing", `version ${"f".repeat(64)} gone`]) assert.doesNotMatch(M.errorToken({ error: e }), /Users|renders|ffff/, e);
   });
 
+  test("a thread's own error before why its output was not registered: both said, each filtered on its own", () => {
+    const say = (said, why) => M.errorToken({ state: "succeeded", error: `${said} · Output not registered · ${why}` });
+    const missing = "/w/clips.zip: No such file or directory (os error 2)";
+    const large = "a commit from a `file_path` takes at most 67108864 bytes (64 MiB): nothing was kept";
+    assert.equal(say("clip 3 failed", missing), "Clip 3 failed · Output not registered · a file No such file or directory (os error 2)");
+    assert.equal(say("clip 3 failed", large), "Clip 3 failed · Output not registered · a commit from a takes at most 67108864 bytes (64 MiB): nothing was kept");
+    assert.equal(say("clip 3 failed", "request timed out"), "Clip 3 failed · Output not registered · request timed out", "never the render's own timeout");
+    // A thread's words that are not plain are left out, never said raw or as another's error.
+    for (const said of ["`ffmpeg` exited 1", "output_file_path was wrong", "Error: bad frame", '{"clip":3}', "clip 3 timed out", "no answer from the hub", "del_01MA7RAAAAAAAAAAAAAAAAAAA1"]) {
+      assert.equal(say(said, "no such file"), "Output not registered · no such file", said);
+    }
+    assert.equal(say("clip 3 is not at /Users/sam/clip.mp4", "no such file"), "Clip 3 is not at a file · Output not registered · no such file");
+    // However long the thread's words, the hub's why is still there.
+    for (const n of [40, 100]) assert.match(say("clip ".repeat(n).trim(), "no such file"), / · Output not registered · no such file$|^Output not registered · no such file$/);
+    assert.ok(say("clip ".repeat(40).trim(), "no such file").startsWith("Clip clip"));
+    // A provider's own output is no hub token, wherever one's words fall in it.
+    assert.equal(M.errorToken({ state: "failed", error: 'Exit 1 · Interrupted {"code":4}' }), "Provider error");
+    assert.equal(M.errorToken({ state: "timed_out", error: "clip 3 failed · Output not registered · no such file" }), "Timed out · not retried");
+  });
+
+  test("a deliverable left with no revision: said without its id, and nothing left where it stood", () => {
+    const why = "the deliverable is archived";
+    const error = `Output not registered · ${why} · a deliverable (del_01MA7RAAAAAAAAAAAAAAAAAAA1) was left with no revision`;
+    const said = `Output not registered · ${why} · a deliverable was left with no revision`;
+    assert.equal(M.errorToken({ state: "succeeded", error }), said);
+    assert.equal(M.errorToken({ state: "succeeded", error: `clip 3 failed · ${error}` }), `Clip 3 failed · ${said}`);
+    // The thread's own words not plain: only the hub's.
+    assert.equal(M.errorToken({ state: "succeeded", error: `Error: bad frame · ${error}` }), said);
+    for (const e of [error, `clip 3 failed · ${error}`]) assert.doesNotMatch(M.errorToken({ state: "succeeded", error: e }), /del_|\(|\)|· was left/);
+  });
+
   test("a refused press: plain words, else a fallback; never a command or field name", () => {
     assert.equal(M.refusalWords("`media_render.approve`: missing field `render`"), "Couldn't do that. Try again.");
     assert.equal(M.refusalWords("this render is running: it waits for no Approve"), "This render is running: it waits for no Approve");

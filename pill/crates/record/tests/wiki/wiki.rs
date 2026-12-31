@@ -416,14 +416,14 @@ fn flags_checks_watched_paths_and_archive_move_a_page_freshness() {
     assert!(matches!(w.refused(me.clone(), Command::WikiVerify(WikiVerify { contact: None, project: Some(p.clone()), slug: "environments".into(), version: Some(7) })), Rejected::WikiConflict { version: 1, .. }));
 
     // A change under a watched path marks it for review; others are left.
-    let touched = w.ok(World::agent(&agent), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: None, paths: vec!["deploy/prod/values.yaml".into(), "README.md".into()], commit: Some("abc123".into()) }));
+    let touched = w.ok(World::agent(&agent), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: None, paths: vec!["deploy/prod/values.yaml".into(), "README.md".into()], repo: None, commit: Some("abc123".into()) }));
     assert_eq!(events_of(&touched.events, EventKind::WikiNeedsReview).len(), 1);
     let marked = page(&w, &p, "environments");
     assert_eq!(marked.freshness(w.now), WikiFreshness::NeedsReview);
     assert_eq!(marked.review_paths, vec!["deploy/prod/values.yaml".to_owned()]);
     assert_eq!(marked.source_commits, vec!["abc123".to_owned()]);
     assert_eq!(page(&w, &p, "gotchas").freshness(w.now), WikiFreshness::Fresh);
-    let none = w.ok(World::agent(&agent), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: None, paths: vec!["docs/x.md".into()], commit: None }));
+    let none = w.ok(World::agent(&agent), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: None, paths: vec!["docs/x.md".into()], repo: None, commit: None }));
     assert!(matches!(none.output, Output::Skipped { .. }));
     // A rewrite clears it.
     w.ok(World::agent(&agent), Command::WikiWrite(write(&p, "environments", "Where it runs", "Port 9090.", Some(1))));
@@ -471,7 +471,7 @@ fn the_pages_needing_review_are_one_projects_live_flagged_pages_alone() {
     let agent = w.thread(Some(&p), "Agent");
     w.ok(World::agent(&agent), Command::WikiFlagStale(WikiFlagStale { contact: None, project: None, slug: "said-stale".into(), reason: "Out of date".into() }));
     for project in [&p, &q] {
-        w.ok(me.clone(), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: Some(project.clone()), paths: vec!["deploy/prod/values.yaml".into()], commit: None }));
+        w.ok(me.clone(), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: Some(project.clone()), paths: vec!["deploy/prod/values.yaml".into()], repo: None, commit: None }));
     }
     w.ok(me.clone(), Command::WikiArchive(on(&p, "old-runbook")));
     assert!(page(&w, &p, "old-runbook").needs_review, "archived, still flagged");
@@ -983,7 +983,7 @@ fn a_review_discussion_with_its_share_of_reviews_or_archived_hands_over_to_a_new
 #[test]
 fn every_wiki_command_and_read_is_offered_to_threads_with_no_secret() {
     let names: Vec<&str> = registry().iter().map(|s| s.name).filter(|n| n.starts_with("wiki.")).collect();
-    assert_eq!(names, ["wiki.write", "wiki.flag_stale", "wiki.verify", "wiki.pin", "wiki.archive", "wiki.unarchive", "wiki.review_start", "wiki.review_schedule_set", "wiki.check_watch_paths", "wiki.move", "wiki.asset_upload", "wiki.split"]);
+    assert_eq!(names, ["wiki.write", "wiki.flag_stale", "wiki.verify", "wiki.pin", "wiki.archive", "wiki.unarchive", "wiki.review_start", "wiki.review_schedule_set", "wiki.check_watch_paths", "wiki.clear_review", "wiki.move", "wiki.asset_upload", "wiki.split"]);
     for spec in registry().iter().filter(|s| s.name.starts_with("wiki.")) {
         assert!(offered_to_threads(spec.name, spec.caller), "{}", spec.name);
         let text = spec.args.to_string();
@@ -1652,7 +1652,7 @@ fn a_page_watching_a_glob_is_flagged_by_what_it_matches() {
     w.ok(me.clone(), Command::WikiWrite(WikiWrite { watch_paths: Some(vec!["graphics/github-social/**".into()]), ..write(&p, "social", "The social cards", "Drawn by hand.", None) }));
     w.ok(me, Command::WikiWrite(WikiWrite { watch_paths: Some(vec!["crates/{proto,hub}/src/*.rs".into()]), ..write(&p, "crates", "The crates", "Two.", None) }));
     let agent = w.thread(Some(&p), "Agent");
-    let check = |w: &mut World, paths: &[&str], commit: &str| w.ok(World::agent(&agent), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: None, paths: paths.iter().map(|path| path.to_string()).collect(), commit: Some(commit.into()) }));
+    let check = |w: &mut World, paths: &[&str], commit: &str| w.ok(World::agent(&agent), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: None, paths: paths.iter().map(|path| path.to_string()).collect(), repo: None, commit: Some(commit.into()) }));
 
     let missed = check(&mut w, &["graphics/github-social-v2/README.md", "crates/hub/src/sub/a.rs"], "abc1230");
     assert!(matches!(missed.output, Output::Skipped { .. }), "{:?}", missed.output);

@@ -113,6 +113,17 @@ export function onFill(fill: Hex): Hex {
   return contrast(best, fill) >= 4.5 ? best : "#000000";
 }
 
+/**
+ * What a filled button's own fill takes under the pointer (`--u-wash-pri`, design/hover-fill.css): 14% of its words'
+ * color, as the page's default says, or, where the words would fall under 4.5:1 on that, of black or white away from
+ * them, which only makes them read better.
+ */
+export function fillWash(fill: Hex, on: Hex): { color: Hex; alpha: number } {
+  const alpha = 0.14;
+  if (contrast(on, mix(fill, on, alpha)) >= 4.5) return { color: on, alpha };
+  return { color: luminance(on) > luminance(fill) ? "#000000" : "#FFFFFF", alpha };
+}
+
 /** What a color must clear: a background, and the least contrast on it. */
 export type Pair = readonly [background: Hex, minimum: number];
 

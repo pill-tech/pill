@@ -308,3 +308,13 @@ html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(
   .dlv:has(.dlv-save:is(.is-readonly,.is-proposed)):has(.dlv-office-docwrap[data-docs]) [data-strip] .dlv-view-only{display:none}
   .dlv:has(.dlv-save:is(.is-readonly,.is-proposed)):has(.dlv-office-docwrap[data-docs]) [data-strip] .dlv-view-only+.dlv-office-viewswitch{margin-inline-start:auto}
 }
+
+/* Windows' High Contrast draws no shadow and leaves a see-through ground see-through: what floats over a page has a solid
+   one and a frame. A finger's bar has them on its face (`::before`, above). Alt text at the surface's foot is no float. */
+@media (forced-colors:active){
+  .dlv-doc-picdims,.dlv-docalt:not(.is-foot){background:Canvas;outline:1px solid CanvasText;outline-offset:-1px}
+  @media not (pointer:coarse){.dlv-doc-picbar{background:Canvas;outline:1px solid CanvasText;outline-offset:-1px}}
+  @media (pointer:coarse){.dlv-doc-picbar::before{background:Canvas;outline:1px solid CanvasText;outline-offset:-1px}}
+  /* Find floats but where the page is narrow: there it is a row (document.css). */
+  @container not (max-width:600px){.dlv-docfind:not(.dlv-mfind){outline:1px solid CanvasText;outline-offset:-1px}}
+}

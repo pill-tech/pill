@@ -88,6 +88,14 @@ async fn shown_writing(node: &mut StandIn, thread: &ThreadId, seq: u64, end: Tur
     node.until("the end, acknowledged", |frame| acked(frame, thread, seq + 2)).await;
 }
 
+/// Waits until the hub holds the thread's turn for the gateway, as it logs:
+/// until then the turn is still being prepared, which takes longer than any
+/// set time on a busy machine.
+fn held_for_the_gateway(hub: &HubProcess, thread: &ThreadId) {
+    let said = format!("thread {thread}'s turn was not started: Pill's gateway is not connected to the hub yet");
+    wait("the turn, held for the gateway", Duration::from_secs(20), || hub.log_text().contains(&said).then_some(()));
+}
+
 fn at_rest(client: &mut Client, thread: &str) -> serde_json::Value {
     wait("the turn's end", QUICK, || {
         let (row, _) = client.thread(thread);
@@ -378,8 +386,9 @@ async fn a_gateway_turn_refused_before_its_harness_wrote_runs_again_with_its_own
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_while_a_turn_waits_for_the_gateway_ends_it_and_it_never_runs() {
     let scratch = Scratch::new("gateway-link-stop");
-    let (hub, mut client, mut node, thread, _tid, _, _) = a_thread(&scratch, ON_API).await;
+    let (hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch, ON_API).await;
     client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    held_for_the_gateway(&hub, &tid);
     nothing_sent(&mut node, Duration::from_millis(1_500)).await;
     client.done("thread.interrupt", json!({ "thread": thread }));
     let row = at_rest(&mut client, &thread);

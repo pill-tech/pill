@@ -255,24 +255,40 @@ test("bytes made to open to nothing leave the page its turn, and stop when asked
     "a gzipped tar": (signal) => T.openTar(cut(gz, MiB), "tar.gz", { signal }),
     "one held whole": (signal) => INF.inflated(whole, "gzip", MiB, signal),
   };
-  for (const [name, run] of Object.entries(ways)) {
-    const ctl = new AbortController();
-    let turns = 0;
-    const began = performance.now();
-    // Stopped by the page's second turn, not by a clock a busy machine can run out first: with no turns, nothing stops it.
-    const tick = setInterval(() => {
-      if (++turns >= 2) {
-        clearInterval(tick);
-        ctl.abort();
-      }
-    }, 1);
-    try {
-      await assert.rejects(run(ctl.signal), { name: "AbortError" }, name);
-    } finally {
-      clearInterval(tick);
+  const Real = globalThis.DecompressionStream;
+  // Node unpacks off the page's thread, so the page has turns there whether it is given them or not. A browser unpacks on
+  // it: this one does, a tenth of a millisecond a piece (over a second for all of it), and gives nothing back.
+  const OnThread = class extends TransformStream {
+    constructor() {
+      super({ transform() { for (const from = performance.now(); performance.now() - from < 0.1; ); } });
     }
-    assert.ok(performance.now() - began < 1500, `${name}: at once`);
-    assert.ok(turns >= 2, `${name}: the page had ${turns} turns`);
+  };
+  try {
+    for (const [where, Stream] of [["off the page's thread", Real], ["on the page's thread", OnThread]]) {
+      globalThis.DecompressionStream = Stream;
+      for (const [way, run] of Object.entries(ways)) {
+        const name = `${way}, ${where}`;
+        const ctl = new AbortController();
+        let turns = 0;
+        const began = performance.now();
+        // Stopped by the page's second turn, not by a clock a busy machine can run out first: with no turns, nothing stops it.
+        const tick = setInterval(() => {
+          if (++turns >= 2) {
+            clearInterval(tick);
+            ctl.abort();
+          }
+        }, 1);
+        try {
+          await assert.rejects(run(ctl.signal), { name: "AbortError" }, name);
+        } finally {
+          clearInterval(tick);
+        }
+        assert.ok(performance.now() - began < 1500, `${name}: at once`);
+        assert.ok(turns >= 2, `${name}: the page had ${turns} turns`);
+      }
+    }
+  } finally {
+    globalThis.DecompressionStream = Real;
   }
 });
 

@@ -13,6 +13,7 @@ import { str } from "../ui";
 import { AccountPanel, RowSwitch, openModels, readAccounts } from "./Auth";
 import { Why, uid, useAct } from "./Form";
 import { SwitchSays, createModelSwitches } from "./modelSwitches";
+import { VirtualRows, createFind } from "./virtualList";
 import { hostOf } from "./addProvider";
 import { PR_CONNECT, PR_PAGE } from "./PillRouter";
 import { EntryMeta } from "./EntryMeta";
@@ -192,7 +193,6 @@ export function SourceCount(props: SourcedProps & { models: readonly Row[] }): J
  */
 export function SourcedModels(props: SourcedProps & { models: readonly Row[]; /** The workspace row's revision: its routing says what each harness has on. */ rev: number; /** Opens the Add models sheet, which the area draws. */ onPick: () => void }): JSX.Element {
   const id = uid("msm");
-  const [q, setQ] = createSignal("");
   const [touched, setTouched] = createSignal<ReadonlySet<string>>(new Set<string>());
   const auths = createMemo(() => sourceAuths(props.harness, props.accounts, props.routing, props.auth));
   const entries = createMemo(() => harnessEntries({ harness: props.harness, auths: auths(), models: props.models, accounts: props.accounts, pillRouter: props.pillRouter, routing: props.routing }));
@@ -203,11 +203,8 @@ export function SourcedModels(props: SourcedProps & { models: readonly Row[]; /*
     rev: () => props.rev,
     named: (key) => byKey().get(key)?.label ?? "",
   });
-  const kept = createMemo(() => entries().filter((e) => e.on || touched().has(e.key)).map((e) => ({ ...e, on: switches.on(e.key, e.on) })));
-  const shown = createMemo(() => {
-    const w = q().trim().toLowerCase();
-    return w ? kept().filter((e) => `${e.label} ${e.model}`.toLowerCase().includes(w)) : kept();
-  });
+  const kept = createMemo(() => entries().filter((e) => e.on || touched().has(e.key)));
+  const { q, type, asked, found: shown } = createFind(kept, (e) => `${e.label} ${e.model}`);
   const groups = createMemo(() => {
     const by = new Map<string, { source: string; from: string; tier: AddEntry["origins"][number] | ""; rows: AddEntry[] }>();
     for (const e of shown()) {
@@ -235,21 +232,21 @@ export function SourcedModels(props: SourcedProps & { models: readonly Row[]; /*
           <div class="u-set-bar">
             <label class="u-set-find">
               <span class="sr">{t("settings.harnesses.searchModels")}</span>
-              <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => setQ(e.currentTarget.value)} />
+              <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => type(e.currentTarget.value)} />
             </label>
           </div>
         </Show>
-        <Show when={groups().length} fallback={<p class="u-set-none">{q().trim() ? t("settings.harnesses.noModelCalled", { q: q().trim() }) : t("settings.harnesses.noModel")}</p>}>
+        <Show when={groups().length} fallback={<p class="u-set-none">{asked() ? t("settings.harnesses.noModelCalled", { q: asked() }) : t("settings.harnesses.noModel")}</p>}>
           <For each={groups()} keyed={(g) => g.source}>
             {(g) => (
               <section class="ms-group" aria-label={g().from} data-source={g().source}>
                 <h3>
                   {g().from}
                   <Show when={g().tier}>{(k) => <span class="u-chip">{kindWord(k() as Exclude<ReturnType<typeof k>, "">)}</span>}</Show>
-                  <span class="ms-tok">{t("settings.multiSource.on", { n: g().rows.filter((e) => e.on).length })}</span>
+                  <span class="ms-tok">{t("settings.multiSource.on", { n: switches.tally(new Map(g().rows.map((e) => [e.key, e.on] as const))) })}</span>
                 </h3>
                 <ul class="u-list" aria-label={t("settings.multiSource.models2", { from: g().from })}>
-                  <For each={g().rows} keyed={(e) => e.key}>
+                  <VirtualRows each={g().rows} by={(e) => e.key}>
                     {(e) => {
                       const said = uid("mss");
                       return (
@@ -262,12 +259,12 @@ export function SourcedModels(props: SourcedProps & { models: readonly Row[]; /*
                               <SwitchSays of={switches} model={e().key} id={said} />
                             </>
                           }
-                          trail={<RowSwitch checked={e().on} label={t("settings.multiSource.on2", { label: e().label, from: g().from })} describedBy={switches.why(e().key) ? said : undefined} onCheckedChange={(v) => set(e(), v)} />}
+                          trail={<RowSwitch checked={switches.on(e().key, e().on)} label={t("settings.multiSource.on2", { label: e().label, from: g().from })} describedBy={switches.why(e().key) ? said : undefined} onCheckedChange={(v) => set(e(), v)} />}
                         />
                       </li>
                       );
                     }}
-                  </For>
+                  </VirtualRows>
                 </ul>
               </section>
             )}

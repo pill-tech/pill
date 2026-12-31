@@ -1,15 +1,24 @@
 # Nextcloud Talk: audit
 
-Audited 2026-12-17. It reuses the server already audited and shipped for Nextcloud Files (`nextcloud-files/AUDIT.md`), with its Talk app on instead of WebDAV. Live checks ran in a clean cloud sandbox on the pinned 0.267.1 (install, dependency, CLI, advisory, MCP, setup-probe and vector checks against a mock Nextcloud: 40 of 40 harness checks pass, plus the install, `uv tool list` and wheels-only resolution checks; also 40 of 40 in a second run). An earlier run of the same harness on 0.269.0 also passed 40 of 40, but the pin was moved back to 0.267.1, see "One program, one pin".
+Audited 2026-12-17 on 0.267.1, and again on 0.304.0 on 2026-12-30 (see "Re-audit on 0.304.0"). It reuses the server already audited and shipped for Nextcloud Files (`nextcloud-files/AUDIT.md`), with its Talk app on instead of WebDAV. Live checks ran in a clean cloud sandbox on 0.267.1 (install, dependency, CLI, advisory, MCP, setup-probe and vector checks against a mock Nextcloud: 40 of 40 harness checks pass, plus the install, `uv tool list` and wheels-only resolution checks; also 40 of 40 in a second run). An earlier run of the same harness on 0.269.0 also passed 40 of 40.
 
 | | |
 |---|---|
 | Upstream | https://github.com/cbcoutinho/nextcloud-mcp-server |
 | License | `AGPL-3.0-only` (PyPI metadata of both `nextcloud-mcp-server` and its `nextcloud-client` dependency) |
 | Program | `nextcloud-mcp-server` (open_source_mcp, runtime `stdio_mcp`), shown as "Nextcloud Talk" |
-| Pin | `uv` `nextcloud-mcp-server` at exactly `0.267.1` (Nextcloud Files' pin), `no_auto_update: true`, wheels only (`--no-build`) |
+| Pin | `uv` `nextcloud-mcp-server` at exactly `0.304.0` (Nextcloud Files' pin), `no_auto_update: true`, wheels only (`--no-build`) |
 | Auth | `api_key_guided`: server address and username (fields), app password (secret); setup check `talk_list_conversations` |
 | Category | `everyday_personal` / `messaging` |
+
+## Re-audit on 0.304.0 (2026-12-30)
+
+0.304.0 is 37 minor versions on, so the live checks ran again on it with Nextcloud Files' (its `AUDIT.md` says what changed underneath), in a clean cloud sandbox, the server started as this manifest does against a 127.0.0.1 mock Nextcloud. 71 of 71 checks pass. The sections below hold on 0.304.0 unless they name a version.
+
+- **Same surface.** `server/talk.py`, `models/talk.py` and `nextcloud_client`'s `talk.py` are unchanged from 0.267.1, and `run --help` is word for word the same. The same 11 tools, one resource, no prompts, no listening socket.
+- **All 11 tools again**, every request alice's and only to the Talk API or the capabilities. `talk_get_messages` still asks with `setReadMarker=0` and `lookIntoFuture=0`. The three reaction tools are offered only by a server whose Talk advertises `reactions`, as at 0.267.1.
+- **Vectors 2 to 5 again**, with the same results and controls as below.
+- **Setup check.** A wrong password, no password and a server without Talk each still fail.
 
 ## License: AGPL-3.0-only
 
@@ -17,28 +26,28 @@ As for Nextcloud Files: Pill never links, imports or vendors this code. uv insta
 
 ## Why this server
 
-Upstream registers Nextcloud Talk (the `spreed` app) as one of its apps: `AVAILABLE_APPS["talk"]` is `configure_talk_tools`, and its tools are gated on the OCS capability key `spreed` (`APP_CAPABILITY_KEY["talk"]`, both read live from the installed 0.267.1). The same lockdown that closed Nextcloud Files' vectors applies unchanged, so no new runtime primitive and no `remote_mcp` work is needed. It is stdio only: no webhook, no listener, no HTTP server.
+Upstream registers Nextcloud Talk (the `spreed` app) as one of its apps: `AVAILABLE_APPS["talk"]` is `configure_talk_tools`, and its tools are gated on the OCS capability key `spreed` (`APP_CAPABILITY_KEY["talk"]`, both read live from the installed 0.267.1, and the same at 0.304.0). The same lockdown that closed Nextcloud Files' vectors applies unchanged, so no new runtime primitive and no `remote_mcp` work is needed. It is stdio only: no webhook, no listener, no HTTP server.
 
 ## Provenance
 
-PyPI `nextcloud-mcp-server` 0.267.1 was published 2026-12-14. Pill installs it with `uv tool install --no-cache --no-build nextcloud-mcp-server==0.267.1`, exactly as `installer.rs` builds it. Its console script is `nextcloud-mcp-server = nextcloud_mcp_server.cli:cli`.
+PyPI `nextcloud-mcp-server` 0.304.0 was published 2026-12-30. Pill installs it with `uv tool install --no-cache --no-build nextcloud-mcp-server==0.304.0`, exactly as `installer.rs` builds it. Its console script is `nextcloud_mcp_server._entry:main`, which imports and runs `cli`.
 
 ### One program, one pin
 
-Nextcloud Files runs the same program, and a node keeps one link per program name (`<data>/integrations/bin/nextcloud-mcp-server`). Two different pins would swap the version the other integration runs on every Connect. So Talk pins exactly Files' install block, 0.267.1, which already ships the Talk app, its 11 tools and the capability gate. Moving to 0.268.1 or 0.269.0 (both released since) is one re-audit of both integrations together. `audit-integrations.mjs` (`sharedProgramProblems`) and `integration_manifest.rs` (`built_ins_sharing_a_program_pin_the_same_install`) fail if built-ins sharing a program ever pin different install blocks.
+Nextcloud Files runs the same program, and a node keeps one link per program name (`<data>/integrations/bin/nextcloud-mcp-server`). Two different pins would swap the version the other integration runs on every Connect. So Talk pins exactly Files' install block, 0.304.0. Moving it is one re-audit of both integrations together, as on 2026-12-30. `audit-integrations.mjs` (`sharedProgramProblems`) and `integration_manifest.rs` (`built_ins_sharing_a_program_pin_the_same_install`) fail if built-ins sharing a program ever pin different install blocks.
 
 | File | SHA-256 |
 |---|---|
-| `nextcloud_mcp_server-0.267.1-py3-none-any.whl` | `dc86ae5f83917976e1722150f11a37085475cb8ffb240130d8d2d387e7250ced` |
-| `nextcloud_mcp_server-0.267.1.tar.gz` | `b97001abbad2b60d634834a16f36cb1fa2cdc5bdf9be71f1e32e393e8637009b` |
-| `nextcloud_client-0.267.1-py3-none-any.whl` (pinned `==0.267.1` by the server) | `814f55336f55ec8743095baa837086f57a5705dbed1c0bd3f4a8b537032adf0e` |
-| `nextcloud_client-0.267.1.tar.gz` | `fb0209b90b06441d96fd9bef8a0dbc948cb1a2a1cdd7c5d964f01526dfe56c4c` |
+| `nextcloud_mcp_server-0.304.0-py3-none-any.whl` | `97dfe8624b5c048e8a06c86691f51b1422a61a4aaea8def71e8b2f5e16e5e81e` |
+| `nextcloud_mcp_server-0.304.0.tar.gz` | `5fe9f16b5f623ca263f2ee2d484437888b2456cbcdd286dbd53b916224a965aa` |
+| `nextcloud_client-0.304.0-py3-none-any.whl` (pinned `==0.304.0` by the server) | `58f609e614a039b1fa6b54ecf5ead7f791619a715e13d0f6abee581c1922f9bd` |
+| `nextcloud_client-0.304.0.tar.gz` | `4af942548d8c69937499a692308d2f94b4262a7bf08a5e60e5b83caadcb52891` |
 
 These are PyPI's published digests. `uv` checks them on install.
 
 ### Install and dependency gate (`--no-build`, no `orjson`)
 
-A real `uv tool install --no-cache --no-build nextcloud-mcp-server==0.267.1` (uv 0.12.0, Linux x86_64, Python 3.12.3, Pill's cleared install environment with `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` in the version folder) exited 0 and installed 106 packages, all from wheels. Nothing was built from source and `orjson` is not installed. `uv tool list` then shows `nextcloud-mcp-server v0.267.1`, the check Pill's node makes.
+A real `uv tool install --no-cache --no-build nextcloud-mcp-server==0.304.0` (uv 0.12.0, Linux x86_64, Python 3.12.3, Pill's cleared install environment with `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` in the version folder) exited 0 and installed 106 packages, all from wheels. Nothing was built from source and `orjson` is not installed. `uv tool list` then shows `nextcloud-mcp-server v0.304.0`, the check Pill's node makes.
 
 `uv pip compile --no-build` resolves to wheels only, with no `orjson`, for Python 3.12 and 3.13 on every platform:
 
@@ -54,8 +63,10 @@ A real `uv tool install --no-cache --no-build nextcloud-mcp-server==0.267.1` (uv
 
 ## Advisories
 
-- **OSV** (`PyPI`, version `0.267.1`): `{}` for both `nextcloud-mcp-server` and `nextcloud-client`.
-- **GitHub repository advisories** (`cbcoutinho/nextcloud-mcp-server`): 16 published, the same set Nextcloud Files' audit read. The newest is `GHSA-595j-6r48-4344` (< 0.267.0, patched 0.267.0); every one is patched at or below 0.267.1, so none affects it. `GHSA-x88r-fhx7-52h6` lists no patched version but affects only <= 0.126.3.
+- **Moved to 0.304.0 on 2026-12-30.** Five published after the first audit cover 0.267.1, and all are fixed in 0.304.0: `GHSA-79p9-449p-77v2` (high, <= 0.302.0, fixed in 0.302.1), and `GHSA-x2cp-8fc4-m4x6` (0.301.1), `GHSA-46vf-qgrw-9845` (0.290.0), `GHSA-5r9x-8fmv-2mg8` (0.278.0) and `GHSA-hch7-54p7-9f3g` (0.278.0), all medium. Each is in the HTTP server, its management API or semantic search, none of which runs here (stdio, BasicAuth, semantic search off).
+- **OSV** (`PyPI`, version `0.304.0`): `{}` for both `nextcloud-mcp-server` and `nextcloud-client`.
+- **GitHub repository advisories** (`cbcoutinho/nextcloud-mcp-server`): 22 published by 2026-12-30, none covering 0.304.0. `GHSA-x88r-fhx7-52h6` lists no patched version but affects only <= 0.126.3.
+- **A dependency:** `pip-audit` names one, `pillow` 13.0.0 (`CVE-2026-137940`, no fixed release yet): a crash in its `ImageMath`, which neither `nextcloud_mcp_server` nor `nextcloud_client` uses. 0.267.1 installed the same version.
 - `audit-integrations.mjs --only nextcloud-talk` (online) runs the same OSV and GitHub lookups on every catalog audit and in the daily CVE workflow.
 
 ## Telemetry and updates
@@ -70,12 +81,12 @@ Pill's baseline (`DO_NOT_TRACK=1`, `NO_UPDATE_NOTIFIER=1`, `OTEL_SDK_DISABLED=1`
 
 `runtime.args` is `["run", "--transport", "stdio", "--enable-app", "talk", "--no-oauth"]`, Nextcloud Files' pin with `talk` for `webdav`:
 
-- **`run`** comes first, so every caller word is read as an option of `run`, which takes no positional argument. Live: `run … worker` exits 2.
+- **`run`** comes first, so every caller word is read as an option of `run`, which takes no positional argument. Live: `run … worker` and `run … vector-store maintain` exit 2.
 - **`--transport stdio`**: no listener. Live: the running server holds no listening socket.
 - **`--enable-app talk`** registers only the 11 Talk tools. `-e`/`--enable-app` is blocked, because Click's `multiple=True` would let a caller *add* apps.
 - **`--no-oauth`** forces BasicAuth. With the password missing it exits 1 before the handshake.
 
-`blocked_flags` holds every option of `run` at 0.267.1 (the live `run --help`, the same 21 as Nextcloud Files'): `--transport`/`-t`, `--host`/`-h`, `--port`/`-p`, `--enable-app`/`-e`, `--oauth`, `--no-oauth`, `--nextcloud-host`, `--nextcloud-username`, `--nextcloud-password`, `--oauth-client-id`, `--oauth-client-secret`, `--mcp-server-url`, `--oauth-scopes`, `--oauth-token-type`, `--public-issuer-url`, `--log-level`/`-l`. `--help` is the only one left open. Click takes no abbreviated long options. `blocked_subcommands` keeps `["worker"]` and `["db"]`. `MCP_DEPLOYMENT_MODE` stays unset, as for Nextcloud Files (single-user BasicAuth is detected from the credentials, and stdio takes no other mode).
+`blocked_flags` holds every option of `run` at 0.304.0, the same as at 0.267.1 (the live `run --help`, the same 21 as Nextcloud Files'): `--transport`/`-t`, `--host`/`-h`, `--port`/`-p`, `--enable-app`/`-e`, `--oauth`, `--no-oauth`, `--nextcloud-host`, `--nextcloud-username`, `--nextcloud-password`, `--oauth-client-id`, `--oauth-client-secret`, `--mcp-server-url`, `--oauth-scopes`, `--oauth-token-type`, `--public-issuer-url`, `--log-level`/`-l`. `--help` is the only one left open. Click takes no abbreviated long options. `blocked_subcommands` holds `["worker"]`, `["db"]` and `["vector-store"]` (new since 0.267.1), which with `run` are every command the program has. `MCP_DEPLOYMENT_MODE` stays unset, as for Nextcloud Files (single-user BasicAuth is detected from the credentials, and stdio takes no other mode).
 
 ## MCP tools (live `tools/list`, MCP `2025-06-18`)
 
@@ -132,7 +143,7 @@ Results:
 
 ## Triggers
 
-Read on 2026-12-26 in the pinned wheels (their SHA-256 as above), `server/talk.py`, `models/talk.py` and `nextcloud_client`'s `talk.py`:
+Read on 2026-12-26 in the 0.267.1 wheels, and unchanged in the pinned 0.304.0's, `server/talk.py`, `models/talk.py` and `nextcloud_client`'s `talk.py`:
 
 | Trigger | Tool and arguments | Answer |
 |---|---|---|

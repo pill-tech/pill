@@ -1761,6 +1761,62 @@ fn directory_header_percent_encodes() {
     assert_eq!(encode_directory("/plain/path"), "/plain/path");
 }
 
+/// The provider's HTTP status leads the message of a failed turn and of a
+/// failed step, once, so what reads the error tells a refusal from a limit.
+#[test]
+fn v2_errors_lead_with_the_providers_status() {
+    const REFUSED: &str = "Anthropic HTTP OAuth refused this request with client-side tools for `claude-opus-5-6` (terse 429) and no non-OAuth API provider is available";
+    let kind = "provider.invalid-request";
+    let led = format!("HTTP 400: {REFUSED}");
+    let cases = [
+        (json!({"type":kind,"status":400,"message":REFUSED}), led.as_str()),
+        (json!({"type":kind,"status":400,"message":""}), "HTTP 400 provider.invalid-request"),
+        (json!({"type":kind,"status":400}), "HTTP 400 provider.invalid-request"),
+        (json!({"status":400,"message":""}), "HTTP 400"),
+        // Said once, however the message already opens on it.
+        (json!({"type":kind,"status":400,"message":led}), led.as_str()),
+        (json!({"type":kind,"status":400,"message":"http 400: bad field"}), "http 400: bad field"),
+        (json!({"type":kind,"status":400,"message":"400 Bad Request"}), "400 Bad Request"),
+        (json!({"type":kind,"status":400,"message":"400: bad"}), "400: bad"),
+        (json!({"type":kind,"status":400,"message":"HTTP 400"}), "HTTP 400"),
+        // Another status, a longer number or a character cut short is no
+        // opening on this one.
+        (json!({"type":kind,"status":400,"message":"429 upstream"}), "HTTP 400: 429 upstream"),
+        (json!({"type":kind,"status":400,"message":"4001 fields"}), "HTTP 400: 4001 fields"),
+        (json!({"type":kind,"status":400,"message":"HTTP 4001: bad"}), "HTTP 400: HTTP 4001: bad"),
+        (json!({"type":kind,"status":400,"message":"HTTP 400_x"}), "HTTP 400: HTTP 400_x"),
+        (json!({"type":kind,"status":400,"message":"HTTP 40é"}), "HTTP 400: HTTP 40é"),
+        (json!({"type":"provider.rate-limit","status":429,"message":"slow down"}), "HTTP 429: slow down"),
+        // No status, or none of a failure: the message as it is.
+        (json!({"type":kind,"message":REFUSED}), REFUSED),
+        (json!({"type":"provider.auth","message":""}), "provider.auth"),
+        (json!({"type":kind,"status":null,"message":"bad"}), "bad"),
+        (json!({"type":kind,"status":"400","message":"bad"}), "bad"),
+        (json!({"type":kind,"status":200,"message":"bad"}), "bad"),
+        (json!({"type":kind,"status":600,"message":"bad"}), "bad"),
+    ];
+    for (error, message) in cases {
+        let name = error.get("type").and_then(Value::as_str).unwrap_or("");
+        for (frame, becomes, frames) in [
+            ("session.execution.failed", "session.error", 2),
+            ("session.step.failed", "session.warning", 1),
+        ] {
+            let out = normalize_v2_frame(
+                json!({"id":"evt_1","type":frame,"data":{"sessionID":"ses_1","error":error}}),
+                &mut HashMap::new(),
+            );
+            assert_eq!(out.len(), frames, "{frame}: {error}");
+            assert_eq!(
+                out[0],
+                json!({"type":becomes,"properties":{
+                    "sessionID":"ses_1",
+                    "error":{"name":name,"data":{"message":message}}}}),
+                "{frame}: {error}"
+            );
+        }
+    }
+}
+
 #[test]
 fn v2_frames_normalize_to_internal_payloads() {
     let mut tools = HashMap::new();

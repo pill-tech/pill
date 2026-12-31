@@ -22,9 +22,9 @@
 .asx .btn .ic,.apd .btn .ic{width:16px;height:16px}
 .asx .btn.pri,.apd .btn.pri{background:var(--button);color:var(--on-button)}
 .asx .btn.ghost,.apd .btn.ghost{background:none;color:var(--text-2)}
-.asx .btn.ghost:hover,.apd .btn.ghost:hover{background:var(--step);color:var(--text)}
+.asx .btn.ghost:hover,.apd .btn.ghost:hover{--u-wash:transparent;background:var(--step);color:var(--text)}
 .asx .btn.bad{background:none;color:var(--fault)}
-.asx .btn.bad:hover{background:var(--step)}
+.asx .btn.bad:hover{--u-wash:transparent;background:var(--step)}
 .asx .btn:disabled,.apd .btn:disabled{opacity:.45;cursor:not-allowed}
 .asx :is(.btn,.ib,.ait,.atg,.aopt):focus-visible,.apd :is(.btn,.ib,button):focus-visible{outline:2px solid var(--text);outline-offset:2px}
 
@@ -388,8 +388,8 @@
    right to left (a `dir` attribute or a CSS `direction`) the chevron sits in the 32px at the start-side end. */
 .apd .awir .sel.pd-sel.asel>select{--fld:var(--step);width:100%;height:36px;padding-block:0;padding-inline:14px 32px;border:0;border-radius:999px;background:var(--fld);font:var(--t-ui);field-sizing:fixed}
 .apd .awir .sel.pd-sel.asel>.ic{inset-inline:auto 12px}
-/* Hover and focus as the fields have them: a deeper step, never r5c-polish's dimming (opacity .84). */
-.apd :is(.awir,.acapl) .sel.pd-sel.asel>select:hover:not(:disabled){background-color:color-mix(in srgb,var(--text) 5%,var(--fld));opacity:1}
+/* Hover and focus as the fields have them: a deeper step of its own, so never the shared one over it (hover-fill.css). */
+.apd :is(.awir,.acapl) .sel.pd-sel.asel>select:hover:not(:disabled){--u-wash:transparent;background-color:color-mix(in srgb,var(--text) 5%,var(--fld))}
 .apd :is(.awir,.acapl) .sel.pd-sel.asel>select:focus-visible{background-color:color-mix(in srgb,var(--text) 9%,var(--fld));outline:2px solid var(--text);outline-offset:1px}
 /* Fine-tune's capabilities: one card, compact rows, the line under each name a step quieter. */
 .apd .acapl{padding:2px 14px;border-radius:12px;background:var(--step)}

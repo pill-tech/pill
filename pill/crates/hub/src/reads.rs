@@ -22,7 +22,7 @@ use pill_proto::{
     reach_ctx_of, reaching_of, sees_thread, Actor, Compartment, CompartmentId, ExecTarget, Member, MemberId, MemberRole, Project, ProjectId, Reach, ReachCtx, ReachLookup, Reaching, Revision,
     Thread, ThreadId, ThreadState, Workspace, WORKSPACE_KEY,
 };
-use pill_record::{stands_in, RecordStore, SqliteStore, Stored, StoreError, SweptWorkers, CUT_SHORT, QUIET, UNTOLD_RUN, UNTOLD_TURN, UNTOLD_WATCH};
+use pill_record::{stands_in, withdrawal_told, RecordStore, SqliteStore, Stored, StoreError, SweptWorkers, QUIET, UNTOLD_RUN, UNTOLD_TURN, UNTOLD_WATCH};
 use serde_json::{json, Value};
 
 use crate::deliverables::OnHeap;
@@ -1398,27 +1398,30 @@ fn page_seen_in<S: std::borrow::Borrow<Sight>>(
     let Some(row) = store.find::<pill_proto::Page>(id)? else {
         return Ok((store.revision(), None, Vec::new()));
     };
-    let owner = match row.thread.clone() {
-        Some(thread) => store.find::<Thread>(thread.as_str())?,
-        None => None,
-    };
     let looking = looking(&row)?;
-    let looking = looking.borrow();
-    // Its thread decides first (a sealed helper's page is the
-    // compartment's; one that is gone hides it, but for a hidden check-in
-    // the hub swept), then its project; one of neither is the workspace's,
-    // which no sealed thread sees.
-    let seen = match (&row.thread, &owner, &row.project) {
-        (Some(_), Some(thread), project) => looking.sees_thread(thread) && project.as_ref().is_none_or(|p| looking.sees_project(p)),
-        (Some(thread), None, project) => looking.thread.is_none() || (looking.swept_project(store, thread)?.is_some() && project.as_ref().is_none_or(|p| looking.sees_project(p))),
-        (None, _, Some(project)) => looking.sees_project(project),
-        (None, _, None) => looking.sees_unowned(),
-    };
-    if !seen {
+    if !page_seen(store, looking.borrow(), &row)? {
         return Ok((store.revision(), None, Vec::new()));
     }
     let notes = store.notes_of(row.id.as_str())?;
     Ok((store.revision(), Some(row), notes))
+}
+
+/// Whether `sight` (told of the page's thread, where it is partial) sees a
+/// page, as `page.read` decides it. Its thread decides first (a sealed
+/// helper's page is the compartment's; one that is gone hides it, but for a
+/// hidden check-in the hub swept), then its project; one of neither is the
+/// workspace's, which no sealed thread sees. The member sees every page.
+pub(crate) fn page_seen(store: &SqliteStore, sight: &Sight, page: &pill_proto::Page) -> Result<bool, StoreError> {
+    let owner = match &page.thread {
+        Some(thread) => store.find::<Thread>(thread.as_str())?,
+        None => None,
+    };
+    Ok(match (&page.thread, &owner, &page.project) {
+        (Some(_), Some(thread), project) => sight.sees_thread(thread) && project.as_ref().is_none_or(|p| sight.sees_project(p)),
+        (Some(thread), None, project) => sight.thread.is_none() || (sight.swept_project(store, thread)?.is_some() && project.as_ref().is_none_or(|p| sight.sees_project(p))),
+        (None, _, Some(project)) => sight.sees_project(project),
+        (None, _, None) => sight.sees_unowned(),
+    })
 }
 
 /// `page.read`'s answer for a page as [`page_seen_in`] found it (none: not
@@ -2559,6 +2562,10 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
     // Held to the projects the caller may see, never past a sealed
     // compartment either way.
     let project = sight.project_or_own(asked.project.clone())?;
+    // One section alone: nothing else of the state is read.
+    if let Some(section) = asked.section {
+        return Box::pin(answer_check_in_section(record, with.now, sight, project, section, asked)).await;
+    }
     let sandbox_queue = match way.and_then(|w| w.files.get()).and_then(|f| f.jobs()).cloned() {
         Some(jobs) => jobs.sandbox_queue_digest().await,
         None => None,
@@ -2677,6 +2684,63 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
         Some(_) => capped_check_in_state(state, THREAD_PAGE_CAP, Some(&refit)),
         None => state,
     })
+}
+
+/// One section of `project.check_in_state`, read alone (`section`), for
+/// [`answer_project_check_in_state`]: the project, already held to those the
+/// caller may see, and that section's fields as the whole digest says them,
+/// under the same sight (its asks, holds, items and what is under way, and
+/// why a claim's thread failed: the comments there), whichever thread or
+/// member reads it. Never held to [`THREAD_PAGE_CAP`]: this is what a state
+/// cut to it is read on with. Each section is bounded by the record's own
+/// caps: the ledger's rows as it keeps them, 15 items to recover, 25 claims
+/// and 10 stuck items, a page of at most 50 ready items (`role`,
+/// `actionable_only`, `ready_limit` and `ready_offset` page that section
+/// alone and mean nothing to another), the project's roles and lanes.
+async fn answer_check_in_section(
+    record: &Record,
+    now: pill_proto::Millis,
+    sight: Box<Sight>,
+    project: ProjectId,
+    section: pill_proto::reads::CheckInStateSection,
+    asked: pill_proto::reads::CheckInStateArgs,
+) -> Result<Value, String> {
+    use pill_proto::reads::CheckInStateSection as Section;
+    fn said<T: serde::Serialize>(section: &T) -> Result<Value, StoreError> {
+        Ok(serde_json::to_value(section)?)
+    }
+    let of = project.clone();
+    let read = move |store: &SqliteStore| -> Result<Value, StoreError> {
+        let sees = |thread: &ThreadId| sight.sees_thread_id(thread) || matches!(sight.swept_project(store, thread), Ok(Some(_)));
+        let caller = sight.thread.is_some();
+        let sees = caller.then_some(&sees as &dyn Fn(&ThreadId) -> bool);
+        match section {
+            Section::Ledger => Ok(json!({ "ledger": store.check_in_ledger_filtered(&of, now, sees)? })),
+            Section::NeedsRecovery => {
+                let (items, count) = store.check_in_needs_recovery_filtered(&of, now, sees)?;
+                Ok(json!({ "needs_recovery_count": count, "needs_recovery": items }))
+            }
+            Section::Stalled => {
+                let about = std::cell::RefCell::new(None);
+                let why = |wrong: pill_record::WentWrong<'_>| why_told(store, &sight, &about, wrong);
+                said(&store.check_in_stalled_filtered(&of, now, sees, caller.then_some(&why as pill_record::WhyTold<'_>))?)
+            }
+            Section::Ready => said(&store.check_in_ready_filtered(&of, now, sees, &asked)?),
+            Section::Roles => said(&store.check_in_roles_filtered(&of, now, sees)?),
+        }
+    };
+    let told = match section {
+        // The project, the few asks and items its ledger names and what
+        // sees them, each by key: a short read, never behind the long ones.
+        Section::Ledger => record.read_fast(read).await,
+        Section::NeedsRecovery => record.read_bulk("project_check_in_state.needs_recovery", read).await,
+        Section::Stalled => record.read_bulk("project_check_in_state.stalled", read).await,
+        Section::Ready => record.read_bulk("project_check_in_state.ready", read).await,
+        Section::Roles => record.read_bulk("project_check_in_state.roles", read).await,
+    };
+    let mut told = told.map_err(store_err)?;
+    told["project"] = json!(project);
+    Ok(told)
 }
 
 /// Why something a check-in digest names went wrong, as the caller is told
@@ -4259,12 +4323,19 @@ impl Machines {
                         pill_proto::RoutineDoes::Turn { role: Some(role), .. } => roles.iter().find(|r| &r.id == role),
                         _ => roles.iter().find(|r| r.project_role == Some(pill_proto::ProjectRole::Hive) && r.scope == row.scope),
                     };
-                    let project = match &row.scope {
-                        pill_proto::Scope::Project { project } => store.find::<Project>(project.as_str())?.and_then(|project| project.target),
+                    let of = match &row.scope {
+                        pill_proto::Scope::Project { project } => Some(project),
                         pill_proto::Scope::Workspace => None,
                     };
+                    let project = match of {
+                        Some(project) => store.find::<Project>(project.as_str())?.and_then(|project| project.target),
+                        None => None,
+                    };
                     let role = role.and_then(|role| role.target.as_ref());
-                    row.settings.target.as_ref().or(role).or(project.as_ref()).or(read.default.as_ref()).cloned().into_iter().collect()
+                    match row.settings.target.as_ref().or(role).or(project.as_ref()).or(read.default.as_ref()) {
+                        Some(target) => read.any_sandbox(target.clone(), || crate::reach::of_work(store, of))?,
+                        None => Vec::new(),
+                    }
                 }
             };
             read.turns.insert(id.clone(), at);
@@ -4287,7 +4358,9 @@ impl Machines {
     /// Where a thread's turns run, as the record has it (`targets::runs_at`):
     /// what it runs at, whoever set it (a contact's conversation by its pin
     /// alone), the machine it lives on, and the provider of the cloud sandbox
-    /// it is or lives in.
+    /// it is or lives in; set to run in any sandbox, every one its work may
+    /// use now beside that provider, which may be an earlier turn's. Each
+    /// once.
     fn runs_at(&self, store: &SqliteStore, thread: &Thread) -> Result<Vec<ExecTarget>, StoreError> {
         let project = match &thread.project {
             Some(project) => store.find::<Project>(project.as_str())?.and_then(|project| project.target),
@@ -4297,16 +4370,32 @@ impl Machines {
             Some(pin) => pin,
             None => crate::targets::effective_of(store, thread, project.as_ref(), self.default.as_ref())?,
         };
-        let mut at: Vec<ExecTarget> = placed.into_iter().collect();
+        let mut at = match placed {
+            Some(target) => self.any_sandbox(target, || crate::reach::reaching(store, thread))?,
+            None => Vec::new(),
+        };
         // A provider's sandbox it lives in is told of by its provider: that
         // node is no other thread's to be told of.
         let sandbox = |node: &pill_proto::NodeId| self.nodes.iter().find(|row| &row.id == node)?.sandbox.clone();
-        at.extend(thread.node.as_ref().map(|node| match sandbox(node) {
+        let lives_on = thread.node.as_ref().map(|node| match sandbox(node) {
             Some(provider) => ExecTarget::Sandbox { provider },
             None => ExecTarget::Node { node: node.clone() },
-        }));
-        at.extend(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() }));
+        });
+        for target in lives_on.into_iter().chain(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() })) {
+            if !at.contains(&target) {
+                at.push(target);
+            }
+        }
         Ok(at)
+    }
+
+    /// `target`, or for any sandbox each provider the work `reaching` says
+    /// may use ([`pill_proto::targets::weighed_as`]).
+    fn any_sandbox(&self, target: ExecTarget, reaching: impl FnOnce() -> Result<pill_proto::Reaching, StoreError>) -> Result<Vec<ExecTarget>, StoreError> {
+        if target != ExecTarget::SandboxAuto {
+            return Ok(vec![target]);
+        }
+        Ok(pill_proto::targets::weighed_as(target, &self.providers, &reaching()?))
     }
 }
 
@@ -6464,7 +6553,8 @@ impl<'a> Seer<'a> {
 
     /// Whether the caller is told of the machine, the machine whose Isolated
     /// VM, or each sandbox provider `target` names. One not there is told of
-    /// to no thread.
+    /// to no thread, nor is any sandbox where no provider may be used
+    /// ([`Machines::any_sandbox`]).
     fn told_target(&self, target: &ExecTarget) -> bool {
         let provider = |id: &pill_proto::SandboxProviderId| self.about.machines.providers.iter().any(|row| &row.id == id && self.told_provider(row));
         match target {
@@ -6472,7 +6562,7 @@ impl<'a> Seer<'a> {
             ExecTarget::Vm { node } => self.sight.machine(node) || self.about.machines.nodes.iter().any(|row| &row.id == node && self.told_vm(row)),
             ExecTarget::Sandbox { provider: id } => provider(id),
             ExecTarget::SandboxChain { providers } => providers.iter().all(provider),
-            ExecTarget::SandboxAuto => true,
+            ExecTarget::SandboxAuto => false,
         }
     }
 
@@ -7060,16 +7150,6 @@ const FAILED_CLAIM: &str = "reclaimed by the hub: its thread failed ";
 /// How every claim the hub took back by itself is said to be, in words that
 /// name nothing ([`FAILED_CLAIM`]'s reason cut).
 const HUB_RECLAIMED: &str = "reclaimed by the hub: ";
-
-/// Why an ask was withdrawn, as a thread is told it: with the turn it was
-/// raised in, that alone, never why that turn was cut short, which a hub from
-/// before said after it.
-pub(crate) fn withdrawal_told(note: &str) -> &str {
-    match note.strip_prefix(CUT_SHORT) {
-        Some(why) if why.starts_with(" (") => CUT_SHORT,
-        _ => note,
-    }
-}
 
 /// Takes `key` out of a row unless it names nothing (left out, null or
 /// empty) or names an id `seen` lets the caller see: one that is not a
@@ -8663,7 +8743,8 @@ const CHECK_IN_PROVIDERS: &str = "sandbox_queue.providers";
 ///    longest list.
 ///
 /// `more` counts what each list left off (`digest_markdown_bytes`: the
-/// Markdown's bytes left off); a partial ledger list says so in `note`.
+/// Markdown's bytes left off); a partial ledger list says so in `note`,
+/// which names the `section` that reads a list left off whole.
 pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option<&dyn Fn(usize) -> String>) -> Value {
     use crate::projection::json_bytes;
     if json_bytes(&answer) <= cap {
@@ -8768,24 +8849,36 @@ fn drop_markdown(answer: &mut Value, more: &mut serde_json::Map<String, Value>, 
     }
 }
 
+/// The digest's lists a `section` of `project.check_in_state` reads alone.
+const CHECK_IN_SECTION_LISTS: &[&str] = &["digest.needs_recovery", "digest.stalled", "digest.stuck", "digest.ready", "digest.roles"];
+
 /// `answer` as it is sent: with `more` and its `note` when anything was
 /// left off. A partial ledger list says it must not be written back whole:
 /// `project_set_check_in_ledger` replaces the commitments and asks it is
-/// given, and an empty `efficiency_marks` clears every active mark. With
-/// `zeros`, the digest's zero counts and empty lists were left out
-/// ([`drop_zeros`]): said, so none is read as unknown.
+/// given, and an empty `efficiency_marks` clears every active mark. It says
+/// too which `section` reads a list left off whole: `ledger` for any of the
+/// ledger's (holds are only ever written one by one, so one left off is no
+/// such warning), and each of [`CHECK_IN_SECTION_LISTS`]. With `zeros`, the
+/// digest's zero counts and empty lists were left out ([`drop_zeros`]):
+/// said, so none is read as unknown, nor the ledger and scorecards, whose
+/// copies in the digest went first, as empty.
 fn told(answer: &Value, more: &serde_json::Map<String, Value>, cap: usize, zeros: bool) -> Value {
     let mut out = answer.clone();
     if more.is_empty() {
         if zeros {
-            out["note"] = json!(format!("cut to fit {cap} B: in `digest`, a `*_count` left out is 0 and a list left out is empty"));
+            out["note"] = json!(format!("cut to fit {cap} B: `ledger` and `scorecards` are at the top level, not empty; anything else left out of `digest` is 0 (a `*_count`) or an empty list"));
         }
         return out;
     }
     let mut note = format!("cut to fit {cap} B: `more` counts what each list left off (`digest_markdown` says the digest's rows; `*_count` are whole{})", if zeros { ", 0 if left out" } else { "" });
     let partial: Vec<&str> = ["ledger.commitments", "ledger.pending_asks", CHECK_IN_MARKS].into_iter().filter(|list| more.contains_key(*list)).collect();
     if !partial.is_empty() {
-        note.push_str(&format!(". {} here are partial: never write them back whole", partial.join(" and ")));
+        note.push_str(&format!(". {} here are partial: never write them back whole; call with section: \"ledger\" for the full ledger", partial.join(" and ")));
+    } else if more.contains_key("ledger.holds") {
+        note.push_str(". ledger.holds is partial; call with section: \"ledger\" for the full ledger");
+    }
+    if CHECK_IN_SECTION_LISTS.iter().any(|list| more.contains_key(*list)) {
+        note.push_str("; use section (ledger|needs_recovery|stalled|ready|roles) for full lists");
     }
     out["more"] = Value::Object(more.clone());
     out["note"] = json!(note);
@@ -9742,7 +9835,7 @@ async fn settings_list(record: &Record, sight: &Sight, asked: SettingsListArgs) 
 
 /// The hub's status, from the record and what the hub holds now.
 async fn hub_status(record: &Record, way: Option<&crate::way_in::WayIn>, sight: &Sight) -> Result<Value, String> {
-    let (rev, workspace, nodes, devices, health, reaches) = record
+    let (rev, workspace, nodes, devices, health, reaches, memory_index) = record
         .read(|store| {
             // What each place, account, connection, Git account and channel
             // reaches, so a thread is told only of the health of those that
@@ -9770,6 +9863,7 @@ async fn hub_status(record: &Record, way: Option<&crate::way_in::WayIn>, sight: 
                 store.all::<pill_proto::Device>()?,
                 store.all::<pill_proto::Health>()?,
                 reaches,
+                store.curated_health(),
             ))
         })
         .await
@@ -9844,6 +9938,12 @@ async fn hub_status(record: &Record, way: Option<&crate::way_in::WayIn>, sight: 
         "health": { "by_state": by_state, "not_good": unwell },
         "member": sight.thread.is_none(),
     });
+    // Memory's search index may be out of use for damage, and stay so, which
+    // else only the hub's log says. The workspace's, so heard as a
+    // provider's health is.
+    if sight.thread.is_none() || sight.sees_unowned() {
+        status["health"]["memory_index"] = json!(memory_index);
+    }
     // What agents' tool calls answered against the inline cap, across every
     // project: the member's alone, as the socket's `tool_stats` is (a
     // thread is not given the key at all). In memory since the hub
@@ -11621,8 +11721,10 @@ mod tests {
             sound: _,
             category_sounds: _,
             updates_in_app: _,
+            in_app: _,
+            push: _,
         } = Default::default();
-        const TOLD: &[&str] = &["enabled", "categories", "quiet_hours", "suppress_when_focused_elsewhere", "badge_source", "preview_privacy", "sound", "category_sounds", "updates_in_app"];
+        const TOLD: &[&str] = &["enabled", "categories", "quiet_hours", "suppress_when_focused_elsewhere", "badge_source", "preview_privacy", "sound", "category_sounds", "updates_in_app", "in_app", "push"];
         const SCRUBBED: &[&str] = &["project_overrides"];
         let (keys, open) = pill_proto::reads::schema_keys::<pill_proto::notifications::MemberNotificationPrefs>();
         assert!(!open, "notification choices hold no key beyond their type's");
@@ -14948,10 +15050,10 @@ pub(crate) mod turn_reasons {
             machines.runs_at(&two.store, row).unwrap()
         };
         let its = ExecTarget::Sandbox { provider: lab.clone() };
-        assert_eq!(runs_at(&two, &row), [ExecTarget::SandboxAuto], "the premise: in none yet");
+        assert_eq!(runs_at(&two, &row), std::slice::from_ref(&its), "in none yet: by the one its work may use");
         for (lives_in, turn_in) in [(Some(&lab), None), (None, Some(&lab))] {
             let row = Thread { sandbox_provider: lives_in.cloned(), turn_sandbox_provider: turn_in.cloned(), ..row.clone() };
-            assert_eq!(runs_at(&two, &row), [ExecTarget::SandboxAuto, its.clone()]);
+            assert_eq!(runs_at(&two, &row), std::slice::from_ref(&its));
             assert_eq!(last_turn_told(&two.store, &two.outside, &row).as_deref(), Some(UNTOLD_TURN));
             assert_eq!(last_turn_told(&two.store, &two.inside, &row).as_deref(), Some("its disk is full"));
         }
@@ -14961,6 +15063,98 @@ pub(crate) mod turn_reasons {
         let contact = contacts(Thread { project: None, runs_at: Some(pill_proto::RunsAt::Vm(mac.clone())), ..row });
         assert_eq!(runs_at(&two, &contact), [ExecTarget::Vm { node: mac }]);
         assert_eq!(last_turn_told(&two.store, &two.outside, &contact).as_deref(), Some(UNTOLD_TURN));
+    }
+
+    /// A turn set to run in any sandbox that failed before it was in one, by
+    /// every provider its work may use: told only to who is told of each, and
+    /// to no other thread where there is none. One its work may not use
+    /// withholds nothing. So too a routine's that has had no thread yet.
+    #[test]
+    fn a_turn_in_no_sandbox_yet_is_weighed_by_every_provider_its_work_may_use() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let launch = two.row(&two.outside).project.expect("its project").to_string();
+        for (plugin, name) in [("/opt/lab", "SECRET Lab"), ("/opt/open", "Everyone's")] {
+            two.run("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": name, "fields": {}, "capabilities": { "endpoint": true, "resume": true, "isolated": true } }));
+        }
+        let ids: Vec<_> = two.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().map(|p| p.id).collect();
+        let kept_for = |two: &mut Two, provider: usize, project: &str| {
+            two.run("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": ids[provider] }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } }, "force": true }));
+        };
+        two.run("project.set_target", json!({ "project": office, "target": "sandbox:auto" }));
+        let worker = two.thread(&office, "Worker");
+        let row = two.failed(&worker, "its disk is full");
+        assert!(row.node.is_none() && row.sandbox_providers().next().is_none(), "the premise: in none yet");
+        let routine: pill_proto::Routine = serde_json::from_value(json!({
+            "id": "rtn_01JD0000000000000000000001", "scope": { "kind": "project", "project": office }, "name": "Digest", "state": "on",
+            "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look." }, "rev": 0, "created_rev": 0,
+            "settings": { "ends": { "kind": "never" } },
+        }))
+        .unwrap();
+        let told = |two: &Two| {
+            let mut about = About::read_for(&two.store, AboutNeeds::default()).unwrap();
+            about.routines = HashMap::from([(routine.id.to_string(), routine.clone())]);
+            about.machines = Machines::read(&two.store, &about.routines).unwrap();
+            [&two.outside, &two.inside].map(|reader| {
+                let turn = last_turn_told(&two.store, reader, &row).as_deref() == Some("its disk is full");
+                let sight = sight_of(&two.store, two.row(reader)).unwrap();
+                let mut run = json!({ "routine": routine.id, "result": "failed", "error": "its disk is full", "outcome": { "kind": "error", "stage": "turn", "message": "its disk is full" } });
+                Seer::new(&sight, &about).scrub_failure(&mut run);
+                assert_eq!(run["error"] == "its disk is full", turn, "a routine's run as a thread's turn: {run}");
+                turn
+            })
+        };
+        assert_eq!(told(&two), [true, true], "both serve everyone");
+        kept_for(&mut two, 0, &office);
+        assert_eq!(told(&two), [false, true], "it may have been the one kept for its project");
+        kept_for(&mut two, 0, &launch);
+        assert_eq!(told(&two), [true, true], "its work may use the other alone");
+        kept_for(&mut two, 1, &launch);
+        assert_eq!(told(&two), [false, false], "nothing says whose words they are");
+    }
+
+    /// The provider a thread lives in is kept as a turn ends, and says
+    /// nothing of a later one that never started: set to run in any sandbox,
+    /// that one is weighed by every provider its work may use now as well,
+    /// and told to no other thread where there is none.
+    #[test]
+    fn a_later_turn_in_no_sandbox_yet_is_weighed_by_more_than_the_provider_an_earlier_one_ran_in() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let launch = two.row(&two.outside).project.expect("its project").to_string();
+        for (plugin, name) in [("/opt/lab", "SECRET Lab"), ("/opt/open", "Everyone's")] {
+            two.run("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": name, "fields": {}, "capabilities": { "endpoint": true, "resume": true, "isolated": true } }));
+        }
+        let ids: Vec<_> = two.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().map(|p| p.id).collect();
+        let [lab, open] = [0, 1].map(|n| ExecTarget::Sandbox { provider: ids[n].clone() });
+        let kept_for = |two: &mut Two, provider: usize, project: &str| {
+            two.run("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": ids[provider] }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } }, "force": true }));
+        };
+        two.run("project.set_target", json!({ "project": office, "target": "sandbox:auto" }));
+        let worker = two.thread(&office, "Worker");
+        let failed = two.failed(&worker, "its disk is full");
+        // It ran in everyone's before; so too where the turn's own is kept
+        // while work it started goes on.
+        let rows = [(true, false), (true, true)].map(|(lives_in, turn_in)| {
+            let ran_in = |is: bool| is.then(|| ids[1].clone());
+            Thread { sandbox_provider: ran_in(lives_in), turn_sandbox_provider: ran_in(turn_in), ..failed.clone() }
+        });
+        let check = |two: &Two, at: &[ExecTarget], told: [bool; 2], why: &str| {
+            let mut machines = Machines::default();
+            machines.load(&two.store).unwrap();
+            for row in &rows {
+                assert_eq!(machines.runs_at(&two.store, row).unwrap(), at, "{why}");
+                let said = [&two.outside, &two.inside].map(|reader| last_turn_told(&two.store, reader, row).expect("a reason, or that it is not told"));
+                assert_eq!(said, told.map(|told| if told { "its disk is full" } else { UNTOLD_TURN }), "{why}");
+            }
+        };
+        check(&two, &[lab.clone(), open.clone()], [true, true], "both serve everyone");
+        kept_for(&mut two, 0, &office);
+        check(&two, &[lab, open.clone()], [false, true], "it may have been the one kept for its project");
+        kept_for(&mut two, 0, &launch);
+        check(&two, std::slice::from_ref(&open), [true, true], "its work may use everyone's alone");
+        kept_for(&mut two, 1, &launch);
+        check(&two, &[ExecTarget::SandboxAuto, open], [false, false], "its work may use none now, whoever is told of the one it ran in");
     }
 
     /// `row` as a contact's own conversation.
@@ -15000,6 +15194,7 @@ pub(crate) mod turn_reasons {
     #[test]
     fn an_old_cut_asks_note_never_says_why_to_a_thread() {
         use crate::inbox_history::told;
+        use pill_record::CUT_SHORT;
         let mut two = Two::new();
         let inside = two.inside.clone();
         let raw = format!("{CUT_SHORT} ({MAC} went away)");
@@ -18883,7 +19078,10 @@ mod check_in_state_cap {
         over["digest_markdown"] = json!("x".repeat(THREAD_PAGE_CAP + 300 - json_bytes(&bare)));
         let capped = capped_check_in_state(over.clone(), THREAD_PAGE_CAP, None);
         assert!(capped.get("more").is_none(), "no row was left off: {capped}");
-        assert_eq!(capped["note"], "cut to fit 3800 B: in `digest`, a `*_count` left out is 0 and a list left out is empty");
+        assert_eq!(capped["note"], "cut to fit 3800 B: `ledger` and `scorecards` are at the top level, not empty; anything else left out of `digest` is 0 (a `*_count`) or an empty list");
+        // As it says: neither is in the digest, both are beside it, whole.
+        assert!(capped["digest"].get("ledger").is_none() && capped["digest"].get("scorecards").is_none(), "{capped}");
+        assert!(rows(&capped, "/ledger/holds") == 1 && rows(&capped, "/scorecards") == 1, "{capped}");
         assert_eq!(capped["digest"], json!({ "ready": over["digest"]["ready"], "ready_count": 1, "stale": over["digest"]["stale"], "stale_count": 1, "free_slots": 3, "delta": { "since_rev": 0, "unblocked": ["An item"], "unblocked_count": 1, "failed_turns": 0 } }));
         assert_eq!((&capped["digest_markdown"], &capped["ledger"]), (&over["digest_markdown"], &over["ledger"]));
         // Rows go too: `more` counts only those, never an empty list.
@@ -19018,6 +19216,83 @@ mod check_in_state_cap {
             assert!(kept > 0, "the ledger keeps rows: {capped}");
             let counts = ["needs_recovery_count", "stalled_count", "asks_to_refresh_count", "due_count"].map(|key| capped["digest"][key].as_u64());
             assert_eq!(counts, [Some(1), Some(1), Some(1), Some(5)], "{capped}");
+        }
+    }
+
+    /// A state cut to the cap says which `section` reads on: `ledger` for a
+    /// partial ledger, beside the warning never to write a list back whole
+    /// where one that is replaced whole is cut (holds alone are not); and
+    /// the sections, where one of their lists was left off. Within the cap,
+    /// its note counted.
+    #[test]
+    fn a_cut_state_says_which_section_reads_the_rest() {
+        const WHOLE: &str = "never write them back whole; call with section: \"ledger\" for the full ledger";
+        const HOLDS: &str = ". ledger.holds is partial; call with section: \"ledger\" for the full ledger";
+        const LISTS: &str = "; use section (ledger|needs_recovery|stalled|ready|roles) for full lists";
+        let note_of = |more: &[&str]| {
+            let more: serde_json::Map<String, Value> = more.iter().map(|list| ((*list).to_owned(), json!(2))).collect();
+            told(&json!({}), &more, THREAD_PAGE_CAP, false)["note"].as_str().unwrap().to_owned()
+        };
+        for list in ["ledger.commitments", "ledger.pending_asks", CHECK_IN_MARKS] {
+            for more in [vec![list], vec![list, "ledger.holds"]] {
+                let note = note_of(&more);
+                assert!(note.contains(&format!(". {list} here are partial: {WHOLE}")) && !note.contains(HOLDS) && !note.contains(LISTS), "{more:?}: {note}");
+            }
+        }
+        let note = note_of(&["ledger.holds"]);
+        assert!(note.ends_with(HOLDS) && !note.contains("never write them back"), "{note}");
+        for list in CHECK_IN_SECTION_LISTS {
+            let note = note_of(&[*list]);
+            assert!(note.ends_with(LISTS) && !note.contains("partial"), "{list}: {note}");
+        }
+        let both = note_of(&["ledger.holds", "digest.needs_recovery"]);
+        assert!(both.contains(HOLDS) && both.ends_with(LISTS), "{both}");
+        for more in [&["digest.due"][..], &["scorecards", "sandbox_queue.providers"]] {
+            assert!(!note_of(more).contains("section"), "no section reads {more:?}");
+        }
+
+        // A full ledger, and an item to recover, on a state past the cap:
+        // `answered` holds each to it.
+        let digest = digest(12, 16).with_named_rows(vec![(item(95), "Rebuild the order book snapshot".into())], Vec::new(), Vec::new(), Vec::new());
+        let (whole, capped) = answered(&digest, (0..3).map(provider).collect());
+        assert_eq!(rows(&whole, "/digest/needs_recovery"), 1);
+        assert_eq!((rows(&capped, "/digest/needs_recovery"), &capped["more"]["digest.needs_recovery"]), (0, &json!(1)), "{capped}");
+        assert!(capped["more"]["ledger.commitments"].as_u64() > Some(0), "{capped}");
+        let note = capped["note"].as_str().unwrap();
+        assert!(note.contains(WHOLE) && note.ends_with(LISTS), "{note}");
+    }
+
+    /// The Roles line of a capped answer's Markdown.
+    fn roles_line(capped: &Value) -> String {
+        let said = capped["digest_markdown"].as_str().unwrap_or_else(|| panic!("the Markdown is kept: {capped}"));
+        said.lines().find(|line| line.starts_with("  Roles: ")).unwrap_or_else(|| panic!("no Roles line: {said}")).to_owned()
+    }
+
+    /// Among long board posts, outcomes, playbooks and scorecards, a state
+    /// held to the cap still says every role's free slots, and still names
+    /// what to act on: the roles' room is cut after those lines are.
+    #[test]
+    fn each_roles_room_is_kept_before_what_only_informs() {
+        let words = "the review waits on the sandbox run and the merge train lane before it can move again";
+        let mut digest = digest(1, 2);
+        digest.roles = eight_roles();
+        digest.free_slots = 88;
+        let digest = digest.with_named_rows(
+            vec![(item(95), "Rebuild the order book snapshot".into())],
+            (0..5).map(|n| (format!("dev/area-{n}"), format!("post {n}: {words}"))).collect(),
+            (0..6).map(|n| (format!("out_01M9X{n:021}").parse().unwrap(), format!("Outcome {n}: {words}"))).collect(),
+            (0..8).map(|n| (format!("playbook-{n}"), (0..5).map(|step| format!("step {step} of the flow")).collect())).collect(),
+        );
+        let (_, capped) = answered(&digest, (0..8).map(provider).collect());
+        let roles = roles_line(&capped);
+        for role in eight_roles() {
+            assert!(roles.contains(&role.name) && !roles.contains(" more"), "{}'s room is said: {roles}", role.name);
+        }
+        assert_eq!(roles.matches("11 free").count(), 8, "{roles}");
+        assert!(roles.ends_with(". Free slots: 88"), "{roles}");
+        let said = capped["digest_markdown"].as_str().unwrap();
+        for id in [item(0), item(95)] {
+            assert!(said.contains(id.as_str()), "{id} by id: {said}");
         }
     }
 

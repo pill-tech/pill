@@ -18,6 +18,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const J = JSON.stringify;
 const out = resolve(process.argv[2] ?? "shots/np-landscape-short");
@@ -117,7 +118,7 @@ for (const [device, width, height, finger, keys] of FRAMES) {
         await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
         const plus = await app.until(`!!document.querySelector('.rail button.npr')`, 8_000).catch(() => false);
         await app.run(plus ? `document.querySelector('.rail button.npr').click()` : `window.__pillNewProject?.open(); true`);
-        await app.until(`document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2 && !!document.querySelector('.u-sheet.np-sh .np-name')`, 15_000);
+        await app.until(`${TEAM} && document.querySelectorAll('.u-sheet.np-sh .np-role').length === 2 && !!document.querySelector('.u-sheet.np-sh .np-name')`, 15_000);
         await wait(500);
       };
       const close = async () => {

@@ -17,7 +17,7 @@
 
 import type { Row } from "@pill/sync";
 import { knownHarnessName } from "../harnessNames";
-import { CODEX_SECURITY, PILL_ROUTER_UNREACHABLE, accountCapable, accountLabel, harnessId, isAntigravityAccount, isAiLab, providerNameFor, runsBare, severalAuths, signInOf, signsInOnNodes } from "../settings/harnessAuth";
+import { CODEX_SECURITY, PILL_ROUTER_UNREACHABLE, accountCapable, accountLabel, harnessId, isAntigravityAccount, isAiLab, providerNameFor, runsBare, severalAuths, signInOf, signsInOnNodes, tierKinds } from "../settings/harnessAuth";
 import type { Auth, NamedAmong } from "../settings/harnessAuth";
 import { blockedForCodexSecurity, familyOf, modelFamily, runsFamily } from "./modelFamily";
 import { t } from "../i18n/t";
@@ -62,7 +62,7 @@ export const servedOn = (model: Row, accounts: readonly Row[]) => accounts.some(
 const authAccount = (auth: Auth): Row | null => (auth.mode === "account" ? auth.account : auth.mode === "api" ? auth.provider : null);
 
 /** One model pill-router routes, as the workspace row keeps it (`pill_router.models`, by canonical id). */
-function routedModel(pillRouter: Row | null, model: string): Row | null {
+export function routedModel(pillRouter: Row | null, model: string): Row | null {
   const m = ((pillRouter?.models ?? {}) as Record<string, Row>)[model.trim()];
   return m && typeof m === "object" ? m : null;
 }
@@ -128,6 +128,18 @@ export function pillRouterServes(pillRouter: Row | null, model: string, harness:
   return pillRouterRunsIn(harness, m) && (harnessId(harness) === "antigravity" || speaksWith(harness, m));
 }
 
+/**
+ * Whether pill-router's model is on for a harness until the harness says otherwise (the hub's
+ * `pill_router_model_default_for`): the member's switch of it there and, for Muse Code, a subscription among its tiers
+ * or Meta's own family, so any other served by API key alone waits to be turned on. A pill-router that says no model's
+ * tiers leaves the switch to decide.
+ */
+export function pillRouterModelDefaultFor(pillRouter: Row | null, harness: string, m: Row): boolean {
+  if (m.enabled === false) return false;
+  if (harnessId(harness) !== "muse" || tierKinds(m).includes("subscription") || modelFamily(str(m.id)) === "muse") return true;
+  return Object.values((pillRouter?.models ?? {}) as Record<string, Row>).every((x) => !x || typeof x !== "object" || !tierKinds(x).length);
+}
+
 /** Each harness's own choice of models: `[harness][source][model] -> on` (the hub's `Routing::harness_models`). */
 type HarnessModels = Record<string, Record<string, Record<string, unknown>>>;
 
@@ -183,7 +195,7 @@ export function harnessModelOn(harness: string, auth: Auth, model: string, routi
   if (own !== null) return own;
   if (auth.mode === "pill_router") {
     const m = routedModel(pillRouter, model);
-    return !m || m.enabled !== false;
+    return !m || pillRouterModelDefaultFor(pillRouter, harness, m);
   }
   if (auth.mode === "api") return !!auth.provider && providerModelOn(auth.provider, model.trim());
   if (auth.mode === "account" && auth.account) {
@@ -202,23 +214,22 @@ export function pillRouterServesFor(pillRouter: Row | null, model: string, harne
   if (!pillRouter || pillRouter.enabled === false) return false;
   const m = routedModel(pillRouter, model);
   if (!m) return false;
-  const on = harnessModelOverride(routing, harness, "pill_router", str(m.id) || model) ?? m.enabled !== false;
+  const on = harnessModelOverride(routing, harness, "pill_router", str(m.id) || model) ?? pillRouterModelDefaultFor(pillRouter, harness, m);
   return on && pillRouterRunsIn(harness, m) && (harnessId(harness) === "antigravity" || speaksWith(harness, m));
 }
 
 /**
  * Whether a harness on pill-router is offered a model it routes, as the picker and the hub's `could_run` have it:
  * pill-router serves it that model (`pillRouterServes`), and the model is not another maker's (`runsFamily`), for a
- * model no account serves and no harness names, as pill-router's own are. Antigravity is spared the family gate: it is
- * served only what the grant broker leases it, whatever maker's (the hub's `pill_router_grants`). Its harness page
+ * model no account serves and no harness names, as pill-router's own are. Antigravity and Muse Code are spared the family
+ * gate: each is served only what is leased to it or named for it, whatever maker's (`SOURCE_GRANTED`). A harness's page
  * lists these, so the page never shows a model the picker leaves out or the hub refuses, nor one the harness turned off
  * for itself (`routing.harness_models`), so its count agrees with its own Models switches.
  */
 export function pillRouterOffers(pillRouter: Row | null, model: string, harness: string, routing: unknown = null): boolean {
   // With `routing`, the harness's own word on the model wins over pill-router's switch (`pillRouterServesFor`).
   const serves = pillRouterServesFor(pillRouter, model, harness, routing);
-  if (harnessId(harness) === "antigravity") return serves;
-  return serves && runsFamily(harness, modelFamily(model.trim()));
+  return serves && (SOURCE_GRANTED.includes(harnessId(harness)) || runsFamily(harness, modelFamily(model.trim())));
 }
 
 /**
@@ -233,13 +244,20 @@ export function pillRouterCouldOffer(pillRouter: Row | null, model: string, harn
   return pillRouterOffers(pillRouter, model, harness, { harness_models: { [harness]: { pill_router: { [id]: true } } } });
 }
 
+/** The makers' harnesses that may run another maker's model where their source gives it them (the hub's `SOURCE_GRANTED_HARNESSES`). */
+const SOURCE_GRANTED: readonly string[] = ["antigravity", "muse"];
+
+/** Whether a harness may run a model of `family` on an API provider that serves it: Muse Code any maker's (the hub's `api_provider_grants`), the rest as `runsFamily`. */
+export const runsOnProvider = (harness: string, family: string | null): boolean => harnessId(harness) === "muse" || runsFamily(harness, family);
+
 /**
- * Whether a harness is Antigravity on pill-router and leased the model by its grant broker (the hub's
- * `pill_router_grants`): it runs it whatever maker's. Every other harness, and Antigravity on its own account or an
- * API provider, stays held to its family.
+ * Whether the source a harness is on gives it a model whatever maker's (the hub's `source_grants`): pill-router, one it
+ * leases Antigravity or names Muse Code for; an API provider, any for Muse Code (which it serves is asked besides).
+ * Every other harness, and these on their own accounts, stay held to their family.
  */
-function pillRouterGrants(harness: string, auth: Auth, model: string, pillRouter: Row | null, routing: unknown = null): boolean {
-  return harnessId(harness) === "antigravity" && auth.mode === "pill_router" && pillRouterServesFor(pillRouter, model, harness, routing);
+function sourceGrants(harness: string, auth: Auth, model: string, pillRouter: Row | null, routing: unknown = null): boolean {
+  if (auth.mode === "pill_router") return SOURCE_GRANTED.includes(harnessId(harness)) && pillRouterServesFor(pillRouter, model, harness, routing);
+  return auth.mode === "api" && !!auth.provider && harnessId(harness) === "muse";
 }
 
 /**
@@ -377,16 +395,27 @@ export function offOwnSignIn(harness: string, auth: Auth, model: Row, accounts: 
  * A harness on an API provider runs only that provider's models, whatever names it has. Otherwise the names decide; a
  * model with none goes to the harnesses whose sign-in or API provider is on and serves it; one no account serves, to
  * any. One served only by accounts that are off runs nowhere. With no names, a maker's model (Claude, GPT, Gemini,
- * Muse) never runs in another maker's harness (`runsFamily`): a shared router offers Claude to OpenCode, never to Muse,
- * but Antigravity on pill-router runs what its grant broker leases it whatever maker's (`pillRouterGrants`). A harness
- * on pill-router runs only what pill-router serves it (`pillRouterServes`); `pillRouter` is the workspace's
- * (`workspace.pill_router`), null where none is connected.
+ * Muse) never runs in another maker's harness (`runsFamily`): a shared router offers Claude to OpenCode, never to Codex,
+ * unless the harness's source gives it the model whatever maker's (`sourceGrants`: Antigravity and Muse Code on
+ * pill-router, Muse Code on an API provider). A harness on pill-router runs only what pill-router serves it
+ * (`pillRouterServes`); `pillRouter` is the workspace's (`workspace.pill_router`), null where none is connected.
  * A harness on a Codex (ChatGPT) sign-in never runs a model that sign-in is known not to serve, named for it or not
  * (`offOwnSignIn`).
  */
 export function couldRun(model: Row, added: readonly string[], accounts: readonly Row[], authOf: (harness: string) => Auth, pillRouter: Row | null = null, routing: unknown = null): string[] {
   const several = new Map(added.map((h) => [h, waysOf(h, accounts, routing)] as const));
   return couldRunOn(model, added, several, accounts, authOf, pillRouter, routing).map((r) => r.harness);
+}
+
+/**
+ * Whether a harness on pill-router could run a model but for its being off for it by default
+ * (`pillRouterModelDefaultFor`), the member having it on there: its page lists it, off, to be turned on.
+ */
+export function offByDefault(model: Row, harness: string, accounts: readonly Row[], auth: Auth, pillRouter: Row | null): boolean {
+  const name = str(model.name);
+  const m = auth.mode === "pill_router" ? routedModel(pillRouter, name) : null;
+  if (!m || m.enabled === false || pillRouterModelDefaultFor(pillRouter, harness, m)) return false;
+  return couldRun(model, [harness], accounts, () => auth, pillRouter, { harness_models: { [harness]: { pill_router: { [str(m.id) || name.trim()]: true } } } }).length > 0;
 }
 
 /** One source of a harness on several: how it gets in there, and the source as `source` names it on the wire. */
@@ -556,7 +585,7 @@ function runnable(model: Row, added: readonly string[], accounts: readonly Row[]
   const named = namedHarnesses(model).map(harnessId);
   if (named.length) return ready.filter((h) => named.includes(harnessId(h)) && !offOwnSignIn(h, authOf(h), model, accounts, pillRouter));
   const family = familyOf(model, accounts.filter((a) => !ownTurns(a)));
-  const fits = ready.filter((h) => runsFamily(h, family) || pillRouterGrants(h, authOf(h), str(model.name), pillRouter, routing));
+  const fits = ready.filter((h) => runsFamily(h, family) || sourceGrants(h, authOf(h), str(model.name), pillRouter, routing));
   // Served by no account: any that fits, but one on a sign-in whose provider refused it (`offOwnSignIn`).
   if (!accounts.some((a) => !ownTurns(a) && serves(a, model))) return fits.filter((h) => !offOwnSignIn(h, authOf(h), model, accounts, pillRouter));
   if (!servedOn(model, accounts)) return [];
@@ -634,11 +663,12 @@ export function nativeModels(harness: string, models: readonly Row[], accounts: 
  * Whether a harness's own list lets it run a model where it runs now (the hub's `native_bound_applies` and
  * `harness_native_allows`): asked only of an AI lab's harness on an API provider or pill-router, by the model's name,
  * the id it is served as there, the harness's name for it, or an alias pill-router routes it by. Its own account says
- * what it runs, and Antigravity on pill-router runs on a leased account, whose broker does.
+ * what it runs, and Antigravity on pill-router runs on a leased account, whose broker does. Muse Code is bound by neither:
+ * it lists Meta's models alone, and off its own account runs what its source gives it.
  */
 export function nativeBound(harness: string, auth: Auth, models: readonly Row[], accounts: readonly Row[], pillRouter: Row | null): (model: Row) => boolean {
   const id = harnessId(harness);
-  const bound = auth.mode === "api" || (auth.mode === "pill_router" && id !== "antigravity");
+  const bound = id !== "muse" && (auth.mode === "api" || (auth.mode === "pill_router" && id !== "antigravity"));
   const native = bound ? nativeModels(harness, models, accounts) : null;
   if (!native) return () => true;
   const lister = id === CODEX_SECURITY ? "codex" : id;

@@ -5574,6 +5574,9 @@ impl Inner {
         if let NodeFrame::Helper(asked) = &mut frame {
             asked.in_vm = asked.in_vm.filter(|in_vm| *in_vm || lanes.helper_in_vm);
         }
+        if let NodeFrame::AskerCheck(asked) = &mut frame {
+            asked.in_vm = asked.in_vm.filter(|in_vm| *in_vm || lanes.helper_in_vm);
+        }
         match lanes.hand(self, node, frame, bytes, until, stop).await {
             Hand::Queued | Hand::LetGo => Ok(None),
             Hand::Late => Err(Late),
@@ -5868,6 +5871,9 @@ impl Inner {
             }
             NodeFrame::Helper(frame) => {
                 let _ = self.runner.send(Msg::Helper { node: node.clone(), frame });
+            }
+            NodeFrame::AskerCheck(frame) => {
+                let _ = self.runner.send(Msg::AskerCheck { node: node.clone(), frame });
             }
             // A thread's draining slot is done (NH-3): its lease goes.
             NodeFrame::SlotDrained(frame) => {
@@ -6647,6 +6653,7 @@ fn link_scope(frame: &NodeFrame) -> Option<ThreadId> {
         NodeFrame::Entry(piece) => &piece.thread,
         NodeFrame::State(frame) => &frame.thread,
         NodeFrame::Helper(frame) => &frame.parent,
+        NodeFrame::AskerCheck(frame) => &frame.parent,
         NodeFrame::HelperWithdrawn(frame) => &frame.parent,
         NodeFrame::Quiet(frame) => &frame.thread,
         NodeFrame::Context(frame) => &frame.thread,

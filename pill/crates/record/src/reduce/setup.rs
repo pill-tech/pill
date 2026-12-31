@@ -645,9 +645,9 @@ fn fits(could: &Could, harness: Option<&str>) -> Result<(), Misfit> {
         // it, or one not ready yet (signed out, no provider) will be once it
         // is; but where every harness added is another maker's
         // ([`pill_proto::api::runs_family`]), none ever will.
-        Could::Any { added, barred, family, leased } => {
+        Could::Any { added, barred, family, granted } => {
             let fits = match harness {
-                Some(named) => fits_by_kind(named, *family, *leased) && !barred.iter().any(|h| pill_proto::api::harness_id(h) == pill_proto::api::harness_id(named)),
+                Some(named) => fits_by_kind(named, *family, granted) && !barred.iter().any(|h| pill_proto::api::harness_id(h) == pill_proto::api::harness_id(named)),
                 None => !added.is_empty() || barred.is_empty() || barred.iter().any(|h| pill_proto::api::runs_family(h, *family)),
             };
             if fits {
@@ -876,10 +876,10 @@ pub(crate) enum Could {
     /// serves it): any harness that has been added (`added`), but one that
     /// runs on an API provider (`barred`): a provider runs only the models
     /// it serves; and never another maker's harness than its `family`'s
-    /// ([`pill_proto::api::runs_family`]), but Antigravity where `leased`:
-    /// it is on pill-router, whose grant broker leases it the model whatever
-    /// maker's ([`pill_proto::api::pill_router_grants`]), added or not.
-    Any { added: Vec<String>, barred: Vec<String>, family: Option<&'static str>, leased: bool },
+    /// ([`pill_proto::api::runs_family`]), but those `granted`, by id: the
+    /// source each is on gives it the model whatever maker's
+    /// ([`pill_proto::api::source_grants`]), added or not.
+    Any { added: Vec<String>, barred: Vec<String>, family: Option<&'static str>, granted: Vec<&'static str> },
 }
 
 impl Could {
@@ -894,21 +894,19 @@ impl Could {
     pub(crate) fn allows(&self, harness: &str) -> bool {
         match self {
             Could::Only(could) => could.iter().any(|h| pill_proto::api::harness_id(h) == pill_proto::api::harness_id(harness)),
-            Could::Any { barred, family, leased, .. } => {
+            Could::Any { barred, family, granted, .. } => {
                 let id = pill_proto::api::harness_id(harness);
-                fits_by_kind(harness, *family, *leased) && !barred.iter().any(|h| pill_proto::api::harness_id(h) == id)
+                fits_by_kind(harness, *family, granted) && !barred.iter().any(|h| pill_proto::api::harness_id(h) == id)
             }
         }
     }
 }
 
 /// Whether `harness` may run a model of `family` by what it is: never
-/// another maker's harness ([`pill_proto::api::runs_family`]), but
-/// Antigravity where pill-router's grant broker leases it the model
-/// (`leased`: [`pill_proto::api::pill_router_grants`], which holds for
-/// Antigravity alone, so it is read once for it).
-fn fits_by_kind(harness: &str, family: Option<&'static str>, leased: bool) -> bool {
-    pill_proto::api::runs_family(harness, family) || (leased && pill_proto::api::harness_id(harness) == "antigravity")
+/// another maker's harness ([`pill_proto::api::runs_family`]), but one its
+/// source gives the model (`granted`, by id: [`Could::Any`]).
+fn fits_by_kind(harness: &str, family: Option<&'static str>, granted: &[&str]) -> bool {
+    pill_proto::api::runs_family(harness, family) || granted.contains(&pill_proto::api::harness_id(harness).as_str())
 }
 
 /// Which harnesses can run `row`. Names a harness gives the model decide
@@ -948,11 +946,11 @@ fn fits_by_kind(harness: &str, family: Option<&'static str>, leased: bool) -> bo
 /// a maker that ships its own harness (Claude, GPT, Gemini, Muse) never runs
 /// in another maker's harness ([`pill_proto::api::runs_family`]), so a
 /// shared router serving every family to Codex, OpenCode and Pi offers
-/// Claude to OpenCode and Pi, never to Codex. (Muse Code never reaches the
-/// gateway, so no router serves it: it runs on its own sign-in.) Antigravity on pill-router
-/// alone is spared that for a model pill-router's grant broker leases it
-/// ([`pill_proto::api::pill_router_grants`]): it runs that one whatever
-/// maker's it is.
+/// Claude to OpenCode and Pi, never to Codex. Spared that are Antigravity on
+/// pill-router for a model its grant broker leases it, Muse Code there for
+/// one pill-router names it for, and Muse Code on an API provider
+/// ([`pill_proto::api::source_grants`]): each runs that one whatever maker's
+/// it is.
 pub(crate) fn could_run(ctx: &Ctx, row: &Model) -> R<Could> {
     let auth = auth_of(ctx)?;
     let natives = Natives::of_auth(ctx, &auth)?;
@@ -990,8 +988,7 @@ pub(crate) fn could_run_with(ctx: &Ctx, row: &Model, auth: &Auth, natives: &Nati
         .map(|h| h.name)
         .collect();
     let family = family_of(row, accounts);
-    let granted = |h: &str| pill_proto::api::pill_router_grants(h, &row.name, routing, accounts, pr);
-    let fits = |h: &str| pill_proto::api::runs_family(h, family) || granted(h);
+    let fits = |h: &str| fits_family(h, row, family, routing, accounts, pr);
     // Served by no account (pill-router's models among them): any harness
     // ready that may run it, but one on an API provider or on pill-router
     // that does not serve it. pill-router narrows the harnesses on it alone:
@@ -999,11 +996,15 @@ pub(crate) fn could_run_with(ctx: &Ctx, row: &Model, auth: &Auth, natives: &Nati
     // no pill-router at all. One on a sign-in whose provider refused it
     // ([`pill_proto::api::off_own_sign_in`]) is barred: the rest run it as before.
     if !accounts.iter().any(|a| serves_model(a, row)) {
-        let leased = granted("antigravity");
+        let granted = pill_proto::api::SOURCE_GRANTED_HARNESSES
+            .iter()
+            .copied()
+            .filter(|h| pill_proto::api::source_grants(h, &row.name, routing, accounts, pr) && !on_other_provider(h, row, routing, accounts, pr))
+            .collect();
         let (added, barred) = added
             .into_iter()
             .partition(|h| ready(h) && fits(h) && !on_other_provider(h, row, routing, accounts, pr) && !pill_proto::api::off_own_sign_in(h, row, routing, accounts, pr));
-        return Ok(Could::Any { added, barred, family, leased });
+        return Ok(Could::Any { added, barred, family, granted });
     }
     // Served by switched-off accounts alone: by none. Routed by pill-router
     // besides: in the harnesses on it that it serves the model to too.
@@ -1090,8 +1091,8 @@ fn would_run(ctx: &Ctx, row: &Model) -> R<Vec<String>> {
 
 /// The harnesses, added or not, that would run `row`, which no account
 /// serves and no harness has a name for, once added: any but another
-/// maker's than its `family`'s (Antigravity on pill-router, leased the
-/// model, aside: [`fits_family`]), one on an API provider (which runs
+/// maker's than its `family`'s (one its source gives the model aside:
+/// [`fits_family`]), one on an API provider (which runs
 /// only what it serves), and one on a sign-in known not to serve it
 /// ([`pill_proto::api::off_own_sign_in`]).
 fn would_add(ctx: &Ctx, row: &Model, family: Option<&'static str>) -> R<Vec<String>> {
@@ -1108,11 +1109,10 @@ fn would_add(ctx: &Ctx, row: &Model, family: Option<&'static str>) -> R<Vec<Stri
 }
 
 /// Whether `harness` may run `row`, of the maker's `family`, by what it is:
-/// never another maker's harness ([`pill_proto::api::runs_family`]), but
-/// Antigravity on pill-router for a model its grant broker leases it
-/// ([`pill_proto::api::pill_router_grants`]).
+/// never another maker's harness ([`pill_proto::api::runs_family`]), but one
+/// its source gives the model ([`pill_proto::api::source_grants`]).
 fn fits_family(harness: &str, row: &Model, family: Option<&'static str>, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> bool {
-    pill_proto::api::runs_family(harness, family) || pill_proto::api::pill_router_grants(harness, &row.name, routing, accounts, pill_router)
+    pill_proto::api::runs_family(harness, family) || pill_proto::api::source_grants(harness, &row.name, routing, accounts, pill_router)
 }
 
 /// The workspace's routing, every account the gateway can use and its
@@ -2013,8 +2013,8 @@ fn role_updated(ctx: &Ctx, mut row: Role, a: &RoleUpdate) -> R<Role> {
 /// A built-in role's model, and each of its fallbacks, in the harness the
 /// member names for it, where one is named: never a model that harness may
 /// not run ([`pill_proto::api::model_runs_in_on`]: another maker's model in
-/// a maker's harness, but Antigravity on pill-router leased it, or one whose
-/// names leave that harness out). The hub runs a job in a named harness as
+/// a maker's harness its source does not give it to, or one whose names
+/// leave that harness out). The hub runs a job in a named harness as
 /// named, so this is where it is held. Left unnamed, the hub picks a
 /// harness that runs it. A model the record does not know is not checked.
 fn built_in_runs(ctx: &Ctx, role: &Role) -> R<()> {

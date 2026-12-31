@@ -781,7 +781,7 @@ test("Search.tsx wiring: Open Settings and Go to's Settings of the place shown a
   assert.match(search, /const opensHere = actions\(\)\.some\(\(c\) => c\.id === "settings"\);/);
   assert.match(search, /const here = `settings-page:\$\{place\(\)\.project \?\? "home"\}`;/);
   assert.match(search, /return \[\.\.\.hits\.goTo\(\)\.filter\(\(h\) => !\(opensHere && h\.kind === "screen" && h\.id === here\)\), \.\.\.hits\.openTerminals\(\)\];/);
-  assert.match(search, /\(\{ key: screenKey\(screen\), name: t\(name\), english: englishName\(name\), screen \}\)/, "Go to's ids start with the screen's key");
+  assert.match(search, /\(\{ key: screenKey\(screen\), name: t\(name\), english: englishName\(name\), also: alsoFound\(screen\), screen \}\)/, "Go to's ids start with the screen's key");
   assert.deepEqual(goTo("sett", { here: PILL.id }).map((h) => h.id), [`settings-page:${PILL.id}`, "settings-page:home"], "Go to's ids, as the filter spells them");
   assert.match(search, /const screenKey = \(screen: Screen\): string => \(screen\.kind === "needs" && screen\.history \? "needs-history" : screen\.kind\);/, "Settings' key is its kind, as the filter spells it");
   // The Open Settings action and Go to's project Settings go to the same page.
@@ -919,12 +919,12 @@ test("Go to with a project not held here, or one with no name: the bare name, ne
   assert.doesNotMatch(JSON.stringify(names(goTo("inbox", { here: "prj_01GONE" }))), /prj_/);
 });
 
-test("the screens read from Search.tsx: all twelve, Inbox history apart from the Inbox, each offered where it belongs", () => {
-  assert.equal(SCREENS.length, 12, SCREENS.map((s) => s.name).join(", "));
+test("the screens read from Search.tsx: all thirteen, Inbox history apart from the Inbox, each offered where it belongs", () => {
+  assert.equal(SCREENS.length, 13, SCREENS.map((s) => s.name).join(", "));
   assert.equal(new Set(SCREENS.map((s) => s.key)).size, SCREENS.length, "a key each");
   assert.match(search, /const screenKey = \(screen: Screen\): string => \(screen\.kind === "needs" && screen\.history \? "needs-history" : screen\.kind\);/);
   const at = (project) => SCREENS.filter((s) => order.offered(s.screen, project)).map((s) => s.name);
-  assert.deepEqual(SCREENS.map((s) => s.name).filter((n) => !at(null).includes(n)), ["Wiki", "Roles", "Agent Activity"], "a project's own, never Home's");
+  assert.deepEqual(SCREENS.map((s) => s.name).filter((n) => !at(null).includes(n)), ["Overview", "Wiki", "Roles", "Agent Activity"], "a project's own, never Home's");
   assert.deepEqual(SCREENS.map((s) => s.name).filter((n) => !at(PILL.id).includes(n)), ["Files", "Terminal"], "Home's alone");
 });
 

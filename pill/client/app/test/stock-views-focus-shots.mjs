@@ -21,15 +21,15 @@ const CURRENT = '[aria-current="true"]';
 const PRESSED = '[aria-pressed="true"]';
 /** What takes the focus and can be chosen: `sel` its class, `on` how it says so, `paint` the part that takes the tone when
  * it is not itself (`pseudo` when that is one of its own), `box` the part to sample it in when much else stands on it, `inverse` for one drawn in the text's own colour (it dims in focus rather than lights), `red` the
- * words in the fault's ink it may hold (one that starts with an attribute is said of the target itself). */
+ * words in the fault's ink it may hold (one that starts with an attribute is said of the target itself), `kit3` for one of
+ * the sheet every kit 3 stock View carries (fixtures/stock-kit3/sheet.css), whose words in focus are the kit's to say. */
 export const TARGETS = [
   { id: "customer_support.account_review", sel: ".cs-row", on: SELECTED, red: [".cs-fw"] },
   { id: "customer_support.answer_gaps", sel: ".cs-row", on: SELECTED, red: [".cs-fw"] },
   { id: "customer_support.customer_issues", sel: ".cs-row", on: SELECTED, red: [".cs-fw"] },
   { id: "customer_support.escalations", sel: ".cs-row", on: SELECTED, red: [".cs-fw"] },
   { id: "cybersecurity.asset_inventory", sel: ".ai-row", on: SELECTED },
-  { id: "cybersecurity.coverage", sel: ".cv-cell", on: PRESSED, red: ['[data-state="Expired"] .cv-w'] },
-  { id: "cybersecurity.coverage", sel: ".cv-row", on: SELECTED, red: ['.cv-tok[data-state="Expired"]'] },
+  { id: "cybersecurity.coverage", sel: ".sk-cell", on: CURRENT, kit3: true },
   { id: "design_creative.assembly_variants", sel: ".av-row", on: SELECTED, red: ['.dv-tok[data-tone="fault"]'] },
   { id: "design_creative.asset_licences", sel: ".dv-row", on: SELECTED, red: ['.dv-tok[data-tone="fault"]'] },
   { id: "design_creative.asset_shelf", sel: ".sh-tile", on: SELECTED, red: ['.dv-tok[data-tone="fault"]'] },
@@ -89,8 +89,8 @@ async function main() {
     const T = {};
     const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
     T.of = (sel) => [...document.querySelectorAll(sel)].filter(seen);
-    // Off a detail that covers the list, as a finger leaves it: the "‹ All rows" button at its head.
-    T.back = () => { const b = T.of('button').find((x) => /^\\u2039\\s*\\S/.test(x.textContent.trim())); if (b) b.click(); return !!b; };
+    // Off a detail that covers the list, as a finger leaves it: the "‹ All rows" button at its head, or kit 3's Back.
+    T.back = () => { const b = T.of('.u-bar-back')[0] ?? T.of('button').find((x) => /^\\u2039\\s*\\S/.test(x.textContent.trim())); if (b) b.click(); return !!b; };
     /** The target chosen and on screen; how it came to be, or null. */
     T.pick = async (sel, on) => {
       if (T.of(sel + on)[0]) return 'as drawn';

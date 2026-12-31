@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CuratedReach, RecordStore, SqliteStore, StoreError, CURATED_KINDS, CURRENT_SCHEMA_VERSION};
+use pill_record::{CuratedReach, CuratedState, RecordStore, SqliteStore, StoreError, CURATED_KINDS, CURRENT_SCHEMA_VERSION};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
 
@@ -995,6 +995,43 @@ fn documents_with_no_words_take_no_place_in_what_a_search_gives() {
     assert_eq!(state(&path).4, 1);
 }
 
+/// The same however far on the one with its words is, a page of the search
+/// at a time as all at once.
+#[test]
+fn a_search_reads_on_past_hundreds_of_documents_with_no_words() {
+    let folder = Folder::new("places-far");
+    let path = folder.record();
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let alpha = w.project("Alpha");
+    let there = wiki(&mut w, &alpha, "a-first", "Ringing log", "# Ringing\nOne whimbrel among many other birds.");
+    drop(w);
+    // Better matches than it, more than a search once read again at most
+    // (600), and none with its words; and one after them that has its own,
+    // so the open, which reads the first and the last, finds none gone.
+    raw(
+        &path,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 700) \
+         INSERT INTO curated_fts (rowid, title, heading, body, alias) SELECT 100000 + i, 'Whimbrel', '', 'Whimbrel.', '' FROM n; \
+         INSERT INTO curated_fts (rowid, title, heading, body, alias) VALUES (200000, 'Tide table', '', 'High water.', ''); \
+         INSERT INTO curated_doc (fts, doc_id, kind, row_id, project_id, audience, path, at, title) \
+         SELECT f.rowid, 'wiki:lost-' || f.rowid, 'wiki', 'lost-' || f.rowid, (SELECT project_id FROM curated_doc WHERE path = 'a-first'), 'project', 'lost-' || f.rowid, 1, f.title \
+         FROM curated_fts f WHERE f.rowid > 100000; \
+         DELETE FROM curated_fts_content WHERE id > 100000 AND id < 200000; \
+         UPDATE curated_state SET doc_count = doc_count + 701 WHERE id = 1;",
+    );
+    let store = SqliteStore::open(&path).unwrap();
+    let reach = everything(&store);
+    let ids = |hits: &[pill_record::CuratedHit]| hits.iter().map(|hit| format!("{}:{}", hit.kind, hit.row_id)).collect::<Vec<_>>();
+    let hits = store.curated_search(&reach, "whimbrel", CURATED_KINDS, None, None, 1).unwrap();
+    assert_eq!(ids(&hits), std::slice::from_ref(&there));
+    assert_eq!(state(&path).4, 1, "said");
+    // Its first page gives none, and says there are more.
+    let first = store.curated_search_page(&reach, "whimbrel", CURATED_KINDS, None, None, 0, 1).unwrap();
+    assert!(first.found.is_empty() && first.next.is_some(), "{first:?}");
+    let last = store.curated_search_page(&reach, "whimbrel", CURATED_KINDS, None, None, 700, 5).unwrap();
+    assert_eq!((ids(&last.found), last.next), (vec![there], None));
+}
+
 /// Documents read by their ids, one with its words gone: the others are
 /// given in the order named, and the next open is told, by either
 /// connection, and puts it right. One that is not there is no damage.
@@ -1391,7 +1428,7 @@ fn history_kept_through_changes(path: &Path, last: i64, was: Vec<String>, opened
         let mut store = SqliteStore::open(path).unwrap_or_else(|why| panic!("{open}: {why}"));
         opened(&store, open);
         history_kept(path, last, &was, open);
-        let changes: Vec<Envelope> = (0..400).map(|n| thread_made(&store, &format!("{open} {n}"))).collect();
+        let changes: Vec<Envelope> = (0..400).map(|n| thread_made(&store, &format!("{open} after {last}: {n}"))).collect();
         for done in store.apply_all(&changes, START + HOUR) {
             done.unwrap_or_else(|why| panic!("{open}: a change is taken: {why:?}"));
         }
@@ -1470,6 +1507,507 @@ fn an_index_that_names_pages_of_the_history_is_not_dropped() {
             assert_eq!(aside(&path), Vec::<String>::new(), "{what}: {open}: nothing is set aside for nothing");
         });
     }
+}
+
+/// [`an_old_page_among_the_words`], but nobody has the pages it names by
+/// now, so what is made again beside it is given them. The page is of a tree
+/// of so many `levels`, with that many `rows` more in it.
+fn an_old_page_that_names_free_ones(name: &str, rows: usize, levels: i64) -> (Folder, PathBuf, [String; 2], i64, Vec<String>) {
+    let (folder, path, pages) = several_of(name, 600);
+    raw(&path, &format!("WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < {rows}) \
+        INSERT INTO curated_fts_content (id, c0, c1, c2, c3) SELECT 1000 + v, 'Whimbrel', '', printf('%.1200c', 'w'), '' FROM n;"));
+    let deep: i64 = Connection::open(&path).unwrap().query_row("SELECT max(length(path) - length(replace(path, '/', ''))) FROM dbstat WHERE name = 'curated_fts_content' AND pagetype = 'leaf'", [], |row| row.get(0)).unwrap();
+    assert_eq!(deep, levels, "the premise, how many levels the old one has");
+    let (from, stale) = page_bytes(&path, &root_of("curated_fts_content"));
+    raw(&path, "DELETE FROM curated_fts_content WHERE id > 1000;");
+    let last = counted(&path).2;
+    let was = history(&path, last);
+    put_back(&path, None, from, &stale);
+    (folder, path, pages, last, was)
+}
+
+/// How many pages the index has that a table set aside names as well.
+fn shared_with_aside(path: &Path) -> i64 {
+    const SHARED: &str = "SELECT count(DISTINCT pageno) FROM dbstat WHERE (name GLOB 'curated_fts_*' OR name GLOB 'curated_doc*') \
+        AND pageno IN (SELECT pageno FROM dbstat WHERE name GLOB 'curated_aside_*')";
+    Connection::open(path).unwrap().query_row(SHARED, [], |row| row.get(0)).unwrap()
+}
+
+/// A table set aside for an old page goes on naming pages the index made
+/// again beside it was given: the index stays in use however often it is in
+/// doubt, what is written to it and to the history goes to neither's harm,
+/// and the one set aside is neither dropped nor joined by another.
+#[test]
+fn an_index_with_pages_a_table_set_aside_names_stays_in_use() {
+    let (_folder, path, pages, last, was) = an_old_page_that_names_free_ones("inert", 200, 2);
+    let first = SqliteStore::open(&path).unwrap();
+    assert_eq!(aside(&path), set_aside(1, ALL_OF_IT), "the premise");
+    drop(first);
+    assert!(shared_with_aside(&path) > 5, "the premise: {}", shared_with_aside(&path));
+    raw(&path, "UPDATE curated_state SET dirty = 1");
+    history_kept_through_changes(&path, last, was, |store, open| {
+        assert_eq!(state(&path).4, 0, "{open}: in step");
+        assert_eq!(found(store, "plover").unwrap(), [pages[0].clone()], "{open}: found");
+        assert_eq!(aside(&path), set_aside(1, ALL_OF_IT), "{open}: left as it was, and alone");
+        assert_eq!(store.curated_health().state, CuratedState::InUse, "{open}");
+    });
+
+    // Made again whole, so all it had is dropped, and written over since.
+    let last = counted(&path).2;
+    let was = history(&path, last);
+    raw(&path, "DROP INDEX curated_doc_scope;");
+    history_kept_through_changes(&path, last, was, |store, open| {
+        assert_eq!(found(store, "plover").unwrap(), [pages[0].clone()], "made again: {open}: found");
+        assert_eq!(aside(&path), set_aside(1, ALL_OF_IT), "made again: {open}: left as it was, and alone");
+    });
+}
+
+/// So it does where the old page names others that name pages in turn, and
+/// one of those between is free by now: nobody goes on from that one.
+#[test]
+fn an_index_with_pages_an_old_tree_of_three_levels_names_stays_in_use() {
+    let (_folder, path, pages, last, was) = an_old_page_that_names_free_ones("inert-deep", 3000, 3);
+    drop(SqliteStore::open(&path).unwrap());
+    assert_eq!(aside(&path), set_aside(1, ALL_OF_IT), "the premise");
+    assert!(shared_with_aside(&path) > 0, "the premise, the index has pages the old one names");
+    let conn = Connection::open(&path).unwrap();
+    let said: String = conn.query_row("PRAGMA quick_check(2147483647)", [], |row| row.get(0)).unwrap();
+    // Named by nothing else, and still not come to for the first time by it.
+    let between: Vec<i64> = conn
+        .prepare("SELECT pageno FROM dbstat WHERE name = 'curated_aside_1_curated_fts_content' AND pagetype = 'internal' AND path != '/' AND pageno NOT IN (SELECT pageno FROM dbstat WHERE name != 'curated_aside_1_curated_fts_content')")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(between.iter().any(|page| said.lines().any(|line| line.ends_with(&format!("2nd reference to page {page}")))), "the premise, one between is free: {between:?}");
+    drop(conn);
+    assert_eq!(SqliteStore::open_reader(&path).unwrap().curated_health().state, CuratedState::InUse, "the first open");
+    raw(&path, "UPDATE curated_state SET dirty = 1");
+    history_kept_through_changes(&path, last, was, |store, open| {
+        assert_eq!(store.curated_health().state, CuratedState::InUse, "{open}");
+        assert_eq!(state(&path).4, 0, "{open}: in step");
+        assert_eq!(found(store, "plover").unwrap(), [pages[0].clone()], "{open}: found");
+        assert_eq!(aside(&path), set_aside(1, ALL_OF_IT), "{open}: left as it was, and alone");
+    });
+}
+
+/// What is known of the index is told whatever its state, and to a reader:
+/// in use, with what damage left behind, out of use, and not known where
+/// what says so does not read.
+#[test]
+fn how_the_index_is_is_told_whatever_is_damaged() {
+    let (_folder, path, _) = several("health");
+    let told = |path: &Path| {
+        let health = SqliteStore::open_reader(path).unwrap().curated_health();
+        (health.state, health.in_doubt, health.set_aside_tables, health.set_aside_rounds)
+    };
+    assert_eq!(told(&path), (CuratedState::InUse, Some(false), Some(0), Some(0)));
+    damage_page(&path, &root_of("curated_fts_content"), true);
+    raw(&path, "UPDATE curated_state SET dirty = 1");
+    assert_eq!(told(&path), (CuratedState::InUse, Some(true), Some(0), Some(0)));
+    drop(SqliteStore::open(&path).unwrap());
+    assert_eq!(told(&path), (CuratedState::InUse, Some(false), Some(ALL_OF_IT.len()), Some(1)));
+
+    damage_page(&path, &root_of("curated_doc_scope"), true);
+    raw(&path, "UPDATE curated_state SET dirty = 1");
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.curated_health().state, CuratedState::OutOfUse);
+    assert_eq!(serde_json::to_value(store.curated_health()).unwrap()["state"], "out_of_use");
+    drop(store);
+    assert_eq!(told(&path), (CuratedState::OutOfUse, Some(true), Some(ALL_OF_IT.len()), Some(1)));
+
+    damage_page(&path, &root_of("curated_state"), true);
+    assert_eq!(told(&path), (CuratedState::Unknown, None, Some(ALL_OF_IT.len()), Some(1)));
+}
+
+/// Copies the record as a hub that moves does.
+fn copied(path: &Path, to: &Path) -> Result<(), String> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let premise = to.with_extension("premise");
+    conn.execute("VACUUM INTO ?1", [premise.to_str().unwrap()]).expect_err("the premise, SQLite does not copy it");
+    let _ = std::fs::remove_file(premise);
+    pill_record::copy_database(&conn, to)
+}
+
+/// [`copied`], which has to be refused, and to write nothing to the record,
+/// closed and its log folded back.
+fn refused_unwritten(path: &Path, to: &Path, what: &str) -> String {
+    let log = || std::fs::metadata(format!("{}-wal", path.display())).map_or(0, |log| log.len());
+    assert_eq!(log(), 0, "{what}: the premise");
+    let was = std::fs::read(path).unwrap();
+    let why = copied(path, to).expect_err(what);
+    assert!(std::fs::read(path).unwrap() == was && log() == 0, "{what}: nothing is written to the record: {why}");
+    assert!(!to.exists(), "{what}: nothing is left");
+    assert_eq!(why.lines().count(), 1, "{what}: the first problem alone: {why}");
+    why
+}
+
+/// A record SQLite cannot copy for a damaged table of the index, set aside
+/// or out of use, is copied as it is, what is in its log as well, into one
+/// file that opens as the record does; and one with damage anywhere else
+/// is not, whatever else is damaged.
+#[test]
+fn a_record_is_copied_past_damage_to_its_index_alone() {
+    let leaf = |table: &str| format!("SELECT pageno FROM dbstat WHERE name = '{table}' AND pagetype = 'leaf' ORDER BY path LIMIT 1 OFFSET 1");
+    for (n, (what, page_of, in_use)) in [("set aside", leaf("curated_fts_content"), true), ("out of use", root_of("curated_doc_scope"), false)].into_iter().enumerate() {
+        let (folder, path, pages) = several_of(&format!("copied-{n}"), 600);
+        damage_page(&path, &page_of, true);
+        raw(&path, "UPDATE curated_state SET dirty = 1");
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert_eq!(aside(&path).is_empty(), !in_use, "{what}: the premise");
+        // In the log alone, with the store open.
+        store.apply(&page_written(&store, "ruff"), START + HOUR).unwrap();
+        assert!(std::fs::metadata(format!("{}-wal", path.display())).unwrap().len() > 0, "{what}: the premise");
+        let last = counted(&path).2;
+        let to = folder.0.join("copy.db");
+        copied(&path, &to).unwrap_or_else(|why| panic!("{what}: {why}"));
+        let beside: Vec<_> = std::fs::read_dir(&folder.0).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|f| f.starts_with("copy.db")).collect();
+        assert_eq!(beside, ["copy.db"], "{what}: one file");
+        assert_eq!(std::fs::read(&to).unwrap()[18..20], [1, 1], "{what}: with no log");
+        history_kept(&to, last, &history(&path, last), what);
+        assert_eq!((aside(&to), state(&to)), (aside(&path), state(&path)), "{what}: as it is here");
+
+        let mut there = SqliteStore::open(&to).unwrap();
+        assert_eq!(there.all::<WikiPage>().unwrap(), store.all::<WikiPage>().unwrap(), "{what}");
+        assert_eq!(there.curated_health().state, if in_use { CuratedState::InUse } else { CuratedState::OutOfUse }, "{what}");
+        assert_eq!(found(&there, "plover").unwrap(), if in_use { vec![pages[0].clone()] } else { vec![] }, "{what}");
+        there.apply(&page_written(&there, "dotterel"), START + HOUR).unwrap();
+        drop((there, store));
+
+        // The history, a row's table and an index of its own damaged too.
+        folded(&path);
+        let sound = std::fs::read(&path).unwrap();
+        for lost in ["events", "r_wiki_page", "r_thread"] {
+            std::fs::remove_file(&to).unwrap_or_default();
+            std::fs::write(&path, &sound).unwrap();
+            damage_page(&path, &format!("SELECT pageno FROM dbstat WHERE name = '{lost}' AND pagetype = 'leaf' ORDER BY path LIMIT 1"), true);
+            let why = copied(&path, &to).expect_err(lost);
+            assert!(why.contains(lost) && why.contains("put back a copy"), "{what}: {why}");
+        }
+    }
+}
+
+/// `page` of the closed record's file, one of a tree, put on its list of free
+/// ones as well.
+fn listed_free(path: &Path, page: i64) {
+    raw(path, "CREATE TABLE test_gone (v); INSERT INTO test_gone VALUES (zeroblob(20000)); DROP TABLE test_gone;");
+    folded(path);
+    let mut bytes = std::fs::read(path).unwrap();
+    let number = |bytes: &[u8], at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    let size = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+    // The first page of the list names the others: how many, then each.
+    let list = (number(&bytes, 32) as usize - 1) * size;
+    let (many, all) = (number(&bytes, list + 4), number(&bytes, 36));
+    assert!((many as usize) < size / 4 - 2, "the premise, there is room on it");
+    let end = list + 8 + many as usize * 4;
+    for (at, number) in [(end, page as u32), (list + 4, many + 1), (36, all + 1)] {
+        bytes[at..at + 4].copy_from_slice(&number.to_be_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// The room on a page of the closed record's file, which `page_of` gives, no
+/// longer adds up, though all on it reads.
+fn miscounted(path: &Path, page_of: &str) {
+    let (from, was) = page_bytes(path, page_of);
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes[from + 7] = was[7] + 1;
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A leaf of SQLite's own list of the record's tables.
+const LISTED_ON: &str = "SELECT pageno FROM dbstat WHERE name = 'sqlite_schema' AND pagetype = 'leaf' ORDER BY path LIMIT 1 OFFSET 1";
+
+/// A record in which SQLite's own list of its tables is damaged is not
+/// copied, whatever is set aside, though all of them read by it: the first
+/// change on the copy would write over a page of it that is free as well.
+#[test]
+fn a_record_whose_list_of_tables_is_damaged_is_not_copied() {
+    let lost = "SELECT pageno FROM dbstat WHERE name = 'curated_fts_content' AND pagetype = 'leaf' ORDER BY path LIMIT 1 OFFSET 1";
+    // One set aside for a page that does not read alone, and one that names
+    // pages of the history besides.
+    for shares in [false, true] {
+        let (folder, path) = if shares {
+            let (folder, path, ..) = an_old_page_among_the_words("listed-shared", Some(lost));
+            (folder, path)
+        } else {
+            let (folder, path, _) = several_of("listed", 600);
+            damage_page(&path, lost, true);
+            raw(&path, "UPDATE curated_state SET dirty = 1");
+            (folder, path)
+        };
+        drop(SqliteStore::open(&path).unwrap());
+        assert_eq!(aside(&path), set_aside(1, ALL_OF_IT), "the premise");
+        folded(&path);
+        let to = folder.0.join("copy.db");
+        copied(&path, &to).unwrap_or_else(|why| panic!("shares: {shares}: the premise: {why}"));
+        std::fs::remove_file(&to).unwrap();
+        let sound = std::fs::read(&path).unwrap();
+
+        let page: i64 = Connection::open(&path).unwrap().query_row(LISTED_ON, [], |row| row.get(0)).unwrap();
+        listed_free(&path, page);
+        let why = copied(&path, &to).expect_err("one of its pages is free");
+        assert!(why.contains(&format!("2nd reference to page {page}")) && why.contains("put back a copy"), "shares: {shares}: {why}");
+
+        std::fs::write(&path, sound).unwrap();
+        miscounted(&path, LISTED_ON);
+        let why = copied(&path, &to).expect_err("one of its pages does not add up");
+        assert!(why.contains("sqlite_schema") && why.contains("Fragmentation of") && why.contains("put back a copy"), "shares: {shares}: {why}");
+        assert_eq!(why.lines().count(), 1, "shares: {shares}: the first problem alone: {why}");
+        assert!(!to.exists(), "shares: {shares}: nothing is left");
+    }
+}
+
+/// A record whose index is out of use for naming pages of the history is
+/// copied, all of its history with it, and opens there as it does here. Not
+/// where anything that is still written to is damaged besides; and an older
+/// copy is never asked for where the index alone is.
+#[test]
+fn a_record_whose_index_out_of_use_names_the_historys_pages_is_copied() {
+    let (folder, path, pages, last, was) = an_old_page_over_the_documents("copied-out", None, true);
+    let to = folder.0.join("copy.db");
+    // Before any open has seen it: it is in use, so a copy would write to it.
+    raw(&path, "UPDATE curated_state SET dirty = 0");
+    folded(&path);
+    let why = copied(&path, &to).expect_err("in use");
+    // Of two that name a page, it tells of either.
+    let said = why.contains("curated_doc_scope") || why.contains(" is named twice, once by ");
+    assert!(said && why.contains("all else is whole") && !why.contains("put back"), "{why}");
+    assert_eq!(state(&path).4, 1, "the next open is told to look");
+
+    let mut store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.curated_health().state, CuratedState::OutOfUse, "the premise");
+    store.apply(&page_written(&store, "ruff"), START + HOUR).unwrap();
+    copied(&path, &to).unwrap();
+    let there = SqliteStore::open(&to).unwrap();
+    assert_eq!(there.curated_health(), store.curated_health(), "as it is here");
+    assert_eq!(there.all::<WikiPage>().unwrap(), store.all::<WikiPage>().unwrap());
+    drop((there, store));
+    let now = counted(&path).2;
+    assert!(now > last, "the premise");
+    history_kept(&to, now, &history(&path, now), "copied");
+    history_kept(&to, last, &was, "copied");
+    raw(&to, "UPDATE curated_state SET dirty = 1");
+    history_kept_through_changes(&to, last, was, |store, open| {
+        nothing_given(store, &pages, open);
+        assert_eq!(store.curated_health().state, CuratedState::OutOfUse, "{open}");
+    });
+
+    folded(&path);
+    let sound = std::fs::read(&path).unwrap();
+    let leaf = |table: &str| format!("SELECT pageno FROM dbstat WHERE name = '{table}' AND pagetype = 'leaf' ORDER BY path LIMIT 1");
+    let cases: [(&str, String, bool); 6] = [
+        ("events", leaf("events"), true),
+        ("r_wiki_page", leaf("r_wiki_page"), true),
+        ("events", leaf("events"), false),
+        ("sqlite_schema", LISTED_ON.to_owned(), false),
+        // What says so, which is written to.
+        ("curated_state", root_of("curated_state"), false),
+        ("curated_state", root_of("curated_state"), true),
+    ];
+    for (named, page_of, zeroed) in cases {
+        std::fs::write(&path, &sound).unwrap();
+        if zeroed {
+            damage_page(&path, &page_of, true);
+        } else {
+            miscounted(&path, &page_of);
+        }
+        let _ = std::fs::remove_file(&to);
+        let why = refused_unwritten(&path, &to, &format!("{named}, zeroed: {zeroed}"));
+        let state = named == "curated_state";
+        assert!(why.contains(named) && why.contains(if state { "the history is whole" } else { "put back a copy" }), "{named}, zeroed: {zeroed}: {why}");
+        assert_eq!(why.contains("start the hub"), state && zeroed, "{named}, zeroed: {zeroed}: {why}");
+    }
+}
+
+/// A closed record whose index is in use, beside one set aside for damage
+/// that SQLite cannot copy, which names pages of the history too where it
+/// `shares`; its last event, with all of them up to it.
+fn in_use_beside_damage(name: &str, shares: bool) -> (Folder, PathBuf, i64, Vec<String>) {
+    let lost = "SELECT pageno FROM dbstat WHERE name = 'curated_fts_content' AND pagetype = 'leaf' ORDER BY path LIMIT 1 OFFSET 1";
+    let (folder, path) = if shares {
+        let (folder, path, ..) = an_old_page_among_the_words(name, Some(lost));
+        (folder, path)
+    } else {
+        let (folder, path, _) = several_of(name, 600);
+        damage_page(&path, lost, true);
+        raw(&path, "UPDATE curated_state SET dirty = 1");
+        (folder, path)
+    };
+    drop(SqliteStore::open(&path).unwrap());
+    assert_eq!((aside(&path), state(&path)), (set_aside(1, ALL_OF_IT), counted(&path)), "the premise");
+    folded(&path);
+    let last = counted(&path).2;
+    let was = history(&path, last);
+    (folder, path, last, was)
+}
+
+/// A record whose index is in use is not copied where a page of it is free
+/// as well, though each of its tables reads: the first changes on the copy
+/// would have it the history's too. What to do is as told: the next open
+/// makes the index again, and the record is copied. Where that open could not
+/// be told to, it is not said that it would.
+#[test]
+fn a_record_whose_index_in_use_has_a_free_page_is_not_copied() {
+    for shares in [false, true] {
+        let (folder, path, last, was) = in_use_beside_damage(&format!("in-use-free-{shares}"), shares);
+        let to = folder.0.join("copy.db");
+        // So many that its first page is not its only one.
+        raw(&path, "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 300) \
+            INSERT INTO curated_doc (fts, doc_id, kind, row_id, audience, at, title) SELECT 100000 + v, 'x' || v, 'wiki', 'x', printf('%.60c', 'a') || v, v, 't' FROM n;");
+        folded(&path);
+        copied(&path, &to).unwrap_or_else(|why| panic!("shares: {shares}: the premise: {why}"));
+        std::fs::remove_file(&to).unwrap();
+        let page: i64 = Connection::open(&path).unwrap().query_row("SELECT pageno FROM dbstat WHERE name = 'curated_doc' AND pagetype = 'leaf' ORDER BY path LIMIT 1 OFFSET 1", [], |row| row.get(0)).unwrap();
+        listed_free(&path, page);
+
+        let writing = Connection::open(&path).unwrap();
+        writing.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let why = copied(&path, &to).expect_err("one of its pages is free");
+        assert!(why.contains("could not be noted") && !why.contains("start the hub on this record again") && !why.contains("put back"), "shares: {shares}: {why}");
+        writing.execute_batch("ROLLBACK").unwrap();
+        drop(writing);
+        assert_eq!(state(&path).4, 0, "shares: {shares}: the premise, it was not");
+
+        // Told, and then known already.
+        for _ in 0..2 {
+            let why = copied(&path, &to).expect_err("one of its pages is free");
+            assert!(why.contains(&format!("page {page}")) && why.contains("start the hub on this record again") && !why.contains("put back"), "shares: {shares}: {why}");
+            assert_eq!(state(&path).4, 1, "shares: {shares}: the next open is told to look");
+            assert!(!to.exists(), "shares: {shares}: nothing is left");
+        }
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!((store.curated_health().state, state(&path).4), (CuratedState::InUse, 0), "shares: {shares}: made again");
+        drop(store);
+        copied(&path, &to).unwrap_or_else(|why| panic!("shares: {shares}: made again: {why}"));
+        history_kept(&to, last, &was, &format!("shares: {shares}: copied"));
+    }
+}
+
+/// Nor is it where what says how the index is is damaged, whatever it says.
+/// It is not written to then. It is told as the one damaged, the history being
+/// whole, and an older copy as the last resort; that the next open may help
+/// only where it does not read, and there it does.
+#[test]
+fn a_record_whose_index_says_how_it_is_from_a_damaged_page_is_not_copied() {
+    type Harm = fn(&Path);
+    let harms: [(&str, Harm); 3] = [
+        ("free", |path| listed_free(path, Connection::open(path).unwrap().query_row(&root_of("curated_state"), [], |row| row.get(0)).unwrap())),
+        ("does not add up", |path| miscounted(path, &root_of("curated_state"))),
+        ("does not read", |path| damage_page(path, &root_of("curated_state"), true)),
+    ];
+    for shares in [false, true] {
+        let (folder, path, last, was) = in_use_beside_damage(&format!("in-use-state-{shares}"), shares);
+        let to = folder.0.join("copy.db");
+        let sound = std::fs::read(&path).unwrap();
+        for (what, harm) in harms {
+            let what = format!("shares: {shares}: {what}");
+            std::fs::write(&path, &sound).unwrap();
+            harm(&path);
+            let why = refused_unwritten(&path, &to, &what);
+            assert!(why.contains("since curated_state, ") && why.contains("the only damaged table outside that index, and the history is whole") && why.contains("Only as a last resort put back an older copy"), "{what}: {why}");
+            assert_eq!(why.contains("start the hub on this record again"), what.ends_with("does not read"), "{what}: {why}");
+            history_kept(&path, last, &was, &what);
+        }
+        // The last of them, as it is told to.
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.curated_health().state, CuratedState::InUse, "shares: {shares}: made again");
+        drop(store);
+        copied(&path, &to).unwrap_or_else(|why| panic!("shares: {shares}: made again: {why}"));
+        history_kept(&to, last, &was, &format!("shares: {shares}: copied"));
+        // The index damaged as well: it is not said to be whole.
+        std::fs::remove_file(&to).unwrap();
+        std::fs::write(&path, &sound).unwrap();
+        damage_page(&path, &root_of("curated_doc_scope"), true);
+        damage_page(&path, &root_of("curated_state"), true);
+        let why = refused_unwritten(&path, &to, "both");
+        assert!(why.contains("since curated_state, ") && why.contains("outside that index"), "shares: {shares}: {why}");
+    }
+}
+
+/// Where what says how the index is has, for its own, a page of an index of
+/// the history (as an old page of SQLite's list of tables would have it), it
+/// reads as one that is in use: a copy is refused, and the history left alone.
+#[test]
+fn a_copy_refused_writes_nothing_through_a_page_of_the_history() {
+    let (folder, path, last, was) = in_use_beside_damage("state-shared", true);
+    let page: i64 = Connection::open(&path).unwrap().query_row("SELECT pageno FROM dbstat WHERE name = 'events_rev' AND pagetype = 'leaf' ORDER BY path LIMIT 1", [], |row| row.get(0)).unwrap();
+    // The list has a table's first page between its names and its words, here
+    // and where an older one of it was written.
+    const NAMES: &[u8] = b"tablecurated_statecurated_state";
+    let mut bytes = std::fs::read(&path).unwrap();
+    for at in (NAMES.len()..bytes.len()).filter(|at| bytes[..*at].ends_with(NAMES)).collect::<Vec<_>>() {
+        let wide = (1..=4).find(|wide| bytes[at + wide..].starts_with(b"CREATE TABLE")).unwrap();
+        assert!(page < 1 << (8 * wide - 1), "the premise, {page} fits in {wide}");
+        bytes[at..at + wide].copy_from_slice(&(page as u32).to_be_bytes()[4 - wide..]);
+    }
+    std::fs::write(&path, bytes).unwrap();
+    let ask = |sql: &str| -> i64 { Connection::open(&path).unwrap().query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!((ask(&root_of("curated_state")), ask("SELECT dirty FROM curated_state WHERE id = 1")), (page, 0), "the premise");
+    history_kept(&path, last, &was, "the premise");
+
+    let why = refused_unwritten(&path, &folder.0.join("copy.db"), "shared");
+    // Which of the two has it first is SQLite's to say; an open would write
+    // through it, so never to start the hub.
+    assert!(why.contains(&format!("page {page} is")) && (why.contains("put back a copy") || why.contains("since curated_state, ")) && !why.contains("start the hub"), "{why}");
+    history_kept(&path, last, &was, "refused");
+}
+
+/// A copy is one file, whatever log another left beside it. Nothing that is there
+/// is written over or taken away, whatever it is and however the record is: a
+/// damaged database there, SQLite calls damaged as it does the record.
+#[test]
+fn a_copy_leaves_one_file_and_what_is_there_alone() {
+    let (folder, sound, _) = several_of("copied-files", 600);
+    let damaged = folder.0.join("damaged.db");
+    folded(&sound);
+    std::fs::copy(&sound, &damaged).unwrap();
+    damage_page(&damaged, "SELECT pageno FROM dbstat WHERE name = 'curated_fts_content' AND pagetype = 'leaf' ORDER BY path LIMIT 1 OFFSET 1", true);
+    raw(&damaged, "UPDATE curated_state SET dirty = 1");
+    drop(SqliteStore::open(&damaged).unwrap());
+    let mut database = std::fs::read(&sound).unwrap();
+    database[100..4096].fill(0);
+    let to = folder.0.join("copy.db");
+    let left = || -> Vec<String> { std::fs::read_dir(&folder.0).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|f| f.starts_with("copy.db")).collect() };
+    for path in [&sound, &damaged] {
+        let what = path.display();
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        for there in [b"".as_slice(), b"of another", &database] {
+            std::fs::write(&to, there).unwrap();
+            if there.len() > 100 {
+                let said = conn.execute("VACUUM INTO ?1", [to.to_str().unwrap()]).unwrap_err();
+                assert_eq!(said.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt), "{what}: the premise");
+            }
+            let why = pill_record::copy_database(&conn, &to).unwrap_err();
+            assert!(why.contains("copy.db is there already"), "{what}: {why}");
+            assert!(left() == ["copy.db"] && std::fs::read(&to).unwrap() == there, "{what}: left as it was");
+        }
+        std::fs::remove_file(&to).unwrap();
+        for with in ["-wal", "-journal"] {
+            std::fs::write(folder.0.join(format!("copy.db{with}")), "of another").unwrap();
+        }
+        pill_record::copy_database(&conn, &to).unwrap_or_else(|why| panic!("{what}: {why}"));
+        assert_eq!(left(), ["copy.db"], "{what}");
+        drop((conn, SqliteStore::open(&to).unwrap()));
+        std::fs::remove_file(&to).unwrap();
+    }
+}
+
+/// A record in which a table set aside names pages of the history by now is
+/// copied whole, whether SQLite can read it as a table or not.
+#[test]
+fn a_record_is_copied_past_a_table_that_names_pages_of_the_history() {
+    let (folder, path, page, last, was) = an_old_page_among_the_words("copied-shared", Some("SELECT pageno FROM dbstat WHERE name = 'curated_fts_content' AND pagetype = 'leaf' ORDER BY path LIMIT 1 OFFSET 1"));
+    drop(SqliteStore::open(&path).unwrap());
+    let to = folder.0.join("copy.db");
+    copied(&path, &to).unwrap();
+    history_kept(&to, last, &was, "copied");
+    raw(&to, "UPDATE curated_state SET dirty = 1");
+    history_kept_through_changes(&to, last, was, |store, open| {
+        assert_eq!(found(store, "plover").unwrap(), std::slice::from_ref(&page), "{open}");
+        assert_eq!(aside(&to), set_aside(1, ALL_OF_IT), "{open}");
+    });
 }
 
 /// Damage done while the record is open: the change refused for it leaves

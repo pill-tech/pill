@@ -42,6 +42,7 @@ import type { Stops } from "./Overlay";
 import { leaveSettings, shared } from "./areaPage";
 import type { AreaProps, GoTo } from "./areaPage";
 import { AttachPlugin, Said, hubWords } from "./AttachPlugin";
+import { capabilityChips } from "./sandboxBadges";
 import { LReachSection } from "./LReach";
 import { useReachRows, usedByWords } from "./Reach";
 import { ThreadName } from "./ThreadLink";
@@ -688,10 +689,12 @@ const addedOf = (ws: Row | undefined, id: string): Row | undefined => providersO
 export type SandboxSize = { name: string; vcpu: number; ram_gb: number; disk_gb?: number };
 /** A provider's macOS sandboxes (v1.3 `describe.resources.macos`): dedicated Apple Silicon, leased whole. */
 export type MacosSpec = { min_lease_hours?: number; vcpu?: number; ram_gb?: number; xcode_preinstalled?: boolean };
-/** What a provider's sandboxes come in: sizes smallest first, numeric ceilings, an unsized one's, its GPUs in order, its Macs, and its Linux templates. */
-export type Resources = { sizes?: SandboxSize[]; default_vcpu?: number; default_ram_gb?: number; max_vcpu?: number; max_ram_gb?: number; gpus?: string[]; macos?: MacosSpec; templates?: string[] };
+/** A provider's Windows sandboxes (v1.6 `describe.resources.windows`): their own sizes, and whether a licence is billed on top. */
+export type WindowsSpec = { sizes: SandboxSize[]; license_surcharge?: boolean };
+/** What a provider's sandboxes come in: sizes smallest first, numeric ceilings, an unsized one's, its GPUs in order, its Macs, its Windows and Android ones, and its Linux templates. */
+export type Resources = { windows?: WindowsSpec; android?: true; sizes?: SandboxSize[]; default_vcpu?: number; default_ram_gb?: number; max_vcpu?: number; max_ram_gb?: number; gpus?: string[]; macos?: MacosSpec; templates?: string[] };
 /** The member's ceiling on one heavy job at a provider (`sizing`). Threads always run at its base size. */
-export type Sizing = { max_size?: string; max_vcpu?: number; max_ram_gb?: number; allow_gpu: boolean; max_gpu?: string; allow_macos?: boolean };
+export type Sizing = { max_size?: string; max_vcpu?: number; max_ram_gb?: number; allow_gpu: boolean; max_gpu?: string; allow_macos?: boolean; allow_windows?: boolean };
 
 /** A whole number above 0, else nothing. */
 const above0 = (v: unknown): number | undefined => {
@@ -699,10 +702,9 @@ const above0 = (v: unknown): number | undefined => {
   return n !== undefined && n > 0 ? n : undefined;
 };
 
-/** Resources as a row or the hub's list carries them, held to their form: no size without CPU and RAM. */
-export function resourcesOf(raw: unknown): Resources {
-  const r = (raw && typeof raw === "object" ? raw : {}) as Row;
-  const sizes = ((Array.isArray(r.sizes) ? r.sizes : []) as Row[]).flatMap((z): SandboxSize[] => {
+/** Named sizes as a row carries them: none without CPU and RAM. */
+const sizesOf = (raw: unknown): SandboxSize[] =>
+  ((Array.isArray(raw) ? raw : []) as Row[]).flatMap((z): SandboxSize[] => {
     const name = str(z?.name).trim();
     const vcpu = above0(z?.vcpu);
     const ram = above0(z?.ram_gb);
@@ -710,6 +712,11 @@ export function resourcesOf(raw: unknown): Resources {
     const disk = above0(z?.disk_gb);
     return [{ name, vcpu, ram_gb: ram, ...(disk !== undefined ? { disk_gb: disk } : {}) }];
   });
+
+/** Resources as a row or the hub's list carries them, held to their form. */
+export function resourcesOf(raw: unknown): Resources {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Row;
+  const sizes = sizesOf(r.sizes);
   const gpus = ((Array.isArray(r.gpus) ? r.gpus : []) as unknown[]).map((g) => str(g).trim()).filter(Boolean);
   const out: Resources = {};
   if (sizes.length) out.sizes = sizes;
@@ -731,6 +738,10 @@ export function resourcesOf(raw: unknown): Resources {
     if (m.xcode_preinstalled === true) mac.xcode_preinstalled = true;
     out.macos = mac;
   }
+  // Its Windows ones, and its Android ones: said at all is had, as its Macs are.
+  const said = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
+  if (said(r.windows)) out.windows = { sizes: sizesOf(r.windows.sizes), ...(r.windows.license_surcharge === true ? { license_surcharge: true } : {}) };
+  if (said(r.android)) out.android = true;
   return out;
 }
 
@@ -749,6 +760,7 @@ export function sizingOf(p: Row): Sizing {
   if (vcpu !== undefined) out.max_vcpu = vcpu;
   if (ram !== undefined) out.max_ram_gb = ram;
   if (s.allow_macos === true) out.allow_macos = true;
+  if (s.allow_windows === true) out.allow_windows = true;
   return out;
 }
 
@@ -837,17 +849,40 @@ export function macosHelp(mac: MacosSpec): string {
   return ["Apple Silicon", size, lease, mac.xcode_preinstalled ? "Xcode + iOS Simulator" : "Xcode CLT"].filter(Boolean).join(" \u00b7 ");
 }
 
+/** A provider's Windows sizes, smallest to largest (`4c/8G–16c/32G`), one alone as itself; "" when it names none. */
+export function windowsSizes(w: WindowsSpec): string {
+  const by = [...w.sizes].sort((a, b) => a.vcpu - b.vcpu || a.ram_gb - b.ram_gb).map((z) => `${z.vcpu}c/${z.ram_gb}G`);
+  return [...new Set([by[0] ?? "", by[by.length - 1] ?? ""])].filter(Boolean).join("–");
+}
+
+/** "Allow Windows"'s line, tokens alone, a dot between: its sizes, and a licence billed on top. */
+export const windowsHelp = (w: WindowsSpec): string => [windowsSizes(w), w.license_surcharge ? t("settings.sandboxes.licenseExtra") : ""].filter(Boolean).join(" \u00b7 ");
+
+/** Whether a provider's sandboxes have screens: a built-in one's as the hub's list says, a plugin's as it said itself. */
+export function hasScreens(p: Row, integrated: Row[]): boolean {
+  const from = str(p.kind) === "integrated" ? integrated.find((e) => str(e.id) === str(p.plugin)) : p;
+  return ((from?.capabilities ?? null) as Row | null)?.screen === true;
+}
+
+/** What a provider's sandboxes may be, each a word; none for one that has Linux alone and no screens, which every one has. */
+export function supportsWords(r: Resources, screens: boolean): string[] {
+  const { macos, windows, android, ...linux } = r;
+  const words = [hasResources(linux) || !(macos || windows || android) ? "Linux" : "", macos ? "macOS" : "", windows ? "Windows" : "", android ? "Android" : "", screens ? t("settings.sandboxes.screens") : ""].filter(Boolean);
+  return words.length === 1 && words[0] === "Linux" ? [] : words;
+}
+
 /** A row's chip: its label, then its value's parts. */
 export type MetaChipWords = { k: string; parts: string[] };
 
 /**
- * A provider row's chips: its max job size wherever it names sizes, its GPUs while GPU jobs are on, and macOS while
- * macOS jobs are on (`Xcode`, `24h min`).
+ * A provider row's chips: its max job size wherever it names sizes, its GPUs while GPU jobs are on, macOS while macOS
+ * jobs are on (`Xcode`, `24h min`), and Windows with its sizes while Windows jobs are (`offered`: on a hub that has them).
  */
-export function sizeChips(p: Row, integrated: Row[]): MetaChipWords[] {
-  const { macos, ...linux } = effectiveResources(p, integrated);
-  const mac = sizingOf(p).allow_macos && macos ? [{ k: "macOS", parts: macosParts(macos) }] : [];
-  // A plugin that says only its Macs has no Linux max job size to show.
+export function sizeChips(p: Row, integrated: Row[], offered = true): MetaChipWords[] {
+  const { macos, windows, android: _android, ...linux } = effectiveResources(p, integrated);
+  const win = offered && sizingOf(p).allow_windows && windows ? [{ k: "Windows", parts: [windowsSizes(windows)].filter(Boolean) }] : [];
+  const mac = [...(sizingOf(p).allow_macos && macos ? [{ k: "macOS", parts: macosParts(macos) }] : []), ...win];
+  // A plugin that says only its Macs or its Windows ones has no Linux max job size to show.
   if (!hasResources(linux)) return mac;
   const gpus = gpuWords(p, integrated);
   return [{ k: t("settings.sandboxes.max"), parts: maxJobParts(p, integrated) }, ...(gpus ? [{ k: "GPUs", parts: [gpus] }] : []), ...mac];
@@ -1772,7 +1807,7 @@ function SandboxesPage(props: { go: GoTo }): JSX.Element {
                   const aside = pinned.at(p);
                   const row = () => providerRow(p(), jobsOf(str(p().id)), aside.on() ? null : { at: order.at(id, i()), of: list().length }, capacity() ? waiting.at(id) : undefined);
                   // Its max job size and GPUs as chips after its status: the job ceilings at a glance (never a thread's).
-                  const chips = () => [...sizeChips(p(), integrated()), ...accessChips(p(), name)];
+                  const chips = () => [...sizeChips(p(), integrated(), hasFeature("sandbox_screens")), ...accessChips(p(), name)];
                   return (
                     <LRow
                       name={str(p().name)}
@@ -1890,13 +1925,9 @@ function AddPage(props: { go: GoTo }): JSX.Element {
               {(e) => {
                 const id = () => str(e().id);
                 const have = () => addedOf(m.workspace(), id());
-                // Its GPUs and its Macs where it has them: the facts that tell providers apart before one is set up.
-                const res = () => resourcesOf(e().resources);
-                const chips = (): MetaChipWords[] => {
-                  const gpus = res().gpus ?? [];
-                  const mac = res().macos;
-                  return [...(gpus.length ? [{ k: "GPUs", parts: [gpuRange(gpus)] }] : []), ...(mac ? [{ k: "macOS", parts: macosParts(mac) }] : [])];
-                };
+                // Its GPUs, its Macs and what else its sandboxes may be: the facts that tell providers apart before one is
+                // set up, as Attach a plugin says them.
+                const chips = (): MetaChipWords[] => capabilityChips(e().resources, e().capabilities, hasFeature("sandbox_screens"));
                 return (
                   <LRow
                     name={str(e().name) || id()}
@@ -2122,6 +2153,10 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
   const sizing = () => sizingOf(p());
   const gpus = () => supportsGpus(p(), integrated());
   const mac = () => res().macos;
+  // Windows, and what its sandboxes may be: only on a hub that has their screens.
+  const offered = () => hasFeature("sandbox_screens");
+  const windows = () => (offered() ? res().windows : undefined);
+  const supports = () => (offered() ? supportsWords(res(), hasScreens(p(), integrated())) : []);
   // A built-in provider that asks for more than its key: every field it needs, replaced together.
   const setup = () => (str(p().kind) === "integrated" ? setupOf(integrated().find((e) => str(e.id) === str(p().plugin))) : []);
   // Behind a provider that takes heavy jobs: only then may it take their overflow, said and set here.
@@ -2155,7 +2190,7 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
     return w;
   };
   // What "Jobs" holds beside its limit: with none of it, no such section under "Capacity".
-  const jobRows = () => behind() || (res().sizes ?? []).length > 0 || !!res().max_vcpu || !!res().max_ram_gb || gpus() || !!mac();
+  const jobRows = () => behind() || (res().sizes ?? []).length > 0 || !!res().max_vcpu || !!res().max_ram_gb || gpus() || !!mac() || !!windows();
   const count = () => (p().count !== undefined && p().count !== null ? Number(p().count) : 0);
   // What runs, as the live list last counted it (every viewport the same, whenever the provider's own count comes),
   // else the provider's count.
@@ -2251,6 +2286,17 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
                 always shown, so it can be cleared, whatever the provider lists now. */}
             <Show when={(res().templates ?? []).length > 0 || !!str(p().default_image)}>
               <LChoice find="Default template" name={t("settings.sandboxes.defaultTemplate")} value={templateValue(res(), str(p().default_image))} refused={t("settingsInline.settings.notSaved")} options={templateChoices(res(), str(p().default_image))} onChange={(v) => update({ default_image: v }, t("settingsInline.settings.notSaved"))} />
+            </Show>
+            <Show when={supports().length}>
+              <LRow
+                find="Supports"
+                name={t("settings.sandboxes.supports")}
+                line={
+                  <span class="sbx-line">
+                    <For each={supports()}>{(word) => <Chip class="sbx-chip">{word}</Chip>}</For>
+                  </span>
+                }
+              />
             </Show>
             <LRow find="Used by" name={t("settingsInline.detailParts.used")} value={displayUsers().length ? <Parts parts={displayUsers()} /> : activeNow() ? t("settings.sandboxes.active", { activeNow: activeNow() }) : t("settingsInline.projectPage.none")} />
           </LRows>
@@ -2365,6 +2411,10 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
                 is and its least lease on the row's own line, seen before it is turned on. */}
             <Show when={mac()}>
               {(m) => <LSwitch find="Allow macOS" name={t("settings.sandboxes.allowMacos")} line={macosHelp(m())} checked={!!sizing().allow_macos} refused={t("settingsInline.form.notChanged")} onChange={(v) => update({ allow_macos: v })} />}
+            </Show>
+            {/* Windows where it has it, off until it is turned on: its sizes and its licence on the row's own line. */}
+            <Show when={windows()}>
+              {(w) => <LSwitch find="Allow Windows" name={t("settings.sandboxes.allowWindows")} line={windowsHelp(w())} checked={!!sizing().allow_windows} refused={t("settingsInline.form.notChanged")} onChange={(v) => update({ allow_windows: v })} />}
             </Show>
           </LRows>
         </LSection>

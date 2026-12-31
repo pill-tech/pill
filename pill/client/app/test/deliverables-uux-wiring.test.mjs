@@ -435,7 +435,7 @@ describe("addresses", async () => {
   test("App mounts Expanded and Notice Focus, and registers every adapter before anything draws a file", () => {
     const app = code(read("App.tsx"));
     // A file is drawn by a later screen alone: each waits for the adapters with its own chunk.
-    assert.match(read("kit/later.tsx"), /Promise\.all\(\[load\(\), adaptersReady\(\), lateSheets\(\)\]\)\.then\(\s*\(\[m\]\) => \{\s*got = /);
+    assert.match(read("kit/later.tsx"), /Promise\.all\(alone \? \[load\(\)\] : \[load\(\), adaptersReady\(\), lateSheets\(\)\]\)\.then\(\s*\(\[m\]\) => \{\s*got = /);
     assert.match(read("deliverables/ready.ts"), /import\("\.\/boot"\), import\("\.\/notes\/noteAttachRegistry"\)\]\)\.then\(\s*\(\[m, notes\]\) => \{\s*m\.bootDeliverables\(\);/);
     assert.match(app, /<DeliverablePage /);
     assert.match(app, /<NoticeView id=\{id\} \/>/);
@@ -898,7 +898,9 @@ describe("Step 4 fix round", () => {
     assert.match(css, /\n {2}\.dlv\[data-placement=mobile\]\[data-adapter="builtin\.data"\]>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save:is\(\.is-error,\.is-conflict\)\) \.dlv-proposal-pill\[data-listed\]\{display:none\}/);
     // And on a phone on its side, for the same words beside a file's tools and the steps between files.
     assert.match(css, /\n {2}\.dlv\[data-placement=mobile\]\[data-short-wide=true\]>\.dlv-bar\[data-steps\]:has\(\.dlv-tools>\*\)[^{}]*:has\(\.dlv-save:is\(\.is-error,\.is-conflict\)\) \.dlv-rev-btn~\.dlv-proposal-pill\[data-listed\]\{display:none\}/);
-    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 5, "nowhere else");
+    // And in the bar of a small window or a wide Side Panel (600 to 699px), for a word that needs the member or an upload's.
+    assert.match(css, /@container dlv \(min-width:600px\) and \(max-width:699px\)\{\s*\.dlv:not\(\[data-placement=mobile\]\)>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save:is\(\.is-error,\.is-conflict,\.is-uploading\)\) \.dlv-proposal-pill\[data-listed\]\{display:none\}\s*\}/);
+    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 6, "nowhere else");
     assert.match(css, /\n\.dlv-save:is\(\.is-conflict,\.is-error\)\{color:var\(--u-text\);font-weight:500\}/);
     assert.doesNotMatch(css, /is-unsaved|dlv-save-tool|dlv-save-busy/);
     // What a rule only asks for (`:has(.dlv-save.is-error) .dlv-sig-n`) is not what it hides.
@@ -1191,7 +1193,7 @@ describe("Step 4 addendum (#43660 Design Reads C and D): a failed save in the fa
     assert.match(css, /\n\.dlv-save\.is-error\{color:var\(--u-fault\)\}/);
     assert.match(css, /\n\.dlv-bar \.dlv-save\.is-error\{color:var\(--u-fault\)\}/);
     assert.match(css, /\n\.dlv-retry\{[^}]*border:0;border-radius:var\(--u-r-pill,999px\);background-color:var\(--u-control\)/);
-    assert.match(css, /@media \(pointer:coarse\)\{\.dlv-retry\{min-height:44px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box\}\}/, "a 32px face in a 44px target");
+    assert.match(css, /@media \(pointer:coarse\)\{\.dlv-retry\{--u-clear:6px;min-height:44px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box\}\}/, "a 32px face in a 44px target");
     for (const [f, re] of [
       ["deliverables/adapters/editChrome.tsx", /class="dlv-retry" onClick=\{\(\) => void props\.edit\.retry\(\)\}/],
       ["deliverables/office/OfficeView.tsx", /class="dlv-retry" onClick=\{retry\}/],

@@ -283,7 +283,7 @@ describe("provider sources keep the surface's rules", () => {
     const csp = /pub const APP_CSP: &str = "([^"]+)";/.exec(front)[1];
     const frame = /frame-src ([^;]+);/.exec(csp)[1].split(" ");
     assert.equal(/pub const APP_FRAME_SRC: &str = "([^"]+)";/.exec(front)[1], `frame-src ${frame.join(" ")};`);
-    assert.deepEqual(frame, ["'self'", "blob:", "https://docs.google.com/document/", "https://docs.google.com/spreadsheets/", "https://docs.google.com/presentation/", "https://live.browser-use.com", "https://*.run.cloud"]);
+    assert.deepEqual(frame, ["'self'", "blob:", "https://docs.google.com/document/", "https://docs.google.com/spreadsheets/", "https://docs.google.com/presentation/", "https://live.browser-use.com", "https://*.run.cloud", "https://dashboard.instabox.sh"]);
     // The page says the same list itself, first of all: it is the only policy it has in the iOS and Android apps, which
     // load it from files with no header.
     const index = readFileSync(resolve(APP, "index.html"), "utf8");
@@ -300,10 +300,10 @@ describe("provider sources keep the surface's rules", () => {
     // run.cloud, never the bare domain) on the app's own pages, no other wildcard, and never in the sandbox host page
     // (frame-src 'none'), nor in the page a sign-in comes back to (default-src 'none', and no frame-src over it).
     const [app, ...sandboxed] = policies;
-    assert.match(app, /frame-src 'self' blob: https:\/\/live\.browser-use\.com https:\/\/\*\.run\.cloud;/);
+    assert.match(app, /frame-src 'self' blob: https:\/\/live\.browser-use\.com https:\/\/\*\.run\.cloud https:\/\/dashboard\.instabox\.sh;/);
     for (const policy of sandboxed) assert.match(policy, /frame-src 'none';|^\s*Content-Security-Policy: default-src 'none';(?!.*frame-src)/, policy);
     for (const policy of policies) assert.doesNotMatch(policy, /\*\.browser-use\.com|https:\/\/\*(?!\.run\.cloud[ ;])|https:\/\/run\.cloud[ ;]/, policy);
-    for (const policy of sandboxed) assert.doesNotMatch(policy, /run\.cloud/, policy);
+    for (const policy of sandboxed) assert.doesNotMatch(policy, /run\.cloud|instabox/, policy);
   });
   test("a frame this page's policy refuses is told apart from any other violation", async () => {
     const [adapter] = await Promise.resolve([asEnglish(readFileSync(resolve(SRC, "adapters/ProviderAdapter.tsx"), "utf8"), { tr: "" })]);

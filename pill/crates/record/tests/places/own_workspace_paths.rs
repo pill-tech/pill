@@ -40,7 +40,7 @@ fn member_thread_with(w: &mut World, project: Option<&ProjectId>, id: &str, titl
 }
 
 fn in_sandbox(thread: &ThreadId, folder: &str) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox { folder: Some(folder.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox { folder: Some(folder.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 fn started(project: Option<&ProjectId>, title: &str, paths: &[String]) -> Command {

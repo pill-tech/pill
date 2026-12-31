@@ -36,7 +36,7 @@ fn provider(w: &mut World, name: &str) -> SandboxProviderId {
             name: Some(name.into()),
             credential: None,
             fields: Some(SandboxFields::default()),
-            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
+            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }),
             key: None,
             setup_url: None,
             tier: None,
@@ -56,7 +56,7 @@ fn turn(w: &mut World, thread: &ThreadId, node: Option<&NodeId>, place: Option<&
 }
 
 fn job(thread: &ThreadId, place: Option<&PlaceId>, sandbox: Option<JobSandbox>) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make release".into(), place: place.cloned(), sandbox, notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make release".into(), place: place.cloned(), sandbox, notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 fn asks(w: &World) -> usize {

@@ -445,12 +445,13 @@ fn names_overflow(lower: &str) -> bool {
 /// request or sign-in refused as it is, or a 401, 402, 403, 404 or 422 that
 /// is no count of tokens (`403 tokens > 200 maximum`). Never the words
 /// providers refuse an overflow itself in (a 400 or 413, `invalid_request_error`,
-/// `INVALID_ARGUMENT`).
+/// OpenCode's `provider.invalid-request`, `INVALID_ARGUMENT`).
 fn refused_beside_overflow(before: &str) -> bool {
     const OVERFLOWS_TOO: &[&str] = &[
         "invalid request",
         "invalid argument",
         "invalid_request_error",
+        "provider.invalid-request",
         "invalid_argument",
     ];
     let refused = REFUSED_FIRST_LINE
@@ -460,6 +461,7 @@ fn refused_beside_overflow(before: &str) -> bool {
     if BILLING
         .iter()
         .chain(MEDIA_REFUSED)
+        .chain(ROUTER_REQUEST_REFUSED)
         .chain(refused)
         .any(|said| before.contains(said))
         || is_context_poison_or_refusal(before)
@@ -606,6 +608,8 @@ pub(super) const REFUSED_FIRST_LINE: &[&str] = &[
 pub(super) const REFUSED_STRUCTURED: &[&str] = &[
     "tos_violation",
     "invalid_request_error",
+    // OpenCode's own type for a request its provider refused.
+    "provider.invalid-request",
     "invalid_argument",
     "invalid_api_key",
     "invalid_grant",
@@ -626,6 +630,23 @@ pub(super) const REFUSED_STRUCTURED: &[&str] = &[
 /// (`413 input_too_large`). Sending the same files on the same route gets
 /// the same answer, wherever the harness put the words.
 pub(super) const MEDIA_REFUSED: &[&str] = &["unsupported_input_modality", "input_modality_disabled", "input_too_large"];
+
+/// pill-router's own refusals of a request its subscription route cannot
+/// take, lowercase: Anthropic's OAuth turned it away and no API-key provider
+/// is there to take it (`400 oauth_terse_429_unsupported`, whose message
+/// quoted the `terse 429` it met until pill-router reworded it as `Claude
+/// accounts can't serve this …`), or the route takes no client-side tools
+/// (`client_tools_unsupported`). Someone has to add a provider or change the
+/// request: the same one gets the same answer, so the 429 it quotes is no
+/// limit to wait out. By code, and by message, as a harness may print the
+/// message alone.
+pub(super) const ROUTER_REQUEST_REFUSED: &[&str] = &[
+    "oauth_terse_429_unsupported",
+    "anthropic http oauth refused this request",
+    "claude accounts can't serve this",
+    "client_tools_unsupported",
+    "client-side `tools` are not supported on subscription",
+];
 
 /// Words for a passing limit or overload, where no status says so.
 pub(super) const PASSING: &[&str] = &[
@@ -652,7 +673,9 @@ pub(super) const PASSING: &[&str] = &[
 /// How a failed turn's error reads, in this order: what waiting never
 /// changes ([`FailureClass::Terminal`]) wins over everything; then a 429,
 /// 503 or 529 status ([`FailureClass::Transient`]) wins over any word of a
-/// refusal written with it (`429 Too Many Requests: cache invalidation`);
+/// refusal written with it (`429 Too Many Requests: cache invalidation`),
+/// unless the headline's own status is a client error that only quotes it
+/// (`HTTP 400: … (terse 429)`: [`leading_client_error`]);
 /// then a request or sign-in refused as it is ([`FailureClass::Permanent`])
 /// wins over words for a limit written with it (`403 Forbidden: quota`,
 /// `401 Unauthorized: try again later`); then words for a limit or an
@@ -707,10 +730,11 @@ pub(super) fn failure_class(error: &str) -> FailureClass {
         || said(CONTEXT_OVERFLOW)
         || status_code(first_line, "413")
         || said(MEDIA_REFUSED)
+        || said(ROUTER_REQUEST_REFUSED)
     {
         return FailureClass::Terminal;
     }
-    if ["429", "503", "529"].iter().any(|code| status_code(&error, code)) {
+    if !leading_client_error(first_line) && PASSING_STATUSES.iter().any(|code| status_code(&error, code)) {
         return FailureClass::Transient;
     }
     if ["403", "404", "422"].iter().any(|code| status_code(first_line, code)) || REFUSED_FIRST_LINE.iter().any(|w| first_line.contains(w)) || said(REFUSED_STRUCTURED) {
@@ -1720,9 +1744,10 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
     if error.trim().is_empty() || is_context_poison_or_refusal(&error) {
         return None;
     }
-    // Nor do files pill-router refused ([`MEDIA_REFUSED`]): the same files
-    // on a fresh process are refused the same way.
-    if MEDIA_REFUSED.iter().any(|said| error.contains(said)) {
+    // Nor do files or a request pill-router refused ([`MEDIA_REFUSED`],
+    // [`ROUTER_REQUEST_REFUSED`]): the same ones on a fresh process are
+    // refused the same way.
+    if MEDIA_REFUSED.iter().chain(ROUTER_REQUEST_REFUSED).any(|said| error.contains(said)) {
         return None;
     }
     let first = error.lines().next().unwrap_or_default();
@@ -2614,24 +2639,32 @@ pub(super) fn request_status_code(error: &str, code: &str) -> bool {
 /// name (`req_8a429f`, `14290`), and not as a line number (`line 503`,
 /// `main.rs:503`).
 pub(crate) fn status_code(error: &str, code: &str) -> bool {
+    status_code_at(error, code).is_some()
+}
+
+/// Where an error first names an HTTP status code as a word of its own, in
+/// bytes, as [`status_code`] reads one.
+fn status_code_at(error: &str, code: &str) -> Option<usize> {
+    status_codes_at(error, code).next()
+}
+
+/// Everywhere an error names an HTTP status code as a word of its own, in
+/// bytes, as [`status_code`] reads one.
+fn status_codes_at<'a>(error: &'a str, code: &'a str) -> impl Iterator<Item = usize> + 'a {
     let bytes = error.as_bytes();
-    let mut from = 0;
-    while let Some(found) = error[from..].find(code) {
-        let at = from + found;
-        let end = at + code.len();
-        from = at + 1;
+    error.match_indices(code).map(|(at, _)| at).filter(move |&at| {
         let before = at.checked_sub(1).map(|i| bytes[i]);
-        let after = bytes.get(end).copied();
+        let after = bytes.get(at + code.len()).copied();
         let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.' || b == b'/';
         if before.is_some_and(word) || after.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            continue;
+            return false;
         }
         // `path.rs:503` and `line 503` are places in code, not statuses.
         if before == Some(b':') && at >= 2 && bytes[at - 2].is_ascii_alphanumeric() {
-            continue;
+            return false;
         }
         if error[..at].trim_end().ends_with("line") {
-            continue;
+            return false;
         }
         // `key=503` is a status only when its key names one (`status=503`,
         // `code=503`, `http_status=503`): `bytes=503` or
@@ -2639,12 +2672,94 @@ pub(crate) fn status_code(error: &str, code: &str) -> bool {
         if before == Some(b'=') {
             let key: String = error[..at - 1].chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect::<Vec<_>>().into_iter().rev().collect::<String>().to_ascii_lowercase();
             if !(key.ends_with("status") || key.ends_with("code") || key == "http") {
-                continue;
+                return false;
             }
         }
+        true
+    })
+}
+
+/// The statuses of a passing limit or overload.
+const PASSING_STATUSES: &[&str] = &["429", "503", "529"];
+
+/// Whether the status an error's headline (`first_line`, lowercase) opens on
+/// is a client error (a 400, 403, 404 or 422), named before any 429, 503 or
+/// 529 there: the request was refused as it is, and a passing status after
+/// it, on that line or below, is one its message quotes (`HTTP 400: upstream
+/// returned (terse 429)`). A passing status named first is the error's own
+/// (`429 Too Many Requests: … 404`), and so is one after a number that only
+/// looks like a client error's (`failed after 400 ms: HTTP 429`:
+/// [`counts_or_places`]).
+fn leading_client_error(first_line: &str) -> bool {
+    let refused = ["400", "403", "404", "422"]
+        .iter()
+        .filter_map(|code| status_codes_at(first_line, code).find(|&at| !counts_or_places(first_line, at, at + code.len())))
+        .min();
+    let passing = PASSING_STATUSES.iter().filter_map(|code| status_code_at(first_line, code)).min();
+    refused.is_some_and(|refused| passing.is_none_or(|passing| refused < passing))
+}
+
+/// What a number is a count of when one of these follows it: a time, a size,
+/// tokens, requests or tries.
+const COUNTED: &[&str] = &[
+    "ms", "s", "sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "h", "hr", "hrs", "hour", "hours", "d", "day", "days", "token", "tokens", "byte", "bytes", "kb", "mb", "gb",
+    "rpm", "tpm", "req", "reqs", "request", "requests", "retry", "retries", "attempt", "attempts", "of",
+];
+
+/// Names of a wait, a place or a count, before its number with a colon or
+/// without (`Retry-After: 400`, `port 404`).
+const MEASURES: &[&str] = &[
+    "retry-after", "retry_after", "retry after", "timeout", "delay", "backoff", "wait", "port", "pid", "length", "size", "count", "limit", "attempt", "step", "position", "index",
+];
+
+/// More of them, only with a colon (`latency: 400`).
+const MEASURE_LABELS: &[&str] = &["latency", "latency_ms", "duration", "duration_ms", "elapsed", "bytes", "tokens"];
+
+/// Words that lead to a number that is no status, only without a colon
+/// (`after 400`, `retry in 400`; `body: 400 Bad Request` is one).
+const MEASURE_WORDS: &[&str] = &["after", "exceeded", "used", "body", "of", "in", "for"];
+
+/// Whether the number at `at..end` of a lowercase line, one [`status_code`]
+/// reads as a status, is by what stands around it a count, a wait or a place
+/// instead: part of a longer number or a rate (`12,404`, `400/min`), counted
+/// in a unit (`400 ms`, `400 tokens`), or named as one (`"latency_ms":404`,
+/// `Retry-After: 400`, `port 404`). Never one named a status outright (`HTTP
+/// 400 request failed`, `"code": 400`).
+fn counts_or_places(line: &str, at: usize, end: usize) -> bool {
+    let (before, after) = (&line[..at], &line[end..]);
+    let lead = before.trim_end();
+    // `"retry_after":"400"` is its key's as `"retry_after":400` is.
+    let lead = lead.strip_suffix('"').filter(|_| after.starts_with('"')).map_or(lead, str::trim_end);
+    // Whether `text` ends on `word`, whole.
+    let ends = |text: &str, word: &str| text.strip_suffix(word).is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_alphanumeric()));
+    let label = lead.strip_suffix([':', '=']).map(str::trim_end);
+    // A JSON key says what its number is.
+    if let Some(key) = label.and_then(|label| label.strip_suffix(['"', '\''])) {
+        let key = key.trim_end_matches('\\');
+        return !(key.ends_with("status") || key.ends_with("code"));
+    }
+    let named = label.unwrap_or(lead);
+    let named = named.strip_suffix(" of").unwrap_or(named);
+    if ["http", "status", "status code", "status_code", "error code", "error_code"].iter().any(|word| ends(named, word))
+        || named.rsplit(char::is_whitespace).next().is_some_and(|word| word.trim_start_matches(['(', '[', '"']).starts_with("http/"))
+    {
+        return false;
+    }
+    let digit = |b: Option<&u8>| b.is_some_and(u8::is_ascii_digit);
+    let next = after.as_bytes();
+    if before.strip_suffix(',').is_some_and(|rest| digit(rest.as_bytes().last())) || next.first() == Some(&b'/') || (matches!(next.first(), Some(b',' | b'.')) && digit(next.get(1))) {
         return true;
     }
-    false
+    let unit = after.strip_prefix('-').unwrap_or(after).trim_start();
+    let unit = &unit[..unit.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(unit.len())];
+    if COUNTED.contains(&unit) || MEASURES.iter().any(|word| ends(named, word)) {
+        return true;
+    }
+    match label {
+        Some(label) => MEASURE_LABELS.iter().any(|word| ends(label, word)),
+        // Whole words alone: a `sign-in 403` is no `in 403`.
+        None => lead.rsplit(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).next().is_some_and(|word| MEASURE_WORDS.contains(&word)),
+    }
 }
 
 /// The longest wait an error is ever read as naming: a wait or a time
@@ -2913,7 +3028,11 @@ pub(crate) fn limit_of_account(error: &str) -> bool {
     if local_gateway_relay_fault(&error) {
         return false;
     }
-    status_code(&error, "429")
+    // Nor are files or a request pill-router refused, whatever 429 it quotes.
+    if MEDIA_REFUSED.iter().chain(ROUTER_REQUEST_REFUSED).any(|said| error.contains(said)) {
+        return false;
+    }
+    (status_code(&error, "429") && !leading_client_error(error.lines().next().unwrap_or_default()))
         || ["rate limit", "rate-limit", "rate_limit", "ratelimit", "too many requests", "quota", "usage limit", "usage_limit", "limit reached", "limit exceeded", "resource_exhausted", "resource exhausted"]
             .iter()
             .any(|said| error.contains(said))

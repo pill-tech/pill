@@ -47,7 +47,7 @@ use pill_proto::integrations_exec::{
 use pill_proto::{Actor, Applied, MemberId, NodeId, Output, Rejected, ThreadId};
 use serde_json::Value;
 
-use super::{kind, opt_text, owner_only, plan_owner_step, plan_owner_step_for, profile_signed_in_again, signing_way, target_of, Entry, OwnerStep, ANSWER_GRACE};
+use super::{kind, opt_text, owner_only, owner_target_in, plan_owner_step, plan_owner_step_for, profile_signed_in_again, signing_way, Entry, OwnerStep, ANSWER_GRACE};
 use crate::way_in::WayIn;
 
 /// The most live sign-in sessions the hub keeps track of at once.
@@ -484,7 +484,10 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
                 None | Some("login") => {}
                 _ => return Err(Rejected::invalid("a live sign-in runs `step: login` alone: a check or a sign-out runs as `integration.owner_step`")),
             }
-            let target = super::signs_in_default(way, args, target_of(way, args, false).await?).await?;
+            // With no profile named, a kept `default` profile's, as
+            // `integration.owner_step` takes it; for a thread, only one it
+            // sees ([`owner_target_in`]).
+            let target = owner_target_in(way, args, by).await?;
             if let (Some(_), Some(given)) = (&target.row, opt_text(args, "provider")?) {
                 let own = target.entry.provider_of(target.row.as_ref());
                 if own != Some(given.as_str()) {
@@ -502,6 +505,11 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             let auth_way = signing_way(&target.entry, target.row.as_ref(), named.as_deref());
             let accepts_stdin = auth_way.as_ref().is_some_and(|auth_way| auth_way.login_stdin_code);
             if auth_way.as_ref().is_some_and(|auth_way| auth_way.pastes_code()) {
+                // Looked at again here: a `default` profile kept since the
+                // thread's call was weighed may sign in so.
+                if by.is_some() {
+                    return Err(Rejected::invalid(super::PASTED_CODE_IS_THE_OWNERS));
+                }
                 if let Some(why) = files.owner_step_input_missing(&target.node) {
                     return Err(failed(why));
                 }

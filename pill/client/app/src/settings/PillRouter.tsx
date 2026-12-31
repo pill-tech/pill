@@ -23,6 +23,7 @@ import { shortAgo } from "../shell/threadOrder";
 import { agoTight } from "../hive/agoSaid";
 import { FormRow, Sheet, TextIn, Why, uid, useAct } from "./Form";
 import { SwitchSays, createModelSwitches } from "./modelSwitches";
+import { VirtualRows, createFind } from "./virtualList";
 import { Confirm } from "./Overlay";
 import { Btn } from "../kit/Button";
 import { Row as LRow, Sec } from "../kit/Row";
@@ -371,11 +372,9 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
     named: (model) => model,
   });
   const modelOn = (m: Row) => switches.on(str(m.id), m.enabled !== false);
-  const [q, setQ] = createSignal("");
-  const listed = createMemo(() => {
-    const w = q().trim().toLowerCase();
-    return w ? models().filter((m) => str(m.id).toLowerCase().includes(w)) : models();
-  });
+  const enabled = createMemo(() => new Map(models().map((m) => [str(m.id), m.enabled !== false] as const)));
+  const count = createMemo(() => switches.tally(enabled()));
+  const { q, type, asked, found: listed } = createFind(models, (m) => str(m.id));
   const rows = useRows("model", () => ({ kind: "model" }));
   const byApi = createMemo(() => (props.several ? routerApiEntries(pr(), rows()) : []));
   const origins = (m: Row) => (props.several ? tierKinds(m) : []);
@@ -497,30 +496,32 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
           </Show>
           <AddModelsModal open={adding()} onClose={() => setAdding(false)} entries={byApi()} harness={null} by="ability" onRefresh={lookAgain} />
           <Show when={models().length}>
-            <span class="u-set-note">{t("settings.harnesses.modelsOn", { n: models().filter(modelOn).length, n2: models().length })}</span>
+            <span class="u-set-note">{t("settings.harnesses.modelsOn", { n: count(), n2: models().length })}</span>
           </Show>
           <Show when={models().length > 8}>
             <div class="u-set-bar">
               <label class="u-set-find">
                 <span class="sr">{t("settings.harnesses.searchModels")}</span>
-                <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => setQ(e.currentTarget.value)} />
+                <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => type(e.currentTarget.value)} />
               </label>
             </div>
           </Show>
-          <Show when={q().trim() && models().length && !listed().length}>
-            <p class="u-set-none" role="status">{t("settings.harnesses.noModelCalled", { q: q().trim() })}</p>
+          <Show when={asked() && models().length && !listed().length}>
+            <p class="u-set-none" role="status">{t("settings.harnesses.noModelCalled", { q: asked() })}</p>
           </Show>
           <Show when={models().length} fallback={<p class="u-set-none">{t("settings.pillRouter.noModelsSyncedYet")}</p>}>
             <ul class="u-list acx-rows acx-ml" aria-labelledby={modelsId}>
-              <For each={listed()} keyed={(m) => str(m.id)}>
+              <VirtualRows each={listed()} by={(m) => str(m.id)}>
                 {(m) => {
                   const said = uid("prm");
+                  const says = createMemo(() => wireTags(m()).length > 0 || inputs(m()).length > 0 || origins(m()).length > 0 || m().available === false || !!switches.why(str(m().id)) || switches.saving(str(m().id)));
                   return (
                   <li class="acx-m" data-model={str(m().id)}>
                     <LRow
+                      class={says() ? undefined : "pr-bare"}
                       name={str(m().id)}
                       second={
-                        wireTags(m()).length || inputs(m()).length || origins(m()).length || m().available === false || switches.why(str(m().id)) || switches.saving(str(m().id)) ? (
+                        says() ? (
                           <span class={props.several ? "acx-mt acx-quiet" : "acx-mt"}>
                             <For each={origins(m())}>{(k) => <span class="tag pr-origin">{k === "api" ? "API" : t("settings.pillRouter.subscription")}</span>}</For>
                             <span class="ms-words">
@@ -538,7 +539,7 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
                   </li>
                   );
                 }}
-              </For>
+              </VirtualRows>
             </ul>
           </Show>
           <Show when={!asking()}>

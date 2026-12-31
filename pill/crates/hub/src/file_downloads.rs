@@ -1344,7 +1344,7 @@ mod link_tests {
     /// A relay of this hub's own key, not connected.
     fn relay() -> Arc<crate::relay::Relay> {
         let identity = Arc::new(pill_link_client::HubIdentity::from_secret_bytes(&[5; 32]));
-        crate::relay::Relay::new(Some(identity), Duration::from_secs(5), 4)
+        crate::relay::Relay::new(Some(identity), Arc::default(), Duration::from_secs(5), 4)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

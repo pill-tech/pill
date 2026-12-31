@@ -189,6 +189,24 @@ impl Format for Messages {
         }
     }
 
+    /// An empty `thinking_delta`: Claude 5.6 sends one about once a second
+    /// while it thinks with nothing to show yet (a summary comes only at the
+    /// block's end), counted (`estimated_tokens`) only for a caller that
+    /// asked for the count. Uncounted, each is framing; the run is not.
+    fn pulse(&self, name: &str, data: &[u8]) -> bool {
+        let Ok(value) = serde_json::from_slice::<Value>(data) else {
+            return false;
+        };
+        let kind = match name {
+            "" => value.get("type").and_then(Value::as_str).unwrap_or_default(),
+            name => name,
+        };
+        kind == "content_block_delta"
+            && value.get("delta").is_some_and(|delta| {
+                delta.get("type").and_then(Value::as_str) == Some("thinking_delta") && blank_at(delta, "thinking")
+            })
+    }
+
     fn sizes(&self, usage: &Value) -> Sizes {
         let n = |key: &str| usage.get(key).and_then(Value::as_u64);
         // The writes' breakdown by lifetime, where the provider gives it.
@@ -776,6 +794,12 @@ mod tests {
             // Empty thinking that counts nothing is framing.
             ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"","estimated_tokens":0}}"#),
             ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#),
+            // No estimate (`null`, as Claude Code's own streams carry), or
+            // one that is no count of tokens: framing, as if absent.
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"","estimated_tokens":null}}"#),
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"","estimated_tokens":-5}}"#),
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"","estimated_tokens":1.5}}"#),
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"","estimated_tokens":"150"}}"#),
             ("content_block_stop", r#"{"type":"content_block_stop","index":0}"#),
             ("message_delta", r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#),
             ("message_delta", r#"{"type":"message_delta","delta":{"stop_reason":null}}"#),
@@ -794,6 +818,8 @@ mod tests {
             ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}"#),
             // Thinking withheld but counted (Claude 5.6) is something said.
             ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"","estimated_tokens":150}}"#),
+            // The same in a redacted thinking block: no `thinking` at all.
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","estimated_tokens":50}}"#),
             ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{"}}"#),
             ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"s"}}"#),
             ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"new_kind_delta"}}"#),
@@ -812,6 +838,34 @@ mod tests {
             ("content_block_delta", r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"hal"#),
         ] {
             assert_eq!(peek(name, data), Substantive, "{name}: {data}");
+        }
+    }
+
+    /// Claude 5.6's empty `thinking_delta`s while it thinks are pulses,
+    /// counted or not; nothing else is.
+    #[test]
+    fn an_empty_thinking_delta_is_a_pulse_and_nothing_else_is() {
+        let f = Messages;
+        for (name, data) in [
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#),
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"","estimated_tokens":null}}"#),
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"","estimated_tokens":150}}"#),
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","estimated_tokens":50}}"#),
+            ("", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#),
+        ] {
+            assert!(f.pulse(name, data.as_bytes()), "{name}: {data}");
+        }
+        for (name, data) in [
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}"#),
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}"#),
+            ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":""}}"#),
+            ("content_block_start", r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#),
+            ("ping", r#"{"type":"ping"}"#),
+            ("message_start", r#"{"type":"message_start","message":{"id":"m","content":[]}}"#),
+            // Not JSON, or not whole.
+            ("content_block_delta", r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":""#),
+        ] {
+            assert!(!f.pulse(name, data.as_bytes()), "{name}: {data}");
         }
     }
 

@@ -103,6 +103,7 @@ fn integration_session_frames_are_read_and_pushed_as_the_client_reads_them() {
 fn integration_session_events_are_named_and_read_back() {
     for (kind, name) in [
         (EventKind::IntegrationSessionStarted, "integration.session_started"),
+        (EventKind::IntegrationSessionUpdated, "integration.session_updated"),
         (EventKind::IntegrationSessionStopAsked, "integration.session_stop_asked"),
         (EventKind::IntegrationSessionStopping, "integration.session_stopping"),
         (EventKind::IntegrationSessionEnded, "integration.session_ended"),

@@ -40,6 +40,7 @@ fn touched(project: &ProjectId, paths: &[&str], commit: &str) -> Command {
     Command::WikiCheckWatchPaths(WikiCheckWatchPaths {
         project: Some(project.clone()),
         paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+        repo: None,
         commit: Some(commit.into()),
     })
 }
@@ -2175,6 +2176,10 @@ fn an_open_ask_holds_its_pinned_page_against_a_threads_verify_and_write() {
     let checked = w.ok(World::agent(&talk), verify_of(&p, "charter"));
     assert_eq!(events_of(&checked.events, EventKind::WikiVerified).len(), 1);
     assert!(!page(&w, &p, "charter").needs_review);
+    // And withdraws a mark.
+    w.ok(World::agent(&talk), Command::WikiClearReview(WikiClearReview { slug: Some("decisions".into()), ..Default::default() }));
+    let cleared = page(&w, &p, "decisions");
+    assert!(!cleared.needs_review && cleared.stale_reason.is_some());
 
     // The member verifies and writes it himself.
     w.ok(me.clone(), verify_of(&p, "decisions"));

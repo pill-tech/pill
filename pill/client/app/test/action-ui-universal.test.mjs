@@ -1,0 +1,280 @@
+// Any call read without knowing its tool (thread/actionUi/parsers/universal.ts): every integration built in, a custom
+// plugin's, and any tool server's. What a command was given, less its plumbing and any secret; and what came back in the
+// shape it has: JSON in and out of envelopes, tab, comma and space separated rows, Markdown, addresses, words; and an
+// answer cut short, which is never counted. An integration's answers are the hub's own envelope, as a real call gives it.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SYNC_FRAMES, loadMany } from "./ts.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGINS = resolve(HERE, "../../../plugins/integrations");
+const [R, U, S, K, G, M, W] = await loadMany(["thread/actionUi/registry", "thread/actionUi/parsers/universal", "thread/actionUi/shows", "thread/actionUi/parsers/kinds", "thread/actionUi/parsers/github", "thread/actionUi/parsers/messaging", "thread/actionUi/parsers/web"], SYNC_FRAMES);
+const MANIFESTS = readdirSync(PLUGINS, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => ({ id: d.name, ...JSON.parse(readFileSync(join(PLUGINS, d.name, "pill-plugin.json"), "utf8")).runtime }));
+
+const J = JSON.stringify;
+/** What the hub says of a program an integration ran: its keys in order, compact, as it writes it. */
+const ran = (stdout, more = {}) => J({ duration_ms: 412, exit_code: 0, integration: "x", profile: null, stderr: "", stdout, truncated: false, ...more });
+const callOf = (integration, args, more = {}) => ({ kind: "mcp", server: "pill", tool: "integration_exec", input: { integration, args, ...more } });
+const exec = (integration, args, stdout = "", more = {}) => R.present({ integration, state: "done" }, { input: callOf(integration, args, more), output: ran(stdout) });
+/** The same with the whole answer said, kept to `most` bytes. */
+const execAs = (integration, args, output, most) => R.present({ integration, state: "done" }, { input: callOf(integration, args), output }, most);
+const tool = (server, name, input, output = "", state = "done") => R.present({ state, integration: server }, { input: { kind: "mcp", server, tool: name, input }, output });
+const answer = (output) => exec("aws", ["x", "y"], output).sections[0];
+
+test("every built-in integration's call reads: its program, its words, its flags, its rows; a custom plugin's too", () => {
+  assert.ok(MANIFESTS.length >= 249, `${MANIFESTS.length}`);
+  const rows = J([{ id: "9c1185a5c5e9fc54612808977ee8f548", name: "One", status: "active" }, { id: "9c1185a5c5e9fc54612808977ee8f549", name: "Two", status: "paused" }]);
+  for (const m of [...MANIFESTS, { id: "com.example.desk", mode: "cli", command: "desk" }]) {
+    if (m.mode === "cli") {
+      const p = exec(m.id, ["records", "list", "--project", "Atlas", "--json", "--token", "abc"], rows);
+      assert.equal(p.raw.command, `${m.command} records list --project Atlas --json --token abc`, `${m.id}: Raw is the command as it is run`);
+      assert.deepEqual([p.subject.text, p.facts, p.chip], ["records list", [{ k: "Project", v: "Atlas" }], { target: "Atlas", count: "2 records" }], m.id);
+      assert.deepEqual([p.sections[0].kind, p.sections[0].cols.map((c) => c.label), p.sections[0].rows], ["table", ["Name", "Status"], [["One", "active"], ["Two", "paused"]]], m.id);
+    } else {
+      const p = tool(m.id, "list_records", { project: "Atlas" }, rows);
+      assert.deepEqual([p.subject.text, p.facts, p.chip, p.sections[0].kind], ["list_records", [{ k: "Project", v: "Atlas" }], { count: "2 records" }, "table"], m.id);
+    }
+  }
+  // The programs named apart from their integration are the manifests' own, no more and no fewer.
+  assert.deepEqual(U.PROGRAM, Object.fromEntries(MANIFESTS.filter((m) => m.mode === "cli" && m.command && m.command !== m.id).map((m) => [m.id, m.command])));
+});
+
+test("flags: values joined, switches, short ones where their program means that by them, plumbing and secrets left out", () => {
+  const facts = (id, args) => exec(id, args).facts.map((f) => (f.k ? `${f.k}=${f.v}` : f.v));
+  assert.deepEqual(facts("github", ["pr", "list", "-R", "a/b", "-L", "5", "--search=is:open x", "--draft"]), ["Limit=5", "Search=is:open x", "Draft"]);
+  assert.deepEqual(facts("kubectl", ["get", "pods", "-n", "prod", "-o", "wide"]), ["Namespace=prod"]);
+  assert.deepEqual(facts("wacli", ["x", "-n", "5"]), ["N=5"], "no other program's namespace");
+  assert.deepEqual(facts("aws", ["x", "--max-items", "-5", "--query", "a[]", "--output", "json", "--no-cli-pager"]), ["Max items=-5"]);
+  for (const name of ["--token", "--api-key", "--password", "--client-secret", "--access_key", "--auth", "--otp"]) assert.deepEqual(facts("aws", ["x", name, "hunter2"]), [], name);
+  assert.deepEqual(facts("aws", ["x", "--max-tokens", "9"]), ["Max tokens=9"], "a count of tokens is none");
+  assert.equal(exec("emails", ["folder", "note", "a line\nand another"]).subject.text, "folder note …", "a whole text is no word of its command");
+  // What is given to the program it runs: whose it is, never what; a secret by its own name not at all.
+  assert.deepEqual(facts("kubectl", ["run", "web", "--env=DB_PASSWORD=hunter2"]), []);
+  assert.deepEqual(facts("flyctl", ["deploy", "--env", "MODE=hunter2", "--filter", "state=open"]), ["Env=MODE=…", "Filter=state=open"]);
+  assert.equal(exec("flyctl", ["secrets", "set", "DB_PASSWORD=hunter2"]).subject.text, "secrets set …");
+  // A flag by the name of what every object has is a flag like another.
+  for (const name of ["toString", "constructor", "valueOf", "hasOwnProperty"]) assert.deepEqual(facts("github", ["pr", "list", `--${name}`, "x"]).length, 1, name);
+  assert.deepEqual(facts("dev.pill.github", ["pr", "list", "-R", "a/b"]), [], "by its whole id");
+});
+
+test("a tool's arguments are values a person reads, however they were wrapped", () => {
+  const facts = (input) => tool("desk", "make_ticket", input).facts.map((f) => `${f.k}=${f.v}`);
+  assert.deepEqual(facts({ title: "A", labels: ["x", "y"], urgent: true, quiet: false, at: { room: "B", floor: 2 }, none: null, empty: "", apiKey: "sk", n: 0 }), ["Title=A", "Labels=x, y", "Urgent=Yes", "Quiet=No", "At=Room: B, Floor: 2", "N=0"]);
+  assert.doesNotMatch(J(tool("desk", "x", { auth: { token: "hunter2" }, deep: [{ password: "hunter2" }] }).sections), /hunter2/);
+  const run = (input) => R.present({ state: "done" }, { input: { kind: "mcp", server: "pill", tool: "tool_run", input }, output: "" });
+  assert.equal(run({ name: "integration_exec", args: { integration: "cloudflare", args: ["zones", "list"] } }).subject.text, "zones list");
+  assert.equal(run({ name: "integration_exec", args: J({ integration: "cloudflare", args: ["zones", "list"] }) }).subject.text, "zones list", "sent as its own JSON");
+  assert.equal(R.present({}, { input: { kind: "unknown", name: "call_mcp_tool", input: { ServerName: "linear", ToolName: "list_issues", Arguments: { team: "Core" } } }, output: "" }).subject.text, "list_issues");
+  assert.equal(R.present({}, { input: { kind: "unknown", name: "codemode", input: { code: "x()" } }, output: "" }), null, "a script's own call is its source");
+});
+
+test("JSON: a list, one in an envelope or two, a tool server's own, a record a line, plain words, one record", () => {
+  const rows = [{ name: "a", kind: "x" }, { name: "b", kind: "y" }];
+  for (const [what, v] of [["itself", rows], ["result", { success: true, result: rows, errors: [] }], ["one list", { Buckets: rows, Owner: "x" }], ["two deep", { data: { items: rows }, meta: { page: 1 } }], ["a tool server's", { content: [{ type: "text", text: J(rows) }] }], ["its list alone", [{ type: "text", text: J(rows) }]]])
+    assert.deepEqual([answer(J(v)).kind, answer(J(v)).rows.length], ["table", 2], what);
+  assert.equal(answer(rows.map(J).join("\n")).rows.length, 2, "a record a line");
+  assert.deepEqual(answer('["a","b"]').rows, [["a"], ["b"]]);
+  assert.deepEqual(answer(J({ name: "a", password: "hunter2", home: "https://a.example/x/" })).rows, [{ k: "Name", v: "a", mono: false }, { k: "Home", v: "a.example/x", mono: true, href: "https://a.example/x/" }]);
+  assert.equal(answer(J({ a: [{ b: 1 }], c: [{ d: 1 }] })).kind, "text", "two lists: which it is of cannot be told");
+  assert.equal(answer("{}").kind, "text");
+  assert.equal(answer('"x"').kind, "text");
+});
+
+test("a row leads to its own page, never to an address that is not https, nor an API's", () => {
+  const t = answer(J([{ title: "A", url: "https://api.x.example/1", html_url: "https://x.example/1" }, { title: "B", html_url: "javascript:alert(1)" }]));
+  assert.deepEqual([t.cols.map((c) => c.key), t.hrefs], [["title"], ["https://x.example/1", ""]]);
+  assert.equal(answer(J([{ title: "A", url: "http://x.example" }, { title: "B", url: "http://y.example" }])).hrefs, undefined);
+});
+
+test("rows by tabs, by commas and by spaces; prose, logs and ragged lines are words", () => {
+  assert.deepEqual(answer("a\t1\nb\t2").rows, [["a", "1"], ["b", "2"]]);
+  const csv = answer('name,kind,note\nAtlas,app,"one, two"\nHarbor,site,"say ""hi"""\n');
+  assert.deepEqual([csv.cols.map((c) => c.label), csv.rows], [["Name", "Kind", "Note"], [["Atlas", "app", "one, two"], ["Harbor", "site", 'say "hi"']]]);
+  const pods = exec("kubectl", ["get", "pods"], "NAME     READY   LAST SEEN\nweb-0    1/1     3 days ago\napi-10   0/1     \n");
+  assert.deepEqual([pods.chip.count, pods.sections[0].cols.map((c) => c.label), pods.sections[0].rows], ["2 pods", ["Name", "Ready", "Last seen"], [["web-0", "1/1", "3 days ago"], ["api-10", "0/1", ""]]]);
+  for (const words of ["Hello, world\nGood, bye", "a,b\nc", "name,kind\nAtlas", 'a,b\n"x,y', "ERROR  FAILED\nthis line runs right over it", "one\ttwo\nthree", "NAME  NAME\nx     y"]) assert.equal(answer(words).kind, "text", words);
+});
+
+test("Markdown is read as it is written; a log with a mark or two is not", () => {
+  assert.equal(answer("# Notes\n\n- one\n- two").kind, "words");
+  assert.equal(answer("See [the page](https://x.example) for **more**").kind, "words");
+  for (const words of ["# a comment\nx = 1", "- one\n- two", "a ** b ** c", "plain words"]) assert.equal(answer(words).kind, "text", words);
+  const typed = R.present({ state: "done" }, { input: { kind: "exec", command: "cat a.md" }, output: "# Notes\n\n- one" });
+  assert.equal(typed.sections[0].kind, "console", "a command's output is as it printed it");
+});
+
+test("an answer cut short is words, and counted by nobody", () => {
+  for (const cut of ['[{"name":"a"},{"na', "a\t1\nb\t2\n…", "a\t1\nb\t2\n[40 lines truncated]", "a\t1\n(output truncated)\t2"]) {
+    const p = exec("cloudflare", ["zones", "list"], cut);
+    assert.deepEqual([p.sections[0].kind, p.chip], ["text", null], cut);
+  }
+  // Cut at a size with no word of it: a step's 2 KiB, a run's 16 KiB. Whole JSON is whole all the same.
+  const rows = (n) => Array.from({ length: n }, (_, i) => `row-${i}\t${"x".repeat(12)}`).join("\n");
+  const kept = rows(200).slice(0, R.STEP_BYTES);
+  const typed = { integration: "github", state: "done" };
+  const detail = (output) => ({ input: { kind: "exec", command: "gh repo list" }, output });
+  assert.equal(R.cutTo(kept, R.STEP_BYTES), true);
+  assert.equal(R.cutTo("界".repeat(682), R.STEP_BYTES), true, "a character that did not fit left it short of the size");
+  assert.equal(R.cutTo(rows(20), R.STEP_BYTES), false);
+  assert.deepEqual([R.present(typed, detail(kept), R.STEP_BYTES).chip, R.present(typed, detail('[{"name":"a"}]'), R.STEP_BYTES).chip], [null, { count: "1 repo" }]);
+  // Codex keeps an answer's last 32 KiB with no word of it, wherever the line is drawn.
+  const tail = rows(3000).slice(-U.TAIL_BYTES);
+  assert.deepEqual([R.present(typed, detail(tail)).chip, R.present(typed, detail(rows(3000))).chip], [null, { count: "3,000 repos" }]);
+  // As the adapters that say so end one (Pi, Muse, ACP).
+  assert.equal(R.present(typed, detail("a\t1\nb\t2\n… [truncated]")).chip, null);
+});
+
+test("lists the parsers know are not counted either where they were cut", () => {
+  const long = (line, most) => line.repeat(Math.ceil(most / line.length) + 1).slice(0, most);
+  const step = (input, output) => R.present({ state: "done" }, { input, output }, R.STEP_BYTES);
+  const list = { kind: "exec", command: "gh pr list --repo a/b" };
+  const found = step({ kind: "search", pattern: "x" }, long("a.rs:7:let x = 1;\n", R.STEP_BYTES));
+  assert.deepEqual([found.chip, found.tally, found.sections[0].kind], [null, undefined, "matches"], "what is left is shown, its last line, cut in two, left out");
+  assert.equal(R.present({ state: "done", integration: "github" }, { input: list, output: long("7\tSeven is here\n", R.STEP_BYTES) }, R.STEP_BYTES).chip.count, undefined);
+  const web = { kind: "mcp", server: "exa", tool: "web_search_exa", input: { query: "x" } };
+  const pages = step(web, long("Title: One\nURL: https://one.example/a\nText: words\n\n", R.STEP_BYTES));
+  assert.deepEqual([pages.chip, pages.sections[0].kind], [null, "results"]);
+  assert.equal(R.present({ state: "done" }, { input: web, output: "Title: One\nURL: https://one.example/a\n[1200 characters truncated]" }).chip, null);
+});
+
+test("what an integration's program printed is read out of the hub's answer; how it ended, and what it said beside it, are said", () => {
+  const list = ["pr", "list", "--repo", "a/b"];
+  const rows = "8\tEight is here\n7\tSeven is here\n";
+  const well = execAs("github", list, ran(rows));
+  assert.deepEqual([well.chip, well.sections[0].kind], [{ target: "b", count: "2 PRs" }, "records"]);
+  assert.deepEqual([well.raw.printed.output, well.raw.printed.errors, JSON.parse(well.raw.printed.rest)], [rows, "", { duration_ms: 412, exit_code: 0, integration: "x", profile: null }], "Raw has it as it was printed");
+  // In a tool server's own box too, as one harness passes it on.
+  assert.deepEqual(execAs("github", list, J({ content: [{ type: "text", text: ran(rows) }] })).chip, { target: "b", count: "2 PRs" });
+  const bad = execAs("github", list, ran(rows, { exit_code: 4, stderr: "HTTP 401: Bad credentials\n" }));
+  assert.deepEqual([bad.chip, bad.facts[0], bad.tally, bad.sections], [{ target: "b", count: "Exit 4" }, { v: "Exit 4" }, [], [{ kind: "text", text: "HTTP 401: Bad credentials" }, { kind: "text", text: rows.trimEnd() }]]);
+  const mail = execAs("emails", ["message", "send", "To: Maya <m@x.example>\nSubject: A\n\nHi"], ran("", { exit_code: 1, stderr: "cannot send" }));
+  assert.deepEqual([mail.chip, mail.status, mail.sections.map((s) => s.kind)], [{ target: "Maya", count: "Exit 1" }, undefined, ["text", "mail"]], "never said to be sent");
+  const stopped = execAs("github", list, ran(rows, { exit_code: null, stderr: "timed out" }));
+  assert.deepEqual([stopped.chip, stopped.facts.length, stopped.sections[0].text], [{ target: "b" }, 0, "timed out"]);
+  const cut = execAs("github", list, ran(rows, { truncated: true, note: "kept up to 64 KB per stream" }));
+  assert.deepEqual([cut.chip, cut.sections[0].kind], [{ target: "b" }, "text"]);
+  assert.match(cut.raw.printed.rest, /kept up to 64 KB/);
+  assert.equal(execAs("cloudflare", ["zones", "list"], ran('[{"name":"a"}]', { truncated: true })).chip, null, "whole as JSON, and cut all the same");
+  assert.deepEqual(execAs("github", list, ran("", { stderr: "no pull requests match your search" })).sections, [{ kind: "text", text: "no pull requests match your search" }]);
+  const { stdout, ...filed } = JSON.parse(ran(""));
+  assert.deepEqual(execAs("github", list, J({ ...filed, output_file: "/w/prs.json" })).sections, [{ kind: "facts", rows: [{ k: "Output file", v: "/w/prs.json", mono: true }] }]);
+  // Another tool's answer of the same shape is its own.
+  assert.equal(tool("desk", "run_it", { a: 1 }, ran("x")).sections[0].kind, "facts");
+});
+
+test("an answer of the hub's cut inside itself says how it ended and what it had printed, and counts nothing", () => {
+  const pods = `NAME    READY\n${Array.from({ length: 200 }, (_, i) => `web-${i}   1/1 "q" \\ é`).join("\n")}`;
+  const whole = ran(pods);
+  for (let most = R.STEP_BYTES - 12; most <= R.STEP_BYTES; most++) {
+    const kept = new TextDecoder().decode(new TextEncoder().encode(whole).slice(0, most)).replace(/\ufffd$/, "");
+    const p = execAs("kubectl", ["get", "pods", "--namespace", "payments"], kept, R.STEP_BYTES);
+    assert.deepEqual([p.chip, p.sections.length, p.sections[0].kind], [{ target: "payments" }, 1, "text"], `${most}`);
+    assert.ok(pods.startsWith(p.sections[0].text) && p.sections[0].text.length > 1000, `${most}: its own words, no JSON of them`);
+  }
+  const marked = execAs("kubectl", ["get", "pods"], `${whole.slice(0, 900)}\n… [truncated]`);
+  assert.ok(pods.startsWith(marked.sections[0].text) && marked.chip === null);
+  const bad = execAs("kubectl", ["get", "pods"], ran(pods, { exit_code: 1, stderr: 'no "such" thing,"stdout":"x"' }).slice(0, R.STEP_BYTES), R.STEP_BYTES);
+  assert.deepEqual([bad.chip, bad.sections[0].text], [{ count: "Exit 1" }, 'no "such" thing,"stdout":"x"']);
+  assert.equal(U.ranOf('{"name":"a","exit_code"'), null);
+});
+
+test("an edit whose words the node cut says its lines as they were counted before that, or none", () => {
+  const lines = (n) => Array.from({ length: n }, (_, i) => `line ${i}`).join("\n");
+  const clip = (s) => `${s.slice(0, 1024)}…`;
+  const write = { kind: "writeFile", path: "a.ts", content: clip(lines(400)) };
+  const edit = { kind: "editFile", path: "a.ts", old_string: clip(lines(400)), new_string: clip(`${lines(400)}\nand more`) };
+  const step = (input, delta) => R.present({ state: "done", delta }, { input, output: "" }, R.STEP_BYTES);
+  assert.deepEqual([step(write).chip, step(edit).chip], [null, null], "a subagent's: nothing counted before the cut is known");
+  const of = { added: 400, removed: 0 };
+  assert.deepEqual([step(write, of).chip, step(edit, of).chip], [{ delta: of }, { delta: of }], "a script's step: as its folded line says");
+  assert.deepEqual([step(write).sections[0].kind, step(edit).sections.some((s) => s.kind === "diff")], ["diff", false]);
+  const left = { kind: "editFile", path: "a.ts", new_string: "x", "…": "1 more" };
+  assert.equal(step(left).chip, null, "a side left out whole");
+  const whole = { kind: "editFile", path: "a.ts", old_string: "a", new_string: "b…" };
+  assert.deepEqual(R.present({ state: "done" }, { input: whole, output: "" }).chip, { delta: { added: 1, removed: 1 } }, "the thread's own is kept whole, whatever it ends in");
+});
+
+test("a row says its own values alone, and whose page it leads to", () => {
+  const t = answer(J([{ name: "A", constructor: "own", toString: "own" }, { name: "B" }, { name: "C", constructor: "mine" }]));
+  assert.deepEqual(t.rows.map((r) => r.join("|")), ["A|own|own", "B||", "C|mine|"]);
+  const linked = (rows) => exec("aws", ["zones", "list"], J(rows));
+  const one = linked([{ title: "A", url: "https://github.com/a" }, { title: "B", url: "https://github.com/b" }]);
+  assert.deepEqual([one.tally, one.sections[0].cols.length], [["2 zones", "URL github.com"], 1]);
+  const several = linked([{ title: "A", url: "https://github.com/a" }, { title: "B", url: "https://evil.example/github.com" }]);
+  assert.deepEqual(several.sections[0].rows, [["A", "github.com"], ["B", "evil.example"]]);
+  // A name before the host reads as another's page: no link, its words as they came.
+  assert.equal(U.httpsHref("https://github.com@evil.example/x"), "");
+  assert.equal(U.httpsHref("https://maya:hunter2@x.example/"), "");
+  const facts = answer(J({ home: "https://github.com@evil.example/x", docs: "https://GitHub.com\\@evil.example/" })).rows;
+  assert.deepEqual([facts[0].href, facts[1].v], [undefined, "github.com/@evil.example"]);
+});
+
+test("a pull request's page is its repository's and its number's, whatever its record says", () => {
+  const list = (repo, rows) => execAs("github", ["pr", "list", "--repo", repo], ran(J(rows)));
+  assert.equal(list("a/b", [{ number: 7, title: "Seven" }]).sections[0].rows[0].href, "https://github.com/a/b/pull/7");
+  for (const number of ["../../settings?x=1", "7/../../x", "7#x", "12345678", "-7"]) assert.notEqual(list("a/b", [{ number, title: "Seven" }]).sections[0].kind, "records", number);
+  for (const repo of ["../..", "a/..", "./b", "a/b/c"]) {
+    const p = list(repo, [{ number: 7, title: "Seven" }]);
+    assert.deepEqual([p.subject.href, p.sections[0].rows[0].href], [undefined, undefined], repo);
+  }
+});
+
+test("what a count is of is a word the node knows too, word for word", () => {
+  const source = readFileSync(resolve(HERE, "../../../crates/node/src/action_label.rs"), "utf8");
+  const list = (name) => [...new RegExp(`const ${name}: &\\[&(?:'static )?str\\] =\\s*&\\[([\\s\\S]*?)\\];`).exec(source)[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual([...K.KINDS], [...new Set(list("KINDS"))]);
+  assert.deepEqual([...K.SERVICES], list("SERVICES"));
+  assert.deepEqual([...K.ACRONYMS].sort(), [...new Set([...list("ACRONYMS").map((w) => w.toLowerCase()), "route53", "secretsmanager"])].sort());
+  const of = (words) => U.unitOf(words.split(" ").filter(Boolean));
+  // The node's own table (`a_unit_is_a_kind_of_thing`, row_hint.rs).
+  for (const [words, unit] of [
+    ["dns records list", "record"], ["zone list", "zone"], ["ec2 describe-instances", "instance"], ["rds describe-db-instances", "db instance"], ["get pods", "pod"], ["iam list-policies", "policy"], ["list_issues", "issue"], ["items_list", "item"],
+    ["s3 ls", "row"], ["addresses list", "address"], ["get acmes", "row"], ["get pod web", "row"], ["search invoices", "row"], ["search dentist", "row"], ["acme list", "row"], ["search_code", "row"], ["", "row"],
+  ]) assert.equal(of(words), unit, words);
+});
+
+test("hostile and huge answers read in time, as data alone", () => {
+  const started = process.cpuUsage().user;
+  const many = answer(J(Array.from({ length: 20_000 }, (_, i) => ({ name: `<img src=x onerror=alert(${i})>`, n: i }))));
+  assert.equal(many.rows.length, 1000, "a table is made of so many; Raw has them all");
+  assert.equal(many.rows[0][0], "<img src=x onerror=alert(0)>", "text, as it came");
+  for (const long of ["[".repeat(200_000), "a,".repeat(200_000), "A  ".repeat(100_000) + "\nx", "**a".repeat(100_000), "[a](https://".repeat(50_000), `${"\t".repeat(200_000)}x`, `x${"… ".repeat(100_000)}x`]) assert.ok(answer(`x${long}`) && answer(`${long}x`));
+  assert.ok((process.cpuUsage().user - started) / 1e6 < 8, "no pattern runs away");
+  // Each of these was quadratic or worse, and is linear: a few ms, with room for a slow box.
+  const quick = (what, run) => {
+    const at = process.cpuUsage().user;
+    run();
+    const ms = (process.cpuUsage().user - at) / 1000;
+    assert.ok(ms < 150, `${what}: ${Math.round(ms)} ms`);
+  };
+  quick("an address", () => answer(J({ a: ":".repeat(32_768), b: `${":".repeat(40_000)}!`, c: "a.".repeat(20_000) })));
+  quick("a person", () => [" ".repeat(50_000), `${" ".repeat(50_000)}"x"`, `"${'" '.repeat(25_000)}`, "<".repeat(50_000), `a${" ".repeat(50_000)}<`].map((to) => M.person(`${to}x`)));
+  quick("a letter", () => exec("emails", ["message", "send", `To: ${" ".repeat(50_000)}x\n\nHi`]));
+  quick("a jq's columns", () => ["[".repeat(20_000), "[a] | @tsv ".repeat(2_000), `[${"]".repeat(20_000)}`, "[".repeat(3_990), "@tsv".repeat(990)].map(U.jqColumns));
+  quick("a repository", () => exec("github", ["pr", "list", "--repo", `${"/".repeat(50_000)}x`]));
+  quick("an answer of the hub's, cut", () => U.ranOf(ran("\\".repeat(50_000)).slice(0, 80_001)));
+  quick("rows of many keys", () => answer(J(Array.from({ length: 40 }, (_, r) => Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`k${i}`, r]))))));
+  assert.equal(R.present({}, { input: { kind: "mcp", server: "x", tool: "__proto__", input: { constructor: "x" } }, output: "" }).subject.text, "__proto__");
+  assert.equal(exec("constructor", ["x"]).raw.command, "constructor x");
+});
+
+test("nothing here writes markup from an answer", () => {
+  const dir = resolve(HERE, "../src/thread/actionUi");
+  for (const f of readdirSync(dir, { recursive: true }).filter((f) => /\.tsx?$/.test(f))) {
+    const text = readFileSync(join(dir, f), "utf8");
+    assert.doesNotMatch(text, /innerHTML|outerHTML|insertAdjacentHTML|dangerouslySet|document\.write/, f);
+    for (const [a] of text.matchAll(/<a\b[^>]*>/g)) assert.match(a, /rel="noopener noreferrer"/, `${f}: ${a}`);
+  }
+});
+
+test("Find opens a step's drawer to its words, and to Raw where only Raw has them", () => {
+  const p = exec("cloudflare", ["zones", "list", "--project", "Atlas", "--json"], J(Array.from({ length: 30 }, (_, i) => ({ name: `zone-${i}`, id: "9c1185a5c5e9fc54612808977ee8f548" }))));
+  const seen = (q) => S.shows(p, "", false, q);
+  assert.deepEqual([seen("atlas"), seen("ZONE-3"), seen("zone-29"), seen("--json"), seen("9c1185a5"), seen("")], [true, true, false, false, false, false]);
+  const failed = R.present({ state: "failed" }, { input: { kind: "exec", command: "cargo test" }, output: `${"x\n".repeat(40)}the end`, exit_code: 1 });
+  assert.deepEqual([S.shows(failed, "why it failed", true, "why it"), S.shows(failed, "", true, "the end"), S.shows(failed, "", true, "cargo")], [true, true, true]);
+});

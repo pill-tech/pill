@@ -5,6 +5,7 @@
 //
 // Nothing here is kept or logged: not a state, not a return.
 
+import { getPlatform } from "../platform/index";
 import type { OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, PlatformBridge, Unlisten } from "../platform";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
@@ -67,9 +68,21 @@ export const chipOf = (v: CaptureView): string => (v.phase === "starting" || v.p
 /** Whether "Not working?" may stand beside it: while it waits, or its page was closed. Not where the link is asked for. */
 export const offersHelp = (v: CaptureView): boolean => v.phase === "starting" || v.phase === "listening" || (v.phase === "idle" && !!v.word);
 
+/** This computer by any of the names a browser calls it. */
+const THIS_COMPUTER = /^(?:(?:[^.]+\.)*localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)$/i;
+
+/**
+ * Whether this is a browser's page served from another machine (a hub on the tailnet, a hosted page). A provider sends its
+ * sign-in back to `localhost`, which is then the member's own computer: the page there may never load, though its address
+ * has all that is needed. So the paste is offered from the start, beside what goes on listening. Never an app's own window.
+ */
+export function isRemoteWebOrigin(host: string | undefined = (globalThis.location as Location | undefined)?.hostname): boolean {
+  return !!host && !THIS_COMPUTER.test(host) && getPlatform().kind === "web";
+}
+
 /** When "Not working?" comes: a clock of one sign-in, which rings once. */
 export interface HelpClock {
-  /** Its return is listened for: counted from here, unless it is already, or has rung. */
+  /** Its return is listened for: counted from here, unless it is already, or has rung. Rings at once on a page from another machine (`isRemoteWebOrigin`). */
   begin: () => void;
   /**
    * The provider's page was opened: counted anew from here, for `waitMs`, unless it has rung. `anew`: rung or not. From
@@ -138,7 +151,8 @@ export function helpClock(ring: () => void): HelpClock {
     ring();
   }
   return {
-    begin: () => void (due || rung || run(HELP_AFTER_MS)),
+    // Only here, where a loopback address is what is listened on: a page opened (`again`) may come back to Pill's own.
+    begin: () => void (isRemoteWebOrigin() ? now() : due || rung || run(HELP_AFTER_MS)),
     again: (anew = false, waitMs = HELP_AFTER_MS) => {
       if (anew) rung = false;
       if (rung) return;

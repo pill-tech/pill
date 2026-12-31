@@ -19,7 +19,7 @@
 import { For, Match, Show, Switch, createContext, createEffect, createMemo, createSignal, flush, onSettled, untrack, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { closeTo, go, isOtherOutcome, phone, place, type Place } from "../route";
+import { closeTo, go, isOtherOutcome, parentOf, phone, place, type Place } from "../route";
 import { shownPlace, shownScreen } from "../shell/shownPlace";
 import { ScreenTrail } from "../shell/ScreenTrail";
 import { paneWidth } from "../shell/viewport";
@@ -821,7 +821,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
             // entry behind them (else written over), so Back never opens it again.
             const up = parent();
             const at = project();
-            closeTo({ project: at, screen: up ? { kind: "outcome", id: str(up.id) } : { kind: "none" } }, (p) => p.project === at && p.screen.kind === "outcome" && p.screen.id === props.id);
+            closeTo(up ? { project: at, screen: { kind: "outcome", id: str(up.id) } } : parentOf({ project: at, screen: { kind: "outcome", id: props.id } })!, (p) => p.project === at && p.screen.kind === "outcome" && p.screen.id === props.id);
           }
         }}
       >

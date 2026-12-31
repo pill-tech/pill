@@ -71,7 +71,7 @@
         background-color 0.12s linear,
         color 0.12s linear;
     }
-    /* The kit's button keeps its own press and fade (unified.css) beside the lift. */
+    /* The kit's button keeps its own press, and its dimming as it is turned off (unified.css), beside the lift. */
     .bd .u-btn.u-btn {
       transition:
         transform 80ms var(--u-ease-out),

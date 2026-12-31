@@ -14,6 +14,9 @@
 //!   is not one of them; made-up pairing tries lock no real screen out;
 //! - a new relay address is a new connection; a move takes the key with the
 //!   snapshot and the machine left behind lets go of it, and of the relay;
+//! - a hello said inside the end-to-end one is welcomed a round trip sooner,
+//!   once; a command there is never taken; a hub that started again, its keys
+//!   for that gone, welcomes the screen on the same line;
 //! - a relay that goes away, the tries to reach it after and its return are
 //!   on the hub's log, with no key, token or address.
 //!
@@ -24,9 +27,11 @@ use crate::common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use pill_link_client::{connect_device, HubKey, PairingLink, SecureStream};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use pill_link_client::{connect_device, connect_device_with, DeviceOptions, EarlyKey, HubKey, PairingLink, SecureStream};
 use pill_link_server::{Config, Rate, RunningRelay};
-use pill_proto::client::{ClientFrame, FeedFrame};
+use pill_proto::client::{ByeWhy, ClientFrame, FeedFrame, Welcome};
 use pill_proto::WORKSPACE_KEY;
 use pill_sync::codec::{decode, encode, Packing};
 use serde_json::{json, Value};
@@ -640,4 +645,118 @@ async fn a_relay_that_goes_away_is_said_on_the_hubs_log_with_no_secret() {
     for (n, line) in unreached.iter().enumerate() {
         assert!(line.contains("error=\"") && line.contains(" backoff_ms=") && line.ends_with(&format!(" tries={}", n + 1)), "{line}");
     }
+}
+
+fn packed(frame: &Value) -> Vec<u8> {
+    encode(&serde_json::from_value::<ClientFrame>(frame.clone()).unwrap(), Packing::default()).to_vec()
+}
+
+/// The hub's welcome on `line`.
+async fn welcome_on(line: &mut SecureStream) -> Welcome {
+    next_of(line, "a welcome", |f| match f {
+        FeedFrame::Welcome(welcome) => Some(welcome.clone()),
+        FeedFrame::Bye(bye) => panic!("refused: {}", bye.reason),
+        _ => None,
+    })
+    .await
+}
+
+/// The key a welcome gave to say the next hello to.
+fn key_of(welcome: &Welcome) -> EarlyKey {
+    let said = welcome.relay_early_key.as_ref().expect("a key for early frames");
+    let bytes = |text: &str| URL_SAFE_NO_PAD.decode(text).unwrap();
+    EarlyKey { id: bytes(&said.id).try_into().unwrap(), key: bytes(&said.key).try_into().unwrap(), ttl_ms: said.ttl_ms }
+}
+
+/// A stream whose end-to-end hello says `frames`, sealed to `to`.
+async fn said_early(relay: &RunningRelay, key: &HubKey, to: EarlyKey, frames: &[Value]) -> SecureStream {
+    let options = DeviceOptions { early: frames.iter().map(packed).collect(), early_key: Some(to), carry_hello: true, ..DeviceOptions::default() };
+    connect_device_with(&relay.url(), key, options).await.expect("a stream to the hub")
+}
+
+async fn answers(line: &mut SecureStream, n: u64) {
+    say(line, json!({ "t": "ping", "n": n })).await;
+    next_of(line, "the pong", |f| matches!(f, FeedFrame::Pong(p) if p.n == n).then_some(())).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hello_said_early_is_welcomed_and_nothing_that_acts_is_taken_there() {
+    let relay = relay().await;
+    let scratch = Scratch::new("relay-early");
+    let (_hub, mut client, key) = hub_on(&scratch, &relay, &[]).await;
+    let (device, token) = a_device(&mut client, "Pixel");
+    let hello = json!({ "t": "hello", "token": token });
+
+    // A device from before all this, or on its first line: as ever, and given the key for its next.
+    let mut first = connect_device(&relay.url(), &key).await.unwrap();
+    say(&mut first, hello.clone()).await;
+    let to = key_of(&welcome_on(&mut first).await);
+    assert!(to.ttl_ms > 12 * 60 * 60 * 1_000 && to.ttl_ms <= 24 * 60 * 60 * 1_000, "{}", to.ttl_ms);
+
+    let mut line = said_early(&relay, &key, to, &[hello.clone(), json!({ "t": "pace", "low_bandwidth": false })]).await;
+    assert!(line.early_taken());
+    assert_eq!(key_of(&welcome_on(&mut line).await).id, to.id, "the same key for as long as it is handed out");
+    // Both streams go on as any other.
+    answers(&mut line, 5).await;
+    answers(&mut first, 6).await;
+
+    // A command, a pairing or anything but a hello first: the stream ends, and the feed never heard of it.
+    let ping = json!({ "t": "ping", "n": 1 });
+    let pair = json!({ "t": "pair", "token": "pd_x", "name": "Mallory" });
+    let prove = json!({ "t": "device_prove" });
+    let cmd = json!({ "t": "cmd", "id": "relay-early-1", "name": "workspace.set_connection", "args": { "relay": false } });
+    for frames in [vec![hello.clone(), cmd.clone()], vec![hello.clone(), ping], vec![hello.clone(), hello.clone()], vec![pair], vec![prove], vec![cmd]] {
+        let mut line = said_early(&relay, &key, to, &frames).await;
+        assert!(line.early_taken(), "{frames:?}");
+        assert!(next(&mut line).await.is_none(), "{frames:?}");
+    }
+    assert_eq!(relay_status(&mut client)["state"], "connected");
+
+    // A device whose clock is far off is not read early, and is welcomed all the same.
+    let options = DeviceOptions { early: vec![packed(&hello)], early_key: Some(to), now_ms: Some(1), ..DeviceOptions::default() };
+    let mut line = connect_device_with(&relay.url(), &key, options).await.unwrap();
+    assert!(!line.early_taken());
+    welcome_on(&mut line).await;
+
+    // One whose access is gone hears so, with threads to open said behind its hello.
+    client.done("device.revoke", json!({ "device": device }));
+    let open = json!({ "t": "open", "thread": "thr_01JD0000000000000000000001", "have": 0 });
+    for _ in 0..8 {
+        let mut frames = vec![hello.clone()];
+        frames.resize(16, open.clone());
+        let mut line = said_early(&relay, &key, to, &frames).await;
+        assert!(line.early_taken());
+        assert!(matches!(next(&mut line).await, Some(FeedFrame::Bye(bye)) if bye.why == ByeWhy::Token));
+        assert!(next(&mut line).await.is_none());
+    }
+}
+
+/// The hub starts again: the keys it had were in its memory alone. A screen that says its hello to one of them, in the
+/// upgrade, is welcomed on that very line, and given a key of the new process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hello_said_to_a_key_the_hub_lost_is_welcomed_on_the_same_line() {
+    let relay = relay().await;
+    let scratch = Scratch::new("relay-early-lost");
+    let (mut hub, mut client, key) = hub_on(&scratch, &relay, &[]).await;
+    let (_device, token) = a_device(&mut client, "Pixel");
+    let hello = json!({ "t": "hello", "token": token });
+    let mut first = connect_device(&relay.url(), &key).await.unwrap();
+    say(&mut first, hello.clone()).await;
+    let old = key_of(&welcome_on(&mut first).await);
+
+    drop(client);
+    hub.stop();
+    hubs_become(&relay, 0, "the hub to leave").await;
+    hub.start_again();
+    let mut client = hub.client();
+    until("the hub to connect again", || Some(relay_status(&mut client)).filter(|s| s["state"] == "connected")).await;
+
+    let mut line = said_early(&relay, &key, old, std::slice::from_ref(&hello)).await;
+    assert!(!line.early_taken());
+    let new = key_of(&welcome_on(&mut line).await);
+    assert_ne!((new.id, new.key), (old.id, old.key));
+    answers(&mut line, 7).await;
+    let mut line = said_early(&relay, &key, new, &[hello]).await;
+    assert!(line.early_taken());
+    welcome_on(&mut line).await;
 }

@@ -2271,6 +2271,100 @@ async fn a_locked_logins_change_keeps_its_notes_and_totp_key() {
     h.hub.stop().await;
 }
 
+/// What no form shows of a card, in Settings or in an ask.
+fn billing() -> Value {
+    json!({ "billing_name": "A Member", "billing_address": "1 Example Street", "billing_email": "me@example.com", "notes": "For travel alone" })
+}
+
+/// Settings' save of the card `TRIPS` over the one kept, expiring in `year`:
+/// as its sheet sends it, with `extra`.
+fn card_replaced(year: i64, extra: Value) -> Value {
+    let card = over(serde_json::from_str(CARD).unwrap(), json!({ "exp_year": year }));
+    json!({ "name": "TRIPS", "kind": "card", "label": "Trips", "value": over(card, extra).to_string(), "replace": true })
+}
+
+/// The year `TRIPS` expires in, and what no form shows of it.
+fn card_kept(h: &Hubbed) -> (Value, Value) {
+    let kept = sealed_as(h, "TRIPS");
+    let hidden = billing().as_object().unwrap().keys().filter(|key| kept.get(key.as_str()).is_some()).map(|key| (key.clone(), kept[key].clone())).collect();
+    (kept["exp_year"].clone(), Value::Object(hidden))
+}
+
+/// A card written over from Settings keeps the billing details and notes its
+/// sheet never shows; those given are the new ones. Only a card's over a card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_card_changed_in_settings_keeps_its_billing_details() {
+    let h = start_hub("vp-save-card-keeps").await;
+    h.send("secret.save", card_replaced(2030, billing())).await.expect("kept");
+    h.output("secret.save", card_replaced(2034, json!({}))).await;
+    assert_eq!(card_kept(&h), (json!(2034), billing()));
+    let told = listed(&h.list(None), "TRIPS").clone();
+    assert_eq!((&told["label"], &told["meta"]["exp_year"]), (&json!("Trips"), &json!(2034)), "{told}");
+    h.output("secret.save", card_replaced(2035, json!({ "billing_email": "new@example.com", "billing_name": "", "notes": " " }))).await;
+    assert_eq!(card_kept(&h), (json!(2035), over(billing(), json!({ "billing_email": "new@example.com" }))));
+
+    // Together past a secret's most: refused, with nothing written.
+    let long = "x".repeat(40 * 1024);
+    h.output("secret.save", card_replaced(2036, json!({ "notes": long }))).await;
+    let before = h.hub.keys.test_secret("TRIPS").unwrap();
+    assert!(h.refused("secret.save", card_replaced(2037, json!({ "billing_address": long }))).await.contains("with what is kept already"));
+    assert_eq!(h.hub.keys.test_secret("TRIPS").unwrap(), before, "nothing was written");
+
+    // Another kind's over a card, and a card's over another kind.
+    h.output("secret.save", json!({ "name": "TRIPS", "kind": "api_key", "value": API_KEY, "replace": true })).await;
+    assert_eq!(h.hub.keys.test_secret("TRIPS").unwrap().0, API_KEY);
+    h.output("secret.save", card_replaced(2038, json!({}))).await;
+    assert_eq!(card_kept(&h), (json!(2038), json!({})));
+    h.hub.stop().await;
+}
+
+/// With a Vault password on, a card written over from Settings is opened
+/// with that very screen's unlock, for what it is never shown; without it
+/// nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_cards_change_keeps_its_billing_details() {
+    let h = start_hub("vp-save-card-locked").await;
+    h.send("secret.save", card_replaced(2030, billing())).await.expect("kept");
+    h.enable().await;
+    assert!(h.hub.keys.test_secret("TRIPS").is_none(), "the premise: locked");
+    for given in [None, Some("vsu_nope")] {
+        let mut args = card_replaced(2033, json!({}));
+        if let Some(given) = given {
+            args["settings_token"] = json!(given);
+        }
+        assert!(h.refused("secret.save", args).await.contains("Settings' Vault is locked"));
+    }
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    assert_eq!(card_kept(&h), (json!(2030), billing()), "left as it was");
+
+    let (_, token) = h.enable().await;
+    h.output("secret.save", over(card_replaced(2034, json!({ "notes": "" })), json!({ "settings_token": token }))).await;
+    assert!(h.hub.keys.test_secret("TRIPS").is_none(), "locked still");
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    assert_eq!(card_kept(&h), (json!(2034), billing()));
+    h.hub.stop().await;
+}
+
+/// A card whose billing details cannot be told is never written over from
+/// Settings: not one whose value does not read as a card, nor one whose kind
+/// was not read just then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_card_that_does_not_read_is_never_changed_in_settings() {
+    let h = start_hub("vp-save-card-unread").await;
+    h.send("secret.save", card_replaced(2030, billing())).await.expect("kept");
+    let read_again = not_read(&h, "secret_meta", "kind", ("name", "TRIPS"));
+    let refused = h.send("secret.save", card_replaced(2034, json!({}))).await.expect_err("its kind is not told");
+    assert!(matches!(&refused, Rejected::Failed { error } if error.contains("keys.db")), "{refused:?}");
+    read_again();
+    assert_eq!(card_kept(&h), (json!(2030), billing()), "nothing was written");
+
+    sealed_beneath(&h, "TRIPS", r#"{"v":1,"kind":"card","notes":"cut sho"#);
+    let before = h.hub.keys.test_secret("TRIPS").unwrap();
+    assert!(h.refused("secret.save", card_replaced(2034, json!({}))).await.contains("the kept secret could not be read"));
+    assert_eq!(h.hub.keys.test_secret("TRIPS").unwrap(), before, "nothing was written");
+    h.hub.stop().await;
+}
+
 /// A login written over while what is noted of it cannot be read is
 /// refused as failed, never taken for one with nothing to carry over: its
 /// value, notes and TOTP key stay as they were, and the same save sent
@@ -2931,7 +3025,7 @@ async fn a_custom_secret_written_over_by_an_answer_keeps_its_other_fields() {
     let ask = raise(&mut agent, custom_part(&keys.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
     let all: serde_json::Map<String, Value> = keys.iter().map(|key| (key.clone(), json!("x"))).collect();
     let refused = h.send("ask.answer", written_over(&ask, &custom_of(Value::Object(all)))).await.expect_err("17 fields");
-    assert!(why(&refused).contains("1 to 16 fields"), "{refused:?}");
+    assert!(why(&refused).contains("at most 16 fields"), "{refused:?}");
     assert_eq!(h.hub.keys.test_secret("BANK").unwrap(), before, "nothing was written");
     assert_eq!(h.client().ask_row(&ask)["state"], "open");
     h.hub.stop().await;
@@ -3080,6 +3174,68 @@ async fn a_totp_key_written_over_by_an_answer_keeps_its_issuer_and_account() {
     h.hub.stop().await;
 }
 
+/// A locked TOTP key kept with no issuer and no account, and noted so, has
+/// none to lose: an answer that names neither is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_totp_key_with_no_names_is_written_over_by_an_answer() {
+    let h = start_hub("vp-ask-totp-bare").await;
+    let (_, thread) = h.project_and_thread();
+    h.send("secret.save", json!({ "name": "CODES", "kind": "totp", "value": SEED })).await.expect("kept");
+    let meta = listed(&h.list(None), "CODES")["meta"].clone();
+    assert_eq!((&meta["issuer"], &meta["account"]), (&json!(""), &json!("")), "the premise: {meta}");
+    h.enable().await;
+    let ask = raise(&mut h.thread(&thread), secret_part("CODES", "totp")).unwrap();
+    h.send("ask.answer", written_over(&ask, NEW_SEED)).await.expect("written over, locked");
+    assert!(h.hub.keys.test_secret("CODES").is_none(), "locked still");
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    let kept = sealed_as(&h, "CODES");
+    assert_eq!((&kept["secret"], &kept["issuer"], &kept["account"]), (&json!(NEW_SEED), &json!(""), &json!("")));
+    h.hub.stop().await;
+}
+
+/// A locked TOTP key whose issuer or account is not noted is written over
+/// only by an answer that gives what is not: nothing is lost unsaid.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_totp_keys_unnoted_names_are_the_answers_to_give() {
+    let h = start_hub("vp-ask-totp-unnoted").await;
+    let (_, thread) = h.project_and_thread();
+    let mut agent = h.thread(&thread);
+    let key = |secret: &str, issuer: &str, account: &str| json!({ "secret": secret, "issuer": issuer, "account": account }).to_string();
+    let noted_issuer = Some(r#"{"issuer":"Bank"}"#);
+    // What is noted, the names answered, and those kept (none: refused).
+    for (meta, (issuer, account), kept) in [
+        (None, ("Shop", "you"), Some(("Shop", "you"))),
+        (Some("{}"), ("Shop", "you"), Some(("Shop", "you"))),
+        (Some(r#"{"issuer":7,"account":null}"#), ("Shop", "you"), Some(("Shop", "you"))),
+        (noted_issuer, ("", "you"), Some(("Bank", "you"))),
+        (noted_issuer, ("Shop", " "), None),
+        (Some("{}"), ("Shop", ""), None),
+        (None, (" ", "you"), None),
+    ] {
+        h.send("secret.save", json!({ "name": "CODES", "kind": "totp", "value": key(SEED, "Bank", "me"), "replace": true })).await.expect("kept");
+        h.enable().await;
+        noted_beneath(&h, "CODES", meta);
+        let ask = raise(&mut agent, secret_part("CODES", "totp")).unwrap();
+        let answered = h.send("ask.answer", written_over(&ask, &key(NEW_SEED, issuer, account))).await;
+        let (secret, issuer, account) = match kept {
+            Some((issuer, account)) => {
+                answered.unwrap_or_else(|refused| panic!("{meta:?}: {refused:?}"));
+                (NEW_SEED, issuer, account)
+            }
+            None => {
+                let refused = answered.expect_err("what it would lose is not told");
+                assert!(matches!(&refused, Rejected::NotAllowed { .. }) && why(&refused).contains("locked by the Vault password"), "{meta:?}: {refused:?}");
+                assert_eq!(h.client().ask_row(&ask)["state"], "open");
+                (SEED, "Bank", "me")
+            }
+        };
+        h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+        let now = sealed_as(&h, "CODES");
+        assert_eq!((&now["secret"], &now["issuer"], &now["account"]), (&json!(secret), &json!(issuer), &json!(account)), "{meta:?}");
+    }
+    h.hub.stop().await;
+}
+
 /// A kept secret that opens but does not read as the kind it is noted as may
 /// hold what no form shows: an answer over it is refused, with nothing
 /// written and the ask left open.
@@ -3184,11 +3340,32 @@ async fn an_answer_and_what_is_kept_stay_within_a_secrets_most() {
     let before = h.hub.keys.test_secret("BANK").unwrap();
     let ask = raise(&mut h.thread(&thread), custom_part(&["pin"])).unwrap();
     let refused = h.send("ask.answer", written_over(&ask, &custom_of(json!({ "pin": long })))).await.expect_err("80 KiB");
-    assert!(why(&refused).contains("at most 64 KiB"), "{refused:?}");
+    // The app tells it from an answer too long by itself (`client/app/src/asks/refusal.ts`).
+    assert!(why(&refused).contains("at most 64 KiB, and with what is kept"), "{refused:?}");
     assert_eq!(h.hub.keys.test_secret("BANK").unwrap(), before, "nothing was written");
     assert_eq!(h.client().ask_row(&ask)["state"], "open");
     h.send("ask.answer", written_over(&ask, &custom_of(json!({ "pin": "1111" })))).await.expect("written over");
     assert_eq!(sealed_as(&h, "BANK")["fields"], json!({ "user": long, "pin": "1111" }));
+    h.hub.stop().await;
+}
+
+/// A custom secret's answer that would make more fields with those kept than
+/// one holds is refused, with nothing written; one that fits is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_and_what_is_kept_stay_within_a_secrets_fields() {
+    let h = start_hub("vp-ask-fields-full").await;
+    let (_, thread) = h.project_and_thread();
+    let fields: serde_json::Map<String, Value> = (0..15).map(|i| (format!("field{i}"), json!("kept"))).collect();
+    h.send("secret.save", json!({ "name": "BANK", "kind": "custom", "value": custom_of(Value::Object(fields)) })).await.expect("kept");
+    let before = h.hub.keys.test_secret("BANK").unwrap();
+    let ask = raise(&mut h.thread(&thread), custom_part(&["pin", "user"])).unwrap();
+    let refused = h.send("ask.answer", written_over(&ask, &custom_of(json!({ "pin": "1111", "user": "me" })))).await.expect_err("17 fields");
+    // The app tells it by these words (`client/app/src/asks/refusal.ts`).
+    assert!(why(&refused).contains("at most 16 fields"), "{refused:?}");
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap(), before, "nothing was written");
+    assert_eq!(h.client().ask_row(&ask)["state"], "open");
+    h.send("ask.answer", written_over(&ask, &custom_of(json!({ "pin": "1111" })))).await.expect("16 fields");
+    assert_eq!(sealed_as(&h, "BANK")["fields"].as_object().unwrap().len(), 16);
     h.hub.stop().await;
 }
 

@@ -14,7 +14,9 @@ use std::collections::BTreeMap;
 
 use common::*;
 use pill_proto::command::*;
+use pill_proto::sandbox_jobs::{JobPlacement, PlacementReason};
 use pill_proto::*;
+use pill_record::RecordStore as _;
 
 fn add(name: &str, kind: PlaceKind, location: Where) -> Command {
     Command::PlaceAdd(PlaceAdd {
@@ -1459,6 +1461,11 @@ fn a_credentialed_mcp_address_said_with_its_braces_is_cut_at_start() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A made-up JWT that says it is a sandbox's own token (`"type":"box-scoped"`),
+/// and one that says it is a program's.
+const BOX_JWT: &str = concat!("eyJhbGciOiJIUzI1NiJ9", ".", "eyJ0eXBlIjoiYm94LXNjb3BlZCJ9", ".", "c2lnbmF0dXJl");
+const OTHER_JWT: &str = concat!("eyJhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxIn0", ".", "c2lnbmF0dXJl");
+
 /// The keys an earlier hub kept in jobs, cut as the hub starts: in an ended
 /// job's row and in its events, never in what a job yet to run runs; a clean
 /// row is not written, and the next start writes nothing.
@@ -1467,7 +1474,7 @@ fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
     use pill_record::RecordStore;
     let hub_id = "abcdefghijklmnopqrstuvwxyz234567";
     let (key, token) = ("pv-s3cr3t-key-01", "Q2FyZHNBcmVQdWJsaWNMaW5rAAAA-_BBBBCCCCDDDDEE");
-    let holds = |text: &str| text.contains(key) || text.contains(token) || text.contains("pa55word");
+    let holds = |text: &str| text.contains(key) || text.contains(token) || text.contains("pa55word") || text.contains("bx-s3cr3t") || text.contains(BOX_JWT);
     let dir = std::env::temp_dir().join(format!("pill-job-keys-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1479,7 +1486,7 @@ fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
     let worker = w.thread(Some(&p), "worker");
     w.hub(started()).unwrap();
     let job = |w: &mut World, n: usize, ends: Option<JobState>| -> JobId {
-        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: format!("make t{n}"), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: Some(false), node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: format!("make t{n}"), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: Some(false), node: None, folder: None, if_allowed: false };
         let id: JobId = made(&w.ok(World::agent(&worker), Command::JobStart(start)));
         let state = ends.unwrap_or(JobState::Running);
         w.hub(Command::HubJobState(JobStateSet { job: id.clone(), state, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();
@@ -1494,6 +1501,10 @@ fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
         (JobState::Done, format!(r#"echo '{{"u":"https:\/\/r\/d\/{hub_id}\/{token}"}}'"#), format!(r#"echo '{{"u":"https:\/\/r\/d\/{hub_id}\/[redacted]"}}'"#)),
         (JobState::Done, format!("u=https%3A%2F%2Fr%2Fd%2F{hub_id}%2F{token}"), format!("u=https%3A%2F%2Fr%2Fd%2F{hub_id}%2F[redacted]")),
         (JobState::Done, "git clone https://bot:pa55word@git.example/r".to_owned(), "git clone https://***@git.example/r".to_owned()),
+        // A sandbox's own token: by its name, in either case, and alone.
+        (JobState::Done, "ASCII_TOKEN=bx-s3cr3t-01 make".to_owned(), "ASCII_TOKEN=[redacted] make".to_owned()),
+        (JobState::Failed, r#"{"ascii_token": "bx-s3cr3t-02"}"#.to_owned(), r#"{"ascii_token": "[redacted]"}"#.to_owned()),
+        (JobState::Stopped, format!("curl -H 'authorization: bearer {BOX_JWT}' https://h/"), "curl -H 'authorization: bearer [redacted]' https://h/".to_owned()),
     ];
     // A link's slashes each written their own way.
     let mixed = [("/", "%2F"), ("%2f", "/"), (r"\/", "%2f"), ("%2F", r"\/"), ("/", r"\/"), (r"\/", "/")]
@@ -1514,7 +1525,7 @@ fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
     keep_as(&live, &kept[0].1);
     let clean = job(&mut w, 91, Some(JobState::Done));
     let near = job(&mut w, 92, Some(JobState::Done));
-    keep_as(&near, "ls /d/data https://h/?a@b && echo _token=");
+    keep_as(&near, &format!("ls /d/data https://h/?a@b && echo _token= $ASCII_TOKEN {OTHER_JWT}"));
     let row = |w: &World, id: &JobId| w.store.find::<Job>(id.as_str()).unwrap().unwrap();
     // One let go of, as `retire` leaves it: only its events say its command.
     let retired = job(&mut w, 93, Some(JobState::Done));
@@ -1584,4 +1595,338 @@ fn a_job_row_no_longer_read_is_cut_at_a_new_revision() {
     assert!(rev == said && rev as u64 > before.0 && rev as u64 <= w.store.revision().0, "{rev} {said}");
     drop(raw);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A record as an earlier hub may leave it: jobs whose rows and events keep
+/// a link's key whole, written past the hub, and what a start cuts of them.
+struct KeptKeys {
+    w: World,
+    raw: rusqlite::Connection,
+    dir: std::path::PathBuf,
+    worker: ThreadId,
+    provider: SandboxProviderId,
+}
+
+/// A command with a preview's key in it, and as it is cut.
+const WHOLE: &str = "curl 'https://h/?_token=pv-s3cr3t-key-01&x=1'";
+const CUT: &str = "curl 'https://h/?_token=[redacted]&x=1'";
+
+/// A start's mark of how far the jobs are cut: the rules' version, the
+/// jobs' revision and the events' number.
+type Mark = (i64, i64, i64);
+
+/// The rules' version a start cuts by now.
+const RULES: i64 = 2;
+
+impl KeptKeys {
+    fn new(name: &str) -> KeptKeys {
+        let dir = std::env::temp_dir().join(format!("pill-job-keys-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+        let add = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None };
+        w.ok(w.member(), Command::SandboxProviderAdd(add));
+        let provider = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+        let project = w.project("web");
+        w.hive(&project);
+        let worker = w.thread(Some(&project), "worker");
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        KeptKeys { w, raw, dir, worker, provider }
+    }
+
+    fn start(&mut self) -> Applied {
+        self.w.hub(started()).unwrap()
+    }
+
+    /// Closes the record and opens it again, as a restarted hub does.
+    fn reopen(&mut self) {
+        self.w.store = pill_record::SqliteStore::open(self.dir.join("record.db")).unwrap();
+    }
+
+    fn queued(&mut self, n: usize) -> JobId {
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: self.worker.clone(), command: format!("make t{n}"), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: Some(false), node: None, folder: None, if_allowed: false };
+        made(&self.w.ok(World::agent(&self.worker), Command::JobStart(start)))
+    }
+
+    fn say(&mut self, job: &JobId, state: JobState, placement: Option<JobPlacement>) -> Applied {
+        self.w.hub(Command::HubJobState(JobStateSet { job: job.clone(), state, exit_code: None, reason: None, placement, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap()
+    }
+
+    fn running(&mut self, n: usize) -> JobId {
+        let job = self.queued(n);
+        self.say(&job, JobState::Running, None);
+        job
+    }
+
+    /// A job that ended, its row and events as a hub that cut nothing left
+    /// them: at the revision and the numbers they have.
+    fn ended_whole(&mut self, n: usize) -> JobId {
+        let job = self.running(n);
+        self.say(&job, JobState::Done, None);
+        self.keep_whole(&job);
+        job
+    }
+
+    fn keep_whole(&self, job: &JobId) {
+        self.keep_end_whole(job);
+        assert_eq!(self.raw.execute("UPDATE events SET detail = json_set(detail, '$.command', ?1) WHERE row_id = ?2 AND kind = 'job.asked'", [WHOLE, job.as_str()]).unwrap(), 1);
+    }
+
+    /// As [`KeptKeys::keep_whole`], of a job asked for before the last start
+    /// (which cut what was said then) and ended since.
+    fn keep_end_whole(&self, job: &JobId) {
+        self.keep_row_whole(job);
+        assert_eq!(self.raw.execute("UPDATE events SET detail = json_set(detail, '$.reason', ?1) WHERE row_id = ?2 AND kind = 'job.ended'", [WHOLE, job.as_str()]).unwrap(), 1);
+    }
+
+    fn keep_row_whole(&self, job: &JobId) {
+        assert_eq!(self.raw.execute("UPDATE r_job SET body = json_set(body, '$.command', ?1, '$.log', ?1, '$.output_tail', ?1) WHERE id = ?2", [WHOLE, job.as_str()]).unwrap(), 1);
+    }
+
+    fn body(&self, job: &JobId) -> String {
+        self.raw.query_row("SELECT body FROM r_job WHERE id = ?1", [job.as_str()], |r| r.get(0)).unwrap()
+    }
+
+    fn rev(&self, job: &JobId) -> i64 {
+        self.raw.query_row("SELECT rev FROM r_job WHERE id = ?1", [job.as_str()], |r| r.get(0)).unwrap()
+    }
+
+    fn told(&self, job: &JobId) -> String {
+        self.raw.query_row("SELECT group_concat(detail, ' ') FROM events WHERE row_id = ?1", [job.as_str()], |r| r.get(0)).unwrap()
+    }
+
+    /// Whether the job's row and all its events are cut, or all whole.
+    #[track_caller]
+    fn is_cut(&self, job: &JobId) -> bool {
+        let (row, told) = (self.body(job), self.told(job));
+        let cut = !row.contains("pv-s3cr3t");
+        assert_eq!(cut, !told.contains("pv-s3cr3t"), "the row and the events alike: {row} {told}");
+        assert!(!cut || (row.contains("[redacted]") && told.contains("[redacted]")), "{row} {told}");
+        cut
+    }
+
+    fn mark(&self) -> Option<Mark> {
+        use rusqlite::OptionalExtension;
+        self.raw.query_row("SELECT rules_version, job_rev, event_seq FROM job_key_scrub", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().unwrap()
+    }
+
+    fn set_mark(&self, column: &str, to: i64) {
+        assert_eq!(self.raw.execute(&format!("UPDATE job_key_scrub SET {column} = ?1"), [to]).unwrap(), 1);
+    }
+
+    /// How many jobs and jobs' events the next start would read.
+    fn past_the_mark(&self) -> (i64, i64) {
+        let (_, job_rev, event_seq) = self.mark().unwrap();
+        let jobs = self.raw.query_row("SELECT COUNT(*) FROM r_job WHERE rev > ?1", [job_rev], |r| r.get(0)).unwrap();
+        let events = self.raw.query_row("SELECT COUNT(*) FROM events WHERE seq > ?1 AND row_kind = 'job'", [event_seq], |r| r.get(0)).unwrap();
+        (jobs, events)
+    }
+}
+
+impl Drop for KeptKeys {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn says_it_cut(applied: &Applied) -> bool {
+    applied.events.iter().any(|e| e.detail.get("job_keys_scrubbed").is_some())
+}
+
+/// The first start of a hub that keeps a mark reads every job there is and
+/// notes how far; the next has none to read, writes nothing and says nothing,
+/// and does not look again at what is before the mark.
+#[test]
+fn a_start_cuts_the_jobs_keys_once_and_the_next_reads_only_what_is_new() {
+    let mut k = KeptKeys::new("once");
+    let old: Vec<JobId> = (0..4).map(|n| k.ended_whole(n)).collect();
+    // As a hub before the mark leaves it: no such table.
+    k.raw.execute_batch("DROP TABLE job_key_scrub").unwrap();
+    k.reopen();
+    assert_eq!(k.mark(), None);
+
+    assert!(says_it_cut(&k.start()));
+    assert!(old.iter().all(|job| k.is_cut(job)));
+    let at: i64 = k.raw.query_row("SELECT MAX(rev) FROM r_job", [], |r| r.get(0)).unwrap();
+    let (rules, job_rev, event_seq) = k.mark().unwrap();
+    assert_eq!((rules, job_rev), (RULES, at), "the rows it wrote itself are not read again");
+    assert_eq!(k.past_the_mark(), (0, 0));
+
+    // A clean start: nothing to read, nothing said, no revision taken.
+    k.reopen();
+    let rev = k.w.store.revision();
+    assert!(k.start().events.is_empty());
+    assert_eq!((k.w.store.revision(), k.past_the_mark()), (rev, (0, 0)));
+    let after = k.mark().unwrap();
+    assert!((after.0, after.1) == (RULES, at) && after.2 >= event_seq, "{after:?}");
+
+    // What is before the mark is not read again, whatever it says.
+    k.keep_whole(&old[0]);
+    assert!(!says_it_cut(&k.start()));
+    assert!(!k.is_cut(&old[0]));
+}
+
+/// A job queued or running as a start cuts the others keeps its command, and
+/// however it goes after (its end, a stop before it ran, its removal), as a
+/// hub that cuts nothing at an end leaves it, the next start cuts it: each is
+/// a write past the mark.
+#[test]
+fn a_job_at_work_at_one_start_is_cut_at_the_next_once_it_is_over() {
+    let mut k = KeptKeys::new("active");
+    let (ends, stops, goes, stays) = (k.running(0), k.queued(1), k.running(2), k.running(3));
+    for job in [&ends, &stops, &goes, &stays] {
+        k.keep_row_whole(job);
+    }
+    let before = k.ended_whole(4);
+    k.start();
+    assert!(k.is_cut(&before));
+    for job in [&ends, &stops, &goes, &stays] {
+        assert!(k.body(job).contains(WHOLE), "what runs is its command");
+        assert!(k.rev(job) <= k.mark().unwrap().1, "the premise: before the mark");
+    }
+
+    k.say(&ends, JobState::Failed, None);
+    let member = k.w.member();
+    k.w.ok(member, Command::JobStop(OnJob { job: stops.clone() }));
+    for job in [&ends, &stops] {
+        k.keep_end_whole(job);
+    }
+    // As `Ctx::remove` marks a row gone, its body as it was.
+    let rev = k.w.store.revision().0 as i64;
+    k.raw.execute("UPDATE r_job SET gone = 1, rev = ?1 WHERE id = ?2", rusqlite::params![rev, goes.as_str()]).unwrap();
+
+    assert!(says_it_cut(&k.start()));
+    for job in [&ends, &stops] {
+        assert!(k.is_cut(job));
+    }
+    assert!(!k.body(&goes).contains("pv-s3cr3t"), "{}", k.body(&goes));
+    assert!(k.body(&stays).contains(WHOLE));
+    k.say(&stays, JobState::Done, None);
+    let kept: serde_json::Value = serde_json::from_str(&k.body(&stays)).unwrap();
+    assert_eq!(kept["command"], CUT);
+}
+
+/// A record given back to a hub from before the mark, which writes jobs and
+/// events whole and leaves the mark as it was: the next start of this one
+/// cuts them all, and reads none it had cut before.
+#[test]
+fn what_an_older_hub_writes_after_the_mark_is_cut_and_what_is_before_it_is_not_read() {
+    let mut k = KeptKeys::new("rolled-back");
+    let first = k.ended_whole(0);
+    k.start();
+    assert!(k.is_cut(&first));
+    // A witness before the mark: found again only if it were read again.
+    k.keep_whole(&first);
+    let (mark, was) = (k.mark().unwrap(), k.rev(&first));
+    let later: Vec<JobId> = (1..4).map(|n| k.ended_whole(n)).collect();
+    assert_eq!(k.mark(), Some(mark), "nothing but a start moves it");
+    assert!(later.iter().all(|job| k.rev(job) > mark.1 && !k.is_cut(job)));
+
+    k.reopen();
+    assert!(says_it_cut(&k.start()));
+    assert!(later.iter().all(|job| k.is_cut(job)));
+    assert!(!k.is_cut(&first), "not read again");
+    assert_eq!(k.rev(&first), was);
+}
+
+/// A change that writes a job and says no event leaves the record's revision
+/// as it was, so the next change writes at the revision that job has already.
+/// The mark is never past what the history holds, so a job an older hub ends
+/// at that very revision is still past it.
+#[test]
+fn a_job_written_again_at_a_revision_already_used_is_still_past_the_mark() {
+    let mut k = KeptKeys::new("reused");
+    let job = k.running(0);
+    k.start();
+    // It moved to a sandbox: written, with no event.
+    let silent = k.say(&job, JobState::Running, Some(JobPlacement { provider: k.provider.clone(), reason: PlacementReason::Primary }));
+    let used = k.rev(&job);
+    assert!(silent.events.is_empty() && used as u64 > k.w.store.revision().0, "the premise: {used} {:?}", k.w.store.revision());
+    assert!(k.start().events.is_empty(), "the premise: a start that takes no revision");
+    assert!(k.mark().unwrap().1 < used, "{:?} {used}", k.mark());
+
+    k.say(&job, JobState::Done, None);
+    assert_eq!(k.rev(&job), used, "the premise: the same revision again");
+    k.keep_end_whole(&job);
+    assert!(says_it_cut(&k.start()));
+    assert!(k.is_cut(&job));
+}
+
+/// The mark is taken only for what it says: made by other rules, or past the
+/// end of the record's jobs or events (one put together from two copies), or
+/// at no place in them, every job and event is read again.
+#[test]
+fn a_mark_of_other_rules_or_past_the_records_end_has_every_job_read_again() {
+    let mut k = KeptKeys::new("stale-mark");
+    let job = k.ended_whole(0);
+    k.start();
+    for (column, to) in [
+        ("rules_version", 0),
+        ("rules_version", RULES - 1),
+        ("rules_version", RULES + 1),
+        ("job_rev", 1_000_000),
+        ("event_seq", 1_000_000),
+        ("job_rev", -1),
+        ("event_seq", -1),
+    ] {
+        k.keep_whole(&job);
+        assert!(!says_it_cut(&k.start()), "the premise: before the mark, not read");
+        assert!(!k.is_cut(&job), "the premise");
+        k.set_mark(column, to);
+        k.reopen();
+        assert!(says_it_cut(&k.start()), "{column} {to}");
+        assert!(k.is_cut(&job), "{column} {to}");
+        let mark = k.mark().unwrap();
+        assert!(mark.0 == RULES && (0..1_000_000).contains(&mark.1) && (0..1_000_000).contains(&mark.2), "{column} {to}: {mark:?}");
+    }
+}
+
+/// A history that no longer reaches the mark's revision, though the jobs and
+/// the events' numbers do: the hub would give revisions from before the mark
+/// again, so every job and event is read again.
+#[test]
+fn a_mark_past_the_revision_the_history_reaches_has_every_job_read_again() {
+    let mut k = KeptKeys::new("short-history");
+    let job = k.ended_whole(0);
+    k.start();
+    let (_, job_rev, event_seq) = k.mark().unwrap();
+    k.keep_whole(&job);
+    assert!(k.raw.execute("UPDATE events SET rev = ?1 - 1 WHERE rev >= ?1", [job_rev]).unwrap() > 0);
+    let newest = |sql: &str| k.raw.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert!(newest("SELECT MAX(rev) FROM r_job") >= job_rev && newest("SELECT MAX(seq) FROM events") >= event_seq, "the premise: only the history's revision falls short");
+
+    k.reopen();
+    assert!(says_it_cut(&k.start()));
+    assert!(k.is_cut(&job));
+    let reached = k.raw.query_row("SELECT MAX(rev) FROM events", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert!(k.mark().unwrap().1 <= reached, "{:?} {reached}", k.mark());
+}
+
+/// A sandbox's own token that a start by the first rules did not look for,
+/// in jobs and events before its mark, is cut by the first start that does;
+/// the next reads none of them again. Its name with a `=` after it they did
+/// find, as they do a link's `_token=`: so none is given that way here.
+#[test]
+fn a_sandboxs_token_the_first_rules_passed_over_is_cut_at_the_next_start() {
+    let mut k = KeptKeys::new("box-token");
+    let kept = ["ASCII_TOKEN: bx-s3cr3t-01".to_owned(), r#"{"ascii_token": "bx-s3cr3t-02"}"#.to_owned(), format!("echo {BOX_JWT}")];
+    let jobs: Vec<JobId> = (0..kept.len()).map(|n| k.ended_whole(n)).collect();
+    k.start();
+    for (job, whole) in jobs.iter().zip(&kept) {
+        k.raw.execute("UPDATE r_job SET body = json_set(body, '$.command', ?1, '$.log', ?1, '$.output_tail', ?1) WHERE id = ?2", [whole.as_str(), job.as_str()]).unwrap();
+        k.raw.execute("UPDATE events SET detail = json_set(detail, '$.command', ?1) WHERE row_id = ?2 AND kind = 'job.asked'", [whole.as_str(), job.as_str()]).unwrap();
+        k.raw.execute("UPDATE events SET detail = json_set(detail, '$.reason', ?1) WHERE row_id = ?2 AND kind = 'job.ended'", [whole.as_str(), job.as_str()]).unwrap();
+    }
+    k.set_mark("rules_version", 1);
+
+    k.reopen();
+    assert!(says_it_cut(&k.start()));
+    for job in &jobs {
+        for said in [k.body(job), k.told(job)] {
+            assert!(!said.contains("bx-s3cr3t") && !said.contains(BOX_JWT) && said.contains("[redacted]"), "{said}");
+        }
+    }
+    assert_eq!((k.mark().unwrap().0, k.past_the_mark()), (RULES, (0, 0)));
+    assert!(k.start().events.is_empty());
 }

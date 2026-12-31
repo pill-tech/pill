@@ -1,8 +1,7 @@
 /* Settings, Notifications (IM-2, wiki architecture/in-app-messaging-mode §3): a device's one-tap presets. One row of
-   the ledger holding the chips alone (the section names them): Standard, Messaging mode, Quiet, each a pill that is
-   pressed while the device's choices are exactly it, and Custom (a word, not a control) while they are its own. Ink on the
-   pressed one, as the kit's primary; never a colour of its own. They wrap onto a second line where the column is
-   narrow, from the row's start edge. */
+   the ledger holding the chips alone (the section names them): Standard, Messaging mode, Quiet, Off, each a pill that
+   is pressed while the device's choices are exactly it. Ink on the pressed one, as the kit's primary; never a colour of
+   its own. They wrap onto a second line where the column is narrow, from the row's start edge. */
 .us-row.nt-pre {
   display: flex;
   flex-wrap: wrap;
@@ -11,20 +10,93 @@
   gap: 8px;
 }
 .us-row.nt-pre > .u-btn.nt-chip {
-  min-width: 0;
+  min-width: 44px;
   padding: 0 14px;
 }
 .us-row.nt-pre > .u-btn.nt-chip[aria-pressed="true"] {
-  background: var(--u-button);
+  /* The colour alone: under a finger the kit draws a button smaller than its press (background-clip), pressed or not. */
+  background-color: var(--u-button);
   color: var(--u-on-button);
 }
 .us-row.nt-pre[aria-busy="true"] > .u-btn.nt-chip {
   cursor: default;
 }
-.us-row.nt-pre > .u-chip.nt-custom {
-  height: var(--u-tap);
-  padding: 0 14px;
-  background: none;
+/* The four on one line of a 360 phone, inside the panel a list is there (settings-surfaces.css): they share its width, so
+   the first and the last stand on the edges its other rows do. The kit's own least width (56) would push Off under. */
+html[data-u-at="phone"] .us-row.nt-pre {
+  gap: 4px;
+}
+html[data-u-at="phone"] .us-row.nt-pre > .u-btn.nt-chip {
+  flex: 1 1 auto;
+  min-width: 44px;
+  padding: 0 6px;
+}
+/* Custom, beside the section's name: a flat status pill one tone step off the ground, never a ring, never a chip among
+   the ones to press. */
+.nt-presets .us-sec-note:has(> .nt-custom) {
+  display: flex;
+}
+.nt-presets .u-chip.nt-custom {
+  height: 20px;
+  margin-block: -2px;
+  border: 0;
+  box-shadow: none;
+}
+
+/* A row that ends in a full-pill segmented choice: the Push | In-app switcher. Flat tone steps only: no edge, no
+   ring. */
+.us-row.nt-segrow > .us-row-e {
+  min-width: 0;
+}
+.us-row.nt-segrow .u-seg {
+  border: 0;
+  box-shadow: none;
+}
+
+/* The switcher heads the list it tunes. On the phone the two ways run the column's width, and under them, on one line,
+   what the way is and how many are on. */
+.us-row.nt-ch .u-seg > button {
+  min-width: 72px;
+}
+.us-row.nt-ch .us-row-n {
+  font-variant-numeric: tabular-nums;
+}
+html[data-u-at="phone"] .us-row.nt-ch {
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-block: 12px;
+}
+html[data-u-at="phone"] .us-row.nt-ch > .us-row-e {
+  flex: 1 1 100%;
+  order: -1;
+  max-width: none;
+}
+html[data-u-at="phone"] .us-row.nt-ch .u-seg {
+  flex: 1;
+}
+html[data-u-at="phone"] .us-row.nt-ch > .us-row-t {
+  display: flex;
+  flex: 1 1 100%;
+  flex-direction: row-reverse;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+html[data-u-at="phone"] .us-row.nt-ch .us-row-n {
+  font: var(--u-t-small);
+  white-space: nowrap;
+}
+
+/* The lists of switches and choices together. A switch or a choice that cannot be pressed now (its way is off, or every
+   notification) takes its row's words down with it, so a list that lets nothing through never reads as one in use. */
+.nt-list .us-row:is(.us-tog:has(> .us-row-e > .u-switch:disabled), .us-pick:has(select:disabled)) {
   color: var(--u-text-2);
-  font: var(--u-t-ui);
+  cursor: default;
+}
+/* Under a finger past the phone a choice's pill takes the 44 a tap needs (drawn 36): with the row's own 8 round it, its
+   row stood 60 beside a switch's 48. The pill's own margin is the row's, so every row of a list stands the same. */
+@media (pointer: coarse) {
+  html:not([data-u-at="phone"]) .nt-list .us-row.us-pick {
+    padding-block: 2px;
+  }
 }

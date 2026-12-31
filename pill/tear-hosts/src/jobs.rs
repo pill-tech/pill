@@ -363,6 +363,7 @@ impl JobApp {
                     notify_on_end: Some(true),
                     node: None,
                     folder: None,
+                    if_allowed: false,
                 };
                 let applied = self.rec.send(self.rec.member(), Command::JobStart(start));
                 if let Ok(applied) = &applied {

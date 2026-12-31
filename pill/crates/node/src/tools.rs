@@ -98,7 +98,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use pill_proto::ThreadId;
-use pill_proto::tool_run::reads_from_folder;
+use pill_proto::tool_run::{reads_from_folder, through_view};
 use pill_proto::board::{CLAIM_WAIT_MOST, READ_WAIT_MOST};
 use pill_proto::wire::{CancelToolCall, NodeFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec};
 use serde_json::{Value, json};
@@ -172,17 +172,19 @@ const SAVE_TO_FOLDER_WAIT: Duration = Duration::from_secs(600);
 /// long as a save the other way.
 const SEND_TO_NODE: &str = "files_send_to_node";
 /// How long the hub may take over a call whose file it reads where the
-/// thread runs ([`reads_from_folder`]), a piece of up to 1 MiB at a time: it
-/// gives each piece 20 s (its `files::ANSWER`), so 320 s for the 16 MiB a
-/// `deliverable_commit` may hold (its `deliverables::COMMIT_BYTES_MOST`; a
-/// wiki picture holds 8 MiB, a View 2 MiB), and 40 s to keep and record it.
+/// thread runs ([`reads_from_folder`]), a piece of up to 1 MiB at a time: as
+/// long as a save of as much the other way ([`SAVE_TO_FOLDER_WAIT`]). A
+/// `deliverable_commit` or a render's output may hold 64 MiB (the hub's
+/// `deliverables::COMMIT_BYTES_MOST`; a wiki picture holds 8 MiB, a View 2
+/// MiB): 64 pieces at some 9 s each, not every one at the 20 s the hub
+/// allows it (its `files::ANSWER`).
 /// The hub sets no deadline on the whole call: a commit onto a machine's own
 /// file may also read the file as it is now, stage the new one back a chunk
 /// at a time (up to 60 s each) and commit it there (up to 300 s; the hub's
 /// `deliverables` and `file_write`). Waiting this plus [`LONG_POLL_GRACE`]
 /// is a practical bound, not a guarantee the hub answers first: a call that
 /// takes longer is told where to look for what it made ([`late`]).
-const UPLOAD_FROM_FOLDER_WAIT: Duration = Duration::from_secs(360);
+const UPLOAD_FROM_FOLDER_WAIT: Duration = Duration::from_secs(600);
 /// As [`UPLOAD_FROM_FOLDER_WAIT`], for a call that may name many files
 /// ([`UPLOADS_MANY`]): up to 25 MiB each and 128 MiB together (the hub's
 /// `attachments::UPLOAD_MOST`, `way_in::PROMOTED_BYTES_MOST` and
@@ -192,7 +194,14 @@ const UPLOAD_FROM_FOLDER_WAIT: Duration = Duration::from_secs(360);
 const UPLOAD_MANY_FROM_FOLDER_WAIT: Duration = Duration::from_secs(600);
 /// The tools waited for [`UPLOAD_MANY_FROM_FOLDER_WAIT`] when they name a
 /// file to be read.
-const UPLOADS_MANY: &[&str] = &["thread_send_attached", "ask_raise", "ask_update"];
+const UPLOADS_MANY: &[&str] = &["thread_send_attached", "thread_send", "thread_steer", "ask_raise", "ask_update"];
+/// A `sandbox_screen_start` is waited for this long: the hub's own most (its
+/// `sandbox_screens::START_MOST`), a sandbox made, a desktop installed and a
+/// first picture.
+const SCREEN_START_WAIT: Duration = Duration::from_secs(840);
+/// A `sandbox_screen_action` or `sandbox_screen_stop`: an action and the
+/// picture after it at a minute each, or a stop tried again.
+const SCREEN_ACTION_WAIT: Duration = Duration::from_secs(180);
 /// The git tools the hub long-polls (its `long_poll`): each may run git for
 /// up to [`GIT_HANDOFF_WAIT`] in the hub. `git_remote_refs` has a wait of
 /// its own ([`GIT_REMOTE_REFS_WAIT`]); `branch_list`, a read of the hub's
@@ -1155,21 +1164,64 @@ where
 pub struct ToolReply {
     pub text: String,
     pub images: Vec<ToolResultImage>,
+    /// Whether a picture was left out of `images` for not decoding
+    /// ([`with_decodable_images`]): the model is told ([`UNDECODABLE_IMAGE`]).
+    pub undecodable: bool,
+}
+
+/// What a model reads in place of a picture left out of a tool's answer for
+/// not decoding ([`with_decodable_images`]). Never the tool's error: what it
+/// did (a click in a sandbox's screen, say) is done, and is not to be done
+/// again.
+const UNDECODABLE_IMAGE: &str = "[A picture in this answer is empty, damaged or not a real image, so it isn't shown. The rest of the answer stands. Don't open its file as an image: that fails the same way.]";
+
+/// `reply` with only the pictures that decode, each under the type its
+/// bytes say. A model API refuses the whole request over one it cannot
+/// decode (Gemini: `Unable to process input: the file or media data is
+/// empty, corrupted, or malformed`), which ends the turn, and Antigravity
+/// keeps the part in its session, so every later turn is refused too. The
+/// hub knows a picture by its first bytes alone. Decoded off the runtime.
+async fn with_decodable_images(mut reply: ToolReply) -> ToolReply {
+    use base64::Engine as _;
+    if reply.images.is_empty() {
+        return reply;
+    }
+    let carried = reply.images.len();
+    let images = std::mem::take(&mut reply.images);
+    let checked = tokio::task::spawn_blocking(move || {
+        images
+            .into_iter()
+            .filter_map(|image| {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(&image.data).ok()?;
+                let media_type = zeron_harness::pi::decodable_image_mime(&bytes)?.to_owned();
+                Some(ToolResultImage { media_type, ..image })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    // A decoder that panicked judged none of them: none goes.
+    reply.images = checked.unwrap_or_default();
+    reply.undecodable = reply.images.len() < carried;
+    reply
 }
 
 impl From<String> for ToolReply {
     fn from(text: String) -> ToolReply {
-        ToolReply { text, images: Vec::new() }
+        ToolReply { text, ..ToolReply::default() }
     }
 }
 
 /// A `tools/call` result that did not fail, in MCP's shape: its text first,
 /// then each picture as an image content block
-/// (`{"type":"image","data":…,"mimeType":…}`), shared by the stdio relay
-/// and Streamable HTTP ([`serve`]).
+/// (`{"type":"image","data":…,"mimeType":…}`), then [`UNDECODABLE_IMAGE`]
+/// where one was left out; shared by the stdio relay and Streamable HTTP
+/// ([`serve`]).
 pub fn call_result(reply: ToolReply) -> Value {
     let mut content = vec![json!({ "type": "text", "text": reply.text })];
     content.extend(reply.images.into_iter().map(|image| json!({ "type": "image", "data": image.data, "mimeType": image.media_type })));
+    if reply.undecodable {
+        content.push(json!({ "type": "text", "text": UNDECODABLE_IMAGE }));
+    }
     json!({ "content": content, "isError": false })
 }
 
@@ -1571,8 +1623,10 @@ pub(crate) enum CallKind {
 /// `files_save_from_node`, `wiki_asset_save`) writes a file there: told it
 /// may have landed. So does a file sent to a machine
 /// (`files_send_to_node`). `deliverable_commit` is the hub's own tool, no command
-/// of the record's: a retry may make a second deliverable.
-const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save", SEND_TO_NODE, "deliverable_commit"];
+/// of the record's: a retry may make a second deliverable. Nor is
+/// `media_render_update`, which may register a render's output, nor a cloud
+/// sandbox's screen's: a click sent again is a second click.
+const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save", SEND_TO_NODE, "deliverable_commit", "media_render_update", "sandbox_screen_start", "sandbox_screen_action", "sandbox_screen_stop"];
 
 /// The record's reads and commands by the tool names the hub offers them
 /// under (`board.read` as `board_read`): reads that write anything
@@ -1680,9 +1734,14 @@ async fn call(node: &Arc<Node>, thread: &ThreadId, params: Value) -> Result<Tool
     if answers == Answers::Node {
         return wait_on_background(&row.chat, &arguments, |method, params| node.engine.call(method, params)).await.map(ToolReply::from);
     }
-    let frame = ToolCallFrame { call: uuid::Uuid::new_v4().simple().to_string(), thread: thread.clone(), tool: name, arguments, at: now_ms() };
+    let frame = ToolCallFrame { call: uuid::Uuid::new_v4().simple().to_string(), thread: thread.clone(), tool: name.clone(), arguments, at: now_ms() };
     let wait = Duration::from_millis(node.shared.settings().tool_wait_ms.unwrap_or(DEFAULT_WAIT_MS));
-    ask_hub_reply(&node.shared.tools, frame, wait, kind, |frame| node.link.send(NodeFrame::ToolCall(frame))).await
+    let reply = ask_hub_reply(&node.shared.tools, frame, wait, kind, |frame| node.link.send(NodeFrame::ToolCall(frame))).await?;
+    let reply = with_decodable_images(reply).await;
+    if reply.undecodable {
+        tracing::warn!(%thread, tool = %runs_tool, via = %name, "a call's answer carried a picture that does not decode: left out, and the model told");
+    }
+    Ok(reply)
 }
 
 /// Sends `frame` to the hub (`send`) and waits for the answer, as long as
@@ -1713,7 +1772,7 @@ fn settled(result: ToolResult) -> Result<ToolReply, String> {
     match result.error {
         Some(reason) if reason.trim().is_empty() => Err("the hub refused the call and gave no reason".into()),
         Some(reason) => Err(reason),
-        None => Ok(ToolReply { text: result.content, images: result.images }),
+        None => Ok(ToolReply { text: result.content, images: result.images, undecodable: false }),
     }
 }
 
@@ -1820,10 +1879,14 @@ async fn ask_hub_reply(tools: &Tools, frame: ToolCallFrame, wait: Duration, kind
 /// [`UPLOAD_MANY_FROM_FOLDER_WAIT`]) plus the grace; the same tool given its
 /// content inline keeps the settings' time.
 ///
-/// A [`TOOL_RUN`] call is waited for as the call of the tool it runs.
+/// A [`TOOL_RUN`] call is waited for as the call of the tool it runs, and a
+/// `sidebar_page_call` as the call it carries ([`through_view`]).
 pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
     let run = runs(tool, arguments);
     let (tool, arguments) = (run.tool.as_ref(), run.arguments.as_ref());
+    if let Some((carried, arguments)) = through_view(tool, arguments) {
+        return wait_for(carried, &arguments, wait);
+    }
     match tool {
         "recall_ask" => wait.max(RECALL_ASK_WAIT),
         "channel_send" => wait.max(channel_send_wait(arguments)),
@@ -1868,6 +1931,11 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
         // An AppDrop build installed for, read and uploaded where it is (up
         // to 500 MB): as long as the hub may take over every step of it.
         "integration_appdrop_publish" => wait.max(Duration::from_millis(pill_proto::integrations_exec::APPDROP_PUBLISH_MOST_MS) + LONG_POLL_GRACE),
+        // A cloud sandbox made and its screen started, or one thing done on
+        // it and pictured, or the sandbox destroyed: as long as the hub may
+        // take over each (its `sandbox_screens`).
+        "sandbox_screen_start" => wait.max(SCREEN_START_WAIT + LONG_POLL_GRACE),
+        "sandbox_screen_action" | "sandbox_screen_stop" => wait.max(SCREEN_ACTION_WAIT + LONG_POLL_GRACE),
         // Origin's refs listed: as long as the hub gives the whole call.
         "git_remote_refs" => wait.max(GIT_REMOTE_REFS_WAIT + LONG_POLL_GRACE),
         // A git handoff or origin call: the hub's limit on each git command
@@ -2027,14 +2095,30 @@ fn wait_left(tool: &str, arguments: &Value, elapsed: Duration) -> Option<(&'stat
 /// (written into its `name`, or sent as JSON text) is sent again in the
 /// canonical shape, `{"name": <tool>, "args": {...}}`, which every hub reads
 /// the same.
+///
+/// A `sidebar_page_call` of one ([`through_view`]) asks the same in the
+/// `args` of the call it carries, however it was itself reached; `args` that
+/// are no object the hub refuses, and are left as they were.
 fn replayed(mut frame: ToolCallFrame, elapsed: Duration) -> ToolCallFrame {
-    let ((name, left), tool, at, arguments) = {
+    let ((name, left), tool, at, arguments, in_view) = {
         let run = runs(&frame.tool, &frame.arguments);
-        let Some(left) = wait_left(&run.tool, &run.arguments, elapsed) else { return frame };
+        let carried = through_view(&run.tool, &run.arguments);
+        let left = match &carried {
+            Some((tool, arguments)) => wait_left(tool, arguments, elapsed),
+            None => wait_left(&run.tool, &run.arguments, elapsed),
+        };
+        let Some(left) = left else { return frame };
+        let in_view = carried.is_some();
         let arguments = (run.at == ArgsAt::Written).then(|| run.arguments.clone().into_owned());
-        (left, run.tool.into_owned(), run.at, arguments)
+        (left, run.tool.into_owned(), run.at, arguments, in_view)
     };
     let ask = |args: &mut serde_json::Map<String, Value>| {
+        let args = if in_view {
+            let Some(carried) = args.get_mut("args").and_then(Value::as_object_mut) else { return };
+            carried
+        } else {
+            args
+        };
         args.insert(name.to_owned(), json!(left));
         if name == "wait_ms" && tool != "job_start" && let Some(older) = args.get_mut("timeout_ms").filter(|older| !older.is_null()) {
             *older = json!(left);
@@ -2090,6 +2174,9 @@ fn late(tool: &str, wait: Duration, phase: LinkPhase, waiting: usize, kind: Call
         ("deliverable_commit", CallKind::MayRun) => format!(
             "the hub did not answer within {seconds} seconds {stalled}: the commit may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) (or `deliverables_revisions` for an existing deliverable) before retrying to avoid creating a duplicate"
         ),
+        ("media_render_update", CallKind::MayRun) => {
+            format!("the hub did not answer within {seconds} seconds {stalled}: the update may still have been made and its output registered. Check with `media_render_status` before retrying")
+        }
         // Through `tool_run` the hub reads a key only inside `args`.
         (_, CallKind::Command) if attempt.via_tool_run => format!(
             "the hub did not answer within {seconds} seconds {stalled}: the change may still be made. Check before retrying (a new idempotency_key will not deduplicate against this unkeyed attempt; pass the same idempotency_key inside `args` from the first attempt when retries must be once-only)"
@@ -2788,6 +2875,11 @@ mod tests {
         let settings = Duration::from_millis(DEFAULT_WAIT_MS);
         let secs = Duration::from_secs;
         assert_eq!(LONG_POLL_GRACE, secs(30));
+        // A cloud sandbox's screen: made and started, or used, for as long as
+        // the hub may take; a call of one given up on may still run.
+        assert_eq!(wait_for("sandbox_screen_start", &json!({}), settings), secs(840) + LONG_POLL_GRACE);
+        assert_eq!(wait_for("sandbox_screen_action", &json!({ "action": "click" }), settings), secs(180) + LONG_POLL_GRACE);
+        assert!(["sandbox_screen_start", "sandbox_screen_action", "sandbox_screen_stop"].iter().all(|tool| MAY_RUN.contains(tool)));
 
         // The hub's own most for each tool, from `pill_proto::board`.
         assert_eq!(LONG_POLLS, [("board_read", u64::from(READ_WAIT_MOST)), ("board_task_claim", u64::from(CLAIM_WAIT_MOST))]);
@@ -3196,16 +3288,29 @@ mod tests {
             ("ask_update", json!({ "ask": "ask_1", "reason": "r", "blocks": [media("sha256:00")], "replace_parts": [] }), false),
             ("deliverable_commit_revision", json!({}), true),
             ("deliverable_patch", json!({ "deliverable": "del_1" }), true),
+            ("media_render_update", json!({ "render": "rnd_1", "state": "succeeded", "output_file_path": "/w/clips.zip" }), true),
+            ("media_render_update", json!({ "render": "rnd_1", "state": "running", "output_file_path": null }), false),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "file", "path": "icon.svg" } }), true),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": "{\"kind\":\"file\",\"path\":\"icon.svg\"}" }), true),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "brand", "brand": "x" } }), false),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices" }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "path": "out/prs.json" }), true),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "attachment": "att_1", "path": "" }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": [1], "path": null }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page.dataset_put", "args": { "name": "prs", "path": "out/prs.json" } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": { "name": "prs", "data": [1], "path": "" } }), false),
+            ("thread_send", json!({ "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]" }), true),
+            ("thread_send", json!({ "thread": "thr_1", "text": "See /w/a.png" }), false),
+            ("thread_steer", json!({ "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]" }), true),
+            ("thread_steer", json!({ "thread": "thr_1", "text": "hi" }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "thread.send", "args": { "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]" } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "thread.send", "args": { "thread": "thr_1", "text": "hi" } }), false),
         ]
     }
 
     /// A call whose file the hub reads where the thread runs is waited for
-    /// past all the hub may spend reading the largest one, called by its own
-    /// name or through `tool_run` in any shape, a longer setting still
+    /// as long as a save of the largest one (one that may name many, past all
+    /// the hub may spend reading its largest), called by its own name or through `tool_run` in any shape, a longer setting still
     /// winning; the same tool given its content inline, or a field that is
     /// blank, `null` or empty, keeps the settings' time.
     #[test]
@@ -3213,15 +3318,18 @@ mod tests {
         let settings = Duration::from_millis(DEFAULT_WAIT_MS);
         let secs = Duration::from_secs;
         let (one, many) = (UPLOAD_FROM_FOLDER_WAIT + LONG_POLL_GRACE, UPLOAD_MANY_FROM_FOLDER_WAIT + LONG_POLL_GRACE);
-        assert_eq!((one, many), (secs(390), secs(630)));
-        // The largest file in pieces, 20 s for each: 16 MiB (the hub's
-        // `COMMIT_BYTES_MOST`), and 25 MiB of a message's or an ask's, whose
-        // first piece is a small one.
+        assert_eq!((one, many), (secs(630), secs(630)));
+        // The largest file in pieces: 64 MiB (the hub's `COMMIT_BYTES_MOST`)
+        // at 9 s for each, waited for as a save of it is; and 25 MiB of a
+        // message's or an ask's, whose first piece is a small one, at the
+        // whole 20 s for each.
         let pieces = |bytes: u64| bytes.div_ceil(pill_proto::wire::ATTACHMENT_PIECE_MOST);
-        assert!(UPLOAD_FROM_FOLDER_WAIT > secs(20 * pieces(16 << 20)), "past the hub's reads of the largest file");
+        assert_eq!(UPLOAD_FROM_FOLDER_WAIT, SAVE_TO_FOLDER_WAIT, "as long as a save of as much");
+        assert!(UPLOAD_FROM_FOLDER_WAIT > secs(9 * pieces(64 << 20)), "past the hub's reads of the largest file at 9 s a piece");
         assert!(UPLOAD_MANY_FROM_FOLDER_WAIT > secs(20 * (pieces(pill_proto::attach::UPLOAD_MOST) + 1)), "past the hub's reads of the largest file");
         for (tool, args, reads) in folder_reads() {
-            let floor = if ["thread_send_attached", "ask_raise", "ask_update"].contains(&tool) { many } else { one };
+            let carried = through_view(tool, &args).map_or(tool, |(carried, _)| carried);
+            let floor = if ["thread_send_attached", "thread_send", "thread_steer", "ask_raise", "ask_update"].contains(&carried) { many } else { one };
             let held = if reads { floor } else { settings };
             assert_eq!(wait_for(tool, &args, settings), held, "{tool} {args}");
             assert_eq!(wait_for(tool, &args, secs(900)), secs(900), "{tool} {args}: a longer setting still wins");
@@ -3241,14 +3349,14 @@ mod tests {
 
     /// A late upload that went out is told where to look for what it made,
     /// on every surface; one that never left is safe to retry, and a keyed
-    /// command safe to retry with its key. `deliverable_commit` takes no
-    /// key: one given promises nothing.
+    /// command safe to retry with its key. `deliverable_commit` and
+    /// `media_render_update` take no key: one given promises nothing.
     #[test]
     fn a_late_upload_from_the_folder_says_where_to_look_for_it() {
         let spec = |name: &str| ToolSpec { name: name.into(), ..ToolSpec::default() };
-        let full = ["wiki_asset_upload", "deliverable_register", "deliverable_commit", "deliverable_commit_revision", TOOL_RUN].map(spec);
+        let full = ["wiki_asset_upload", "deliverable_register", "deliverable_commit", "deliverable_commit_revision", "media_render_update", TOOL_RUN].map(spec);
         let tiered = [spec(TOOL_RUN)];
-        let head = "the hub did not answer within 390 seconds (phase=hub_unresponsive, node_waiting=1): ";
+        let head = "the hub did not answer within 630 seconds (phase=hub_unresponsive, node_waiting=1): ";
         for (tool, kind, hint) in [
             ("wiki_asset_upload", CallKind::Command, "the upload may still have succeeded. Check with `wiki_asset_list` (retrying the same bytes deduplicates to the same asset)"),
             ("deliverable_register", CallKind::Command, "the registration may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) before retrying"),
@@ -3258,6 +3366,7 @@ mod tests {
                 CallKind::MayRun,
                 "the commit may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) (or `deliverables_revisions` for an existing deliverable) before retrying to avoid creating a duplicate",
             ),
+            ("media_render_update", CallKind::MayRun, "the update may still have been made and its output registered. Check with `media_render_status` before retrying"),
         ] {
             let through = json!({ "name": tool, "args": {} });
             for tools in [&full[..], &tiered[..]] {
@@ -3327,6 +3436,35 @@ mod tests {
         assert_eq!(settled(failed), Err("no".to_owned()));
     }
 
+    /// A picture a model API would refuse never reaches the harness: empty,
+    /// cut short, not base64 or not an image, it is left out, the text kept
+    /// and the model told, and the call is no error. One that decodes goes
+    /// as it came, under the type its bytes say.
+    #[tokio::test]
+    async fn a_picture_that_does_not_decode_is_left_out_and_said() {
+        use base64::Engine as _;
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let png: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0aIDAT\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00IEND\xae\x42\x60\x82";
+        let image = |media_type: &str, data: String| ToolResultImage { media_type: media_type.into(), data };
+        let reply = |images: Vec<ToolResultImage>| ToolReply { text: r#"{"deliverable":"del_1"}"#.into(), images, undecodable: false };
+        let good = image("image/png", b64(png));
+
+        let whole = with_decodable_images(reply(vec![good.clone()])).await;
+        assert_eq!(whole, reply(vec![good.clone()]));
+        assert_eq!(with_decodable_images(reply(vec![image("image/jpeg", b64(png))])).await, whole, "typed by its bytes");
+        assert_eq!(with_decodable_images(reply(Vec::new())).await, reply(Vec::new()));
+
+        let text = json!({ "type": "text", "text": r#"{"deliverable":"del_1"}"# });
+        let told = json!({ "type": "text", "text": UNDECODABLE_IMAGE });
+        for (what, data) in [("empty", String::new()), ("a header alone", b64(&png[..8])), ("cut short", b64(&png[..png.len() / 2])), ("a page", b64(b"<!doctype html>")), ("not base64", "%%%".into())] {
+            let checked = with_decodable_images(reply(vec![image("image/png", data)])).await;
+            assert_eq!(call_result(checked), json!({ "content": [text, told], "isError": false }), "{what}");
+        }
+
+        let mixed = with_decodable_images(reply(vec![image("image/png", b64(&png[..40])), good.clone()])).await;
+        assert_eq!(call_result(mixed), json!({ "content": [text, { "type": "image", "data": good.data, "mimeType": "image/png" }, told], "isError": false }));
+    }
+
     /// Through `run_call` (the stdio relay and Streamable HTTP alike), a
     /// reply with pictures is answered with their image blocks.
     #[tokio::test]
@@ -3334,7 +3472,7 @@ mod tests {
         let calls = Calls::default();
         let (out, mut said) = mpsc::unbounded_channel::<Value>();
         run_call(&calls, json!(5), None, Duration::from_secs(30), &out, async move {
-            Ok::<_, String>(ToolReply { text: "{}".into(), images: vec![ToolResultImage { media_type: "image/jpeg".into(), data: "/9j/".into() }] })
+            Ok::<_, String>(ToolReply { text: "{}".into(), images: vec![ToolResultImage { media_type: "image/jpeg".into(), data: "/9j/".into() }], undecodable: false })
         });
         let answered = said.recv().await.unwrap();
         assert_eq!(answered["id"], json!(5));
@@ -4450,6 +4588,59 @@ mod tests {
         }
         // A direct long poll, as before.
         assert_eq!(replayed(frame("board_read", json!({ "wait": 120 })), secs(45)).arguments, json!({ "wait": 75 }));
+    }
+
+    /// A board read that waits, made through a View (`sidebar_page_call`), is
+    /// waited for as the direct one is, and sent again asking only for the
+    /// `wait` it has left, in the carried call's own `args`, directly and in
+    /// every shape of `tool_run`. Any other call through a View is sent again
+    /// as it was.
+    #[test]
+    fn a_long_poll_through_a_view_is_waited_for_and_sent_again_as_the_direct_one() {
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        let frame = |tool: &str, arguments: Value| ToolCallFrame { call: "c1".into(), thread: thread.clone(), tool: tool.into(), arguments, at: 7 };
+        let secs = Duration::from_secs;
+        let settings = Duration::from_millis(DEFAULT_WAIT_MS);
+        const VIEW: &str = "sidebar_page_call";
+        let call = |said: &str, wait: Value| json!({ "page": "spg_1", "tool": said, "args": { "channel": "ops/", "wait": wait }, "call": "k" });
+        for said in ["board.read", "board_read"] {
+            let (sent, again, gone) = (call(said, json!(120)), call(said, json!(75)), call(said, json!(0)));
+            assert_eq!(wait_for(VIEW, &sent, settings), secs(150), "{said}");
+            assert_eq!(wait_for(VIEW, &sent, secs(900)), secs(900), "{said}: a longer setting still wins");
+            assert_eq!(wait_for(VIEW, &call(said, json!(86_400)), settings), secs(u64::from(READ_WAIT_MOST)) + LONG_POLL_GRACE, "{said}: clamped as the hub clamps it");
+            assert_eq!(replayed(frame(VIEW, sent.clone()), secs(45)), frame(VIEW, again.clone()), "{said}");
+            assert_eq!(replayed(frame(VIEW, sent.clone()), secs(200)), frame(VIEW, gone), "{said}: its wait gone");
+            for (run, rerun) in [
+                (json!({ "name": VIEW, "args": sent }), json!({ "name": VIEW, "args": again })),
+                (json!({ "name": VIEW, "arguments": sent }), json!({ "name": VIEW, "arguments": again })),
+                (json!({ "name": TOOL_RUN, "args": { "name": VIEW, "args": sent } }), json!({ "name": TOOL_RUN, "args": { "name": VIEW, "args": again } })),
+                // In no object of the call: the canonical shape.
+                (json!({ "name": VIEW, "args": sent.to_string() }), json!({ "name": VIEW, "args": again })),
+            ] {
+                assert_eq!(wait_for(TOOL_RUN, &run, settings), secs(150), "{run}");
+                assert_eq!(replayed(frame(TOOL_RUN, run.clone()), secs(45)), frame(TOOL_RUN, rerun), "{run}");
+            }
+        }
+        for sent in [
+            call("board_read", json!(0)),
+            call("board_read", json!(null)),
+            // Refused a View by the hub at once, or no long poll.
+            call("board_task_claim", json!(120)),
+            call("board_search", json!(120)),
+            // A `wait` of the View's call itself is none of the read's.
+            json!({ "page": "spg_1", "tool": "board_read", "args": {}, "wait": 120 }),
+            json!({ "page": "spg_1", "tool": "board_read", "wait": 120 }),
+        ] {
+            assert_eq!(wait_for(VIEW, &sent, settings), settings, "{sent}");
+            assert_eq!(replayed(frame(VIEW, sent.clone()), secs(30)), frame(VIEW, sent.clone()), "{sent}");
+        }
+        // `args` as text, which the hub refuses, and a file read: as they were.
+        for sent in [
+            json!({ "page": "spg_1", "tool": "board_read", "args": "{\"wait\": 120}" }),
+            json!({ "page": "spg_1", "tool": "thread.send", "args": { "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]", "wait": 120 } }),
+        ] {
+            assert_eq!(replayed(frame(VIEW, sent.clone()), secs(30)), frame(VIEW, sent.clone()), "{sent}");
+        }
     }
 
     /// What a late answer is told of a call in any `tool_run` shape: what

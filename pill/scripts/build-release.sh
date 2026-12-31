@@ -14,10 +14,10 @@
 #               folder)
 #
 #   linux    this runner's arch (x86_64 or aarch64). The hub's side
-#            (pill/Cargo.toml: pill-hub, pill-gateway, pill, pill-watchdog,
-#            the channel and sandbox plugins) is glibc, <arch>-unknown-linux-gnu:
-#            pill-hub dlopen()s glibc libraries (its resident dictation
-#            worker). The node's (pill/crates/node: pill-node, pill-shim, pill-printenv) is
+#            (pill/Cargo.toml: pill-hub, pill-dictation-worker, pill-gateway,
+#            pill, pill-watchdog, the channel and sandbox plugins) is glibc,
+#            <arch>-unknown-linux-gnu: pill-dictation-worker, and pill-hub in
+#            its place, dlopen()s glibc libraries. The node's (pill/crates/node: pill-node, pill-shim, pill-printenv) is
 #            static musl, <arch>-unknown-linux-musl (node_targets), so it runs
 #            on any Linux, a cloud sandbox's or a VPS's: both are checked to
 #            be static ELFs (no program interpreter, no NEEDED library),
@@ -67,8 +67,10 @@
 # app (pill/packaging/macos-node): made from that arch's binaries once
 # everything is built (pill/scripts/make-macos-node-app.sh), signed inside
 # out (macos-sign.sh --node-app: ad hoc, or the Developer ID in
-# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh). The Isolated
-# VM's helpers outside it are signed with that Developer ID too
+# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh), then checked
+# again as packed: unpacked from its tarball (packed_node_app), since
+# package.sh sets every file's mode afresh. The Isolated VM's helpers
+# outside it are signed with that Developer ID too
 # (macos-sign.sh --vm-helpers), and each tarball packed is read back: with a
 # Developer ID, every program and library in it, inside PillNode.app and out,
 # must carry PillNode.app's (check-macos-signatures.sh). So one identity signs
@@ -470,10 +472,10 @@ vm_parts() { # arch
 
 exe=""
 [ "$os" = windows ] && exe=".exe"
-bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
+bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-dictation-worker pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 cua_bins=("cua/cua-driver$exe")
 # The hub workspace's packages that build those of bins that are Windows'.
-windows_pkgs=(pill-plugin pill-hub pill-gateway pill-watchdog pill-shim pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
+windows_pkgs=(pill-plugin pill-hub pill-gateway pill-watchdog pill-dictation-worker pill-shim pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 
 # The node's Linux programs (static_bins) each a static ELF: no program
 # interpreter (PT_INTERP) and no shared library it needs (NEEDED), so they
@@ -1120,8 +1122,41 @@ if [ "$os" = windows ]; then
   python3 -I "$here/check-windows-crt.py" --readobj "$PILL_READOBJ" --check-versioninfo --expected-version "$version" "$out/bin/x86_64" || exit 1
 fi
 
+# PillNode.app checked again as packed: package.sh copies the app and sets
+# every file's mode afresh, so the check above, of the app before packing,
+# says nothing of what a Mac unpacks (0.1.1-redpill.35's pill-zoho-cliq
+# passed it and shipped 0644). The packed tarball's app is unpacked into a
+# folder of its own, removed whether it passes or not, and checked whole by
+# check-macos-app.sh: every program and dylib in it executable, Contents/MacOS
+# Mach-O alone, its Info.plist. A failure says what tar or the check said
+# (never kept in a file: the disk may be what is full), and the tarball is
+# removed, so no later `pill-redpill-release --dist` takes it.
+packed_node_app() { # tarball: its PillNode.app checked as unpacked, or say why and fail
+  local tarball="$1" top dir said rc=0
+  top="$(basename "$tarball" .tar.gz)"
+  # No folder, no check: never a removal of an empty or unknown path.
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/pill-packed-node-app.XXXXXX")" || return 1
+  [ -n "$dir" ] && [ -d "$dir" ] || return 1
+  mkdir -p "$dir/x"
+  if ! said="$(tar -xzf "$tarball" -C "$dir/x" "$top/PillNode.app" 2>&1)" || [ ! -d "$dir/x/$top/PillNode.app" ]; then
+    printf '%s\n' "${said:-tar said nothing}" | tail -n 20 | sed "s#^#build-release.sh: ${tarball##*/}: #" >&2
+    echo "build-release.sh: no PillNode.app could be unpacked from ${tarball##*/} to check (above)" >&2
+    rc=1
+  elif ! said="$(bash "$here/check-macos-app.sh" "$dir/x/$top/PillNode.app" 2>&1)"; then
+    # All but what passed: its FAIL lines, wherever they came, and any other.
+    printf '%s\n' "$said" | { grep -v '^ok   ' || true; } | sed "s#^#build-release.sh: ${tarball##*/}: #" >&2
+    echo "build-release.sh: ${tarball##*/} packs PillNode.app wrong: as unpacked it fails check-macos-app.sh" >&2
+    rc=1
+  fi
+  rm -rf "$dir" || true
+  return "$rc"
+}
+
 for a in "${arches[@]}"; do
   bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
+  if [ "$os" = macos ] && [ -d "$out/bin/$a/PillNode.app" ]; then
+    packed_node_app "$out/dist/pill-v$version-$os-$a.tar.gz" || { rm -f "$out/dist/pill-v$version-$os-$a.tar.gz"; exit 1; }
+  fi
   # What is shipped, not what was signed: with a Developer ID, no program or
   # library left ad hoc or another's, beside PillNode.app or inside it.
   if [ "$os" = macos ] && [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -d "$out/bin/$a/PillNode.app" ]; then

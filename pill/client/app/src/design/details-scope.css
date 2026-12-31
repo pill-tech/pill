@@ -50,7 +50,6 @@
 /* ---------- buttons ---------- */
 :where(.bd details) .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--step);color:var(--text);font:var(--t-ui);white-space:nowrap}
 .scr :where(details) .btn.pri{background:var(--button);color:var(--on-button)}
-:where(.bd details) .btn:hover{opacity:.84}
 :where(.bd details) .ib{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2)}
 :where(.bd details) .ib:hover{background:var(--step);color:var(--text)}
 :where(.bd details) :is(.btn,.ib):active{transform:translateY(1px)}

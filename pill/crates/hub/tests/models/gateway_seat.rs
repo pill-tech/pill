@@ -556,6 +556,10 @@ async fn a_member_stop_of_a_running_turn_opens_nothing_its_node_says_it_runs() {
     // Its node, slow to stop, says again it runs the turn: latched.
     w.node.send(&said(&id, LiveState::Running, true)).await;
     node_ends(&mut w, &thread, &id, 2, TurnOutcome::Interrupted).await;
+    // The seat closes a moment after the record ends the turn, as the runner
+    // takes that up. What the node said would keep it open for good, had it
+    // counted: only the node's next word lets go of it.
+    token_is(&mut w.client, &thread, false, "stopped: closed");
     token_stays(&mut w.client, &thread, false, "stopped: what its node said it ran opens nothing");
 
     // The stopped turn's own end let go of the latch (it re-marks nothing,
@@ -689,6 +693,8 @@ async fn a_turn_cut_as_stuck_opens_nothing_its_node_says_it_runs() {
     assert!(cut.contains(":stuck:"), "{cut}");
     w.node.applied(&cut).await;
     wait("the stuck turn, ended in the record", WITHIN, || (w.client.thread(&thread).0["state"] != "running").then_some(()));
+    // A moment after the record ends it, as the runner takes that up.
+    token_is(&mut w.client, &thread, false, "cut as stuck: closed");
 
     // Its node, hung, says again it runs the turn: nothing opens.
     w.node.send(&said(&id, LiveState::Running, true)).await;

@@ -61,6 +61,7 @@ import { openView, useViewsLoaded } from "../views/data";
 import { viewName } from "../views/model";
 import "./search.css";
 import { SyncChromeStatus, SyncHeadLine, SyncOfflineBar } from "../shell/InitialSync";
+import { overviewOffered } from "../project/overviewOffered";
 import { terminalAway, terminalOffered } from "../terminal/offered";
 import { sessionLabel, terminalSessions } from "../terminal/sessions";
 import { openedFrom, searching as open, setSearching as setOpen } from "./state";
@@ -68,9 +69,11 @@ import { openedFrom, searching as open, setSearching as setOpen } from "./state"
 export { open as searching, setOpen as setSearching };
 
 /** What a screen is called: its name's key, said as it is drawn. */
-type ScreenName = Extract<Key, "panels.search.inboxHistory" | `common.${"inbox" | "routines" | "queue" | "files" | "terminal" | "wiki" | "deliverables" | "roles" | "agentActivity" | "views" | "settings"}`>;
+type ScreenName = Extract<Key, "panels.search.inboxHistory" | `common.${"overview" | "inbox" | "routines" | "queue" | "files" | "terminal" | "wiki" | "deliverables" | "roles" | "agentActivity" | "views" | "settings"}`>;
 /** The screens search goes to by name (16a's `goto` part). */
 const SCREENS: Array<[ScreenName, Screen]> = [
+  // A project's, where it lists the outcomes: the sidebar does not then, so "outcomes" finds it too (`ALSO`).
+  ["common.overview", { kind: "overview" }],
   // The view is the Inbox (ruling 45); "Needs you" stays only as a thread's state word.
   ["common.inbox", { kind: "needs" }],
   // Every ask and notice, past ones too (Inbox History), Home's or the project's.
@@ -92,11 +95,18 @@ const SCREENS: Array<[ScreenName, Screen]> = [
 /** What tells a screen "Go to" names from the others: its kind, Inbox History apart from the Inbox. */
 const screenKey = (screen: Screen): string => (screen.kind === "needs" && screen.history ? "needs-history" : screen.kind);
 
-/** Whether a screen is named here: Inbox History and the Terminal only on a hub that offers them, every other always. */
-const screenOffered = (screen: Screen): boolean => !terminalAway(screen) && (!(screen.kind === "needs" && screen.history) || hasFeature("inbox_history"));
+/** Whether a screen is named here: a project's Overview, Inbox History and the Terminal only on a hub that offers them, every other always. */
+const screenOffered = (screen: Screen): boolean => !terminalAway(screen) && (screen.kind !== "overview" || overviewOffered()) && (!(screen.kind === "needs" && screen.history) || hasFeature("inbox_history"));
 
 /** A screen's English name, where the app speaks another language: the words typed find it by either. */
 const englishName = (name: ScreenName): string | undefined => (localeNow() === "en" ? undefined : tIn("en", name));
+
+/** What else a screen is found by: what it holds, in the app's language and in English. */
+const ALSO: Partial<Record<Screen["kind"], "common.outcomes">> = { overview: "common.outcomes" };
+const alsoFound = (screen: Screen): string[] | undefined => {
+  const key = ALSO[screen.kind];
+  return key && [t(key), tIn("en", key)];
+};
 
 /** A screen's name by its key, for Recent. */
 const SCREEN_NAME = new Map<string, ScreenName>(SCREENS.map(([name, screen]) => [screenKey(screen), name]));
@@ -112,6 +122,7 @@ function visitOf(p: Place): FrecencyTarget | null {
   if (s.kind === "view") return { kind: "view", id: s.slug, project: p.project };
   const k = s.kind === "settings" ? "settings-page" : screenKey(s);
   // Files and the Terminal belong to no project (as "Go to" offers them, once, from Home).
+  if (k === "overview" && !(p.project && overviewOffered())) return null;
   if (SCREEN_NAME.has(k)) return { kind: "screen", id: k, project: k === "files" || k === "terminal" ? null : p.project };
   return null;
 }
@@ -327,12 +338,12 @@ function useHits(query: () => string, choice: () => ProjectChoice, text: ReturnT
   const within = (project: string | null) => inChoice(choice(), project);
 
   // Settings is a place (Settings 1): Home's opens the list of areas, a project's its own page there.
-  const openScreen = (screen: Screen, project: string | null) => close(() => (screen.kind === "settings-page" ? go(project ? settingsAt("projects", project) : settingsAt()) : go({ project, screen })));
+  const openScreen = (screen: Screen, project: string | null) => close(() => (screen.kind === "settings-page" ? go(project ? settingsAt("projects", project) : settingsAt()) : go({ project, screen: screen.kind === "overview" && !phone() ? { kind: "none" } : screen })));
   // The project's own screens, then Home's, by the start of the name; any project's by its name first ("cobalt inbox").
   const goTo = createMemo<Hit[]>(() => {
     if (!q()) return [];
     return goToMatches(q(), {
-      screens: SCREENS.filter(([, screen]) => screenOffered(screen)).map(([name, screen]) => ({ key: screenKey(screen), name: t(name), english: englishName(name), screen })),
+      screens: SCREENS.filter(([, screen]) => screenOffered(screen)).map(([name, screen]) => ({ key: screenKey(screen), name: t(name), english: englishName(name), also: alsoFound(screen), screen })),
       here: place().project,
       projects: m.projects().map((p) => ({ id: str(p.id), name: str(p.name), archived: p.state === "archived" })),
       within,

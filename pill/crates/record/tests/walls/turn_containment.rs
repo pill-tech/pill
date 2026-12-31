@@ -56,7 +56,7 @@ fn lab_in(mut w: World) -> Lab {
             name: Some("Lab".into()),
             credential: None,
             fields: Some(SandboxFields::default()),
-            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
+            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }),
             key: None,
             setup_url: None,
             tier: None,
@@ -447,7 +447,7 @@ impl Lab {
 
 /// A job for `thread`, on its own machine or on `node`.
 fn job_on(thread: &ThreadId, node: Option<&NodeId>) -> Command {
-    Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, secret_ask: None, notify_on_end: None, node: node.cloned(), folder: None })
+    Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, secret_ask: None, notify_on_end: None, node: node.cloned(), folder: None, if_allowed: false })
 }
 
 /// What `by` does of a machine by no job, with what each is refused with from
@@ -978,7 +978,7 @@ fn a_vm_turn_set_to_the_machine_since_reaches_nothing_on_it() {
         ..Default::default()
     });
     let connect: Command = serde_json::from_value(serde_json::json!({ "name": "connection.make", "args": { "name": "tracker", "runs_on": { "on": "kind", "kind": "any" }, "backend": { "type": "mcp", "server": "tracker" }, "summary": "" } })).unwrap();
-    let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     let held = [
         (me.clone(), register, "registers no file on a machine"),
         (me.clone(), connect, "inside an Isolated VM never sends"),
@@ -1085,7 +1085,7 @@ fn a_row_from_before_the_last_vm_turn_was_kept_says_none() {
 fn a_job_refused_for_work_left_in_a_vm_says_it_is_that_work() {
     let mut lab = lab();
     let t = lab.thread(Some(lab.vm()));
-    let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     let why = |lab: &mut Lab, by: Actor| match lab.w.refused(by, job.clone()) {
         Rejected::NotAllowed { reason } => reason,
         other => panic!("{other:?}"),

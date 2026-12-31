@@ -182,7 +182,6 @@ export const views: Translated<typeof en> = {
   "switcher.switchView": "切換檢視",
 
   "list.onTheSidebar": "側邊欄中",
-  "list.morePinned": "其他已釘選",
   "list.views": "檢視",
   "list.deliverables": "交付成果",
   "list.wikiDocs": "知識庫文件",

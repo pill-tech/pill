@@ -21,20 +21,20 @@
   "binary_name": "quarto",
   "install": {
     "strategy": "github_release",
-    "version": "1.11.9",
+    "version": "1.11.10",
     "download_urls": {
-      "darwin_arm64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-macos.tar.gz",
-      "darwin_x86_64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-macos.tar.gz",
-      "linux_x86_64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-linux-amd64.tar.gz",
-      "linux_arm64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-linux-arm64.tar.gz",
-      "windows_x86_64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-win.zip"
+      "darwin_arm64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.10/quarto-1.11.10-macos.tar.gz",
+      "darwin_x86_64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.10/quarto-1.11.10-macos.tar.gz",
+      "linux_x86_64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.10/quarto-1.11.10-linux-amd64.tar.gz",
+      "linux_arm64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.10/quarto-1.11.10-linux-arm64.tar.gz",
+      "windows_x86_64": "https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.10/quarto-1.11.10-win.zip"
     },
     "sha256": {
-      "darwin_arm64": "9fc24881f637612d80edbf16d62f01001fc7945a9a0c6ac247199002901e0a6d",
-      "darwin_x86_64": "9fc24881f637612d80edbf16d62f01001fc7945a9a0c6ac247199002901e0a6d",
-      "linux_x86_64": "9d037baa3b38ffac7217edca1d2e53760b0fab4d5749220740a32056e03a1530",
-      "linux_arm64": "8a96da89026c8cba0fc2607f62d99836eae8c5b65465b5d476af16f54c10d191",
-      "windows_x86_64": "eda220a2f39c392f622049de013ddf7b4dfdf019ba877f251be14ce43e5734d1"
+      "darwin_arm64": "aa374b5a9ca579698932daa00e330bf53917f8043bf963685ce126b7d51fa86f",
+      "darwin_x86_64": "aa374b5a9ca579698932daa00e330bf53917f8043bf963685ce126b7d51fa86f",
+      "linux_x86_64": "23e95cb200c729f2b3b73269da21cc6e01e8c267c072bb5a19c1977b87bf591c",
+      "linux_arm64": "aec481379d209d2f26278caabebf099cd5d54ee571fe49038fe5481a79b94e45",
+      "windows_x86_64": "05675463bafefb53e0b7f8f1bf2ea52afe3231d77d966b5dc67bf9754ac4a1d8"
     },
     "no_auto_update": true
   },

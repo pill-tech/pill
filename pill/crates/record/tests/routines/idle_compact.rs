@@ -164,7 +164,7 @@ fn which_idle_threads_wait_on_background_work() {
 
     // A job of its own, queued.
     let building = w.thread(None, "Building");
-    let job = |thread: &ThreadId| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let job = |thread: &ThreadId| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     let id: JobId = made(&w.ok(w.member(), job(&building)));
     assert!(waits(&w, &building), "its own job");
     w.hub(Command::HubJobState(JobStateSet { job: id, state: JobState::Done, exit_code: Some(0), reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();

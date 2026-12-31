@@ -9,6 +9,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
+use pill_record::RecordStore;
 
 const SIM: &str = "ise_01JD0000000000000000000101";
 const VAULT: &str = "ise_01JD0000000000000000000102";
@@ -41,6 +42,8 @@ fn upsert(id: &str, kind: IntegrationSessionKind, integration: &str, thread: Opt
         height: None,
         controller: None,
         agent_paused: None,
+        sandbox_provider: None,
+        sandbox_made: None,
     }
 }
 
@@ -226,6 +229,36 @@ fn integration_session_vault_lock_by_the_hub_reaps_at_its_time() {
     assert!(refused.to_string().contains("not this vault's"), "{refused}");
 }
 
+/// A sandbox's screen has one live session: who drives it is one row's word.
+#[test]
+fn a_sandbox_has_one_screen_at_a_time() {
+    let mut w = World::new();
+    let ids = ["ise_01JD0000000000000000000021", "ise_01JD0000000000000000000022", "ise_01JD0000000000000000000023"];
+    let on = |id: &str, provider: &str, sandbox: &str| IntegrationSessionUpsert {
+        live_url: None,
+        provider_session_id: sandbox.into(),
+        sandbox_provider: Some(provider.parse().unwrap()),
+        ..upsert(id, IntegrationSessionKind::SandboxDesktop, "sandbox-screens", None)
+    };
+    let (one, other) = ("sbx_01JD0000000000000000000001", "sbx_01JD0000000000000000000002");
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[0], one, "m_1")));
+    let refused = w.refused(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[1], one, "m_1")));
+    assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains("has a screen already")), "{refused:?}");
+    // The same one again, another sandbox, and one of its name elsewhere.
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[0], one, "m_1")));
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[1], one, "m_2")));
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[2], other, "m_1")));
+    // Nor does one become another's.
+    let refused = w.refused(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[1], one, "m_1")));
+    assert!(matches!(refused, Rejected::Conflict { .. }), "{refused:?}");
+    // Owing its stop it is there still; stopped, it is not.
+    let end = |state| Command::HubIntegrationSessionStop(IntegrationSessionEnd { session_id: ids[0].parse().unwrap(), state, reason: Some(IntegrationSessionStopReason::Manual), error: None });
+    w.ok(Actor::Hub, end(IntegrationSessionState::Stopping));
+    w.refused(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[1], one, "m_1")));
+    w.ok(Actor::Hub, end(IntegrationSessionState::Stopped));
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[1], one, "m_1")));
+}
+
 /// A cloud sandbox's screen keeps what it runs, how it is shown and who
 /// drives it; seen again, each given is taken and each left out is kept.
 #[test]
@@ -266,4 +299,82 @@ fn a_sandbox_screens_fields_are_kept_and_changed_one_by_one() {
     // What is said of it is kept as it is said.
     w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(IntegrationSessionUpsert { agent_paused: Some(true), ..back }));
     assert_eq!(session(&w, SIM).agent_paused, Some(true));
+}
+
+/// Applies a command that moves [`SIM`]'s row, and holds it to what a screen
+/// already open needs to hear of it: one `integration.session_updated`, the
+/// record's revision moved on to the row's own, and the row as it is now among
+/// the changes since. Without the event the row is written and never sent.
+fn told_to_screens(w: &mut World, command: Command) -> (IntegrationSessionRow, serde_json::Value) {
+    let before = w.store.revision();
+    let applied = w.ok(Actor::Hub, command);
+    assert!(matches!(applied.output, Output::Done), "{:?}", applied.output);
+    let row = session(w, SIM);
+    assert!(applied.revision > before, "{:?} after {before:?}", applied.revision);
+    assert_eq!((row.rev, w.store.revision()), (applied.revision, applied.revision));
+    let [event] = applied.events.as_slice() else { panic!("{:?}", applied.events) };
+    assert_eq!((event.kind, event.row.id.as_str(), event.rev), (EventKind::IntegrationSessionUpdated, SIM, applied.revision));
+    let changes = w.store.changes_since(SyncCollection::Open, before).unwrap();
+    assert_eq!(changes, [Change::Put { row: AnyRow::IntegrationSession(row.clone()) }]);
+    (row, event.detail.clone())
+}
+
+/// Applies a command that changes nothing: no event, the revision as it was.
+fn told_to_no_one(w: &mut World, command: Command) {
+    let before = w.store.revision();
+    let applied = w.ok(Actor::Hub, command);
+    assert!(matches!(applied.output, Output::Skipped { .. }), "{:?}", applied.output);
+    assert!(applied.events.is_empty(), "{:?}", applied.events);
+    assert_eq!((applied.revision, w.store.revision()), (before, before));
+    assert!(w.store.changes_since(SyncCollection::Open, before).unwrap().is_empty());
+}
+
+/// A screen's stream, size and driver reach the browsers already open as
+/// they change, each on its own; the same said again reaches no one.
+#[test]
+fn integration_session_changes_are_sent_to_screens_already_open() {
+    let mut w = World::new();
+    let said = IntegrationSessionUpsert { label: String::new(), live_url: None, ..upsert(SIM, IntegrationSessionKind::SandboxDesktop, "sandbox-screens", None) };
+    let opened = IntegrationSessionUpsert { live_stream_mode: Some(LiveStreamMode::Frames), controller: Some(ScreenController::Agent), agent_paused: Some(false), ..said.clone() };
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(opened));
+
+    let vnc = IntegrationSessionUpsert { live_stream_mode: Some(LiveStreamMode::Vnc), width: Some(1280), height: Some(800), ..said.clone() };
+    let (row, detail) = told_to_screens(&mut w, Command::HubIntegrationSessionUpsert(vnc.clone()));
+    assert_eq!((row.live_stream_mode, row.width.zip(row.height)), (Some(LiveStreamMode::Vnc), Some((1280, 800))));
+    assert_eq!(detail, serde_json::json!({ "session": SIM, "kind": "sandbox_desktop", "live_stream_mode": "vnc", "controller": "agent", "agent_paused": false }));
+    told_to_no_one(&mut w, Command::HubIntegrationSessionUpsert(vnc));
+
+    let taken = IntegrationSessionUpsert { controller: Some(ScreenController::Human), agent_paused: Some(true), ..said.clone() };
+    let (row, detail) = told_to_screens(&mut w, Command::HubIntegrationSessionUpsert(taken.clone()));
+    assert_eq!((row.controller, row.agent_paused), (Some(ScreenController::Human), Some(true)));
+    assert_eq!((&detail["controller"], &detail["agent_paused"]), (&"human".into(), &true.into()));
+    told_to_no_one(&mut w, Command::HubIntegrationSessionUpsert(taken));
+
+    let back = IntegrationSessionUpsert { controller: Some(ScreenController::Agent), ..said };
+    let (row, detail) = told_to_screens(&mut w, Command::HubIntegrationSessionUpsert(back.clone()));
+    assert_eq!((row.controller, row.agent_paused), (Some(ScreenController::Agent), Some(false)));
+    assert_eq!((&detail["controller"], &detail["agent_paused"]), (&"agent".into(), &false.into()));
+    told_to_no_one(&mut w, Command::HubIntegrationSessionUpsert(back));
+}
+
+/// So do its frames, its live address and its last use; its address is
+/// never in the event.
+#[test]
+fn integration_session_heartbeats_are_sent_to_screens_already_open() {
+    let mut w = World::new();
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(upsert(SIM, IntegrationSessionKind::BrowserUseCloud, "agent-browser", None)));
+    let beat = |frames: u32, live_url: Option<&str>| Command::HubIntegrationSessionHeartbeat(IntegrationSessionHeartbeat { session_id: sid(SIM), frames, live_url: live_url.map(str::to_owned) });
+    told_to_no_one(&mut w, beat(0, None));
+
+    let (row, detail) = told_to_screens(&mut w, beat(3, None));
+    assert_eq!((row.frame_count, detail), (3, serde_json::json!({ "session": SIM, "frame_count": 3 })));
+
+    let (row, detail) = told_to_screens(&mut w, beat(0, Some("https://live.example.com/v/2?token=secret")));
+    assert_eq!(row.live_url.as_deref(), Some("https://live.example.com/v/2"));
+    assert!(!detail.to_string().contains("live.example.com"), "{detail}");
+
+    w.pass(MINUTE);
+    let (row, _) = told_to_screens(&mut w, beat(0, None));
+    assert_eq!(row.last_activity_at, w.now);
+    told_to_no_one(&mut w, beat(0, None));
 }

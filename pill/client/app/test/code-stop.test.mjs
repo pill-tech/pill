@@ -199,6 +199,12 @@ test("a cold load: `ready` settled before the code face started, the face asked 
   d.release();
   assert.equal(plain.heard.size, 0);
 
+  // The words drawn in it (a draft's field): asked for with the face, so a sign's own file comes too.
+  const texts = [];
+  const words = coldOf();
+  S.afterFonts(preOf(560), () => {}, { ...words.set, load: (...a) => (texts.push(a), Promise.resolve([])) }, "600 1em Face", "\u20b9 40")();
+  assert.deepEqual(texts, [["600 1em Face", "\u20b9 40"]], "the face, with the words");
+
   // A face that fails to load, or a `load` that throws (a face it cannot parse): nothing, no rejection unhandled.
   const unhandled = [];
   const on = (why) => unhandled.push(String(why));

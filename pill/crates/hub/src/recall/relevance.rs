@@ -97,9 +97,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pill_proto::{
-    Actor, AssistantSession, DecisionAuthor, DecisionRow, DecisionStatus, Millis, ProjectId, RecallFilter, Rule, RuleKind, SessionContext, Thread, ThreadId, ThreadOrigin, ThreadState, Tier, WikiPage,
+    watch_path_readings, Actor, AssistantSession, DecisionAuthor, DecisionRow, DecisionStatus, Millis, ProjectId, RecallFilter, Rule, RuleKind, SessionContext, Thread, ThreadId, ThreadOrigin, ThreadState, Tier, WikiPage,
 };
-use pill_record::{CuratedHit, CuratedReach, SqliteStore, StoreError};
+use pill_record::{curated_filled, CuratedHit, CuratedReach, SqliteStore, StoreError};
 
 use crate::runner::prompt::{age_words, clip_bytes, relevance_block, RelevanceLine};
 
@@ -114,6 +114,10 @@ const KINDS: &[&str] = &["decision", "rule", "ask", "wiki", "outcome"];
 
 /// How many candidates the search reads before they are held to the floor.
 const CANDIDATES_MOST: u32 = 16;
+/// The most documents a turn's search goes through for that many the thread
+/// sees, past those it does not ([`hold_to_sight`]): every turn with words
+/// is searched for, so far fewer than Memory's own reads go through.
+const CANDIDATES_READ_MOST: u32 = 500;
 
 /// The fewest of the turn's meaningful words a document must share, close
 /// together.
@@ -616,8 +620,8 @@ impl WikiFlag {
         }
         let newest: Vec<&String> = page.review_paths.iter().rev().collect();
         let meets = |touched: &str| {
-            let touched = norm_path(touched);
-            named.iter().any(|n| path_match(n, &touched).is_some())
+            let touched = touched_as(touched);
+            named.iter().any(|n| touched.iter().any(|t| path_match(n, t).is_some()))
         };
         let (mut review_paths, rest): (Vec<String>, Vec<String>) = newest.into_iter().cloned().partition(|touched| meets(touched));
         review_paths.extend(rest);
@@ -770,6 +774,13 @@ fn norm_path(path: &str) -> String {
         at = next;
     }
     at.trim_end_matches('/').to_owned()
+}
+
+/// A path that flagged a page as a turn's paths are, which name no
+/// repository: without the one it may name, and whole, where its `:` may be
+/// part of a file's name ([`watch_path_readings`]).
+fn touched_as(touched: &str) -> Vec<String> {
+    watch_path_readings(touched, &[]).into_iter().map(norm_path).filter(|path| !path.is_empty()).collect()
 }
 
 /// How a path a turn names meets one that flagged a page.
@@ -1093,12 +1104,24 @@ fn curated_relevance(store: &SqliteStore, row: &Thread, own: &pill_proto::Projec
     } else {
         None
     };
-    let mut hits = if terms.is_empty() { Vec::new() } else { store.curated_search(&reach, &terms.join(" "), KINDS, None, None, CANDIDATES_MOST)? };
-    hits.retain(|hit| hit.project.as_ref() == Some(&own));
     // Held to the thread's sight before anything is weighed: a document of
-    // a thread it does not see never ranks, never pushes another out, and
-    // never names that thread.
-    hold_to_sight(store, row, &mut hits)?;
+    // a thread it does not see never ranks, never takes the place of one it
+    // does (the search reads on past it), and never names that thread.
+    let words = terms.join(" ");
+    let hits = if terms.is_empty() {
+        Vec::new()
+    } else {
+        curated_filled(
+            CANDIDATES_MOST,
+            CANDIDATES_READ_MOST,
+            |past, most| store.curated_search_page(&reach, &words, KINDS, None, None, past, most),
+            |mut hits| {
+                hits.retain(|hit| hit.project.as_ref() == Some(&own));
+                hold_to_sight(store, row, &mut hits)?;
+                Ok::<_, StoreError>(hits)
+            },
+        )?
+    };
     if hits.is_empty() && mentioned.is_empty() {
         return Ok(Curated { repeat, ..nothing() });
     }
@@ -1353,8 +1376,9 @@ fn drifted_pages(store: &SqliteStore, own: &pill_proto::ProjectId, since: Millis
         .wiki_pages_needing_review(own, since)?
         .into_iter()
         .filter_map(|page| {
-            // Each touched path normalized once for the page.
-            let touched: Vec<String> = page.review_paths.iter().map(|path| norm_path(path)).filter(|path| !path.is_empty()).collect();
+            // Each touched path normalized once for the page, without the
+            // repository it may name: a turn's paths name none.
+            let touched: Vec<String> = page.review_paths.iter().flat_map(|path| touched_as(path)).collect();
             let by_name = touched.iter().flat_map(|t| named.iter().filter_map(move |n| path_match(n, t))).min();
             let by_own = touched.iter().any(|t| ambient.iter().any(|a| path_match(a, t) == Some(PathMatch::File))).then_some(PathMatch::File);
             by_name.into_iter().chain(by_own).min().map(|how| (page, how))
@@ -2255,6 +2279,15 @@ mod tests {
         assert_eq!(wiki_badge(&newest), "(needs review; changed: c/new.rs, b/mid.rs, +1 more)");
         let named = WikiFlag::of(&page, &["srv/repo/a/old.rs".to_owned()]).unwrap();
         assert_eq!(wiki_badge(&named), "(needs review; changed: a/old.rs, c/new.rs, +1 more)");
+        // A path marked in its repository is met by its path alone, and
+        // said whole.
+        let page = WikiPage { review_paths: vec!["acme/api:a/old.rs".into(), "b/mid.rs".into(), "c/new.rs".into()], ..page };
+        let named = WikiFlag::of(&page, &["srv/repo/a/old.rs".to_owned()]).unwrap();
+        assert_eq!(named.review_paths, vec!["acme/api:a/old.rs", "c/new.rs", "b/mid.rs"]);
+        // A `:` in a file's own name is no repository's.
+        let page = WikiPage { review_paths: vec!["logs/2026-12-30T10:00.json".into(), "c/new.rs".into()], ..page };
+        let named = WikiFlag::of(&page, &["srv/repo/logs/2026-12-30T10:00.json".to_owned()]).unwrap();
+        assert_eq!(named.review_paths, vec!["logs/2026-12-30T10:00.json", "c/new.rs"]);
     }
 
     /// HM-12 Step 4: a flagged page's reason and a drifted page's title,
@@ -2351,6 +2384,8 @@ mod tests {
             stale_at: None,
             needs_review: false,
             review_paths: Vec::new(),
+            review_commits: Vec::new(),
+            review_paths_cut: false,
             archived: false,
             updated_by: Actor::Hub,
             rev: pill_proto::Revision(1),
@@ -2528,24 +2563,35 @@ mod tests {
             send(&mut store, watching(project, slug, watched));
         }
         for project in [&own, &other] {
-            send(&mut store, Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: Some(project.clone()), paths: vec!["schema/user.json".into()], commit: None }));
+            send(&mut store, Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: Some(project.clone()), paths: vec!["schema/user.json".into()], repo: None, commit: None }));
         }
         send(&mut store, Command::WikiArchive(WikiOnPage { project: Some(own.clone()), contact: None, slug: "archived".into() }));
         let flagged = store.all::<WikiPage>().unwrap().into_iter().filter(|page| page.needs_review).count();
         assert_eq!(flagged, 3, "the vault's and the archived page are flagged too");
 
-        let found = |named: &[&str], ambient: &[&str], since: Millis| {
+        let found = |store: &SqliteStore, named: &[&str], ambient: &[&str], since: Millis| {
             let owned = |paths: &[&str]| paths.iter().map(|p| norm_path(p)).collect::<Vec<_>>();
-            drifted_pages(&store, &own, since, &owned(named), &owned(ambient)).unwrap().into_iter().map(|(page, how)| (page.slug, how)).collect::<Vec<_>>()
+            drifted_pages(store, &own, since, &owned(named), &owned(ambient)).unwrap().into_iter().map(|(page, how)| (page.slug, how)).collect::<Vec<_>>()
         };
         let accounts = |how| vec![("accounts".to_owned(), how)];
-        assert_eq!(found(&["/srv/app/schema/user.json"], &[], 0), accounts(PathMatch::File));
-        assert_eq!(found(&["schema"], &[], 0), accounts(PathMatch::Folder));
-        assert_eq!(found(&[], &["schema/user.json"], 0), accounts(PathMatch::File));
-        assert_eq!(found(&[], &["schema"], 0), Vec::new(), "a folder of the thread's own finds nothing");
-        assert_eq!(found(&["other/user.json"], &["web/app.tsx"], 0), Vec::new());
-        assert_eq!(found(&[], &[], 0), Vec::new());
-        assert_eq!(found(&["schema/user.json"], &[], now + 1), Vec::new(), "older than its memory");
+        assert_eq!(found(&store, &["/srv/app/schema/user.json"], &[], 0), accounts(PathMatch::File));
+        assert_eq!(found(&store, &["schema"], &[], 0), accounts(PathMatch::Folder));
+        assert_eq!(found(&store, &[], &["schema/user.json"], 0), accounts(PathMatch::File));
+        assert_eq!(found(&store, &[], &["schema"], 0), Vec::new(), "a folder of the thread's own finds nothing");
+        // Marked in a repository, the page is found by the same paths.
+        send(&mut store, Command::WikiClearReview(WikiClearReview { project: Some(own.clone()), slug: Some("accounts".into()), ..Default::default() }));
+        send(&mut store, Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: Some(own.clone()), paths: vec!["schema/user.json".into()], repo: Some("Acme/API".into()), commit: None }));
+        let marks = |named: &[&str], ambient: &[&str]| {
+            let owned = |paths: &[&str]| paths.iter().map(|p| norm_path(p)).collect::<Vec<_>>();
+            drifted_pages(&store, &own, 0, &owned(named), &owned(ambient)).unwrap().into_iter().map(|(page, how)| (page.review_paths, how)).collect::<Vec<_>>()
+        };
+        let marked = |how| vec![(vec!["acme/api:schema/user.json".to_owned()], how)];
+        assert_eq!(marks(&["/srv/app/schema/user.json"], &[]), marked(PathMatch::File));
+        assert_eq!(marks(&["schema"], &[]), marked(PathMatch::Folder));
+        assert_eq!(marks(&[], &["schema/user.json"]), marked(PathMatch::File));
+        assert_eq!(found(&store, &["other/user.json"], &["web/app.tsx"], 0), Vec::new());
+        assert_eq!(found(&store, &[], &[], 0), Vec::new());
+        assert_eq!(found(&store, &["schema/user.json"], &[], now + 1), Vec::new(), "older than its memory");
         // The vault's own thread finds its page by the same path, and only it.
         let vault = drifted_pages(&store, &other, 0, &["schema/user.json".to_owned()], &[]).unwrap();
         assert_eq!(vault.iter().map(|(page, _)| (page.slug.as_str(), page.project.as_ref())).collect::<Vec<_>>(), vec![("vault-accounts", Some(&other))]);

@@ -31,7 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_SHUTDOWN_EVENT};
-use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE};
 
 use crate::FileInfo;
@@ -283,6 +283,18 @@ pub fn status_pipe() -> io::Result<(File, OwnedHandle)> {
         return Err(io::Error::last_os_error());
     }
     Ok((File::from(read), write))
+}
+
+/// How many bytes are on `pipe`, whose read end it is, to be read without a
+/// wait. An error once it is empty and nothing holds its write end.
+pub fn waiting_in(pipe: &impl AsRawHandle) -> io::Result<usize> {
+    let mut waiting = 0u32;
+    // SAFETY: a peek at a handle that is open here, reading nothing.
+    let peeked = unsafe { PeekNamedPipe(pipe.as_raw_handle() as HANDLE, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut waiting, std::ptr::null_mut()) };
+    if peeked == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(waiting as usize)
 }
 
 /// The handle's value, as the hub is told it.

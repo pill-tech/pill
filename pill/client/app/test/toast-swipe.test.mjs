@@ -22,7 +22,7 @@ const WIN_HEARD = new Set(["pointerdown", "pointerup", "pointercancel"]);
  * A card and the words in it. Taking the capture to the card makes the words lose it, as a browser does with a touch
  * (implicit capture on the element first touched): their `lostpointercapture` bubbles to the card, its target the words.
  */
-function card({ phone = false } = {}) {
+function card({ low = false } = {}) {
   const listeners = {};
   const words = { closest: () => null };
   const button = { closest: (sel) => (sel.includes("button") ? button : null) };
@@ -70,7 +70,7 @@ function card({ phone = false } = {}) {
   const calls = { hold: 0, release: 0, layout: 0 };
   const drop = S.wireSwipe(el, {
     on: () => m.isOpen("file-opening"),
-    phone: () => phone,
+    low: () => low,
     hold: () => (calls.hold++, m.hold("drag")),
     release: () => (calls.release++, m.release("drag")),
     dismiss: () => m.dismiss("file-opening", true),
@@ -260,7 +260,7 @@ test("#17308 Minor-1: a stale drag ends on its pointer's next press on the card 
 });
 
 test("#17234 Minor-2: an off-axis move and the card gone before the threshold leave nothing listening on the window", () => {
-  // Desktop, a vertical move past the threshold: not a swipe, untracked.
+  // A downward move past the threshold: not a swipe (down never dismisses), untracked.
   const c = card();
   c.fire("pointerdown", { clientX: 10, clientY: 10 });
   c.fire("pointermove", { clientX: 11, clientY: 40 });
@@ -373,15 +373,22 @@ test("the same 10px, flicked, dismisses", (t) => {
   assert.deepEqual([c.m.isOpen("file-opening"), c.dismissed], [false, ["member"]], "1px/ms is past the flick's 0.45");
 });
 
-test("on the phone a swipe up dismisses; a press on a button is no drag; the card gone mid-drag lets go", () => {
-  let c = card({ phone: true });
-  c.fire("pointerdown", { clientX: 100, clientY: 100 });
-  c.fire("pointermove", { clientX: 101, clientY: 80 });
-  c.fire("pointermove", { clientX: 101, clientY: 40 });
-  c.fire("pointerup", { clientX: 101, clientY: 40, target: c.el });
-  assert.deepEqual([c.m.isOpen("file-opening"), c.dismissed], [false, ["member"]], "swiped up on the phone");
+test("a swipe up dismisses on every screen, with a mouse, a finger or a pen; a press on a button is no drag; the card gone mid-drag lets go", () => {
+  for (const pointerType of ["mouse", "touch", "pen"]) {
+    const c = card();
+    const p = { pointerType, buttons: 1 };
+    c.fire("pointerdown", { ...p, clientX: 100, clientY: 100 });
+    c.fire("pointermove", { ...p, clientX: 101, clientY: 93 });
+    assert.equal(c.el.dataset.dragging, "1", `${pointerType}: 7px up is a drag, no deadzone past the threshold`);
+    c.fire("pointermove", { ...p, clientX: 101, clientY: 40 });
+    assert.equal(c.el.styles["--u-toast-dy"], "-60px", `${pointerType}: follows the pointer up`);
+    assert.equal(c.el.styles["--u-toast-o"], undefined, `${pointerType}: whole and opaque in the hand, never see-through over the card under it`);
+    c.fire("pointerup", { ...p, buttons: 0, clientX: 101, clientY: 40, target: c.el });
+    assert.deepEqual([c.m.isOpen("file-opening"), c.dismissed], [false, ["member"]], `${pointerType}: swiped up`);
+    assert.deepEqual([c.el.styles["--u-toast-exit-x"], c.el.styles["--u-toast-exit-y"]], ["0px", "-108px"], `${pointerType}: on up from where it was let go`);
+  }
 
-  c = card();
+  let c = card();
   c.fire("pointerdown", { clientX: 10, clientY: 10, target: c.button });
   c.fire("pointermove", { clientX: 200, clientY: 10, target: c.button });
   assert.deepEqual([c.el.captured, c.calls.hold], [[], 0], "a button's press is the button's");
@@ -391,4 +398,76 @@ test("on the phone a swipe up dismisses; a press on a button is no drag; the car
   c.fire("pointermove", { clientX: 50, clientY: 10 });
   c.drop();
   assert.deepEqual([c.calls.release, c.el.dataset.dragging, c.winCount()], [1, undefined, 0], "the hold, and the window's ears, go with the card");
+});
+
+test("a short flick up dismisses, at least 64px on up; a slow short drag up goes back; down never dismisses; a swipe right goes straight out", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  let c = card();
+  c.fire("pointerdown", { clientX: 50, clientY: 50 });
+  c.fire("pointermove", { clientX: 50, clientY: 40 });
+  now += 10;
+  c.fire("pointerup", { clientX: 50, clientY: 40, target: c.el });
+  assert.deepEqual([c.m.isOpen("file-opening"), c.el.styles["--u-toast-exit-y"]], [false, "-64px"], "a flick: out, never less than 64px up");
+
+  c = card();
+  c.fire("pointerdown", { clientX: 50, clientY: 50 });
+  c.fire("pointermove", { clientX: 50, clientY: 30 });
+  now += 1000;
+  c.fire("pointerup", { clientX: 50, clientY: 30, target: c.el });
+  assert.deepEqual([c.m.isOpen("file-opening"), c.el.styles["--u-toast-dy"]], [true, "0px"], "slow and short: back in place");
+
+  c = card();
+  c.fire("pointerdown", { clientX: 50, clientY: 50 });
+  c.fire("pointermove", { clientX: 52, clientY: 200 });
+  c.fire("pointerup", { clientX: 52, clientY: 200, target: c.el });
+  assert.deepEqual([c.m.isOpen("file-opening"), c.calls.hold, c.winCount()], [true, 0, 0], "down is never the card's");
+
+  c = card();
+  c.fire("pointerdown", { clientX: 10, clientY: 10 });
+  c.fire("pointermove", { clientX: 200, clientY: 20 });
+  c.fire("pointerup", { clientX: 200, clientY: 20, target: c.el });
+  assert.deepEqual([c.m.isOpen("file-opening"), c.el.styles["--u-toast-exit-y"]], [false, "0px"], "right: no rise left over");
+});
+
+test("a pointer the browser already let go of (capturing it throws) is dragged and dismissed all the same", () => {
+  const c = card();
+  c.el.setPointerCapture = () => {
+    throw new DOMException("gone", "NotFoundError");
+  };
+  c.fire("pointerdown", { clientX: 200, clientY: 80 });
+  c.fire("pointermove", { clientX: 200, clientY: 60 });
+  assert.deepEqual([c.el.dataset.dragging, c.calls.hold], ["1", 1], "held");
+  c.fire("pointermove", { clientX: 200, clientY: 20 });
+  c.fire("pointerup", { clientX: 200, clientY: 20 });
+  assert.deepEqual([c.m.isOpen("file-opening"), c.calls.release], [false, 1]);
+});
+
+test("at an ask's foot a swipe down dismisses, on every screen and fading as it goes, or a swipe right; up is no drag of it", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  for (const pointerType of ["mouse", "touch", "pen"]) {
+    const c = card({ low: true });
+    const p = { pointerType, buttons: 1 };
+    c.fire("pointerdown", { ...p, clientX: 100, clientY: 700 });
+    c.fire("pointermove", { ...p, clientX: 101, clientY: 760 });
+    assert.deepEqual([c.el.dataset.dragging, c.el.styles["--u-toast-dy"], c.el.styles["--u-toast-o"]], ["1", "60px", "0.500"], `${pointerType}: follows the pointer down, fading`);
+    now += 1000;
+    c.fire("pointerup", { ...p, buttons: 0, clientX: 101, clientY: 760, target: c.el });
+    assert.deepEqual([c.m.isOpen("file-opening"), c.dismissed], [false, ["member"]], `${pointerType}: swiped down`);
+    assert.deepEqual([c.el.styles["--u-toast-exit-x"], c.el.styles["--u-toast-exit-y"]], ["0px", "108px"], `${pointerType}: on down from where it was let go`);
+  }
+
+  let c = card({ low: true });
+  c.fire("pointerdown", { clientX: 50, clientY: 700 });
+  c.fire("pointermove", { clientX: 52, clientY: 600 });
+  c.fire("pointerup", { clientX: 52, clientY: 600, target: c.el });
+  assert.deepEqual([c.m.isOpen("file-opening"), c.calls.hold, c.winCount()], [true, 0, 0], "up is not the line's");
+
+  c = card({ low: true });
+  c.fire("pointerdown", { clientX: 10, clientY: 700 });
+  c.fire("pointermove", { clientX: 120, clientY: 702 });
+  assert.equal(c.el.styles["--u-toast-o"], "0.500", "right: it fades too");
+  c.fire("pointerup", { clientX: 120, clientY: 702, target: c.el });
+  assert.equal(c.m.isOpen("file-opening"), false, "right: it goes");
 });

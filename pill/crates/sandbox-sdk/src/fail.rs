@@ -23,6 +23,8 @@ pub mod codes {
     pub const UNAUTHORIZED: &str = "unauthorized";
     pub const PAYMENT_REQUIRED: &str = "payment_required";
     pub const RATE_LIMITED: &str = "rate_limited";
+    /// Busy for now, and nothing was done: the hub asks again later.
+    pub const OVERLOADED: &str = "overloaded";
     pub const CAPACITY_EXHAUSTED: &str = "capacity_exhausted";
     pub const NOT_FOUND: &str = "not_found";
     pub const NOT_PRIVATE: &str = "not_private";
@@ -46,6 +48,11 @@ pub mod codes {
     /// v1.6: an action that reached the sandbox and whose end is not known:
     /// it may or may not have been done. Never asked again as it is.
     pub const ACTION_UNCERTAIN: &str = "action_uncertain";
+    /// v1.7: a daemon's request the hub cancelled before it was done.
+    pub const CANCELLED: &str = "cancelled";
+    /// v1.7: an archive with an entry that would land, or lead, outside
+    /// `dest`, or that is a device or a FIFO: nothing of it is unpacked.
+    pub const UNSAFE_ARCHIVE: &str = "unsafe_archive";
 }
 
 /// The exit code of arguments pill should not have sent.
@@ -122,13 +129,33 @@ impl Fail {
     }
 }
 
+/// `create`'s end for a sandbox that was made and then failed (`why`), by
+/// how its delete ended (`deleted`: one already gone is `Ok`). Deleted, it
+/// is `why`. Not deleted, it is still there and may be billed, so it is
+/// answered as `starting` (its id, `state: "starting"`) for pill to keep on
+/// its books and destroy: a failure would leave nothing knowing of it. Both
+/// reasons are then said on stderr, in one line, `secrets` hidden.
+pub fn failed_create<T>(starting: Value, why: Fail, deleted: Result<T, Fail>, secrets: &[&str]) -> Result<Value, Fail> {
+    let Err(undeleted) = deleted else { return Err(why) };
+    let brief = |text: &str| -> String {
+        let hidden = redact_url_tokens(&redact_secrets(text, secrets));
+        hidden.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect()
+    };
+    let id = starting.get("id").and_then(Value::as_str).unwrap_or("");
+    let said = format!("warning: sandbox {id} failed and could not be deleted, and is said to be starting: {}; its delete: {}\n", brief(&why.message), brief(&undeleted.message));
+    // A stderr nobody reads any more is no reason to fail.
+    let _ = std::io::stderr().write_all(said.as_bytes());
+    Ok(starting)
+}
+
 /// An API's refusal as the spec says it. A credential refused (401, 403)
 /// is `unauthorized` unless the provider's own code is one it passes on
 /// ([`crate::http::Provider::passed_on`]); a thing not there (404, 410) is
 /// `not_found`. With [`crate::http::Provider::v12_codes`], 402 is
 /// `payment_required` and 429 `rate_limited`; otherwise, and for every
 /// other status, the provider's own code. No answer at all is `network`;
-/// a request the client refused to send is `internal`.
+/// a request the client refused to send is `internal`, and one let go of
+/// `cancelled`.
 impl From<ApiError> for Fail {
     fn from(err: ApiError) -> Fail {
         let provider = err.provider();
@@ -140,6 +167,7 @@ impl From<ApiError> for Fail {
             Some(429) if provider.v12_codes => codes::RATE_LIMITED.to_owned(),
             Some(_) => err.code().to_owned(),
             None if err.is_network() => codes::NETWORK.to_owned(),
+            None if err.is_cancelled() => codes::CANCELLED.to_owned(),
             // A request the client refused to send: the plugin's own mistake.
             None => codes::INTERNAL.to_owned(),
         };
@@ -205,6 +233,14 @@ pub fn json_panics(plugin: &'static str, secrets: Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_create_is_starting_unless_its_sandbox_is_deleted() {
+        let starting = json!({ "id": "sb-1", "state": "starting" });
+        let why = Fail::new(1, codes::CREATE_FAILED, "it is error");
+        assert_eq!(failed_create(starting.clone(), why.clone(), Ok(()), &[]), Err(why.clone()));
+        assert_eq!(failed_create(starting.clone(), why, Err::<(), _>(Fail::timeout("late")), &[]), Ok(starting));
+    }
     use crate::http::Provider;
 
     static P: Provider = Provider { name: "acme", passed_on: &["inbound_closed"], v12_codes: true };

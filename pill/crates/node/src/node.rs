@@ -1934,12 +1934,6 @@ fn isolate(harness: &str, vm_env: Option<std::collections::BTreeMap<String, Stri
 
 #[async_trait::async_trait]
 impl StartGate for Shared {
-    fn ready(&self, asker: &str, chat: &str) -> bool {
-        let Ok(Some(asker)) = self.store.thread_id_of_chat(asker) else { return false };
-        let Ok(Some(row)) = self.store.thread_of_chat(chat) else { return false };
-        row.token.is_some() && self.start_refusal(&asker, Some(&row.thread)).is_none()
-    }
-
     async fn may_start(&self, ask: StartAsk) -> Result<(), NotStarted> {
         let stopping = || NotStarted { reason: "this machine's node is stopping".into(), leave_nothing: false };
         let (reply, answer) = tokio::sync::oneshot::channel();
@@ -4291,7 +4285,7 @@ mod tests {
             assert!(shared.isolated_or_under_isolated(&row.thread).is_err(), "{what}");
             assert!(shared.before_run("mock", Some(&row.chat)).is_err(), "{what}: it ran on the machine");
             assert!(shared.thread_desktop_refusal(&row.thread).is_some(), "{what}: it drives the desktop");
-            assert!(!shared.ready(&row.chat, &row.chat), "{what}");
+            assert!(shared.start_refusal(&row.thread, Some(&row.thread)).is_some(), "{what}: it starts runs");
         };
         let set_parent = |row: &crate::store::ThreadRow, parent: &str| {
             assert_eq!(shared.store.hold_db_for_test().execute("UPDATE threads SET parent = ?2 WHERE thread = ?1", [row.thread.as_str(), parent]).unwrap(), 1);
@@ -4547,9 +4541,9 @@ mod tests {
         assert!(shared.isolated_among(&lines).is_err());
     }
 
-    /// The engine's door is let past at once only where the thread asked for
-    /// holds its token and neither it nor the one that asks is kept off this
-    /// machine: a token held already is no way round.
+    /// No run starts where the thread asked for or the one that asks is kept
+    /// off this machine, though the first holds its token: what else is asked
+    /// of it (`helpers::check`) comes after.
     #[test]
     fn a_token_held_is_no_way_past_an_isolated_vm() {
         let place = test_node::Place::new("ready");
@@ -4557,14 +4551,9 @@ mod tests {
         let parent = place.thread(&shared.store, "parent", None);
         let helper = place.thread(&shared.store, "helper", Some(&parent));
         let other = place.thread(&shared.store, "other", None);
-        let unleft = crate::store::ThreadRow { thread: IdGen::new().id(now_ms()), chat: "chat-unleft".into(), token: None, ..other.clone() };
-        shared.store.add_thread(&unleft).unwrap();
-        let ready = |asker: &crate::store::ThreadRow, target: &crate::store::ThreadRow| shared.ready(&asker.chat, &target.chat);
+        let ready = |asker: &crate::store::ThreadRow, target: &crate::store::ThreadRow| shared.start_refusal(&asker.thread, Some(&target.thread)).is_none();
 
         assert!(ready(&parent, &helper) && ready(&helper, &other) && ready(&other, &helper));
-        assert!(!ready(&parent, &unleft), "it holds no token");
-        assert!(!shared.ready("chat-of-no-thread", &other.chat), "nobody knows who asks");
-        assert!(!shared.ready(&parent.chat, "chat-of-no-thread"));
 
         shared.vm.keep_in(parent.thread.as_str()).unwrap();
         assert!(!ready(&parent, &other), "asked from an Isolated VM");

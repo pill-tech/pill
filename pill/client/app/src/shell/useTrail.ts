@@ -17,6 +17,7 @@ import { useParked } from "../thread/parked";
 import { aboveOf, crumbAt, hubNow, isCrumbOf, learnAbove, liveRows, nameCrumb, pinnedPage, stepsHere, trailDrawn, trailIn, trailOf, type Above, type Crumb, type Frame, type Rows } from "./breadcrumbs";
 import { docked } from "./dock";
 import { inboxBeside } from "./inboxSplit";
+import { overviewOffered } from "../project/overviewOffered";
 import { isPopoutWindow } from "./popoutDesktop";
 import { sidebarOff } from "./SidebarResize";
 import { shownPlace, shownUnder } from "./shownPlace";
@@ -158,6 +159,7 @@ export function useTrail(opts: TrailOptions = {}): Trail {
       phone: phone(),
       ...(!phone() && !popout && !sidebarOff() ? { sidebar: shownPlace().project } : {}),
       inbox: inboxBeside(),
+      ...(at().screen.kind === "outcome" && overviewOffered() ? { unlisted: true } : {}),
       ...(popout ? { popout: { first: firstPlace(), back: backToFirst() } } : {}),
       ...opts.frame?.(),
     };

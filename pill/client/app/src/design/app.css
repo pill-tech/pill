@@ -153,16 +153,19 @@ html .bd .app.r27:not(.phn)>.th>.msgs>.ag>:is(p,.tnote),html .bd .app.r27:not(.p
    window) or one the keyboard shortens, never under 64px (the box's whole height: about two and a half lines of words,
    two on a phone). Measured against the thread's own height (`100cqh`: the frame's notch, status bar and dock already
    outside it, where `--app-h` counted them), less what stands over and around the words: the header, the Desk's band,
-   the composer's frame and its model row and a strip of the turns (`--_cmp-x`, the 300px it always kept), a new
-   discussion's intro over the band (compacted with the keys up), a queued strip or the chips over the words, and the
-   safe area under the composer. On an iPhone 16 Pro Max with the keys up on a new
+   the composer's frame and its model row and a strip of the turns (`--_cmp-x`, the 300px it always kept, more under a title of two lines), a new
+   discussion's intro over the band (compacted with the keys up), a queued strip or the chips over the words, an open
+   list in the thread's foot as tall as it is drawn (`--th-lists`, shell/viewport.ts: none where it is not), and the safe area under the composer. On an iPhone 16 Pro Max with the keys up on a new
    discussion, `--app-h - 300px` kept 240px where 190px was left, and the composer's model row and corners went under
    the thread's edge (waves/active #26622). */
-.bd .app.r27>.th{--_cmp-x:300px}
+@property --_cmp-x{syntax:"<length>";inherits:true;initial-value:300px}
+.bd .app.r27>.th{--_cmp-x:max(300px,calc(var(--th-top,0px) + 195px))}
 .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:72px}
 html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
 .bd .app.r27>.th>.cmp[data-more]{--_cmp-more:48px}
-.bd .app.r27>.th .comp .rte{max-height:min(240px,max(64px,calc(var(--th-h,100cqh) - var(--_cmp-x) - var(--_cmp-desk,0px) - var(--_cmp-more,0px) - var(--u-safe-b,0px))))}
+/* Under both of the foot's lines nothing of the 300px is left for them: their text whole, as the lists keep it (thread-unified.css `--_foot-more`). */
+.bd .app.r27>.th>.th-foot:has(>.th-qnext):has(>.tray)~.cmp[data-more]{--_cmp-more:92px}
+.bd .app.r27>.th .comp .rte{max-height:min(240px,max(64px,calc(var(--th-h,100cqh) - var(--_cmp-x) - var(--_cmp-desk,0px) - var(--_cmp-more,0px) - var(--th-lists,0px) - var(--u-safe-b,0px))))}
 /* And structurally bounded where those fall short (a short window with the keys up, two queued messages and a wrapped
    row of chips, waves/active #26622 P2-4): the turns give up their room first (their flex basis is 0, so they never
    share a shrink with the composer), then the composer itself, inside which only the strips over the box (the queued
@@ -172,6 +175,8 @@ html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
 .bd .app.r27>.th>.cmp[data-more]{flex:0 1 auto;min-height:0}
 .bd .app.r27>.th>.cmp>*{flex:none}
 .bd .app.r27>.th>.cmp>:is(.qs,.acs){flex:0 1 auto;min-height:32px;overflow-y:auto;overscroll-behavior:contain}
+/* (Its bar would stand past the composer's round corner.) */
+.bd .app.r27>.th>.cmp>.qs{scrollbar-width:none}
 /* A brief over the box gives up height the same way, down to its own folded line (a 36px row in 4px either side, 44px
    on a phone): unfolded, that line stays and what is under it scrolls (r5a-core.css), so the message and Start are
    never pushed out of the thread. It is clipped only while unfolded: as it folds, its line glides down from above the
@@ -534,7 +539,6 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 .ask>.wh{margin:4px 0 0}
 .ask h3{align-items:center}
 .ask-tg{flex:1;min-width:0;display:inline-flex;align-items:baseline;text-align:start;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
-.ask-tg:hover{opacity:.84}
 .ask-end{margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex:none}
 .ask-end .hx{margin-left:0}
 .ask-min{width:32px;height:32px;min-width:32px;min-height:32px;margin-block:-2px;border-radius:8px;color:var(--text-2)}
@@ -880,7 +884,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .db .prr>.fld{flex:1 1 0;width:auto;max-width:none}
 .pks{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
 .pks .chip{margin:0;padding:0 12px}
-.pks .chip[aria-pressed=true]{background:var(--button) padding-box;color:var(--on-button)}
+.pks .chip[aria-pressed=true]{background:var(--button) padding-box;color:var(--on-button);--u-wash:var(--u-wash-pri)}
 
 /* Roles: the model, then the limit, then remove, on the value side */
 
@@ -902,7 +906,6 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .stfr>.ilb>.tip{top:calc(100% - 2px);max-width:min(280px,calc(100vw - 48px))}
 .s10g .stf .sel,.s10g .stfv>.sel{position:relative;display:inline-flex;max-width:100%}
 .s10g .stf .sel select{min-width:0;max-width:calc(100% + 4px);height:32px;margin:0;padding:0 26px 0 12px;border:4px solid transparent;border-inline-width:0;border-radius:999px;background:var(--ctl,var(--step)) padding-box;color:var(--text);font:var(--t-ui);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
-.s10g .stf .sel select:hover{opacity:.84}
 .s10g .stf .sel select:focus-visible{outline:2px solid var(--text);outline-offset:0}
 .s10g .stf .sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);translate:0 -50%;pointer-events:none;color:var(--text-2)}
 .s10g .stf .fld{display:flex;align-items:center;height:32px;gap:8px}
@@ -1211,7 +1214,6 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-btn:is(.sec,.ab-sec){background:var(--ab-surface);color:var(--text)}
 .s10m .ab-btn:is(.sec,.ab-sec):hover{background:var(--ab-raised)}
 .s10m .ab-btn.inv{background:var(--text);color:var(--ground)}
-.s10m .ab-btn.inv:hover{opacity:.9}
 .s10m .ab-seg{display:inline-flex;padding:3px;border-radius:999px;background:var(--ab-surface)}
 .s10m .ab-seg>[data-slot=segmented-control-item]{height:26px;padding:0 12px;border-radius:999px;color:var(--text-2);font:500 13px/1 var(--pd-sans);cursor:pointer}
 .s10m .ab-seg>[data-slot=segmented-control-item]:is([aria-checked=true],[data-checked]){background:var(--ab-raised);color:var(--text)}
@@ -1376,7 +1378,6 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-t{display:block;color:var(--text)}
 .s10m .ab-sub{display:block;color:var(--text-2);font:var(--t-time)}
 .s10m .ab-mini{height:24px;padding:0 8px;border:0;border-radius:999px;background:var(--ab-raised);color:var(--text);font:500 12px/1 var(--pd-sans);cursor:pointer}
-.s10m .ab-mini:hover{opacity:.85}
 
 /* the agent card, the dialogs, the toast */
 .ab-card{width:344px;max-width:calc(100vw - 16px);max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:14px;border-radius:12px;background:var(--ab-surface,#1D1E1B);color:var(--text);box-shadow:var(--ab-float);transform-origin:var(--transform-origin)}
@@ -1928,16 +1929,26 @@ a .limg-xl .limg-err-n{text-decoration-line:underline}
 
 .sys-pv{flex:1 1 0;padding-inline-start:8px;border-inline-start:1px solid var(--line,var(--control-g));color:var(--text-2);font-weight:400}
 /* What tells an agent's row from the hub's and the member's own: a quiet tag, in the control's ground. */
-.sys-tag{flex:none;display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:6px;background:var(--control);color:var(--text);font:var(--t-time);white-space:nowrap}
+.sys-tag{flex:none;display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:var(--u-r-pill,999px);background:var(--control);color:var(--text);font:var(--t-time);font-variant-numeric:tabular-nums;white-space:nowrap}
 
 .th .sys-h>.sys-ts{flex:none}
 .th .sys-go{flex:none;color:var(--text-2)}
 .th .sys-go:hover{color:var(--text);background:var(--control)}
 .th .sys-go:focus-visible{outline:2px solid var(--text);outline-offset:2px}
-.sys-body{display:grid;gap:8px;min-width:0;margin-top:6px;padding:10px 14px;border-radius:10px;background:var(--panel);color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
-.sys-body>*{min-width:0}
+.sys-body{display:grid;gap:8px;min-width:0;margin-top:6px;padding:10px 14px;border-radius:var(--u-r-panel,12px);background:var(--panel);color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
+.sys-body>*,.sys-part>*{min-width:0}
 /* Its words read as a message's do (`.me p`); the row above them keeps the interface's face. */
 .sys-body p{margin:0;font:var(--t-read)}
+/* Several agents' messages in one row (Thread.tsx `AgentParts`): each under its sender's chip and its time, set apart by
+   room alone (no card in the panel, no line between). */
+.sys-part{display:grid;gap:4px;min-width:0}
+.sys-part+.sys-part{margin-top:8px} /* 16px with the body's gap */
+.sys-part-h{display:flex;align-items:center;gap:8px;min-width:0}
+.sys-part-h>.ts{flex:none;margin-inline-start:auto;font:var(--t-time);color:var(--text-2)}
+@media (pointer:coarse){
+  .sys-part-h>.ech{position:relative;min-height:32px}
+  .sys-part-h>.ech::after{content:"";position:absolute;inset:-6px 0}
+}
 /* A message with nothing to open: its line alone, no chevron, nothing to press. */
 .th .sys-still{display:inline-flex;align-items:center;cursor:default}
 .th .sys-still:hover{color:var(--text-2)}

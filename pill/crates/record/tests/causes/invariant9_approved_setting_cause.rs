@@ -763,7 +763,7 @@ fn custom_provider(plugin: &str) -> SandboxProviderAdd {
 /// tier, and its name when none was given.
 fn as_the_hub_describes(mut add: SandboxProviderAdd, name: &str) -> Command {
     add.fields = Some(SandboxFields { active_count: true, ..Default::default() });
-    add.capabilities = Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false });
+    add.capabilities = Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() });
     add.setup_url = Some("https://lab.example/keys".into());
     add.tier = Some(PluginTier::unknown("Lab", &[]));
     add.name = Some(name.into());

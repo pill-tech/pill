@@ -148,6 +148,7 @@ fn told_before(w: &mut World, worker: &ThreadId) {
             notify_on_end: None,
             node: None,
             folder: None,
+            if_allowed: false,
         }),
     );
     let project = row_of(w, worker).project.expect("its project");

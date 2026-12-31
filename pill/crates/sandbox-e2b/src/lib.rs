@@ -33,7 +33,7 @@ use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::http::{answer_hiding, query, segment, Api, ApiError, Method};
 use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, Fields, RamGb, SizeTier, API};
 use pill_sandbox_sdk::util::{idempotency_key, now_s, positive};
-use pill_sandbox_sdk::{codes, epoch_s, port, shell_line, untar, Auth, Deadline, Done, Fail, Provider};
+use pill_sandbox_sdk::{codes, epoch_s, failed_create, port, shell_line, untar, Auth, Deadline, Done, Fail, Provider};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::time::Duration;
@@ -701,6 +701,7 @@ fn post_sandbox(e2b: &E2b, body: &Value, deadline: &Deadline) -> Result<Value, A
 /// `create`, all of it (the POST and its retries, the plan's fallback, the
 /// work folder) within one deadline from its start, less [`CLEANUP`]: a
 /// sandbox made is killed on any failure after, with that time kept for it.
+/// One that could not be killed is `starting`, for pill to destroy.
 pub fn create(e2b: &E2b, thread: &str, opts: &CreateOpts) -> Result<Value, Fail> {
     let end = std::time::Instant::now() + e2b.env.create_wait;
     let deadline = Deadline::within(e2b.env.create_wait.saturating_sub(CLEANUP).max(Duration::from_secs(1)), "create").with_request(Duration::from_secs(60));
@@ -722,8 +723,13 @@ pub fn create(e2b: &E2b, thread: &str, opts: &CreateOpts) -> Result<Value, Fail>
     match made_ready(e2b, &id, &made, &deadline) {
         Ok(()) => Ok(json!({ "id": id, "state": "running", "image": opts.shape.name })),
         Err(fail) => {
-            let _ = destroy_within(e2b, &id, cleanup_time(end));
-            Err(fail)
+            let killed = destroy_within(e2b, &id, cleanup_time(end));
+            // An id pill cannot pass on is no use to it either.
+            if pill_sandbox_sdk::sandbox_id(&id).is_err() {
+                return Err(fail);
+            }
+            let held = [held::always(), held::on_failure()].concat();
+            failed_create(json!({ "id": id, "state": "starting", "image": opts.shape.name }), fail, killed, &held.iter().map(String::as_str).collect::<Vec<_>>())
         }
     }
 }
@@ -974,11 +980,11 @@ fn connect_sandbox(e2b: &E2b, id: &str, body: &mut Value, deadline: &Deadline) -
 /// always back to a thread's ([`resume_ttl_s`]). On a Hobby account, at
 /// most its hour. A running one is running, its time to live extended
 /// alike. One still being paused is waited for, then resumed
-/// (`sandbox_stopping` if the pause outlasts the call). One paused
-/// while its agent did not answer can only come back from disk, and is.
-/// One E2B no longer has (killed, or paused past its retention) is
-/// `not_found`, and pill makes a fresh one. Still resuming when the call's
-/// time is up: `starting`.
+/// (`sandbox_stopping` if the pause outlasts the call, even if the last
+/// ask got no answer). One paused while its agent did not answer can only
+/// come back from disk, and is. One E2B no longer has (killed, or paused
+/// past its retention) is `not_found`, and pill makes a fresh one. Still
+/// resuming when the call's time is up: `starting`.
 pub fn resume(e2b: &E2b, id: &str) -> Result<Value, Fail> {
     let deadline = Deadline::within(e2b.env.resume_wait, "resume").with_request(e2b.env.resume_wait);
     // Asked a keep-alive time: a thread's sandbox (named by a job a member
@@ -990,26 +996,43 @@ pub fn resume(e2b: &E2b, id: &str) -> Result<Value, Fail> {
     };
     let mut body = connect_body(resume_ttl_s(e2b.env.keep_alive_s, detail.as_ref()));
     let room = || deadline.left() > e2b.env.poll + Duration::from_millis(200);
+    let still_pausing = |said: &ApiError| Fail::new(1, codes::SANDBOX_STOPPING, format!("E2B was still pausing {id} when the call's time was up: {said}"));
+    // E2B's newest answer, when it was that the sandbox is still being
+    // paused. An ask with no answer says nothing new, and leaves it.
+    let mut pausing: Option<ApiError> = None;
     loop {
         match connect_sandbox(e2b, id, &mut body, &deadline) {
             Ok(got) => {
                 let sandbox = Sandbox::from_answer(id, &got)?;
                 return Ok(json!({ "id": id, "state": if sandbox.state.is_empty() { "running" } else { spec_state(&sandbox.state) } }));
             }
-            // Out of time, or no answer in it: it may still be resuming,
-            // and pill asks `status` next.
-            Err(ApiError::Network { .. }) if !room() => return Ok(json!({ "id": id, "state": "starting" })),
+            // Out of time, or no answer in it: still being paused if that is
+            // the last E2B said, else it may still be resuming, and pill
+            // asks `status` next.
+            Err(ApiError::Network { .. }) if !room() => {
+                return match &pausing {
+                    Some(said) => Err(still_pausing(said)),
+                    None => Ok(json!({ "id": id, "state": "starting" })),
+                };
+            }
             Err(err) if semantic(&err) == "sandbox_snapshot_guest_agent_unresponsive" && body.get("memory").is_none() => {
                 body["memory"] = json!(false);
+                pausing = None;
             }
             // Still being paused: wait for the pause, then resume.
             Err(err) if err.status() == Some(409) => {
                 if !room() {
-                    return Err(Fail::new(1, codes::SANDBOX_STOPPING, format!("E2B was still pausing {id} when the call's time was up: {err}")));
+                    return Err(still_pausing(&err));
+                }
+                pausing = Some(err);
+                std::thread::sleep(e2b.env.poll);
+            }
+            Err(err) if err.is_transient() && room() => {
+                if err.status().is_some() {
+                    pausing = None;
                 }
                 std::thread::sleep(e2b.env.poll);
             }
-            Err(err) if err.is_transient() && room() => std::thread::sleep(e2b.env.poll),
             Err(err) if err.status().is_some_and(|s| s >= 500) => return Err(Fail::new(1, codes::RESUME_FAILED, format!("E2B could not resume {id}: {err}"))),
             Err(err) => return Err(e2b_fail(err)),
         }

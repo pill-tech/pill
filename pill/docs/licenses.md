@@ -160,7 +160,7 @@ and license text, and releases ship that file beside the binary.
 | Liberation Sans 2.1.5 and Vazirmatn 33.003 Regular, unmodified (form fields' words, embedded in `pill-pdf-wasm`) | `pill/crates/pdf-wasm/assets/` | SIL Open Font License 1.1, `LICENSE-Liberation.txt` and `LICENSE-Vazirmatn.txt` beside them |
 | Liberation Sans, Serif and Mono 2.1.5, Carlito and Caladea, unmodified (the PDF editor's stamps) | `pill/crates/pdf-wasm/assets/stamp-fonts/`, copied to `pill/client/app/src/deliverables/pdf/wasm/fonts/` | SIL Open Font License 1.1, `LICENSE-Liberation.txt`, `LICENSE-Carlito.txt` and `LICENSE-Caladea.txt` beside them |
 | `keepass` 0.18.9 (KeePassXC databases) | `pill/vendor/keepass/`, with one fix of ours (`PILL.md` there) | MIT, `LICENSE` beside it |
-| pill.link relay crates | `pill/vendor/pill-link/` (at `e4f3b34`, without its MCP parts; see its `README.md`) | MIT, pill.dev's own |
+| pill.link relay crates | `pill/vendor/pill-link/` (at `1d2ac40`, without its MCP parts; see its `README.md`) | MIT, pill.dev's own |
 | Most built-in integration icons (rescaled and recoloured from Simple Icons `16.41.0`); the rest, among them every icon Simple Icons licenses separately, are pill.dev's own | `pill/plugins/integrations/*/icon.svg` | CC0 1.0 Universal for the Simple Icons ones, MIT (pill.dev's own) for the rest; see `THIRD_PARTY_NOTICES.md` |
 | Brand marks for a View's icon (rescaled from Simple Icons `16.41.0`); LinkedIn, Rust and Twilio are pill.dev's own, and OpenAI's is the app's own copy of its mark | `pill/client/app/brand-icons/*.svg` | CC0 1.0 Universal for the Simple Icons ones, MIT (pill.dev's own) for the rest; see `THIRD_PARTY_NOTICES.md` |
 | Theme palettes and other engine data | `crates/` | See `THIRD_PARTY_NOTICES.md` |

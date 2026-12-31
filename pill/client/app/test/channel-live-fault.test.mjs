@@ -41,6 +41,7 @@ async function open(health, channel = LINE) {
     const [check, setCheck] = createSignal(health, { ownedWrite: true });
     const live = liveCheck({
       fault: createMemo(() => C.faultOf(row(), check())),
+      foundAt: createMemo(() => C.faultFoundAt(row(), check())),
       can: () => true,
       ask: () => new Promise((done) => asked.push(done)),
       failed: () => told.push("failed"),
@@ -228,6 +229,114 @@ test("a fault that arrives while a check is out is asked about after it", async 
   p.close();
 });
 
+// This test and the three after it: itm_01MB2BEYKMZDNSA22JHHR22ZKN.
+test("a fault whose words count is one fault as they move, and is asked about once", async () => {
+  const waits = (s) => ({ state: "degraded", since: 7, reason: `Linq is rate limiting this account; reads resume in ${s} s`, checked_at: 1000 - s });
+  const p = await open(waits(42));
+  await p.answer(bad("base_url"));
+  await p.hub(waits(7));
+  assert.equal(p.waiting(), 0);
+  assert.equal(p.read(), "Change web address", "the field it named stays");
+  p.close();
+
+  const of = (reason) => C.faultOf(LINE, { ...BLOCKED, reason });
+  for (const [a, b] of [
+    ["Reading new messages from Linq failed 9 times in a row.", "Reading new messages from Linq failed 17 times in a row."],
+    ["Telegram's limit: try again in 90 seconds", "Telegram's limit: try again in 1.5 seconds"],
+    ["no answer in 30s", "no answer in 5s"],
+  ]) assert.equal(of(a), of(b), a);
+  // A number that says which it is, is kept.
+  for (const [a, b] of [
+    ["+15550100 is not a line of this account.", "+15550199 is not a line of this account."],
+    ["Pill blocks 127.0.0.1 for this plugin.", "Pill blocks 10.0.0.1 for this plugin."],
+    ["Photon has no project 12 for this secret", "Photon has no project 13 for this secret"],
+    ["the plugin stopped (exit 1)", "the plugin stopped (exit 2)"],
+  ]) assert.notEqual(of(a), of(b), a);
+});
+
+test("the same fault found again after Try again passed is a fault again, asked about", async () => {
+  // As a hub that says when it found it (`fault_at`) sends it: the fault kept, its state, since and reason with it.
+  const found = (at) => ({ ...BLOCKED, checked_at: at, fault_at: at });
+  const p = await open(found(10));
+  await p.answer(bad("base_url"));
+  await p.hub(found(20));
+  assert.equal(p.waiting(), 0, "with no pass over it, finding it again is no news");
+  assert.equal(p.read(), "Change web address");
+
+  await p.press();
+  await p.answer(PASSED);
+  assert.equal(p.says(), "Connected");
+  // The hub's first good check keeps the fault until a second, and says it was not found.
+  await p.hub({ ...BLOCKED, checked_at: 30 });
+  assert.equal(p.says(), "Connected");
+  assert.equal(p.waiting(), 0);
+
+  await p.hub(found(40));
+  assert.equal(p.says(), `Checking: ${BLOCKED.reason}`);
+  assert.equal(p.waiting(), 1);
+  await p.answer(bad("base_url"));
+  assert.equal(p.read(), "Change web address");
+  assert.deepEqual(p.told, []);
+  p.close();
+
+  // One a check cannot see: its own pass does not bring Connected back.
+  const q = await open({ ...LIMITED, fault_at: 4 });
+  await q.answer(PASSED);
+  await q.press();
+  await q.answer(PASSED);
+  assert.equal(q.says(), "Connected");
+  await q.hub({ ...LIMITED, checked_at: 9, fault_at: 9 });
+  await q.answer(PASSED);
+  assert.equal(q.says(), `Needs attention: ${LIMITED.reason}`);
+  assert.equal(q.waiting(), 0);
+  q.close();
+
+  // A hub from before `fault_at` does not say which it was: the pass stands, as it did.
+  const r = await open(BLOCKED);
+  await r.answer(bad("base_url"));
+  await r.press();
+  await r.answer(PASSED);
+  await r.hub({ ...BLOCKED, checked_at: 9 });
+  assert.equal(r.says(), "Connected");
+  assert.equal(r.waiting(), 0);
+  r.close();
+});
+
+test("a second check that fails once the hub is well again is dropped", async () => {
+  const p = await open(BLOCKED);
+  await p.press(); // A save, while the page's own check is out.
+  await p.hub(GOOD);
+  await p.answer(bad("base_url"));
+  assert.equal(p.waiting(), 1, "asked again for the save, with no fault left");
+  await p.answer(bad("base_url"));
+  assert.equal(p.says(), "Connected");
+  assert.deepEqual(p.told, []);
+  p.close();
+});
+
+test("a check the member asked for is over once it answers: the page's own after it are quiet, and clear nothing", async () => {
+  const p = await open(BLOCKED);
+  await p.answer(bad("base_url"));
+  await p.press();
+  await p.answer(bad("base_url"));
+  assert.deepEqual(p.told, ["failed"]);
+  await p.hub(NUMBER);
+  await p.answer(bad("from_number"));
+  assert.deepEqual(p.told, ["failed"], "nobody asked for that one");
+  p.close();
+
+  const q = await open(LIMITED);
+  await q.answer(PASSED);
+  await q.press();
+  await q.answer(PASSED);
+  assert.equal(q.says(), "Connected");
+  await q.hub(GOOD);
+  await q.hub(LIMITED);
+  await q.answer(PASSED);
+  assert.equal(q.says(), `Needs attention: ${LIMITED.reason}`, "the same fault back, which the member has not asked about since");
+  q.close();
+});
+
 test("a channel that is off, half made or set to a place has no fault to ask about; switched on, it has", async () => {
   const OFF = { ...LINE, line: { paused: true } };
   for (const c of [OFF, { ...LINE, setting_up: true }, { ...LINE, place: "plc_1" }]) assert.equal(C.faultOf(c, BLOCKED), "", JSON.stringify(c));
@@ -242,7 +351,7 @@ test("a channel that is off, half made or set to a place has no fault to ask abo
 test("the channel page reads its check from there", () => {
   const lines = readFileSync(resolve(SRC, "assistant/Lines.tsx"), "utf8");
   const page = lines.slice(lines.indexOf("\nfunction ChannelPage("), lines.indexOf("\nfunction PluginPage("));
-  assert.match(page, /const \{ checked, checking, check \} = liveCheck<PageCheck>\(\{\s*fault: createMemo\(\(\) => faultOf\(props\.c, health\(\)\)\),/);
+  assert.match(page, /const \{ checked, checking, check \} = liveCheck<PageCheck>\(\{\s*fault: createMemo\(\(\) => faultOf\(props\.c, health\(\)\)\),\s*foundAt: createMemo\(\(\) => faultFoundAt\(props\.c, health\(\)\)\),/);
   assert.match(page, /else void check\(false\);/, "Try again asks");
   // The hub's yes to a save may come before the row it changed: until then the check is sent what was saved.
   assert.match(page, /const now = savedHere && savedHere\.over === props\.c\.rev \? savedHere\.settings : settings\(\);\s*const out = await act\("channel\.check", resumeCheck\(\{[^}]*\}, now\)\.args\);/);

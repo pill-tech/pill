@@ -154,7 +154,7 @@ fn gather(store: &SqliteStore, sight: &Sight, asked: &InboxHistoryArgs, terms: &
             asks = crate::reads::asks_seen(store, sight, asks)?;
             // As `record.rows` tells each: neither read nor found by a search.
             for withdrawn in asks.iter_mut().filter_map(|ask| ask.withdrawn.as_mut()) {
-                withdrawn.note = crate::reads::withdrawal_told(&withdrawn.note).to_owned();
+                withdrawn.note = pill_record::withdrawal_told(&withdrawn.note).to_owned();
             }
         }
         for ask in &asks {

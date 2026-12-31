@@ -35,17 +35,16 @@
 .bd .me-up-st>.one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
 .bd .me-up-act{display:flex;align-items:center;gap:2px;flex:none;margin-inline-end:-6px}
 .bd .me-up-act .btn{height:28px;padding:0 10px;background:none;color:var(--text-2);font:var(--t-ui)}
-.bd .me-up-act .btn:hover{color:var(--text);opacity:1}
+.bd .me-up-act .btn:hover{--u-wash:transparent;color:var(--text)}
 /* Retry: an ink pill drawn inside its button, which is only the hit area (a finger's 44px where one is needed). */
 .bd .me-up-act .btn.me-up-retry{display:inline-flex;align-items:center;justify-content:center;padding:0;background:none}
 .bd .me-up-retry-in{display:inline-flex;align-items:center;height:28px;padding:0 12px;border-radius:999px;background:var(--button);color:var(--on-button);font:var(--t-ui);white-space:nowrap}
-.bd .me-up-act .btn.me-up-retry:hover .me-up-retry-in{opacity:.84}
 .bd .me-up-act .btn.me-up-retry+.me-up-b{margin-inline-start:4px}
 /* Failed, Edit is a way on too: a quiet pill beside Retry's ink one, drawn inside its button as Retry's is. */
 .bd [data-phase="error"] .me-up-act .btn.me-up-b{position:relative;isolation:isolate;padding:0 12px;color:var(--text)}
 .bd [data-phase="error"] .me-up-act .btn.me-up-b::before{content:"";position:absolute;z-index:-1;inset:0;border-radius:999px;background:var(--control);transition:background-color .12s ease-out}
 .bd [data-phase="error"] .me-up-act .btn.me-up-b:active::before{background:color-mix(in srgb,var(--text) 12%,var(--control))}
-@media (hover:hover){.bd [data-phase="error"] .me-up-act .btn.me-up-b:hover::before{background:color-mix(in srgb,var(--text) 7%,var(--control))}}
+@media (hover:hover),(any-hover:hover) and (any-pointer:fine){.bd [data-phase="error"] .me-up-act .btn.me-up-b:hover::before{background:color-mix(in srgb,var(--text) 7%,var(--control))}}
 .bd .me-up-act .ib.me-up-x{width:28px;height:28px}
 .bd .me-up-act .ib.me-up-x:hover{color:var(--text)}
 

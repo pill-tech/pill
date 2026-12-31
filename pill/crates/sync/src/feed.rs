@@ -2322,7 +2322,8 @@ fn ws_delta(mirror: &Mirror, member: &MemberId, working: &WorkingSet, n: usize, 
                 !mirror.notice_made_after(notice, since) || (mirror.notice_listed(notice) && (!many_notices || working.notices.contains(notice)))
             }
             // An item made while away that the working set does not hold
-            // (another project's, unclaimed), and its links: never held.
+            // (another project's, neither claimed, stuck nor on a member), and
+            // its links: never held.
             Some(Fact::Item(item) | Fact::ItemThing(item)) => !mirror.item_made_after(item, since) || working.items.contains(item),
             // One under way then that has ended since is sent; one that came
             // and went, or that had ended by then, in a thread not held never.
@@ -2551,12 +2552,16 @@ pub struct DirectLine {
     hear: DirectHear,
 }
 
-struct DirectSay {
+/// A direct line's end, to say what its client is to be sent
+/// ([`DirectLine::split`]).
+pub struct DirectSay {
     out: mpsc::UnboundedSender<FromFeedMessage>,
     room: Room,
 }
 
-struct DirectHear {
+/// A direct line's end, to hear what its client says
+/// ([`DirectLine::split`]).
+pub struct DirectHear {
     waiting: mpsc::UnboundedReceiver<ToFeedMessage>,
     last: LastWord,
     /// The largest message taken.
@@ -2609,29 +2614,56 @@ impl DirectLine {
         )
     }
 
+    /// Its two halves, for what is carried on it in the feed's place (a cloud
+    /// sandbox screen's VNC) and says and hears at once. The line ends as both
+    /// are dropped.
+    pub fn split(self) -> (DirectSay, DirectHear) {
+        (self.say, self.hear)
+    }
+
     /// Takes the next message, as the feed does: for what stands in for the
     /// feed in a test.
     #[doc(hidden)]
     pub async fn recv(&mut self) -> Option<Vec<u8>> {
-        loop {
-            match self.hear.next().await {
-                Heard::Frame(message) => return Some(message),
-                Heard::Alive | Heard::Text => {}
-                Heard::Closed => return None,
-            }
-        }
+        self.hear.recv().await
     }
 
     /// Sends one message, as the feed does ([`DirectLine::recv`]).
     #[doc(hidden)]
     pub async fn send(&mut self, bytes: impl Into<Bytes>) -> Result<(), LineEnded> {
-        self.say.frame(bytes.into()).await.map_err(|Gone| LineEnded)
+        self.say.send(bytes).await
     }
 
     /// Closes the line, as the feed does ([`DirectLine::recv`]).
     #[doc(hidden)]
     pub async fn close(&mut self, code: u16, reason: &str) {
         close_now(&mut self.say, code, reason).await;
+    }
+}
+
+impl DirectSay {
+    /// Sends one message, once there is room for it.
+    pub async fn send(&mut self, bytes: impl Into<Bytes>) -> Result<(), LineEnded> {
+        self.frame(bytes.into()).await.map_err(|Gone| LineEnded)
+    }
+
+    /// Says why the line ends, with a WebSocket's close code, after all that
+    /// was sent before it.
+    pub fn end_with(self, code: u16, reason: &str) {
+        let _ = self.out.send(FromFeedMessage::Close(code, reason.to_owned()));
+    }
+}
+
+impl DirectHear {
+    /// The next message; none once the other end is gone.
+    pub async fn recv(&mut self) -> Option<Vec<u8>> {
+        loop {
+            match self.next().await {
+                Heard::Frame(message) => return Some(message),
+                Heard::Alive | Heard::Text => {}
+                Heard::Closed => return None,
+            }
+        }
     }
 }
 
@@ -3163,6 +3195,7 @@ async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut he
         device: who.device.clone(),
         hub_key: config.hub_key.clone(),
         hub_e2e_key: config.hub_e2e_key.clone(),
+        relay_early_key: inner.needs.devices.relay_early_key(),
     })));
     // Followed from before it is let in, so a stop is either seen there or
     // heard in the loop below.

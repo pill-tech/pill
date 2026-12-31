@@ -49,6 +49,7 @@
 #   PILL_ASC_API_KEY_PATH, PILL_ASC_API_KEY_ID, PILL_ASC_API_ISSUER_ID
 #                                                  an App Store Connect API key (.p8) in place of Xcode's account; all
 #                                                  three or none
+#   PILL_I18N_CHINESE=0                            the native shell in English alone (default 1: in Chinese too)
 #   PILL_IOS_SIGN_IDENTITY, PILL_IOS_PROFILE_APP, PILL_IOS_PROFILE_NOTIF, PILL_IOS_PROFILE_SHARE,
 #   PILL_IOS_PROFILE_WIDGETS                       manual signing: the certificate, and each bundle's provisioning
 #                                                  profile (name or UUID), already installed; all five or none
@@ -72,6 +73,7 @@ fail() {
 source "$MOBILE/scripts/native-version.sh"
 
 export PILL_IOS_APP_GROUP="${PILL_IOS_APP_GROUP:-group.dev.pill.app}"
+export PILL_I18N_CHINESE="${PILL_I18N_CHINESE:-1}"
 
 require_verify_tools() {
   command -v codesign >/dev/null || fail "codesign not found: it comes with macOS, where this runs"

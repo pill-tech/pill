@@ -74,6 +74,7 @@ import { bareAddress, customWhere, freeName, presetsFor, startsWith, wirePath, w
 import type { Added, ForHarness } from "./addProvider";
 import { createPinned } from "./steady";
 import { SwitchSays, createModelSwitches } from "./modelSwitches";
+import { VirtualRows, createFind } from "./virtualList";
 import { copyText } from "../clipboard";
 import { CaptureStatus, NotWorking, PasteHelp, helpTitle } from "./CaptureStatus";
 import { PROVIDER_PORTS, accountCapture, captureOffered, followFinish, forgetCapture, holdAccount, openCaught, opensHere, pageOpened, startCaught } from "./accountCapture";
@@ -1262,12 +1263,11 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
   // On first, then by name, as the page opens; then each stays where it is, whatever is switched, and those a refresh
   // finds join at the end.
   const pinned = createPinned(name, () => cat().models, (m) => m.name, (a, b) => a.name.localeCompare(b.name));
-  const count = () => cat().models.filter((m) => switches.on(m.name, m.enabled)).length;
-  const [q, setQ] = createSignal("");
-  const listed = createMemo(() => {
-    const w = q().trim().toLowerCase();
-    return w ? pinned().filter((m) => `${m.name} ${m.id} ${labels().get(m.name) ?? ""}`.toLowerCase().includes(w)) : pinned();
-  });
+  const enabled = createMemo(() => new Map(cat().models.map((m) => [m.name, m.enabled] as const)));
+  const count = createMemo(() => switches.tally(enabled()));
+  const { q, type, asked, found: listed } = createFind(pinned, (m) => `${m.name} ${m.id} ${labels().get(m.name) ?? ""}`);
+  /** Whether any row ends with Remove: every other one then keeps its room, so the switches stand in one column. */
+  const removes = createMemo(() => api() || cat().models.some(addedByHand));
   // What each can do is changed by hand on its row: where models are picked as a provider is added, or a member sets
   // PDFs, audio and video too.
   const edits = () => hasFeature("multimodal_input_controls") || (api() && picksModels());
@@ -1291,7 +1291,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
     const says = () => !!refused() || !!switches.why(m().name);
     const whyId = uid("mr");
     const editId = uid("me");
-    const open = () => edits() && changing() === m().name;
+    const open = createMemo(() => edits() && changing() === m().name);
     // A row a model: its name over where it came from and what it can do (and why the provider refuses it, in the
     // fault colour), its switch and the button that removes it at the row's end.
     return (
@@ -1327,7 +1327,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
                 describedBy={says() ? whyId : undefined}
                 onCheckedChange={(v: boolean) => switches.press(m().name, v)}
               />
-              <Show when={addedByHand(m()) || api()} fallback={<span class="acx-nb" aria-hidden="true" />}>
+              <Show when={addedByHand(m()) || api()} fallback={<Show when={removes()}><span class="acx-nb" aria-hidden="true" /></Show>}>
                 <button type="button" class="u-ib" data-tip={t("settingsInline.settings.remove3")} aria-label={t("settings.auth.remove", { label: label(), shown: shown() })} disabled={busy()} onClick={() => setRemoving({ model: m().name, label: label() })}>
                   <Ic i="i-x" class="u-ic" />
                 </button>
@@ -1363,17 +1363,17 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
         <div class="u-set-bar">
           <label class="u-set-find">
             <span class="sr">{t("settings.harnesses.searchModels")}</span>
-            <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => setQ(e.currentTarget.value)} />
+            <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => type(e.currentTarget.value)} />
           </label>
         </div>
       </Show>
-      <Show when={q().trim() && !listed().length}>
-        <p class="u-set-none" role="status">{t("settings.harnesses.noModelCalled", { q: q().trim() })}</p>
+      <Show when={asked() && !listed().length}>
+        <p class="u-set-none" role="status">{t("settings.harnesses.noModelCalled", { q: asked() })}</p>
       </Show>
       <ul class="u-list acx-rows acx-ml" aria-labelledby={props.labelledBy}>
-        <For each={listed()} keyed={(m) => m.name}>
+        <VirtualRows each={listed()} by={(m) => m.name} keepKey={changing()}>
           {(m) => row(m)}
-        </For>
+        </VirtualRows>
         {/* An AI lab's sign-in takes no model by hand: its harness lists its own, and runs nothing else. OpenCode's takes
             one until the Add models sheet is there in its place. */}
         <Show when={!isAiLabSignIn(props.account) && !(sourcesOn() && isSignIn(props.account))}>

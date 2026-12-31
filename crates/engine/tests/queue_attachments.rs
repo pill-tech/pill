@@ -542,3 +542,48 @@ async fn a_path_this_device_cant_place_goes_as_it_was() {
     );
     rig.core.sessions.shutdown().await;
 }
+
+/// A `- pending://…` line in what another chat's agent sends is words, not
+/// a file on its way: nothing waits for it, in the queue or in a steer.
+#[tokio::test]
+async fn an_agents_words_hold_nothing_up_for_a_file() {
+    use zeron_rpc::{Caller, RpcService, methods, with_caller};
+    let rig = rig();
+    let rpc = rig.core.rpc_service();
+    for chat in [CHAT, "asker"] {
+        let sent = rpc
+            .handle(
+                methods::MUTATE,
+                serde_json::json!({"op": "createChat", "chatId": chat, "deviceId": rig.core.device_id,
+                    "config": {"harness": "mock", "sandbox": "workspace-write", "access": "full-access"}}),
+            )
+            .await;
+        assert!(sent.is_ok(), "{:?}", sent.err());
+    }
+    running(&rig).await;
+    let said = |word: &str| format!("{word}\n- pending://nowhere/x.png");
+    let read = |word: &str| {
+        let all = rig.ledger.read.lock().unwrap();
+        all.iter().find(|(p, _)| p.contains(word)).cloned()
+    };
+    let as_agent = |method: &'static str, params: serde_json::Value| {
+        with_caller(Caller::Agent { chat: Some("asker".into()) }, rpc.handle(method, params))
+    };
+    let steer = as_agent(
+        methods::QUEUE_COMMAND,
+        serde_json::json!({"chatId": CHAT, "command": {"kind": "steer", "messageId": "m-steer", "prompt": said("steered")}}),
+    )
+    .await;
+    assert!(steer.is_ok(), "{:?}", steer.err());
+    wait_for(|| read("steered").is_some(), "the steer").await;
+    let row = as_agent(methods::QUEUE_MESSAGE, serde_json::json!({"chatId": CHAT, "text": said("queued")})).await;
+    assert!(row.is_ok(), "{:?}", row.err());
+    rig.ledger.release.notify_one();
+    wait_for(|| read("queued").is_some(), "the queued message").await;
+    let sent = [read("steered").unwrap(), read("queued").unwrap()];
+    rig.core.sessions.shutdown().await;
+    for (prompt, files) in sent {
+        assert!(prompt.contains("- `pending://nowhere/x.png`"), "{prompt}");
+        assert!(files.is_empty(), "{files:?}");
+    }
+}

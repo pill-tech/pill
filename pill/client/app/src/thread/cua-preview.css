@@ -170,24 +170,24 @@
 .lsp-frame{display:block;width:100%;height:100%;border:0;background:var(--u-surf,var(--ground));color-scheme:normal}
 .lsp-live-wrap[data-takeover]{pointer-events:auto}
 .lsp-live-wrap[data-takeover]>.lsp-frame{pointer-events:auto}
-.lsp-big .btn.lsp-takeover[aria-pressed="true"]{background:var(--u-button,var(--button));color:var(--u-on-button,var(--on-button))}
+.btn.lsp-takeover[data-taken]{background:var(--u-button,var(--button));color:var(--u-on-button,var(--on-button));--u-wash:var(--u-wash-pri)}
 /* The enlarged view's actions: 8px between two, and as much again before the stop, so ending a paid session never sits
    against the controls of the view itself. */
 .lsp-big>.cua-hd>.cua-tools{gap:8px}
 .lsp-big>.cua-hd>.cua-tools>.cua-stop{margin-inline-start:8px}
-/* A narrow enlarged view (a phone, or a narrow pane on a wide screen): its title keeps a row of its own, its actions
-   take the one under it from edge to edge, the view's own at its start, Stop and Close at its end. Measured on the view
-   itself, never the viewport. */
+/* A narrow enlarged view (a phone, or a narrow pane on a wide screen): its title keeps a row of its own, its OS right after
+   it and what is said of it at the row's end, its actions take the one under it from edge to edge, the view's own at its start, Stop and Close at
+   its end. Measured on the view itself, never the viewport. */
 .lsp-big{container-type:inline-size}
-@container (max-width:520px){.lsp-big>.cua-hd{flex-wrap:wrap;row-gap:8px}.lsp-big>.cua-hd>.cua-h{flex:1 1 100%}.lsp-big>.cua-hd>.cua-tools{flex:1 1 auto;flex-wrap:wrap}.lsp-big>.cua-hd>.cua-tools>.cua-stop{margin-inline-start:auto}}
+@container (max-width:520px){.lsp-big>.cua-hd{flex-wrap:wrap;row-gap:8px}.lsp-big>.cua-hd>.cua-h{flex:1 1 0;max-width:max-content}.lsp-big>.cua-hd>.cua-tools{flex:1 1 100%;flex-wrap:wrap}.lsp-big>.cua-hd>.cua-tools>.cua-stop{margin-inline-start:auto}}
 /* A device stands on its stage in its own shape (`--lsp-ar`, its width over its height: `deviceShape`), upright or on its
    side, a phone's or a tablet's alike: its picture and its stream share the one box, so nothing of the one ever shows
    past the other, and the viewer has no letterbox to paint. Measured on the stage: `--lsp-h` its height, `--lsp-in` the
    room round the device, `--lsp-rr` how round its corners are for its short side. */
 .lsp>.lsp-stage,.lsp>.cua-pic-f[data-device]{container-type:inline-size;--lsp-h:62.5cqw;--lsp-in:6px}
-.cua-pic[data-device]>img,.lsp-live-wrap[data-device]{--lsp-w:min(100cqw - 2*var(--lsp-in),(var(--lsp-h) - 2*var(--lsp-in))*var(--lsp-ar));inset:0;width:var(--lsp-w);height:calc(var(--lsp-w)/var(--lsp-ar));--lsp-r:calc(min(var(--lsp-w),var(--lsp-w)/var(--lsp-ar))*var(--lsp-rr));margin:auto;border-radius:var(--lsp-r)}
-/* The picture keeps a pixel inside the stream's edge, so no rounding of either ever leaves a hairline of it past the frame. */
-.cua-pic[data-device]:has(>.lsp-live-wrap)>.cua-img,.lsp-stage:has(>.lsp-live-wrap[data-device]) .cua-pic>.cua-img{clip-path:inset(1px round var(--lsp-r))}
+.cua-pic[data-device]>:is(img,.lsp-none),.lsp-live-wrap[data-device]{--lsp-w:min(100cqw - 2*var(--lsp-in),(var(--lsp-h) - 2*var(--lsp-in))*var(--lsp-ar));inset:0;width:var(--lsp-w);height:calc(var(--lsp-w)/var(--lsp-ar));--lsp-r:calc(min(var(--lsp-w),var(--lsp-w)/var(--lsp-ar))*var(--lsp-rr));margin:auto;border-radius:var(--lsp-r)}
+/* The picture keeps a pixel inside the edge of a stream that draws, so no rounding of either ever leaves a hairline of it past the frame. */
+.cua-pic[data-device]:has(>.lsp-live-wrap[data-streaming])>.cua-img,.lsp-stage:has(>.lsp-live-wrap[data-device][data-streaming]) .cua-pic>.cua-img{clip-path:inset(1px round var(--lsp-r))}
 /* The phone's fold lies on the ground: its device's stage is the enlarged view's quiet panel, not the page itself. */
 .cua-fold.lsp>.cua-pic-f[data-device]{border-radius:var(--u-r-panel,12px);background:var(--u-panel,var(--panel))}
 /* The enlarged view's stage: a quiet panel on the thread's 768 column, under its head and over its composer edge for
@@ -204,11 +204,59 @@
 .lsp-live-wrap[data-device],.lsp-live-wrap[data-device]>.lsp-frame{background:none}
 .cua-pic[data-device]>img{transition:opacity var(--u-fast,120ms) linear}
 :is(.lsp-stage,.cua-pic):has(>.lsp-live-wrap[data-device][data-streaming]) .cua-img{opacity:0}
-/* Its sound, the enlarged view's pill: an icon and one word. The view stands on the ground: on (pressed) is a full step of
-   the text's own tone past the pills at rest, in either mode, and short of Take over's solid. */
+/* Its sound, the enlarged view's pill: an icon and one word. The view stands on the ground: on (pressed), or the keyboard
+   up, is a full step of the text's own tone past the pills at rest, in either mode, and short of Take over's solid. Its words are the
+   page's own, so under the pointer it steps as they do, not as a filled button (`inherit`: the page's `--u-wash`, hover-fill.css). */
 .lsp-big .btn.lsp-audio{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:var(--u-r-pill,999px)}
 .lsp-big .btn.lsp-audio>.ic{flex:none}
-.lsp-big .btn.lsp-audio[aria-pressed="true"]{background:color-mix(in srgb,var(--u-text,var(--text)) 20%,var(--u-ground,var(--ground)));color:var(--u-text,var(--text))}
+.lsp-big .btn.lsp-keys[aria-pressed="true"],.lsp-big .btn.lsp-audio[aria-pressed="true"]{background:color-mix(in srgb,var(--u-text,var(--text)) 20%,var(--u-ground,var(--ground)));color:var(--u-text,var(--text));--u-wash:inherit}
 /* The same on the phone's fold and in the enlarged head, both on the ground: the switch's one shown, and the pill of
    either preview (Reconnecting, Offline, Failed), take the ground's control tone, seen in Light too. */
 .cua-fold.lsp .lsp-sw-b[aria-checked="true"],.cua-fold .cua-pill,.cua-big .cua-pill{background:var(--u-control-g,var(--control-g))}
+/* A cloud sandbox's screen. Its OS and what it says of itself stand right after its title, never pushed to the tools. */
+.lsp .cua-hd:has(>.lsp-os)>.cua-h,.lsp-big>.cua-hd:has(>.lsp-said)>.cua-h{flex:0 1 auto}
+.lsp .cua-hd:has(>.lsp-os)>.cua-tools,.lsp-big>.cua-hd:has(>.lsp-said)>.cua-tools{margin-inline-start:auto}
+.lsp-said{flex:none;color:var(--u-text-2,var(--text-2));font:var(--u-t-small,500 12px/16px var(--u-sans));white-space:nowrap}
+.lsp-said[data-held]{color:var(--u-text,var(--text))}
+.lsp-said:empty{display:none}
+.btn.lsp-takeover[aria-disabled="true"]{opacity:.6;cursor:default}
+/* Its edge holds still through its labels. */
+.lsp-big .lsp-takeover{min-width:96px}
+/* Taken over elsewhere: a press anywhere on the screen drives it from here too. */
+.lsp-join{position:absolute;inset:0;z-index:1;width:100%;height:100%;margin:0;padding:0;border:0;border-radius:inherit;background:none;cursor:pointer}
+.lsp-join:focus-visible{outline:2px solid var(--u-text,var(--text));outline-offset:-2px}
+@container (max-width:520px){.lsp-big>.cua-hd:has(>.lsp-said)>.cua-h{flex:1 1 0}.lsp-big>.cua-hd>.lsp-said{margin-inline-start:auto}}
+/* Two sessions of one name are told apart by their labels, held short, shorter where there is no room to spare. */
+.lsp-sw-b{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cua-pv.lsp:not([data-form="tile"]) .lsp-sw-b{max-width:240px}
+/* A computer's screen keeps its own shape and corners on its stage, so a wide one gets no bars: 8px round, whole across a
+   compact form, 4px in on the fold's panel and 8px on the enlarged view's, whose own corners it runs parallel to. */
+.cua-pic[data-device="desktop"]>:is(img,.lsp-none),.lsp-live-wrap[data-device="desktop"]{--lsp-r:8px}
+.lsp>.lsp-stage[data-screen="desktop"]{--lsp-in:0px}
+.lsp>.lsp-stage[data-screen="desktop"] .cua-pic{background:none}
+/* A phone's bare screen has no frame of its own to end it: its stage is a control's tone, seen past a light app and a dark one. */
+.lsp>.lsp-stage[data-screen="phone"] .cua-pic{background:var(--u-control,var(--control))}
+/* The narrowest phone: the fold's name keeps the icon's room, as nothing else there says what the screen runs. */
+.cua-fold.lsp{container-type:inline-size}
+@container (max-width:335px){.cua-fold.lsp>.cua-fh>.cua-fb>.ic{display:none}}
+.cua-fold.lsp>.cua-pic-f[data-device="desktop"]{--lsp-in:4px}
+/* Enlarged, its stage takes the pane's whole width and the screen's own height, the room round it even, from the top: a phone's keyboard covers
+   the empty ground under it, never the screen. Its head spans the stage, so its title starts on the screen's edge. */
+.lsp-big>.cua-pic-big[data-device="desktop"]{flex:0 1 auto;max-width:none;aspect-ratio:auto;height:calc((100cqw - 2*var(--lsp-in))/var(--lsp-ar) + 2*var(--lsp-in));--lsp-in:8px}
+.lsp-big[data-screen="desktop"]>.cua-hd{max-width:none}
+@container (max-width:520px){.lsp-big>.cua-pic-big[data-device="desktop"]{border-radius:var(--u-r-panel,12px);--lsp-in:4px}}
+/* Driven with the keyboard up, the composer's room is the screen's: what is typed goes to the machine. It steps out of the
+   layout unseen, its box kept at the foot for the keyboard's own slide (`shell/viewport.ts`), and is back with the keys. */
+html[data-u-kb] .bd .app.r27>.th>.th-slot:has(.lsp-big[data-driving])~.cmp{position:absolute;inset:auto 0 0;visibility:hidden}
+/* No picture of it yet: a flat box in the screen's own shape, saying it connects. It steps back as a picture does. */
+.cua-pic[data-device]>.lsp-none{position:absolute;display:grid;place-items:center;background:var(--u-surf,var(--ground));transition:opacity var(--u-fast,120ms) linear}
+:is(.lsp-stage,.cua-pic):has(>.lsp-live-wrap[data-streaming]) .lsp-none{opacity:0}
+/* Lost, its last frame stands at half strength while it is asked again. */
+.lsp-live-wrap[data-dim]>*{opacity:.5}
+/* noVNC's canvas, clear until it draws. The field that takes the keys lies under it, out of sight and never scrolled to;
+   16px, or a phone zooms the page to it. Zoomed by a finger, the canvas's box grows inside this one. */
+.lsp-vnc{position:relative;isolation:isolate;width:100%;height:100%;overflow:hidden;touch-action:none}
+.lsp-vnc-in{position:absolute;top:0;left:0;width:100%;height:100%;transform-origin:0 0}
+.lsp-vnc-in>div{position:absolute;inset:0;overflow:hidden!important}
+.lsp-vnc-last>canvas{width:100%!important;height:100%!important}
+.lsp-vnc-keys{position:absolute;top:0;left:0;z-index:-1;width:1px;height:1px;margin:0;padding:0;border:0;opacity:0;resize:none;outline:none;font-size:16px;line-height:1}

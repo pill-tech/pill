@@ -391,6 +391,10 @@ html[data-u-at="desk"] .u-mp-row:is(:hover, :has(:focus-visible), .u-mp-pt, .u-m
   background: color-mix(in srgb, var(--u-text) 10%, var(--u-step));
   color: var(--u-text);
 }
+/* See-through on the chip, so it steps on with the chip's own fill under the pointer. */
+.u-mp-chip-src {
+  background: color-mix(in srgb, var(--u-text) 10%, transparent);
+}
 /* On the shut chip it is whole until the line has no room; then the words two keys share give way, never what tells them
    apart (`ChipSource`). */
 .u-mp-chip-src {
@@ -906,8 +910,8 @@ html[data-u-at="phone"] .u-mp-stops {
   unicode-bidi: isolate;
 }
 /* Which they are, in order, on a line of its own under the name, a step smaller than it: each breaks to the next line
-   with its arrow, which the face draws low and is lifted to the middle of the small letters. Each stands twice as far
-   from the one before as from its own arrow, so a name with an arrow in it ("Rack → Studio") reads as one. */
+   with its arrow. Each stands twice as far from the one before as from its own arrow, so a name with an arrow in it
+   ("Rack → Studio") reads as one. */
 .u-mp-order {
   display: flex;
   flex-wrap: wrap;
@@ -929,7 +933,6 @@ html[data-u-at="phone"] .u-mp-stops {
 }
 .u-mp-order > span > span {
   flex: none;
-  translate: 0 -0.07em;
 }
 .u-mp-place > .u-ic {
   flex: none;

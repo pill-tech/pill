@@ -2446,7 +2446,7 @@ test("the same values and a new token: the hub skips the values, and the token i
 
 // ------------------------------------------------------------------ a first sign-in tried again: the account put right
 
-/** What a hub's catalog says of a shipped integration (`catalog_entry`, hub/src/integrations.rs): its manifest's own `profiles` among it, with nothing the roster works out. */
+/** What a hub's catalog says of a shipped integration (`catalog_entry`, hub/src/integrations/owner_setup.rs): its manifest's own `profiles` among it, with nothing the roster works out. */
 function hubSays(id) {
   const m = JSON.parse(readFileSync(resolve(SRC, `../../../plugins/integrations/${id}/pill-plugin.json`), "utf8"));
   return { id, manifest_id: m.id, name: m.name, display_name: m.display_name ?? null, summary_line: m.summary, category: m.category, subcategory: m.subcategory, is_builtin: true, official_remote_mcp: null, auth: m.auth, profiles: m.profiles, runtime: { mode: m.runtime.mode, command: m.runtime.command, tiers: m.runtime.capability_tiers, os_support: m.runtime.os_support }, setup_note: m.setup_note ?? null, setup_url: m.setup_url ?? null, setup_label: m.setup_label ?? null };

@@ -355,10 +355,10 @@ test("cells: Shift+click, no stray selection, a drag's end heard anywhere, the f
   // The tray's Send: the notice's pill, 44px in the phone's frame (a mouse too), its press the pill's (no eased scale).
   assert.match(css, /\nhtml\[data-u-at="phone"\] \.dlv-tray-foot \.dlv-btn\.is-primary\{height:auto;min-height:44px;padding:0 12px\}/);
   assert.match(css, /\n\.dlv-tray-foot \.dlv-btn\.is-primary\.is-primary:active:not\(:disabled\)\{transform:translateY\(1px\);transition:none\}/);
-  assert.match(css, /\n\.dlv-host-foot\.has-tray \.akn-actions \.btn\.pri\{background:var\(--u-step\);color:var\(--u-text\)\}/);
+  assert.match(css, /\n\.dlv-host-foot\.has-tray \.akn-actions \.btn\.pri\{background:var\(--u-step\);color:var\(--u-text\);--u-wash:inherit\}/);
   // Dismiss steps back wherever the tray waits in the notice (the column, the phone's): never only the phone's.
   const ask = readFileSync(resolve(HERE, "../src/asks/ask-view.css"), "utf8");
-  assert.match(ask, /\n\.akn-focus:has\(\.dlv-tray-foot \.dlv-btn\.is-primary\) \.akn-actions \.btn\.pri\{background:var\(--u-step\);color:var\(--u-text\)\}/);
+  assert.match(ask, /\n\.akn-focus:has\(\.dlv-tray-foot \.dlv-btn\.is-primary\) \.akn-actions \.btn\.pri\{background:var\(--u-step\);color:var\(--u-text\);--u-wash:inherit\}/);
   assert.doesNotMatch(ask, /\.akn-foot:has\(>\.akn-tray/);
   assert.match(ask, /\nhtml\[data-u-at="phone"\] \.akn-actions \.btn\{min-height:44px\}/);
   // "Send updates to thread": its words one flex item (no gap inside), " to thread" still its own span to fold away.

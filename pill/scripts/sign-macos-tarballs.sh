@@ -34,7 +34,9 @@
 #      stapling alone is tried again (PILL_MACOS_STAPLE_ATTEMPTS, 5, each
 #      PILL_MACOS_STAPLE_RETRY_DELAY, 20, seconds after the last);
 #   5. packed as package.sh packs it: the same signed files give the same
-#      bytes (each signature holds Apple's timestamp, so signing again does not).
+#      bytes (each signature holds Apple's timestamp, so signing again does not);
+#   6. checked as packed: PillNode.app is unpacked from the new tarball and must
+#      pass check-macos-app.sh and still verify, since that is what a Mac gets.
 #
 # <signed-dir> also gets pill-v<ver>-macos-unsigned.sha256: the SHA-256 of each
 # tarball as it came, before signing, which is what a rebuild from source gives.
@@ -268,8 +270,9 @@ audit() { # file
     *) audit_signature "$name" "$f" ;;
   esac
 }
+any_library=com.apple.security.cs.disable-library-validation
 audit_signature() { # name codesign's-arguments...
-  local name="$1" info
+  local name="$1" info ents
   shift
   info="$(codesign -dvv "$@" 2>&1)" || fail "$top: $name's signature cannot be read"
   if grep -q '^Signature=adhoc' <<<"$info"; then fail "$top: $name is ad hoc signed"; fi
@@ -278,6 +281,13 @@ audit_signature() { # name codesign's-arguments...
   grep -q "^TeamIdentifier=$team\$" <<<"$info" || fail "$top: $name is signed by another team than $team ($(sed -n 's/^TeamIdentifier=//p' <<<"$info"))"
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-fA-F]+\([^)]*runtime[^)]*\)' <<<"$info" || fail "$top: $name has no hardened runtime"
   grep -q '^Timestamp=' <<<"$info" || fail "$top: $name has no secure timestamp"
+  # Any library, whoever signed it: pill-dictation-worker's to load, and no
+  # other's, pill-hub's least of all.
+  ents="$(codesign -d --entitlements - --xml "$@" 2>/dev/null)" || fail "$top: $name's entitlements cannot be read"
+  case "$name" in
+    pill-dictation-worker | "pill-dictation-worker ("*) grep -qF "<key>$any_library</key>" <<<"$ents" || fail "$top: $name is missing the entitlement $any_library" ;;
+    *) if grep -qF "$any_library" <<<"$ents"; then fail "$top: $name holds the entitlement $any_library, which is pill-dictation-worker's alone"; fi ;;
+  esac
 }
 
 verify_app() {
@@ -368,7 +378,7 @@ sign_tarball() { # arch
       "odd "*) fail "$top: $rel is a program or library by its name or mode but not Mach-O: it cannot be signed" ;;
     esac
   done 3<"$work/$1/before"
-  for required in pill pill-hub pill-node cua/cua-driver; do
+  for required in pill pill-hub pill-node pill-dictation-worker cua/cua-driver; do
     grep -qxF "code $required" "$work/$1/before" || fail "$top has no $required to sign"
   done
 
@@ -402,11 +412,12 @@ sign_tarball() { # arch
   xcrun stapler validate "$root/PillNode.app"
   verify_app
   assess "$root/PillNode.app"
-  bash "$here/check-macos-app.sh" "$root/PillNode.app"
 
   unreadable="$(find "$root" ! -perm -o+r -print)"
   [ -z "$unreadable" ] || fail "$top: not world-readable: $unreadable"
-  # package.sh's modes: programs, libraries and folders 0755, the rest 0644.
+  # package.sh's modes: folders and Mach-O code 0755, wherever it is, and in
+  # PillNode.app what is right in MacOS and Helpers, and the dylibs right in
+  # Frameworks; the rest 0644, a nested app's Info.plist among it.
   find "$root" -type d -exec chmod 0755 {} +
   find "$root" -type f -exec chmod 0644 {} +
   while IFS= read -r line <&3; do
@@ -414,9 +425,9 @@ sign_tarball() { # arch
     [ "$kind" != code ] || chmod 0755 "$root/$rel"
   done 3<"$work/$1/after"
   for f in MacOS Helpers; do
-    [ ! -d "$root/PillNode.app/Contents/$f" ] || find "$root/PillNode.app/Contents/$f" -type f -exec chmod 0755 {} +
+    [ ! -d "$root/PillNode.app/Contents/$f" ] || find "$root/PillNode.app/Contents/$f" -mindepth 1 -maxdepth 1 -type f -exec chmod 0755 {} +
   done
-  [ ! -d "$root/PillNode.app/Contents/Frameworks" ] || find "$root/PillNode.app/Contents/Frameworks" -type f -name '*.dylib' -exec chmod 0755 {} +
+  [ ! -d "$root/PillNode.app/Contents/Frameworks" ] || find "$root/PillNode.app/Contents/Frameworks" -mindepth 1 -maxdepth 1 -type f -name '*.dylib' -exec chmod 0755 {} +
   verify_app
 
   # package.sh's own packing.
@@ -425,6 +436,12 @@ sign_tarball() { # arch
     -C "$extract" -cf - "$top" | gzip -n -9 >"$staged/$top.tar.gz"
   "$tar" -tzf "$staged/$top.tar.gz" >"$work/$1/packed"
   if grep -Eq '(^|/)\._' "$work/$1/packed"; then fail "$top.tar.gz holds AppleDouble files"; fi
+  # What a Mac unpacks, not what was packed: the modes above are set after the
+  # app was last looked at.
+  mkdir "$work/$1/as-packed"
+  "$tar" --no-same-owner -xpzf "$staged/$top.tar.gz" -C "$work/$1/as-packed" "$top/PillNode.app"
+  bash "$here/check-macos-app.sh" "$work/$1/as-packed/$top/PillNode.app" || fail "$top.tar.gz packs PillNode.app wrong: as unpacked it fails check-macos-app.sh"
+  codesign --verify --strict --deep "$work/$1/as-packed/$top/PillNode.app" || fail "$top.tar.gz: PillNode.app does not verify as unpacked"
   rm -rf "${work:?}/$1"
 }
 

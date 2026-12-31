@@ -14,10 +14,10 @@
 # never below 2.102.0.
 set -euo pipefail
 
-version=2.107.0
+version=2.108.0
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) on=linux_amd64; sum=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270 ;;
-  Linux-aarch64 | Linux-arm64) on=linux_arm64; sum=2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f ;;
+  Linux-x86_64) on=linux_amd64; sum=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e ;;
+  Linux-aarch64 | Linux-arm64) on=linux_arm64; sum=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02 ;;
   *) echo "setup-gh.sh: Linux x86_64 or aarch64 only, not $(uname -sm)" >&2; exit 1 ;;
 esac
 

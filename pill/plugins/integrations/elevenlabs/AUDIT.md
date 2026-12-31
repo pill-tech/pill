@@ -165,14 +165,54 @@ used as Runway is:
    5,000 a second. The page gives no price for each model, so a range waits for Approve on its top. Lipsync (from 67 a
    second) and video upscaling (from 1,000) give no top: theirs are worked out from its API's 4K lipsync price and from
    a video's. The generation tools take `estimate_only`, which answers with the run's own credits and generates nothing:
-   agents pass that as `live_quote`, which is shown but never lowers what waits for Approve.
+   agents pass that as `live_quote`, which is shown but never lowers what waits for Approve. For work the table cannot
+   price (an app, a Flow of several kinds) the quote alone is the price.
 2. `media_render_start` with no `command` opens its card and, over the cost threshold, waits for the owner's Approve. A
    `command` is refused: there is no program to run.
 3. The agent calls the ElevenLabs tool, and reports progress, credits and the downloaded file with
    `media_render_update`.
 
-This is guidance, not a fence: the hub does not hold back a generation called without a render, as it does not for
-Runway.
+This is enforced, not only advised. Before a `tools/call` leaves the hub, `mcp_proxy.rs` asks
+`media_render::mcp_direct_check`: a live call of `creative_generate_image`, `creative_generate_video`,
+`creative_generate_speech`, `creative_edit_image`, `creative_transcribe_audio`, `creative_generate_in_flow`,
+`creative_run_flow_nodes`, `creative_run_app`, `creative_design_voice` or `creative_execute_sandbox` is refused, nothing
+sent, unless its own thread has an ElevenLabs render of the tool's kind `queued` or `running`; one still
+`awaiting_approval` opens nothing. `estimate_only: true` (that boolean alone) stays open on all but the last two, which
+have no dry run: `creative_design_voice` is priced by `character_count`, its preview text, whatever `live_quote` says;
+`creative_execute_sandbox` spends credits for each second its command runs, at a rate ElevenLabs does not list, so it
+waits for Approve unless its credits are given as `live_quote`. The server's own `needs_confirmation`, `false` where a
+plan's included credits cover the run, does not bypass it.
+
+- **By kind.** An image render opens the two image tools; a video or a video upscale, `creative_generate_video`, and so
+  does a lipsync where `model_id` contains `lipsync` (in any case); speech, `creative_generate_speech` and
+  `creative_design_voice`; a transcript, `creative_transcribe_audio`; a sandbox run, `creative_execute_sandbox`. A render
+  whose `operation` is the tool's own name opens that tool.
+- **Flows and apps.** `creative_generate_in_flow` is opened by a render of what its `node_type` makes: video
+  (`video-generation`, `studio-video`, `avatar`, `reframe`), image (`image-generation`, `image-transform`), music (`music`,
+  `composition`, `video-to-music`), sound effects (`sfx`, `audio-effects`), transcript (`speech-to-text`), speech (`tts`,
+  `voice-creation`, `studio-audio`), dubbing (`dubbing-audio`, `dubbing-video`), voice changing (`voice-changer`,
+  `voice-isolator`) or a sandbox run (`sandbox`). With no `node_type`, or any other (`llm`, `random`, one added since), only
+  a render named `creative_generate_in_flow` opens it. `creative_run_flow_nodes` and `creative_run_app` do not say what they
+  make, so only a render of their own name opens each. Named so, all three are priced by `live_quote` alone, never by
+  `character_count`: with no quote they wait for Approve.
+- **Lipsync and upscales in a Flow.** ElevenLabs runs both as `video-generation`, so there `model_id` is checked too: a
+  lipsync render opens a model whose id contains `lipsync`, a video upscale one whose id contains `upscale`, and neither
+  opens any other model there. A lipsync opens `creative_generate_video` by the same check.
+- **Flow nodes with no listed price.** A render named `composition`, `audio_effects` or `reframe` opens the node of that
+  name alone, and is priced by `live_quote` alone too: with no quote it waits for Approve.
+- **Tools added since.** A tool not named here whose live `inputSchema` takes `estimate_only` is held the same, opened by
+  any ElevenLabs render, and named once in the hub's log.
+- **`approved: true`** passes on the owner's yes only in a thread the owner started. In any other (a routine's, the hub's,
+  one another thread started) a render over the threshold waits for the Approve on its card.
+- **Views** never call a metered tool: refused before a sign-in is renewed or anything is sent, and again once the
+  server's own list is read.
+
+Limits:
+- A render under way opens the tools of its kind, not one call of a set size.
+- A `queued` or `running` render the agent drives opens them for 30 minutes after it was last reported on
+  (`media_render_update`), then nothing until it is reported on again.
+- A tool added since that spends and takes no `estimate_only` is not known to, so it stays open.
+- A hub told to leave `media_renders` out holds nothing in a thread.
 
 **Output links.** Files come back as signed links on `elevenlabsusercontent.com` that expire about two hours later. The
 agent downloads them itself, outside the hub's own calls, so that host is not in `permissions.network`.

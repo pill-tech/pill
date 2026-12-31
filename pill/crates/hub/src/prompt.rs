@@ -1370,7 +1370,10 @@ pub(crate) const HOME_ROUTINES_RULE: &str = "Routines: first check (`record_rows
 /// thread's `project_create` is itself the ask, and the member's yes to it
 /// makes the project: Home calls it and raises no ask of its own first, which
 /// would ask them twice (itm_01MAKJ45MT3J5XSQA13XBRD1DP). An open request to
-/// build something is never that yes.
+/// build something is never that yes. A member who asks for a project outright
+/// gets that same call at once, still theirs to approve; the rule says nothing
+/// of it, since a clause for it changed nothing in live replays: 4 of 4 did so
+/// with it and without (itm_01MAKG0VJY5EHWHM9GF7QRX2V3).
 pub(crate) const HOME_PROJECTS_RULE: &str = "Projects: for work that will last or take many steps, offer one without jargon (files, memory, goals): create it (`project_create`), keeping its Hive at no limit, all you learned (no secrets) in `metadata`; that asks them, raise no other; a request to build something is not a yes. Once they say yes to `project_create`, name its `setup_thread` id; open no other discussion.";
 
 /// What every thread of the owner's is told, whatever its harness: what
@@ -2717,8 +2720,26 @@ fn owner_asks_text(channel: &str) -> String {
 /// an integration with an event to wait on is told [`INTEGRATION_EVENTS_RULE`],
 /// held over its ceiling ([`applies_room`]); any other pays nothing. No ceiling
 /// moves.
+///
+/// The opening's block (itm_01MAKG0VJY5EHWHM9GF7QRX2V3): the tags and the
+/// header the node puts around every opening are counted
+/// ([`OPENING_FRAME_CHARS`], [`paid`]), so each ceiling rises by exactly
+/// those 343, keeping the headroom it had. No prompt changes for it.
 #[cfg(test)]
-pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)];
+pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)];
+
+/// What the node's `drive::with_opening` puts around every opening: the
+/// `pill_instructions` tags, the header saying Pill put the block there, and
+/// their line breaks. The node's own tests hold it to this number.
+#[cfg(test)]
+pub(crate) const OPENING_FRAME_CHARS: usize = 343;
+
+/// What a thread pays for `prompt`, the hub's words of its opening, as
+/// [`BUDGETS`] counts it: in characters, with the block they stand in.
+#[cfg(test)]
+pub(crate) fn paid(prompt: &str) -> usize {
+    prompt.chars().count() + OPENING_FRAME_CHARS
+}
 
 /// What a seat's thread may pay over its [`BUDGETS`] ceiling for the rules it
 /// is told only where they apply: how it informs other projects once it sees
@@ -3782,7 +3803,7 @@ pub(crate) mod tests {
         // assistant's (`VAULT_RULE`, `OWNER_ASSISTANT_RULE`), and again the
         // Hive's and workhorse's with PB-4A's words (VC-1 r5), none for this
         // rule.
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for this rule");
+        assert_eq!(BUDGETS, &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)], "since B2 said rules only where they apply: no ceiling raised for this rule");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
             let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
@@ -3852,7 +3873,7 @@ pub(crate) mod tests {
         // assistant's (`VAULT_RULE`, `OWNER_ASSISTANT_RULE`), and with
         // PB-4A's words the Hive's and workhorse's again (VC-1 r5); PB-4A on
         // its own raised none.
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for PB-4A");
+        assert_eq!(BUDGETS, &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)], "since B2 said rules only where they apply: no ceiling raised for PB-4A");
     }
 
     /// PB-4A, AB-3H: a Discussion proposes an outcome at once when the
@@ -3957,7 +3978,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for CB-3E or CB-3F");
+        assert_eq!(BUDGETS, &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)], "since B2 said rules only where they apply: no ceiling raised for CB-3E or CB-3F");
     }
 
     /// Sidebar Pages S6 (itm_01M9P7255YT13YTKCR64S0ZAYX): the suggestions
@@ -4462,7 +4483,7 @@ pub(crate) mod tests {
             assert!(tool.description.contains(words), "{words}: {}", tool.description);
         }
         assert!(tool.description.chars().count() <= crate::tools::TOOL_DESCRIPTION_CHARS && !tool.description.contains('\u{2026}'), "{}", tool.description);
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for AB-3A");
+        assert_eq!(BUDGETS, &[("hive", 10193), ("workhorse", 7618), ("reader", 7330), ("home", 5162), ("owner-assistant", 8622), ("contact", 3658)], "since B2 said rules only where they apply: no ceiling raised for AB-3A");
     }
 
     /// By tier: a project's worker (and reader) is told only of the

@@ -191,7 +191,7 @@
 /* While a turn runs and nothing is typed, there is one thing to do: Stop, in the last seat and filled. Words bring Queue
    and Steer in, and Stop steps back beside them. */
 .bd form.comp.comp-run:not(.comp-has):has(.rte[data-empty])>.comp-bar>.sendc>.snd-w{display:none}
-.bd form.comp.comp-run:not(.comp-has):has(.rte[data-empty])>.comp-bar>.sendc>.stp:not(:disabled){background-color:var(--button);color:var(--on-button)}
+.bd form.comp.comp-run:not(.comp-has):has(.rte[data-empty])>.comp-bar>.sendc>.stp:not(:disabled){background-color:var(--button);color:var(--on-button);--u-wash:var(--u-wash-pri)}
 .bd form.comp>.comp-bar>.sendc>.snd-st{display:inline-flex;align-items:center;justify-content:center;gap:4px;width:auto;padding-inline:8px 12px;font:var(--t-name)}
 .bd form.comp>.comp-bar>.sendc>.snd-st>.snd-l{white-space:nowrap}
 @media (pointer:coarse){.bd .app.r27:not(.phn) form.comp>.comp-bar>.sendc>.snd-st{width:auto;padding-inline:10px 14px;border-inline:0;border-radius:18px/22px}}

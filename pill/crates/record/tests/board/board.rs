@@ -2804,7 +2804,7 @@ fn runs_in_the_cloud(w: &mut World) -> SandboxProviderId {
             name: Some("Cloud".into()),
             credential: None,
             fields: Some(SandboxFields::default()),
-            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
+            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }),
             key: None,
             setup_url: None,
             tier: None,

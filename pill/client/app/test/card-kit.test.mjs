@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { KIT_GZIP_MOST, OUT, SHEETS, TOKENS, cardKit, heldInline, kitCss, resolved, rootTokens, tokensCss } from "../tools/gen-card-kit.mjs";
+import { KIT_GZIP_MOST, OUT, SHEETS, TOKENS, cardKit, heldInline, kitCss, plotJs, resolved, rootTokens, tokensCss } from "../tools/gen-card-kit.mjs";
 import { BRIDGE, KIT, POLICY, withKit } from "./cards-fixture.mjs";
 import { load } from "./ts.mjs";
 
@@ -23,6 +23,20 @@ test("the hub's card kit is what its sources say, and within its size", async ()
   assert.equal(KIT_GZIP_MOST, 16 * 1024);
   assert.ok(total <= KIT_GZIP_MOST, `${total} B gzipped`);
   assert.ok(gzipSync(KIT, { level: 9 }).length <= KIT_GZIP_MOST, "and as it goes into a page");
+});
+
+test("its geometry, built with only the curves it draws with, is the app's to the last digit", async () => {
+  const code = await plotJs();
+  assert.doesNotMatch(code, /Basis|Cardinal|CatmullRom/, "the curves nothing draws with are left out");
+  const built = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+  const own = await load("cards2/plot");
+  assert.deepEqual(Object.keys(built).sort(), Object.keys(own).sort());
+  for (const values of [[], [3], [3, 9], [1, 4, 2, 2, 8, -5, 0], [5, 5, 5], [1, NaN, 3, 4], [1, 2, NaN, 7, NaN, 6, 5]]) {
+    const drawn = (m) => m.paths(values, m.scaleOf(values), 300);
+    assert.deepEqual(drawn(built), drawn(own), `${values}`);
+    if (values.length > 1) assert.match(drawn(built).line, /^M.*[CL]/s);
+  }
+  for (const shares of [[1], [3, 2, 1], [0, 1, 0.001]]) assert.deepEqual(built.ring(shares, 40, 60), own.ring(shares, 40, 60));
 });
 
 test("its tokens are the app's own colours, each down to the colour, in both modes", () => {

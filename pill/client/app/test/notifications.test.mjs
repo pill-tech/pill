@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
@@ -63,7 +64,7 @@ function listeners() {
 }
 
 function standIn(kind = "desktop", over = {}) {
-  const said = { focus: [], register: [], unregister: 0, shown: [], dismissed: [], badges: [], answered: [], opened: [], shared: [], paired: [], unregisteredDevice: 0, toasts: [] };
+  const said = { focus: [], register: [], unregister: 0, shown: [], dismissed: [], badges: [], answered: [], opened: [], shared: [], paired: [], unregisteredDevice: 0, toasts: [], metas: [], unsaid: [] };
   const notify = listeners();
   const dismiss = listeners();
   const resume = listeners();
@@ -131,7 +132,8 @@ function standIn(kind = "desktop", over = {}) {
     ids: () => state.ids,
     pushWanted: () => state.wanted,
     onCaughtUp: caught.on,
-    say: (title, open, body) => said.toasts.push(body ? [title, open, body] : open ? [title, open] : [title]),
+    say: (title, open, meta) => (said.toasts.push(meta.body ? [title, open, meta.body] : open ? [title, open] : [title]), said.metas.push(meta)),
+    unsay: (c) => said.unsaid.push(c),
     clock,
     prompts,
     doc,
@@ -295,6 +297,10 @@ test("notify: shown by the desktop only while it is not in front, never twice wh
   s.fire.dismiss({ collapse_id: "ask:ask_1", badge: 0 });
   assert.deepEqual(s.said.dismissed, ["ask:ask_1"]);
   assert.equal(s.said.badges.at(-1), 0);
+  // One that names nothing sets the badge alone.
+  s.fire.dismiss({ collapse_id: "", badge: 4 });
+  assert.deepEqual(s.said.dismissed, ["ask:ask_1"]);
+  assert.equal(s.said.badges.at(-1), 4);
 });
 
 test("notify: a phone shows none of the line's (its pushes are the OS's), however it stands", async () => {
@@ -1346,6 +1352,162 @@ test("IM-3 replies: only to the hub each was typed for; none while unpaired", as
   assert.equal(asked.at(-1), "b".repeat(32));
 });
 
+// ------------------------------------------------------------------ the hub's id for a device paired directly
+
+const RELAY_PAIRED = JSON.stringify({ url: "wss://pill.link/x", mode: "relay", hubId: HUB, device: "dev_1" });
+const DIRECT_PAIRED = JSON.stringify({ v: 2, url: "wss://pill.tail/", device: "dev_1" });
+/** The workspace's row as the hub keeps it: its id is said whether or not the relay is on. */
+const workspaceOf = (hub_id, on = false) => ({ id: "workspace", connection: { relay: { on, ...(hub_id === undefined ? {} : { hub_id }) } } });
+
+test("push ids: the pairing's own hub id first, else the workspace row's, relay on or off", () => {
+  const B = "b".repeat(32);
+  assert.deepEqual(rt.pushIdsFrom(RELAY_PAIRED, "dev_1", undefined), { hub: HUB, device: "dev_1" }, "pill.link: known at once");
+  assert.deepEqual(rt.pushIdsFrom(RELAY_PAIRED, "dev_1", workspaceOf(B)), { hub: HUB, device: "dev_1" }, "the pairing's own first");
+  for (const on of [false, true]) assert.deepEqual(rt.pushIdsFrom(DIRECT_PAIRED, "dev_1", workspaceOf(B, on)), { hub: B, device: "dev_1" }, `relay on: ${on}`);
+  assert.deepEqual(rt.pushIdsFrom(DIRECT_PAIRED, "dev_1", workspaceOf(` ${B}\n`)), { hub: B, device: "dev_1" }, "trimmed");
+  assert.deepEqual(rt.pushIdsFrom(JSON.stringify({ hubId: "  " }), "dev_1", workspaceOf(B)), { hub: B, device: "dev_1" }, "a blank one is none");
+});
+
+test("push ids: none with no id said, no device, or no pairing kept, whatever workspace row is still in memory", () => {
+  const row = workspaceOf(HUB);
+  for (const ws of [undefined, null, {}, { connection: null }, { connection: {} }, { connection: { relay: null } }, workspaceOf(undefined), workspaceOf(null), workspaceOf(""), workspaceOf("  "), workspaceOf(7), workspaceOf("a b"), workspaceOf("h".repeat(129))]) {
+    assert.equal(rt.pushIdsFrom(DIRECT_PAIRED, "dev_1", ws), null, JSON.stringify(ws));
+    assert.equal(rt.workspaceHubId(ws), null, JSON.stringify(ws));
+  }
+  assert.equal(rt.pushIdsFrom(DIRECT_PAIRED, "", row), null, "no device");
+  for (const held of [null, "", "null", "{", "[]", "7", '"x"']) {
+    assert.equal(rt.pushIdsFrom(held, "dev_1", row), null, `signed out or no pairing: ${held}`);
+    assert.equal(rt.pushIdsPending(held, undefined), false, `nothing to wait for: ${held}`);
+  }
+});
+
+test("push ids: waited for only by a pairing without one, until the workspace row comes (null is a copy without it yet)", () => {
+  assert.equal(rt.pushIdsPending(DIRECT_PAIRED, undefined), true);
+  assert.equal(rt.pushIdsPending(DIRECT_PAIRED, null), true);
+  assert.equal(rt.pushIdsPending(DIRECT_PAIRED, workspaceOf(HUB)), false);
+  assert.equal(rt.pushIdsPending(DIRECT_PAIRED, workspaceOf(undefined)), false, "come, and it says none");
+  assert.equal(rt.pushIdsPending(RELAY_PAIRED, undefined), false);
+});
+
+/** The shell's own `ids`, `pushWanted` and its watch of the workspace row (`shell/BridgeRuntime.tsx`), over the pairing and rows here. */
+function shellPush(s, { held = DIRECT_PAIRED, rows = {} } = {}) {
+  const src = source("shell/BridgeRuntime.tsx");
+  const reads = src.match(/\n(const workspaceRow = [^]*?\nfunction pushWanted\(\)[^]*?\n\}\n)/)?.[1];
+  const watch = src.match(/\n( {4}let offWorkspace = [^]*?\n {4}\}\n)/)?.[1];
+  assert.ok(reads && watch, "the shell's lines are found");
+  const watched = new Map();
+  const at = { held, rows: { "member/mem_1": {}, "device/dev_1": {}, ...rows }, heldReads: 0 };
+  const p = {
+    // A row is read only while watched; the member's and the device's are here all along.
+    row: (kind, key) => (kind !== "workspace" || watched.has(`${kind}/${key}`) ? at.rows[`${kind}/${key}`] : undefined),
+    watchRow(kind, key, fn) {
+      const place = `${kind}/${key}`;
+      watched.set(place, fn);
+      if (place in at.rows) fn(at.rows[place]);
+      return () => watched.delete(place);
+    },
+  };
+  const js = ts.transpileModule(`${reads}\nfunction follow(platform, p, runtime) {\n${watch}\nreturn () => offWorkspace();\n}`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
+  const names = { the: () => p, heldHub: () => (at.heldReads++, at.held), selfDevice: () => "dev_1", status: () => ({ member: "mem_1" }), mobileKind: (k) => k === "ios" || k === "android", pushIdsFrom: rt.pushIdsFrom, pushIdsPending: rt.pushIdsPending, pushWantedFrom: rt.pushWantedFrom };
+  const shell = new Function(...Object.keys(names), `${js}\nreturn { ids, pushWanted, follow };`)(...Object.values(names));
+  Object.assign(s.deps, { ids: shell.ids, pushWanted: shell.pushWanted });
+  const r = rt.startBridgeRuntime(s.deps);
+  const off = shell.follow(s.deps.platform, p, r);
+  return {
+    r,
+    at,
+    off,
+    watching: () => watched.has("workspace/workspace"),
+    /** The workspace row as the copy says it now (null: not held yet). */
+    async come(row) {
+      at.rows["workspace/workspace"] = row;
+      watched.get("workspace/workspace")?.(row);
+      await settle();
+    },
+  };
+}
+
+test("push: a phone paired directly registers once the workspace row says the hub's id, once, and never lets go meanwhile", async () => {
+  for (const kind of ["ios", "android"]) {
+    const s = standIn(kind);
+    const asked = [];
+    const register = s.deps.platform.push.register;
+    s.deps.platform.push.register = (hub, device) => (asked.push([hub, device]), register(hub, device));
+    const sh = shellPush(s);
+    await settle();
+    s.fire.resume();
+    s.fire.caught();
+    await sh.come(null);
+    assert.deepEqual([asked, s.said.unregister, s.said.unregisteredDevice], [[], 0, 0], `${kind}: nothing on a guess`);
+    await sh.come(workspaceOf(HUB));
+    assert.deepEqual(asked, [[HUB, "dev_1"]], kind);
+    assert.equal(s.said.register.length, 1);
+    assert.equal(sh.r.registered(), true);
+    // The row changes otherwise, or the copy loses it a moment (loaded anew): it stands as it is.
+    await sh.come({ ...workspaceOf(HUB, true), name: "Home" });
+    await sh.come(undefined);
+    await sh.come(null);
+    await sh.come(workspaceOf(HUB));
+    assert.equal(asked.length, 1, `${kind}: registered once`);
+    assert.deepEqual([s.said.unregister, s.said.unregisteredDevice, sh.r.registered()], [0, 0, true], `${kind}: never let go`);
+    // Turned off while the row is away: let go of, with no hub's id needed to.
+    await sh.come(null);
+    sh.at.rows["member/mem_1"] = { notification_prefs: { enabled: false } };
+    await sh.r.refreshPush();
+    assert.deepEqual([s.said.unregister, s.said.unregisteredDevice], [1, 1], `${kind}: off`);
+  }
+});
+
+test("push: signed out, a device paired directly is let go of though the workspace row is still in memory", async () => {
+  const s = standIn("ios");
+  const sh = shellPush(s, { rows: { "workspace/workspace": workspaceOf(HUB) } });
+  await settle();
+  assert.equal(s.said.register.length, 1);
+  sh.at.held = null;
+  await sh.r.refreshPush();
+  assert.deepEqual([s.said.unregister, s.said.unregisteredDevice, sh.r.registered()], [1, 1, false]);
+  await sh.come(workspaceOf(HUB));
+  assert.equal(s.said.register.length, 1, "nor registered again by the row");
+});
+
+test("push: a pill.link pairing registers with its own id at once, the workspace row not come", async () => {
+  const s = standIn("ios");
+  shellPush(s, { held: RELAY_PAIRED });
+  await settle();
+  assert.equal(s.said.register.length, 1);
+});
+
+test("IM-3 replies: a device paired directly hands them on as the workspace row says the hub's id, read again only for another", async () => {
+  const s = standIn("ios");
+  const q = withReplies(s, [reply("a")]);
+  let reads = 0;
+  const read = s.deps.platform.push.quickReplies;
+  s.deps.platform.push.quickReplies = (hub) => (reads++, read(hub));
+  const sh = shellPush(s);
+  await settle();
+  assert.deepEqual([reads, q.handed], [0, []], "no hub known: none read");
+  await sh.come(workspaceOf(HUB));
+  assert.deepEqual([reads, q.handed], [1, [reply("a").clientMsgId]]);
+  await sh.come({ ...workspaceOf(HUB), name: "Home" });
+  assert.equal(reads, 1, "the same hub: not read again");
+});
+
+test("push: the shell watches the workspace row only where a hub's id is used, and lets it go with the screen", async () => {
+  // Reading the kept pairing takes it as this screen's (`heldHub`): never in a browser tab.
+  const web = shellPush(standIn("web"), { rows: { "workspace/workspace": workspaceOf(HUB) } });
+  await settle();
+  assert.deepEqual([web.watching(), web.at.heldReads], [false, 0]);
+  const desk = standIn("desktop");
+  withReplies(desk);
+  const sh = shellPush(desk, { rows: { "workspace/workspace": workspaceOf(HUB) } });
+  await settle();
+  assert.equal(sh.watching(), true);
+  assert.deepEqual(desk.said.register, [], "a desktop registers for no pushes");
+  sh.off();
+  assert.equal(sh.watching(), false);
+  assert.match(source("shell/BridgeRuntime.tsx"), /return \(\) => \{\s*rt = null;[^]*?\n {6}offWorkspace\(\);\n/, "let go with the runtime");
+});
+
 test("IM-3 replies: a refusal for good is told apart from one that may pass; the chat is read up to the hub's time", () => {
   for (const why of ["invalid", "not_found", "not_allowed", "members_only", "id_reused", "too_large"]) assert.equal(qr.replyRefusedForGood(why), true, why);
   for (const why of ["failed", "full", "conflict", "signed_out", "expect", undefined, null, 7]) assert.equal(qr.replyRefusedForGood(why), false, String(why));
@@ -1433,6 +1595,33 @@ test("IM-3 desktop: the assistant's In-app message shows with its reply field an
   await settle();
   old.fire.notify({ v: 1, id: "ntf_7", kind: "in_app_assistant", title: "Robin", quick_reply: quick });
   assert.equal(old.said.shown.at(-1).quickReply, undefined);
+});
+
+test("a browser's notification never reads the pairing: a tab left behind never forgets the one another tab made since", async () => {
+  const link = await load("shell/link");
+  const kept = new Map();
+  const store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v), removeItem: (k) => void kept.delete(k) };
+  const pairing = (token, device) => JSON.stringify({ url: "wss://pill.link/x", mode: "relay", hubId: HUB, device, token });
+  const s = standIn("web");
+  s.doc.hasFocus = () => false;
+  s.deps.reply = async () => ({ ok: true });
+  // As the shell's `ids()` reads it: through `heldHub`, which remembers the pairing as this screen's.
+  let reads = 0;
+  s.deps.ids = () => (reads++, rt.pushIdsFrom(link.heldHub(store), "dev_1"));
+  store.setItem(link.HUB_KEY, pairing("tok-old", "dev_1"));
+  link.heldHub(store);
+  const r = rt.startBridgeRuntime(s.deps);
+  await settle();
+  // Another tab pairs anew; a message with a reply field then comes to this one, not in front.
+  const newer = pairing("tok-new", "dev_2");
+  store.setItem(link.HUB_KEY, newer);
+  s.fire.notify({ v: 1, id: "ntf_1", kind: "in_app_assistant", title: "Robin", body: "New message", quick_reply: { channel: "In-app", reply_label: "Reply", placeholder: "Message" } });
+  assert.deepEqual(s.said.shown, [{ title: "Robin", body: "New message", id: "ntf_1" }], "shown, with no reply field");
+  // Signing out of this tab leaves the other's pairing.
+  assert.equal(link.forgetHub(store), false);
+  assert.equal(store.getItem(link.HUB_KEY), newer, "the other tab's pairing is still kept");
+  assert.equal(reads, 0);
+  r.stop();
 });
 
 test("IM-3 soundOf and replyOf: the device asked for none or subtle, else its own; a reply field only where one may be", () => {
@@ -1795,9 +1984,8 @@ test("overrides: one field changed at a time, the whole override sent, none left
   assert.deepEqual(model.overridePatch("device_overrides", "dev_1", o2), { device_overrides: { dev_1: { enabled: false, categories: { agent_pings: true } } } });
   const o3 = model.withOverride(model.withOverride(o2, null, undefined), "agent_pings", undefined);
   assert.deepEqual(model.overridePatch("project_overrides", "prj_1", o3), { project_overrides: { prj_1: null } });
-  assert.equal(model.triOf(undefined), "default");
-  assert.equal(model.fromTri("off"), false);
-  assert.equal(model.fromTri("default"), undefined);
+  assert.equal(model.triOf, undefined, "no three ways left in the model");
+  assert.equal(model.fromTri, undefined);
 });
 
 test("words: the area's summary, a device's, the OS permission and a push registration (never a token)", () => {
@@ -1805,7 +1993,9 @@ test("words: the area's summary, a device's, the OS permission and a push regist
   assert.equal(model.notificationsSays(p), "On");
   assert.equal(model.notificationsSays({ ...p, enabled: false }), "Off");
   assert.equal(model.notificationsSays({ ...p, quiet: { ...p.quiet, enabled: true } }), "Quiet hours");
-  assert.equal(model.notificationsSays({ ...p, categories: Object.fromEntries(model.CATEGORY_KEYS.map((k) => [k, false])) }), "Paused");
+  assert.equal(model.notificationsSays({ ...p, shared: Object.fromEntries(model.CATEGORY_KEYS.map((k) => [k, false])) }), "Paused");
+  assert.equal(model.notificationsSays({ ...p, channels: { push: { enabled: false, categories: {} }, in_app: { enabled: false, categories: {} } } }), "Paused", "both ways off");
+  assert.equal(model.notificationsSays({ ...p, channels: { push: { enabled: false, categories: {} }, in_app: { categories: {} } } }), "On", "in-app still on");
   assert.equal(model.overrideSays(undefined), "");
   assert.equal(model.overrideSays({ enabled: false, categories: {} }), "Off");
   assert.equal(model.overrideSays({ categories: { task_done: true } }), "Custom");
@@ -1853,12 +2043,16 @@ test("IM-2 presets: Standard, Messaging mode and Quiet as the hub's DevicePreset
   assert.deepEqual(model.presetPatch("d1", "messaging"), { device_overrides: { d1: { enabled: true, categories: all(["in_app_assistant"]), badge_source: "assistant_only" } } });
   assert.deepEqual(model.presetPatch("d1", "quiet"), { device_overrides: { d1: { categories: all(["inbox_asks_blocking", "in_app_assistant"]), sound: "subtle" } } });
   assert.deepEqual(model.presetPatch("d1", "default"), { device_overrides: { d1: null } });
-  assert.deepEqual(model.PRESETS.map((o) => o.name), ["Standard", "Messaging mode", "Quiet"], "never a bare Default (layout-lint's copy floor)");
+  assert.deepEqual(model.PRESETS.map((o) => o.name), ["Standard", "Messaging mode", "Quiet", "Off"], "never a bare Default (layout-lint's copy floor)");
+  assert.match(choices, /DevicePreset::Off => Some\(OverrideChoices \{ enabled: Some\(false\), \.\.OverrideChoices::default\(\) \}\)/);
+  assert.deepEqual(model.presetPatch("d1", "off"), { device_overrides: { d1: { enabled: false } } });
   // Known again, as the hub keeps them.
   const kept = (preset) => model.prefsOf({ notification_prefs: model.presetPatch("d1", preset) }).devices.d1;
   assert.equal(model.presetOf(undefined), "default");
   assert.equal(model.presetOf(kept("messaging")), "messaging");
   assert.equal(model.presetOf(kept("quiet")), "quiet");
+  assert.equal(model.presetOf(kept("off")), "off");
+  assert.equal(model.overrideSays(kept("off")), "Off");
   // The hub keeps categories in its own order: the same choices still are the preset.
   const hubOrder = { ...kept("messaging"), categories: Object.fromEntries(Object.entries(kept("messaging").categories).reverse()) };
   assert.equal(model.presetOf(hubOrder), "messaging");
@@ -1870,6 +2064,10 @@ test("IM-2 presets: Standard, Messaging mode and Quiet as the hub's DevicePreset
   assert.equal(model.overrideSays(changed), "Custom");
   assert.equal(model.overrideSays({ categories: {}, badgeSource: "inbox_only" }), "Custom");
   assert.equal(model.overrideSays({ enabled: true, categories: {} }), "On");
+  // Off is Off whatever else it keeps (categories chosen before it was switched off), as its row on the list says.
+  const offWith = { enabled: false, categories: { thread_done: true }, sound: "subtle" };
+  assert.equal(model.presetOf(offWith), "off");
+  assert.equal(model.overrideSays(offWith), "Off");
 });
 
 test("updates: the in-app alerts on by default and apart from the push, off by default; a device's to choose, never a project's", () => {
@@ -1896,7 +2094,7 @@ test("updates: a preset never names them to a hub from before them, and one pick
   // The page draws and sends them only where the hub says it takes them.
   const page = source("settings/Notifications.tsx");
   assert.match(page, /const updatesOffered = \(\): boolean => hasFeature\("update_controls_v2"\);/);
-  assert.match(page, /<Show when=\{updatesOffered\(\)\}>\s*<LSection name=\{PILL_UPDATES\}>/);
+  assert.match(page, /<Show when=\{updatesOffered\(\)\}>\s*<LSection name=\{PILL_UPDATES\} class="nt-list">/);
   assert.equal(model.CATEGORIES.find((c) => c.key === model.UPDATES).name, "Pill updates");
   assert.doesNotMatch(page, /New releases/);
   assert.match(page, /name="In-app alerts"[^>]*checked=\{prefs\(\)\.updatesInApp\} disabled=\{!me\(\)\}/, "apart from the master switch");
@@ -1916,17 +2114,17 @@ test("IM-2 badge: each device's own source, else the member's; the count as the 
 
 test("IM-2 page: In-app assistant's sound under its switch, Badge count, Lock-screen previews, the assistant through quiet hours, a device's presets; never a project's In-app override", () => {
   const page = source("settings/Notifications.tsx");
-  assert.match(page, /<Show when=\{c\.key === ASSISTANT && prefs\(\)\.categories\[c\.key\] === true\}>\s*<LChoice seg name=\{assistantSoundName\(assistant\(\)\)\}/);
+  assert.match(page, /<Show when=\{c\.key === ASSISTANT && ch\(\) === "push" && categoryOnFor\(prefs\(\), null, null, "push", c\.key\)\}>\s*<LChoice seg name=\{assistantSoundName\(assistant\(\)\)\}/);
   assert.match(page, /<LChoice name="Badge count" value=\{prefs\(\)\.badgeSource\} options=\{badgeSources\(assistant\(\)\)\}/);
   assert.match(page, /<LChoice seg name="Lock-screen previews" value=\{prefs\(\)\.preview\} options=\{PREVIEWS\}/);
   assert.match(page, /<LSwitch name=\{assistantThroughName\(assistant\(\)\)\} checked=\{quiet\(\)\.allowAssistant\}/);
-  assert.match(page, /<Presets id=\{props\.id\} over=\{prefs\(\)\.devices\[props\.id\]\} memberUpdates=\{prefs\(\)\.categories\[UPDATES\] === true\} disabled=\{!me\(\)\} \/>\s*<Overrides field="device_overrides"/);
-  assert.match(page, /const categories = \(\) => \(device\(\) \? categoriesHere\(props\.assistant\) : PROJECT_CATEGORIES\);/);
+  assert.match(page, /<Presets id=\{props\.id\} over=\{over\(\)\} memberUpdates=\{updatesPushed\(prefs\(\)\)\} legacyOff=\{apart\(\) && legacyOff\(\)\} disabled=\{!ready\(\)\} \/>/);
+  assert.match(page, /<For each=\{PROJECT_CATEGORIES\}>/, "a project's page never offers Home's own");
   assert.match(page, /aria-pressed=\{now\(\) === o\.value \? "true" : "false"\}/);
   // M-2: the member's sound passed, so Standard sticks when it is another. M-3: a device's Assistant sound shows while
   // the assistant notifies it, by its own choice or by the member's.
   assert.match(page, /categorySoundPatch\(ASSISTANT, v as Sound, prefs\(\)\.sound\)/);
-  assert.match(page, /<Show when=\{device\(\) && c\.key === ASSISTANT && \(props\.over\?\.categories\[c\.key\] \?\? props\.prefs\.categories\[c\.key\]\) !== false\}>/);
+  assert.match(page, /<Show when=\{ch\(\) === "push" && c\.key === ASSISTANT && categoryOnFor\(prefs\(\), props\.id, null, "push", c\.key\)\}>/);
   // Structured rows and chips: no prose status sentence on the page.
   for (const prose of [/Used by/, /Not used yet/, /is on\b/, /is off\b/]) assert.doesNotMatch(page, prose, String(prose));
 });
@@ -1948,10 +2146,9 @@ test("IM-2 owner's note: the assistant is its own name on every IM-2 label (the 
   assert.match(page, /const assistantNameOf = \(ws: Row \| null \| undefined\): string => str\(ws\?\.assistant_name\)\.trim\(\) \|\| ASSISTANT_NAME;/);
   assert.match(page, /const assistant = \(\) => assistantNameOf\(m\.workspace\(\)\);/);
   assert.match(page, /const listed = \(\) => categoriesFor\(assistant\(\)\)\.filter\(\(c\) => c\.key !== UPDATES\);/);
-  assert.match(page, /<For each=\{listed\(\)\}>/);
-  assert.match(page, /assistant=\{assistantNameOf\(m\.workspace\(\)\)\} disabled=\{!me\(\)\} \/>/);
-  assert.match(page, /options=\{followOr\(badgeSources\(props\.assistant\), props\.prefs\.badgeSource\)\}/);
-  assert.match(page, /name=\{assistantSoundName\(props\.assistant\)\}/);
+  assert.equal(page.match(/<For each=\{listed\(\)\}>/g)?.length, 2, "the page's list and a device's");
+  assert.match(page, /value=\{over\(\)\?\.badgeSource \?\? prefs\(\)\.badgeSource\}\s*options=\{badgeSources\(assistant\(\)\)\}/);
+  assert.match(page, /name=\{assistantSoundName\(assistant\(\)\)\}/);
   // Settings search finds it by its name and by "assistant".
   assert.match(page, /assistant: assistantNameOf\(ws\(\)\[0\]\)/);
   assert.match(page, /categoriesHere\(lookNow\(\)\.assistant\)\.map\(\(c\) => \(\{ name: c\.name, path: \[\], words: c\.key === ASSISTANT \? `notify assistant \$\{c\.name\} messages \$\{c\.line\}` : `notify \$\{c\.line\}` \}\)\)/);
@@ -1994,11 +2191,12 @@ test("Notifications pages: the member's own devices only; no Clear on this devic
   assert.match(page, /ownDevices\(devices\(\)\)\.find\(\(d\) => d\.id === props\.id\)/);
   assert.doesNotMatch(page, /members\(\)\[0\]/, "never another member's row");
   assert.match(page, /<Show when=\{push\(\)\?\.provider && !isSelf\(\)\}>/);
-  assert.match(page, /what=\{isSelf\(\) \? "On this device" : `On \$\{str\(device\(\)\?\.name\) \|\| "this device"\}`\}/);
+  assert.match(page, /name=\{isSelf\(\) \? "On this device" : `On \$\{str\(device\(\)\?\.name\) \|\| "this device"\}`\}/);
   assert.match(page, /const canNotify = \(\) => projectCanNotify\(project\(\)\);/);
   assert.match(page, /<Show\n\s+when=\{canNotify\(\)\}\n\s+fallback=/);
   assert.match(page, /This project can't notify you\. Questions still appear in your Inbox\./);
-  assert.match(page, /Reset saved overrides/);
+  assert.match(page, /Clear saved overrides/);
+  assert.doesNotMatch(page, /Reset to default|Reset saved overrides/, "no default to go back to");
   assert.match(source("settings/ProjectParts.tsx"), /const canNotify = \(\) => projectCanNotify\(props\.project\);/);
 });
 
@@ -3053,4 +3251,334 @@ test("N6: a Shortcut's link opens what the app kept; a bare link from elsewhere 
   s.fire.link({ kind: "share" });
   await settle();
   assert.deepEqual(s.said.shared, [{ text: "t", destination: { kind: "assistant" }, files: [] }]);
+});
+
+
+// ------------------------------------------------------------------ in-app and push apart (itm_01MAESRC2W0KKSCG05QFDC3GS5)
+
+test("channels: a line's in-app notification is said in the app while in front, a push's shown by the OS while not; each race ignored", async () => {
+  const s = standIn("desktop");
+  rt.startBridgeRuntime(s.deps);
+  await settle();
+  // Not in front: a push is the OS's; an in-app one meant for a screen in use is not shown over it.
+  s.fire.notify({ v: 1, id: "a", kind: "thread_done", title: "Done", channel: "push", collapse_id: "thread:thr_1" });
+  s.fire.notify({ v: 1, id: "b", kind: "thread_done", title: "Done", channel: "in_app" });
+  assert.deepEqual(s.said.shown.map((n) => n.id), ["a"]);
+  assert.deepEqual(s.said.toasts, []);
+  // In front: every kind sent in-app is said (the hub chose), a push meant for a screen away is not.
+  s.fire.focus(true);
+  s.fire.notify({ v: 1, id: "c", kind: "thread_done", title: "Release", body: "It finished", channel: "in_app", collapse_id: "thread:thr_1", deep_link: "pill://thread/thr_1" });
+  s.fire.notify({ v: 1, id: "d", kind: "inbox_notice", title: "Report", channel: "push" });
+  s.fire.notify({ v: 1, id: "e", kind: "in_app_assistant", title: "Robin", body: "Booked", channel: "in_app" });
+  assert.equal(s.said.shown.length, 1, "no OS alert in front");
+  assert.deepEqual(s.said.toasts, [["Release", { kind: "thread", id: "thr_1" }, "It finished"], ["Robin", undefined, "Booked"]]);
+  assert.deepEqual(s.said.metas, [{ kind: "thread_done", collapseId: "thread:thr_1", body: "It finished" }, { kind: "in_app_assistant", body: "Booked" }]);
+  // A dismissal takes what was said in the app down too.
+  s.fire.dismiss({ collapse_id: "thread:thr_1", badge: 0 });
+  assert.deepEqual(s.said.unsaid, ["thread:thr_1"]);
+});
+
+test("channels: a phone in front says its in-app notifications; its pushes stay the OS's", async () => {
+  for (const kind of ["ios", "android"]) {
+    const s = standIn(kind);
+    s.state.focused = true;
+    rt.startBridgeRuntime(s.deps);
+    await settle();
+    s.fire.notify({ v: 1, id: "a", kind: "inbox_asks_nonblocking", title: "Ship?", channel: "in_app" });
+    s.fire.notify({ v: 1, id: "b", kind: "task_done", title: "Task", channel: "in_app" });
+    s.fire.notify({ v: 1, id: "c", kind: "task_done", title: "Task", channel: "push" });
+    assert.deepEqual(s.said.toasts, [["Ship?"], ["Task"]], kind);
+    assert.deepEqual(s.said.shown, [], kind);
+  }
+});
+
+test("channels: a device's push switched off keeps its registration; only the master switch or the device's Off lets it go", () => {
+  assert.equal(rt.pushWantedFrom({ notification_prefs: { push: { enabled: false } } }, "dev_1"), true, "the member's push off: still registered");
+  assert.equal(rt.pushWantedFrom({ notification_prefs: { device_overrides: { dev_1: { push: { enabled: false } } } } }, "dev_1"), true, "the device's push off: still registered");
+  assert.equal(rt.pushWantedFrom({ notification_prefs: { device_overrides: { dev_1: { enabled: false } } } }, "dev_1"), false, "Off");
+});
+
+test("channels model: the hub's precedence, In-app's calmer defaults, a device's channels kept whole, its tokens", () => {
+  const p = model.prefsOf({});
+  const on = (pr, ch, device = null, project = null) => model.CATEGORY_KEYS.filter((k) => model.categoryOnFor(pr, device, project, ch, k));
+  assert.deepEqual(on(p, "in_app"), ["inbox_asks_blocking", "agent_pings"]);
+  assert.deepEqual(on(p, "push"), ["in_app_assistant", "inbox_asks_blocking", "inbox_notices", "thread_done", "discussion_done", "agent_pings"]);
+  // The owner's own: in the app blocking asks alone; pushed, every ask; the iPad Off.
+  const only = (keys) => Object.fromEntries(model.CATEGORY_KEYS.map((k) => [k, keys.includes(k)]));
+  const q = model.prefsOf({
+    notification_prefs: {
+      categories: { task_done: true },
+      in_app: { categories: only(["inbox_asks_blocking"]) },
+      push: { categories: only(["inbox_asks_blocking", "inbox_asks_nonblocking"]) },
+      device_overrides: { ipad: { enabled: false }, desk: { push: { enabled: false }, in_app: { categories: { task_done: true } } } },
+      project_overrides: { prj: { categories: { thread_done: true } } },
+    },
+  });
+  assert.deepEqual(on(q, "in_app"), ["inbox_asks_blocking"]);
+  assert.deepEqual(on(q, "push"), ["inbox_asks_blocking", "inbox_asks_nonblocking"]);
+  assert.deepEqual(on(q, "in_app", "desk"), ["inbox_asks_blocking", "task_done"], "the device's own for the channel first");
+  assert.deepEqual(on(q, "in_app", null, "prj"), ["inbox_asks_blocking", "thread_done"], "the project's over the member's for the channel");
+  assert.equal(model.channelOnFor(q, "desk", "push"), false);
+  assert.equal(model.channelOnFor(q, "desk", "in_app"), true);
+  // The patches, as the record takes them.
+  assert.deepEqual(model.channelSwitchPatch("in_app", false), { in_app: { enabled: false } });
+  assert.deepEqual(model.channelSwitchPatch("in_app", true), { in_app: { enabled: null } });
+  assert.deepEqual(model.channelPatch("push", "task_done", undefined), { push: { categories: { task_done: null } } });
+  const desk = model.withChannel(q.devices.desk, "push", "thread_done", true);
+  assert.deepEqual(model.overridePatch("device_overrides", "desk", desk), { device_overrides: { desk: { in_app: { categories: { task_done: true } }, push: { enabled: false, categories: { thread_done: true } } } } });
+  const none = model.withChannel(model.withChannel(model.withChannel(desk, "push", null, undefined), "push", "thread_done", undefined), "in_app", "task_done", undefined);
+  assert.deepEqual(model.overridePatch("device_overrides", "desk", none), { device_overrides: { desk: null } }, "nothing left lets it go");
+  // Tokens: structured, never a sentence.
+  assert.equal(model.overrideSays(q.devices.ipad), "Off");
+  assert.equal(model.overrideSays(q.devices.desk), "Push off");
+  assert.equal(model.overrideSays(model.withChannel(undefined, "in_app", null, false)), "In-app off");
+  assert.equal(model.overrideSays(model.withChannel(model.withChannel(undefined, "in_app", null, false), "push", null, false)), "Off");
+  assert.equal(model.overrideSays(undefined, false, { provider: "apns", enabled: false }), "Push off", "the registration's own switch off reads the same");
+  assert.equal(model.overrideSays(model.withChannel(undefined, "push", "task_done", true)), "Custom");
+  assert.deepEqual(model.CHANNELS.map((c) => c.name), ["Push", "In-app"]);
+});
+
+test("channels page: Delivery's six, the Push | In-app switcher over the categories, a device's two ways as pill segments, Off a preset", () => {
+  const page = source("settings/Notifications.tsx");
+  for (const name of ["Allow notifications", "In-app notifications", "Push notifications", "On this device", "Quiet while you're active"]) assert.ok(page.includes(`name="${name}"`), name);
+  assert.match(page, /Send a test/);
+  assert.match(page, /<ChannelSwitch value=\{ch\(\)\} onChange=\{setTuning\} off=\{!prefs\(\)\.enabled \|\| !chOn\(\)\} on=\{onCount\(prefs\(\), null, ch\(\), listed\(\)\)\} all=\{listed\(\)\.length\} \/>/);
+  assert.match(page, /<ChannelSwitch value=\{ch\(\)\} onChange=\{setPicked\} off=\{!chOn\(ch\(\)\)\} on=\{onCount\(prefs\(\), props\.id, ch\(\), listed\(\)\)\} all=\{listed\(\)\.length\} \/>/);
+  // The switcher's words count what is on and say what the way is; the way's own name is the choice's alone (never twice).
+  assert.match(page, /<LWords name=\{props\.off \? "Off" : `\$\{props\.on\} of \$\{props\.all\} on`\} line=\{CHANNEL_HINTS\[props\.value\]\} \/>/);
+  for (const hint of Object.values(model.CHANNEL_HINTS)) assert.doesNotMatch(hint, /^(Push|In-app)\b/, hint);
+  assert.match(page, /onChange=\{\(on\) => setCategory\(ch\(\), c\.key, on\)\}/);
+  assert.match(page, /const setCategory = \(way: ChannelKey, key: string, on: boolean\) => \(apart\(\) \? setApart : setPrefs\)\(memberCategoryPatch\(apart\(\), way, key, on\)\);/);
+  // A device's page and a project's are plain switches (the owner's revision: no Default to pick).
+  assert.match(page, /<LSwitch name="In-app notifications" checked=\{chOn\("in_app"\)\} disabled=\{!ready\(\)\} onChange=\{\(on\) => setChannel\("in_app", on\)\} \/>/);
+  assert.match(page, /<LSwitch name="Push notifications" checked=\{chOn\("push"\)\} disabled=\{!ready\(\)\} onChange=\{\(on\) => setChannel\("push", on\)\} \/>/);
+  assert.match(page, /<LSwitch\s+name=\{c\.name\}\s+checked=\{categoryOnFor\(prefs\(\), props\.id, null, ch\(\), c\.key\)\}\s+disabled=\{!ready\(\) \|\| !listOn\(\)\}\s+onChange=\{\(on\) => save\(deviceCategory\(apart\(\), over\(\), ch\(\), c\.key, on\)\)\}/, "a device's categories");
+  assert.match(page, /<LSwitch\s+name=\{c\.name\}\s+checked=\{projectCategoryOn\(props\.prefs, props\.id, c\.key\)\}\s+disabled=\{props\.disabled\}\s+onChange=\{\(on\) => set\(c\.key, on\)\}/, "a project's");
+  for (const gone of [/TriRow/, /\btriNamed\b/, /\bfollowOr\b/, /\bfromTri\b/, /\btriOf\b/, /type Tri\b/]) assert.doesNotMatch(page, gone, String(gone));
+  // Custom is said beside the section's name, never as a chip among the ones to press.
+  assert.match(page, /note=\{\s*<Show when=\{now\(\) === null\}>\s*<span class="u-chip nt-custom">Custom<\/span>/);
+  // The page reads delivery, what notifies, each device; then the rest.
+  const order = ["Delivery", "What notifies you", "Devices", "Badge and previews", "Quiet hours", "Projects"].map((n) => page.search(new RegExp(`<LSection name="${n}"( class="nt-list")?>`)));
+  assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), String(order));
+  // One Push control: turning it on turns a registration's own switch back on too, first, the choices left as they
+  // were when it is refused; a preset that reaches the device does the same.
+  assert.match(page, /if \(ch === "push" && on && legacyOff\(\)\) \{\s*const meta = await wrote\("device\.set_push_meta", \{ device: props\.id, enabled: true \}\);\s*(?:\/\/[^\n]*\s*)?if \(meta !== true \|\| !apart\(\)\) return meta;\s*\}\s*return save\(withChannel\(over\(\), ch, null, on\)\);/);
+  assert.match(page, /const on = p !== "off" && props\.legacyOff \? await wrote\("device\.set_push_meta", \{ device: props\.id, enabled: true \}\) : true;\s*const w = on === true \? await setPrefs\(presetPatch\(props\.id, p, updatesOffered\(\)\)\) : on;/);
+  assert.match(page, /<Seg label="Channel" class="nt-ch-seg"/, "the switcher is named for what it picks");
+  assert.doesNotMatch(page, /label="Tune"/);
+  const css = readFileSync(resolve(SRC, "design/notifications.css"), "utf8");
+  assert.doesNotMatch(css, /inset 0 0 0 1px/, "no ring on a chip");
+  assert.doesNotMatch(css, /border: 1px/, "no box edge");
+  assert.doesNotMatch(css, /nt-tri|--nt-follow/, "no three-way columns left");
+  // Every list that holds switches or choices keeps one row height and dims a row whole; a project's lone switch has none.
+  assert.match(css, /\.nt-list \.us-row:is\(\.us-tog:has\(> \.us-row-e > \.u-switch:disabled\), \.us-pick:has\(select:disabled\)\) \{\s*color: var\(--u-text-2\);/);
+  for (const name of ["Delivery", "What notifies you", "Badge and previews", "Quiet hours"]) assert.ok(page.includes(`<LSection name="${name}" class="nt-list">`), name);
+  assert.match(page, /<LSection name=\{PILL_UPDATES\} class="nt-list">/, "Pill updates too");
+  // With Push off the assistant's own sound waits with the list it stands in.
+  assert.match(page, /value=\{soundOf\(prefs\(\), ASSISTANT\)\} options=\{SOUNDS\} disabled=\{!me\(\) \|\| !prefs\(\)\.enabled \|\| !chOn\(\)\}/);
+});
+
+test("the switcher's count: the owner's own (in the app blocking asks alone; pushed, blocking and other asks), a device's over it", () => {
+  const only = (...on) => Object.fromEntries(model.CATEGORY_KEYS.map((k) => [k, on.includes(k)]));
+  const p = model.prefsOf({ notification_prefs: { in_app: { categories: only("inbox_asks_blocking") }, push: { categories: only("inbox_asks_blocking", "inbox_asks_nonblocking") }, device_overrides: { mac: { in_app: { categories: { task_done: true } } } } } });
+  assert.deepEqual([model.onCount(p, null, "push", model.CATEGORIES), model.onCount(p, null, "in_app", model.CATEGORIES)], [2, 1]);
+  assert.deepEqual([model.onCount(p, "mac", "push", model.CATEGORIES), model.onCount(p, "mac", "in_app", model.CATEGORIES)], [2, 2], "the device's own on top");
+  assert.deepEqual([model.onCount(model.prefsOf({}), null, "push", model.CATEGORIES), model.onCount(model.prefsOf({}), null, "in_app", model.CATEGORIES)], [6, 2], "nothing chosen: each way's defaults");
+});
+
+test("BridgeRuntime: every in-app notification is said as its own toast under its collapse id, none over what shows it, and a dismissal takes it down", () => {
+  const page = source("shell/BridgeRuntime.tsx");
+  assert.match(page, /const saidToastId = \(collapseId: string\): string => `notify-\$\{collapseId\}`;/);
+  assert.match(page, /if \(viewing\(target, place\(\)\.screen\)\) return;/);
+  assert.match(page, /unsay: unsayHere,/);
+  for (const kind of ["inbox_notice", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant"]) assert.match(page, new RegExp(`\\b${kind}: \\{ icon:`), kind);
+});
+
+test("owner revision: no Default (…) on a device's page or a project's; each switch and choice shows what is in effect and saves the member's pick", () => {
+  const page = source("settings/Notifications.tsx");
+  const device = page.slice(page.indexOf("function DevicePage("), page.indexOf("function ProjectPage("));
+  const project = page.slice(page.indexOf("function Overrides("), page.indexOf("function Presets(")) + page.slice(page.indexOf("function ProjectPage("));
+  for (const [name, part] of [["device", device], ["project", project]]) {
+    assert.ok(part.length > 500, name);
+    assert.doesNotMatch(part, /Default \(/, `${name}: no Default (…) option`);
+    assert.doesNotMatch(part, /"follow"|"default" \?|=== "default" \? undefined/, `${name}: no value that follows`);
+  }
+  assert.equal(model.inheritedName, undefined, "no Default (…) words left in the model");
+  // Badge count, Lock-screen previews, Sound and the assistant's sound: the device's own, else what it gets now, among
+  // the plain options; a pick saves it as the device's own.
+  assert.match(device, /value=\{over\(\)\?\.badgeSource \?\? prefs\(\)\.badgeSource\}\s*options=\{badgeSources\(assistant\(\)\)\}\s*disabled=\{!ready\(\)\}\s*onChange=\{\(v\) => save\(withDeviceChoice\(over\(\), "badgeSource", v as BadgeSource\)\)\}/);
+  assert.match(device, /<LChoice name="Lock-screen previews" value=\{over\(\)\?\.preview \?\? prefs\(\)\.preview\} options=\{PREVIEWS\} disabled=\{!ready\(\)\} onChange=\{\(v\) => save\(withDeviceChoice\(over\(\), "preview", v as Preview\)\)\} \/>/);
+  assert.match(device, /<LChoice name="Sound" value=\{over\(\)\?\.sound \?\? prefs\(\)\.sound\} options=\{SOUNDS\} disabled=\{!ready\(\)\} onChange=\{\(v\) => save\(withDeviceChoice\(over\(\), "sound", v as Sound\)\)\} \/>/);
+  assert.match(device, /value=\{over\(\)\?\.sounds\?\.\[ASSISTANT\] \?\? over\(\)\?\.sound \?\? soundOf\(prefs\(\), ASSISTANT\)\}\s*options=\{SOUNDS\}\s*disabled=\{!ready\(\) \|\| !listOn\(\)\}\s*onChange=\{\(v\) => save\(withDeviceSound\(over\(\), ASSISTANT, v as Sound\)\)\}/);
+  // A project's switch: its own, else the member's.
+  assert.match(project, /<LSwitch name="Notifications" checked=\{props\.over\?\.enabled \?\? props\.prefs\.enabled\} disabled=\{props\.disabled\} onChange=\{\(on\) => set\(null, on\)\} \/>/);
+  assert.match(project, /const set = \(key: string \| null, on: boolean\) => save\(withOverride\(props\.over, key, on\)\);/);
+  // Push on a device: off while the registration's own switch is off, else its own, else the member's.
+  assert.match(device, /const pushOn = \(\) => !legacyOff\(\) && channelOnFor\(prefs\(\), props\.id, "push"\);/);
+
+  // What the page shows is what is in effect: nothing chosen, the member's; a pick is kept as the device's own, even
+  // when it is the same as the member's, and reads back the same.
+  const np = { badge_source: "inbox_only", preview_privacy: "private", sound: "subtle", in_app: { categories: { task_done: true } } };
+  const p = model.prefsOf({ notification_prefs: np });
+  assert.equal(p.devices.mac?.badgeSource ?? p.badgeSource, "inbox_only");
+  assert.equal(model.categoryOnFor(p, "mac", null, "in_app", "task_done"), true, "the member's choice shows on the device");
+  const picked = model.withDeviceChoice(model.withChannel(undefined, "in_app", "task_done", false), "sound", "subtle");
+  const patch = model.overridePatch("device_overrides", "mac", picked);
+  assert.deepEqual(patch, { device_overrides: { mac: { sound: "subtle", in_app: { categories: { task_done: false } } } } }, "an explicit pick, even the member's own sound, is kept");
+  const q = model.prefsOf({ notification_prefs: { ...np, ...patch } });
+  assert.equal(model.categoryOnFor(q, "mac", null, "in_app", "task_done"), false);
+  assert.equal(q.devices.mac.sound, "subtle");
+  assert.equal(model.badgeSourceFor(q, "mac"), "inbox_only", "an unpicked choice still shows the member's");
+  // Switches on a project: on, then off again, each saved as the project's own.
+  const on = model.withOverride(undefined, "thread_done", true);
+  assert.deepEqual(model.overridePatch("project_overrides", "prj", model.withOverride(on, "thread_done", false)), { project_overrides: { prj: { categories: { thread_done: false } } } });
+});
+
+test("owner revision: a project's switch reads On only where something reaches the member; while everything is off neither page draws one but Allow notifications", () => {
+  const on = (np, key) => model.projectCategoryOn(model.prefsOf({ notification_prefs: np }), "prj", key);
+  assert.equal(on({}, "inbox_notices"), true, "pushed as the app starts");
+  assert.equal(on({}, "task_done"), false);
+  // On for a push alone, and Push is off: nothing reaches the member, so Off; one of the app's own still does.
+  assert.equal(on({ push: { enabled: false } }, "inbox_notices"), false);
+  assert.equal(on({ push: { enabled: false } }, "agent_pings"), true);
+  assert.equal(on({ push: { enabled: false }, in_app: { categories: { inbox_notices: true } } }, "inbox_notices"), true);
+  // The project's own choice wins, either way.
+  assert.equal(on({ project_overrides: { prj: { categories: { inbox_notices: false } } } }, "inbox_notices"), false);
+  assert.equal(on({ push: { enabled: false }, project_overrides: { prj: { categories: { task_done: true } } } }, "task_done"), true);
+  assert.equal(on({ project_overrides: { other: { categories: { inbox_notices: false } } } }, "inbox_notices"), true, "another project's is none of its");
+
+  // Allow notifications off: the hub weighs it before any choice, so no switch is drawn that would read On.
+  const page = source("settings/Notifications.tsx");
+  assert.match(page, /const w = await setPrefs\(\{ enabled: on \}\);/);
+  assert.match(page, /<LSection name="On every device">\s*<LRows>\s*<LSwitch name="Allow notifications" checked=\{false\} onChange=\{allow\} \/>/, "the one switch that holds everything back, there to turn on");
+  assert.match(page, /<Show when=\{prefs\(\)\.enabled\} fallback=\{<AllOff \/>\}>\s*<Presets /, "a device's page says so in place of its presets");
+  assert.match(page, /<Show when=\{prefs\(\)\.enabled\} fallback=\{<AllOff \/>\}>\s*<Overrides /, "a project's in place of its switches");
+  assert.match(page, /const off = \(\) => !prefs\(\)\.enabled \|\| over\(\)\?\.enabled === false;/, "and nothing below them");
+});
+
+test("owner revision: a preset pressed again switches a registration's own push back on, even with no choices of the device's own", () => {
+  const page = source("settings/Notifications.tsx");
+  assert.match(page, /if \(busy\(\) \|\| \(p === saved\(\) && !\(p !== "off" && props\.legacyOff\)\)\) return;/);
+  // Only where the ways are apart: elsewhere a preset leaves the registration's own switch alone.
+  assert.match(page, /legacyOff=\{apart\(\) && legacyOff\(\)\} disabled=\{!ready\(\)\} \/>/);
+  assert.equal(model.presetOf(undefined), "default", "nothing chosen reads Standard");
+  // Standard itself reaches the device: it switches the registration on first, then lets the device's choices go.
+  assert.match(page, /const on = p !== "off" && props\.legacyOff \? await wrote\("device\.set_push_meta", \{ device: props\.id, enabled: true \}\) : true;/);
+  const off = { provider: "apns", enabled: false };
+  assert.equal(model.overrideSays(undefined, false, off), "Push off");
+  // On a preset that pushes, the row says what its Push switch does; where there is one list, the preset's name.
+  for (const [preset, name] of [["messaging", "Messaging mode"], ["quiet", "Quiet"]]) {
+    const kept = model.presetChoices(preset);
+    assert.equal(model.overrideSays(kept, false, off, true), "Push off", `${name}, apart`);
+    assert.equal(model.overrideSays(kept, false, off, false), name, `${name}, one list`);
+    assert.equal(model.overrideSays(kept, false, { provider: "apns" }, true), name);
+  }
+  assert.equal(model.overrideSays(model.presetChoices("off"), false, off), "Off");
+});
+
+// ------------------------------------------------------------------ a hub from before in-app and push were apart
+
+/** Whether a patch names a way (`in_app`, `push`) anywhere: such a hub drops the member's and refuses a device's. */
+const namesAWay = (v) => !!v && typeof v === "object" && Object.entries(v).some(([k, x]) => k === "in_app" || k === "push" || namesAWay(x));
+
+test("older hub: a category is one switch for both ways, the member's and a device's; no patch names a way", () => {
+  assert.deepEqual(model.memberCategoryPatch(false, "push", "task_done", true), { categories: { task_done: true } });
+  assert.deepEqual(model.memberCategoryPatch(true, "in_app", "task_done", true), { in_app: { categories: { task_done: true } } }, "apart: the way tuned alone");
+  // A copy kept from a newer hub still holds each way's own: read and written as this hub weighs them, without them.
+  const row = {
+    notification_prefs: {
+      categories: { task_done: true, thread_done: false },
+      push: { enabled: false, categories: { task_done: false } },
+      in_app: { categories: { inbox_notices: true } },
+      device_overrides: { mac: { sound: "subtle", categories: { agent_pings: false }, push: { enabled: false }, in_app: { categories: { task_done: false } } }, pad: { push: { categories: { task_done: false } } } },
+      project_overrides: { prj: { categories: { inbox_notices: false } } },
+    },
+  };
+  const full = model.prefsOf(row);
+  const p = model.withoutChannels(full);
+  assert.deepEqual(full.devices.mac.channels.push, { enabled: false, categories: {} }, "the choices given are left as they were");
+  for (const k of model.CATEGORY_KEYS) assert.equal(model.categoryOnFor(p, null, null, "push", k), full.categories[k], `${k}: the shared choice, else the record's default`);
+  assert.equal(model.channelOnFor(p, null, "push") && model.channelOnFor(p, "mac", "push") && model.channelOnFor(p, "mac", "in_app"), true, "no way is off of itself");
+  assert.equal(model.categoryOnFor(p, "mac", null, "push", "agent_pings"), false, "a device's own shared choice stands");
+  assert.equal(model.categoryOnFor(p, "mac", null, "push", "task_done"), true);
+  assert.equal(model.presetOf(p.devices.pad), "default", "a device that kept only a way's choices has none here");
+  assert.equal(model.projectCategoryOn(p, "prj", "inbox_notices"), false);
+  assert.equal(model.projectCategoryOn(p, "prj", "task_done"), true);
+  // Every patch a device's page may send, each over the device's own choices whole.
+  const own = p.devices.mac;
+  const sent = [
+    model.deviceCategory(false, own, "push", "task_done", false),
+    model.withDeviceChoice(own, "badgeSource", "inbox_only"),
+    model.withDeviceChoice(own, "preview", "private"),
+    model.withDeviceSound(own, "in_app_assistant", "silent"),
+  ].map((o) => model.overridePatch("device_overrides", "mac", o));
+  assert.deepEqual(sent[0], { device_overrides: { mac: { categories: { agent_pings: false, task_done: false }, sound: "subtle" } } });
+  for (const preset of model.PRESETS) sent.push(model.presetPatch("mac", preset.value));
+  for (const patch of sent) assert.equal(namesAWay(patch), false, JSON.stringify(patch));
+  assert.equal(namesAWay(model.overridePatch("device_overrides", "mac", model.deviceCategory(true, full.devices.mac, "push", "task_done", true))), true, "apart: it does name one");
+});
+
+test("older hub, and one that does not offer it: the page asks the welcome (feat:notification_channels), never sends a way before it knows, and draws one list", () => {
+  const page = source("settings/Notifications.tsx");
+  const frames = readFileSync(resolve(SRC, "../../sync/src/frames.ts"), "utf8");
+  const rust = readFileSync(resolve(SRC, "../../../crates/proto/src/notifications.rs"), "utf8");
+  assert.match(frames, /export const NOTIFICATION_CHANNELS_FEATURE = "notification_channels_v1";/);
+  assert.match(rust, /pub const NOTIFICATION_CHANNELS_FEATURE: &str = "notification_channels_v1";/, "the one name on both sides");
+  // Unknown until the first welcome: the one list, as every gated part is; and no device's choices are sent till it says.
+  const offered = source("settings/channelsApart.ts");
+  assert.match(offered, /const channelsApart = \(\): boolean => hasFeature\("notification_channels"\);/);
+  assert.match(offered, /const offersKnown = \(\): boolean => !!status\(\)\?\.features;/);
+  assert.match(offered, /return channelsApart\(\) \? p : withoutChannels\(p\);/);
+  assert.doesNotMatch(page, /\.until\(/, "no press waits for a line that may never come");
+  assert.match(page, /async function setApart\(patch: Record<string, unknown>\): Promise<Wrote> \{\n  return hasFeatureIn\(the\(\)\.status, "notification_channels"\) \? setPrefs\(patch\) : /);
+  // Every patch that may name a way goes by `setApart`; `setPrefs` is given none.
+  assert.doesNotMatch(page, /setPrefs\((channelPatch|channelSwitchPatch|memberCategoryPatch|overridePatch\("device_overrides")/);
+  assert.equal(page.match(/setApart\(channelSwitchPatch\(/g)?.length, 2);
+  assert.match(page, /const ready = \(\) => !!me\(\) && offersKnown\(\);/);
+  assert.match(page, /const save = async \(next: Override\): Promise<Wrote> => \(offersKnown\(\) \? \(apart\(\) \? setApart : setPrefs\)\(overridePatch\("device_overrides", props\.id, next\)\) : /);
+  // Every switch, choice and preset of a device's page waits for it.
+  const device = page.slice(page.indexOf("function DevicePage("), page.indexOf("function ProjectPage("));
+  assert.doesNotMatch(device, /disabled=\{!me\(\)/);
+  assert.equal(device.match(/disabled=\{!ready\(\)/g)?.length, 8);
+  assert.equal(page.match(/<Show when=\{apart\(\)\}>\s*<ChannelSwitch /g)?.length, 2, "no switcher on the page nor a device's");
+  assert.doesNotMatch(page, /\bprefsOf\(/, "each page reads the choices as this hub weighs them");
+  // A device's Push there is its registration's own switch, where it has one.
+  assert.match(page, /if \(!apart\(\)\) return wrote\("device\.set_push_meta", \{ device: props\.id, enabled: on \}\);/);
+  assert.match(page, /<Show when=\{apart\(\) \|\| push\(\)\?\.provider\}>\s*<LSwitch name="Push notifications"/);
+});
+
+test("a hub's track: apart where it says feat:notification_channels, the one list where it only can (Stable), and until it has said", async () => {
+  globalThis.__hub = null;
+  const [C] = await loadMany(["settings/channelsApart"], {
+    "../sync": "const status = () => globalThis.__hub;",
+    "../features": 'const hasFeature = (id) => globalThis.__hub?.features?.includes("feat:" + id) === true;',
+  });
+  const member = { notification_prefs: { push: { enabled: false }, in_app: { categories: { task_done: true } } } };
+  for (const [hub, apart] of [[null, false], [{}, false], [{ features: ["notification_channels_v1", "feat:notification_channels"] }, true], [{ features: ["notification_channels_v1"] }, false], [{ features: [] }, false]]) {
+    globalThis.__hub = hub;
+    assert.equal(C.channelsApart(), apart, JSON.stringify(hub));
+    assert.equal(C.offersKnown(), !!hub?.features, JSON.stringify(hub));
+    assert.equal(C.prefsHere(member).channels.push.enabled, apart ? false : undefined, "what was chosen for one way counts only there");
+  }
+  delete globalThis.__hub;
+});
+
+test("updates with the ways apart: pushed alone, by Push's own switch; the app says a release by its own", () => {
+  const on = model.prefsOf({ notification_prefs: { categories: { updates: true }, in_app: { categories: { updates: true } } } });
+  assert.equal(model.categoryOnFor(on, null, null, "push", model.UPDATES), true);
+  assert.equal(model.categoryOnFor(on, null, null, "in_app", model.UPDATES), false, "never an in-app notification");
+  assert.equal(model.categoryOnFor(model.prefsOf({ notification_prefs: { categories: { updates: true }, push: { categories: { updates: false } } } }), null, null, "push", model.UPDATES), false);
+  // Of the page's own section, never of its list, nor of a device's In-app one.
+  const page = source("settings/Notifications.tsx");
+  assert.match(page, /checked=\{updatesPushed\(prefs\(\)\)\}\s*disabled=\{!me\(\) \|\| !prefs\(\)\.enabled \|\| !pushOn\(\)\}\s*onChange=\{\(on\) => setCategory\("push", UPDATES, on\)\}/);
+  assert.match(page, /const listed = \(\) => categoriesHere\(assistant\(\)\)\.filter\(\(c\) => c\.key !== UPDATES \|\| ch\(\) === "push"\);/);
+});
+
+test("a registration's own push switched off reads Push off, whatever choice over it says on", () => {
+  const stale = { categories: {}, channels: { push: { enabled: true, categories: {} } } };
+  const off = { provider: "apns", enabled: false };
+  assert.equal(model.registrationOff(off), true);
+  for (const push of [null, {}, { enabled: false }, { provider: "apns" }, { provider: "apns", enabled: true }]) assert.equal(model.registrationOff(push), false, JSON.stringify(push));
+  assert.equal(model.overrideSays(stale, false, off), "Push off");
+  assert.notEqual(model.overrideSays(stale, false, { provider: "apns", enabled: true }), "Push off");
 });

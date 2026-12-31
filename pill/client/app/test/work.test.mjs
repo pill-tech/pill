@@ -17,6 +17,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { internals } from "./controls.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -127,7 +128,14 @@ test("New project: its name, the two roles it starts with, Create; and on a phon
       if (width <= 600) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
       await app.until(`!!document.querySelector('.rail button.npr')`, 15_000);
       await app.run(`document.querySelector('.rail button.npr').click()`);
-      const shape = await app.until(`(() => {
+      // Folded as it opens: one line that says who starts on it and their model.
+      const folded = await app.until(`(() => { const f = document.querySelector('.u-sheet.np-sh .np-fold > .u-fold-t'); return f && { open: f.getAttribute('aria-expanded'), title: f.querySelector('.np-h').textContent, says: f.querySelector('.np-sum').textContent.trim(), stepper: [...document.querySelectorAll('.np-sh .nst')].some((x) => x.checkVisibility()) }; })()`, 15_000);
+      assert.deepEqual([folded.open, folded.title, folded.stepper], ["false", "Team & models", false], J(folded));
+      assert.ok(folded.says, "its line names a model, or asks for one");
+      // Where the focus came to rest as it opened, read before its team is pressed open (which takes the focus).
+      if (width > 600) await app.until(`document.activeElement?.classList.contains('np-name')`, 5_000).catch(async () => assert.fail(`the name is focused first on the desktop: ${J(await app.run(`document.activeElement?.className`))}`));
+      else assert.equal(await app.run(`document.activeElement?.classList.contains('np-name')`), false, "on the phone the keys stay down: the sheet's box has the focus");
+      const shape = await app.until(`${TEAM} && (() => {
         const d = document.querySelector('.u-sheet.np-sh');
         if (!d || !d.querySelector('.np-role')) return null;
         const r = d.getBoundingClientRect();
@@ -137,7 +145,6 @@ test("New project: its name, the two roles it starts with, Create; and on a phon
           help: [...d.querySelectorAll('.np-role .np-role-h')].map((b) => b.textContent),
           create: d.querySelector('.np-create')?.disabled,
           agent: d.querySelector('.np-agent')?.textContent.trim(),
-          focus: document.activeElement?.classList.contains('np-name') ? 'name' : document.activeElement?.className,
           fits: r.left >= -0.5 && r.right <= innerWidth + 0.5 && d.scrollWidth <= d.clientWidth + 0.5,
         };
       })()`, 15_000);
@@ -146,8 +153,6 @@ test("New project: its name, the two roles it starts with, Create; and on a phon
       assert.deepEqual(shape.help, ["The one you talk to. It plans the work.", "Does the work Hive hands out."]);
       assert.equal(shape.create, true, "Create waits for a name");
       assert.equal(shape.agent, "Set up with an agent");
-      if (width > 600) assert.equal(shape.focus, "name", "the name is focused first on the desktop");
-      else assert.notEqual(shape.focus, "name", "on the phone the keys stay down: the sheet's box has the focus");
       assert.ok(shape.fits, `the sheet fits the screen: ${J(shape)}`);
       assert.equal(await app.run(`/[\\u00b7\\u2014]/.test(document.querySelector('.np-sh').textContent)`), false);
       // Hive opens with no limit, the workhorse at 3.

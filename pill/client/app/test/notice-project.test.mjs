@@ -114,6 +114,6 @@ test("the Inbox and the overview both file notices by it", () => {
   const g = read("glance/Glance.tsx");
   assert.match(g, /const \{ projectOf \} = useNoticeProject\(rows\);/);
   assert.match(g, /\(!props\.project \|\| projectOf\(n\) === props\.project\)/);
-  assert.match(g, /<NoticeLine notice=\{n\(\)\} project=\{projectOf\(n\(\)\)\}/, "its mark and where it opens follow the same project");
+  assert.match(g, /<NoticeLine notice=\{n\(\)\} project=\{props\.projectOf\(n\(\)\)\}/, "its mark and where it opens follow the same project");
   assert.doesNotMatch(g, /str\(n\.project\) === props\.project/);
 });

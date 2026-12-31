@@ -5,7 +5,7 @@ import "fake-indexeddb/auto";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { askSession, dropKeys, dropKeysBut, newDeviceKey, openToken, originOf, proofMessage, readKeys, sealToken, writeKeys } from "../src/browserKeys.js";
+import { WEB_TOKEN_HARDENING, askSession, dropKeys, dropKeysBut, newDeviceKey, openToken, originOf, proofMessage, readKeys, sealToken, writeKeys } from "../src/browserKeys.js";
 import type { DeviceAuth, KeyRecord, SessionAnswer } from "../src/browserKeys.js";
 import { Credentials, authOf } from "../src/deviceAuth.js";
 import type { AuthReach } from "../src/deviceAuth.js";
@@ -283,7 +283,8 @@ test("a key goes to the hub with the device's own token", async () => {
   const { hub, socket } = fakeHub({ publicKey });
   const { pill, close } = await start(socket, auth);
   try {
-    await until(() => pill.status.line === "open", 5_000, "welcomed");
+    // Not `line`, open as the hello goes, nor `hub.welcomes`, counted as the welcome is sent: a key goes once it is read.
+    await until(() => pill.hasFeature(WEB_TOKEN_HARDENING), 5_000, "welcomed");
     const kept = pill.addDeviceKey("a-public-key", TOKEN);
     await until(() => hub.said.some((f) => f.t === "device_key_add"), 5_000, "said");
     const { t: _t, ...said } = hub.said.find((f) => f.t === "device_key_add")!;

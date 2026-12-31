@@ -442,13 +442,36 @@ test("looksSecret passes an ordinary log's request ids and commit hashes, and ho
   }
   // The short ones as a later part of a camelCase name, and the words that only hold one inside them.
   for (const v of [UUID, SHA]) {
-    for (const name of ["userOtp", "accessJwt", "connectSid", "githubPat", "reqSig", "reqSigning", "refreshTok", "oauth2Sid", "userOtpCode", "reqSigV2"]) assert.equal(G.looksSecret(log(line(`${name}=${v}`))), true, `held: ${name}`);
-    for (const name of ["design", "redesignId", "filePath", "requestId", "outsideId", "rightSide", "bothSides", "urlPattern", "lastPatch", "userSignin", "newTokio", "Side", "Patch"]) assert.equal(G.looksSecret(log(line(`${name}=${v}`))), false, `passed: ${name}`);
+    for (const name of [
+      "userOtp", "accessJwt", "connectSid", "githubPat", "reqSig", "reqSigning", "refreshTok", "oauth2Sid", "userOtpCode", "reqSigV2",
+      "otpCode", "jwtValue", "sigHash", "signingValue", "patValue", "sidValue", "tokValue", "OtpCode", "x_otpCode",
+      "userOTP", "accessJWT", "githubPAT", "connectSID", "reqSIG", "reqSIGNING", "refreshTOK", "oauth2SID", "userOTPCode", "OTPCode", "JWTValue", "reqSIGV2",
+    ]) assert.equal(G.looksSecret(log(line(`${name}=${v}`))), true, `held: ${name}`);
+    for (const name of [
+      "design", "redesignId", "filePath", "requestId", "outsideId", "rightSide", "bothSides", "urlPattern", "lastPatch", "userSignin", "newTokio", "Side", "Patch",
+      "pathName", "patternId", "sideCar", "signalName", "tokioTask", "spatValue", "filePATH", "filePATHs", "filePATHName", "outSIDE", "lastPATCH", "urlPATTERN", "SIGNALName", "SIGTERM", "PATH",
+    ]) assert.equal(G.looksSecret(log(line(`${name}=${v}`))), false, `passed: ${name}`);
   }
   // Labels that name one only right before it; a commit is pinned by its hash, never a PIN.
   assert.equal(G.looksSecret(log(line(`pin=${UUID}`))), true);
   for (const v of [`pin=${SHA}`, `spin=${UUID}`, `mapping=${UUID}`, `add_app=${UUID}`, `DD_APP_VERSION=${SHA}`, `GET /access request=${UUID}`, `access granted request_id=${UUID}`, `access: ${UUID} 200`, `last_access=1766311260 request=${UUID}`, `last_access=20261221 at ${SHA}`])
     assert.equal(G.looksSecret(log(line(v))), false, `passed: ${v}`);
+  // The same two as a JSON key, escaped or not; never a key that only ends so, nor a commit pinned.
+  for (const v of [`{"access":"${UUID}"}`, `{"access": "${SHA}"}`, `{"user_access" : "${UUID}"}`, `{'access': '${SHA}'}`, `{"pin":"${UUID}"}`, `{"user":"a","pin": "${UUID}"}`, `body="{\\"access\\":\\"${UUID}\\"}"`, `body="{\\"pin\\":\\"${UUID}\\"}"`])
+    assert.equal(G.looksSecret(log(line(v))), true, `held: ${v}`);
+  for (const v of [`{"pin":"${SHA}"}`, `{"access":"read","request_id":"${UUID}"}`, `{"access":true,"id":"${SHA}"}`, `{"last_access":1766311260,"request_id":"${UUID}"}`, `{"spin":"${UUID}"}`, `pin: ${UUID}`])
+    assert.equal(G.looksSecret(log(line(v))), false, `passed: ${v}`);
+  // Read in good time, whatever a log holds.
+  for (const [what, words] of [
+    ["a long line of spaces after a key", log(line(`"access"${" ".repeat(200_000)}x`))],
+    ["keys that lead to nothing", log(line('"access": "pin": '.repeat(20_000)))],
+    ["capitals", log(line("SIGPAT".repeat(40_000)))],
+    ["many lines", Array.from({ length: 20_000 }, (_, i) => line(`filePATH=/a/${i} request ${UUID}`)).join("\n")],
+  ]) {
+    const from = performance.now();
+    G.looksSecret(words);
+    assert.ok(performance.now() - from < 5_000, `read in time: ${what}`);
+  }
   // Named on the line before, however it is written; and no further back.
   const after = (label, next = line(SHA)) => log(`${line(label)}\n${next}`);
   for (const label of ['{"api_key":', "api_key:", "api_key: ", "client_secret: |", "TOKEN=", 'password: "', '"secrets": [', "auth: {", "the api token is", "here is the webhook", "token refreshed"]) {
@@ -499,7 +522,7 @@ test("composer wiring: the secret guard reads each paste in place, a paste open 
   assert.match(src, /const draft = wordsExpanded\(/, "and so does a command's draft");
   assert.ok(!/SmartPasteTray|sp-tray/.test(src), "no tray above the composer");
   // The draft given back or thrown away elsewhere (`drafts.ts`'s journal, another tab): its pastes before its words.
-  assert.match(src, /lastKept = lastStored = words;\s*(?:\/\/[^\n]*\n\s*)*pastesFor\(key\);\s*if \(!secretLooking\(words\)\) ensurePastesInDraft\(key, words\);/);
+  assert.match(src, /lastKept = shown;\s*lastStored = words;\s*(?:\/\/[^\n]*\n\s*)*pastesFor\(key\);\s*if \(!secretLooking\(words\)\) ensurePastesInDraft\(key, words\);/);
   assert.match(src, /if \(!held && words\.includes\("\[\[pill:paste:"\)\) ensurePastesInDraft\(shownKey, words\);\s*keepDraft\(shownKey, held \? "" : words\);/, "a chip that came in: its paste is kept before the words that name it, never while they look like a secret asked for");
   const drafts = readFileSync(resolve(here, "../src/drafts.ts"), "utf8");
   assert.match(drafts, /const PREFIXES = \[[^\]]*PASTES[^\]]*\]/, "moved and cleared as any part of a draft");
@@ -581,6 +604,15 @@ const slashOpen = `!!document.querySelector('[data-slot=trigger-menu-content][da
 const titles = `[...document.querySelectorAll('[data-slot=trigger-menu-content] [role=option]:not([hidden])')].map((o) => o.querySelector('.sli-t, .pkn')?.textContent ?? '')`;
 const groups = `[...document.querySelectorAll('[data-slot=trigger-menu-content] .mng:not([hidden]) .mng-lbl')].map((l) => l.textContent)`;
 const value = `document.querySelector('#msg').value`;
+/**
+ * `id`'s thread on `page`, its field there to stay. A page still loading draws its thread again as its rows come, the
+ * field with it: words put in between a focus and that would go nowhere.
+ */
+async function settledOn(page, id) {
+  await page.run("(window.__field = null, true)");
+  const field = `__pill.the().status.caughtUp === true && !!__pill.the().row('thread', ${J(id)}) && __pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp:not([data-parked] *) [data-mic]') && document.querySelector('#msg')`;
+  await page.until(`(() => { const f = ${field}; if (!f) return false; const same = window.__field === f; window.__field = f; window.__since = same ? window.__since : performance.now(); return same && performance.now() - window.__since > 500; })()`, 30_000);
+}
 const spy = `(() => { const p = __pill.the(); if (p.__spy) return true; const o = p.send.bind(p); p.__spy = true; window.__sent = []; p.send = (n, a, x) => { window.__sent.push([n, a]); return o(n, a, x); }; return true; })()`;
 const paste = (text) => `(() => {
   const t = document.querySelector('#msg');
@@ -1491,7 +1523,7 @@ function secretHands(app, SECRET, fail) {
     const id = made.output.row.id;
     await app.until(`!!__pill.the().row('thread', ${J(id)})`);
     await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
-    await app.until(`__pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp:not([data-parked] *) [data-mic]')`, 20_000);
+    await settledOn(app, id).catch((e) => fail(e, "the new thread's composer"));
     return id;
   };
   const askSecret = async (thread, name, more = {}) => {
@@ -1794,14 +1826,14 @@ function secretPaste(app) {
   const undo = `([...document.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Undo').pop()?.click(), true)`;
   const goTo = async (id) => {
     await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
-    await app.until(`__pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp:not([data-parked] *) [data-mic]')`, 20_000).catch((e) => fail(e, "the thread's composer"));
-    await pause(300);
+    await settledOn(app, id).catch((e) => fail(e, "the thread's composer"));
   };
   /** A paste with the secret, in words of its own, kept with `id`'s draft as no secret is asked for yet. */
   const kept = async (hands, id) => {
     await typed(app, "See ");
+    await app.until(`${value} === 'See '`, 5_000).catch((e) => fail(e, "the words before the paste"));
     await app.run(paste(WITH));
-    await app.until(`${label} === 'Log 85 lines' && ${hands.pastesOf(id)}?.includes(${J(SECRET)}) && ${hands.draftOf(id)}?.includes('[[pill:paste:')`).catch((e) => fail(e, "kept with the draft"));
+    await app.until(`${label} === 'Log 85 lines' && ${value}.startsWith('See ') && ${hands.pastesOf(id)}?.includes(${J(SECRET)}) && ${hands.draftOf(id)}?.includes('[[pill:paste:')`).catch((e) => fail(e, "kept with the draft"));
   };
   return { SECRET, WITH, chip, label, editor, guard, messages, fail, undo, goTo, kept, hands: secretHands(app, SECRET, fail) };
 }
@@ -1992,9 +2024,7 @@ async function inAnotherTab(app, id, write) {
   const tab = await sameDevice(app);
   try {
     await tab.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
-    // A page still loading draws its thread again as its rows come, the field with it: written in once it stays.
-    const settled = `__pill.the().status.caughtUp === true && !!__pill.the().row('thread', ${J(id)}) && __pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp:not([data-parked] *) [data-mic]') && document.querySelector('#msg')`;
-    await tab.until(`(() => { const f = ${settled}; if (!f) return false; const same = window.__field === f; window.__field = f; window.__since = same ? window.__since : performance.now(); return same && performance.now() - window.__since > 500; })()`, 30_000);
+    await settledOn(tab, id);
     assert.equal(await tab.run(value), "", "held by the page that has it alone");
     await write(tab);
   } finally {
@@ -2078,6 +2108,117 @@ test("a held draft joined with another tab's: a mark either had stays with it, a
     await app.run(`(document.querySelector('#msg').focus(), true)`);
     await more(app, "!");
     await app.until(`${draftOf(C.id)}?.includes('[[pill:paste:') && /from another tab/.test(${draftOf(C.id)}) && ${draftOf(C.id)}.includes('!') && ${pastesOf(C.id)}?.includes(${J(SECRET)})`, 5_000).catch((e) => fail(e, "kept once typed on"));
+  } finally {
+    await app.close();
+  }
+});
+
+test("a held draft with another tab left open on its thread: typed on, it takes none of that tab's mark; once the ask has closed it follows that tab's edits and its send, and no key writes older words over them", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, OFFERED);
+  const { SECRET, label, fail, goTo, kept, hands } = secretPaste(app);
+  const { open, askSecret, closeAsk, draftOf, pastesOf, dictatedOf, clean, watchWrites } = hands;
+  const pill = `!!document.querySelector('form.comp:not([data-parked] *) .vcd-pill')`;
+  /** The held words here, then `words` as the other tab has them now, or alone. */
+  const shows = (words, own = " typed on") => `${label} === 'Log 85 lines' && ${value}.startsWith('See ') && ${value}.trimEnd().endsWith(${J(words ? `${own}\n\n${words}` : own)})`;
+  /** Typed here, on `title`'s thread, while a secret is asked for in it. */
+  const heldIn = async (title, name) => {
+    const id = await open(title);
+    await kept(hands, id);
+    const ask = await askSecret(id, name);
+    await app.run("(window.__wrote = [], document.querySelector('#msg').focus(), true)");
+    await more(app, " typed on");
+    await app.until(shows(""), 5_000).catch((e) => fail(e, "typed on"));
+    // This thread's alone: an earlier one's draft, its ask closed, is on the device by right.
+    assert.deepEqual(await app.run(`[${draftOf(id)}, ${pastesOf(id)}, ${dictatedOf(id)}, window.__wrote]`), [null, null, null, []], "held");
+    return { id, ask };
+  };
+  const writes = async (tab, id, words) => {
+    await tab.run(`(() => { const t = document.querySelector('#msg'); t.focus(); t.value = ${J(words)}; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+    await app.until(`${draftOf(id)} === ${J(words)}`).catch((e) => fail(e, `the other tab's words: ${words}`));
+  };
+  const speaks = async (tab, id) => {
+    await tab.run(`__pill.dictation.stage("recording")`);
+    await tab.run(`__pill.dictation.stage(null, { text: "spoken there" })`);
+    await app.until(`${draftOf(id)} === 'spoken there' && ${dictatedOf(id)} === '1'`).catch((e) => fail(e, "the other tab's words, spoken"));
+    await pause(300);
+  };
+  /** Shown here, and the device as the other tab left it. */
+  const follows = async (id, words, what) => {
+    await app.until(shows(words), 10_000).catch((e) => fail(e, what));
+    await pause(300);
+    assert.deepEqual(await app.run(`[${draftOf(id)}, ${pastesOf(id)}]`), [words || null, null], what);
+    assert.deepEqual(await app.run("window.__wrote"), [], `never written: ${what}`);
+  };
+  const type = async (text) => {
+    await app.run(`(document.querySelector('#msg').focus(), true)`);
+    await more(app, text);
+  };
+  try {
+    await app.until(offeredNow, 30_000);
+    // Typed in here with the other tab in front.
+    await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await app.run(spy);
+    await watchWrites();
+    const AWAY = await open("Elsewhere");
+
+    step("typed here, spoken in the other tab meanwhile, typed on: the words here alone, and no mark on them");
+    const S = await heldIn("Typed over it", "typed-over-token");
+    await inAnotherTab(app, S.id, async (tab) => {
+      await speaks(tab, S.id);
+      assert.equal(await app.run(shows("")), true, "held as it was");
+      await type(" and on");
+      await app.until(`${shows("", " typed on and on")} && ${draftOf(S.id)} === null`, 5_000).catch((e) => fail(e, "typed on"));
+    });
+    await goTo(AWAY);
+    await goTo(S.id);
+    await app.until(shows("", " typed on and on"), 10_000).catch((e) => fail(e, "back"));
+    await pause(300);
+    assert.equal(await app.run(pill), false, "typed, never spoken");
+    await clean(S.id, "back");
+
+    step("the same with the ask closed before the next key: kept as any draft, and no mark on the device");
+    const K = await heldIn("Kept over it", "kept-over-token");
+    await inAnotherTab(app, K.id, async (tab) => {
+      await speaks(tab, K.id);
+      await closeAsk(K.ask);
+      await type("!");
+      await app.until(`${draftOf(K.id)}?.endsWith('typed on!') && ${pastesOf(K.id)}?.includes(${J(SECRET)})`, 5_000).catch((e) => fail(e, "kept"));
+      await pause(300);
+      assert.equal(await app.run(dictatedOf(K.id)), null, "typed, never spoken: kept");
+      assert.equal(await app.run(pill), false, "typed, never spoken: shown");
+    });
+
+    for (const sent of [false, true]) {
+      step(`joined and not kept, the other tab ${sent ? "edits, then sends" : "edits"}: followed, and the next key keeps ${sent ? "none of what went" : "its newer words"}`);
+      const C = await heldIn(sent ? "Sent there" : "Edited there", sent ? "sent-there-token" : "edited-there-token");
+      await goTo(AWAY);
+      await inAnotherTab(app, C.id, async (tab) => {
+        await writes(tab, C.id, "first words");
+        await closeAsk(C.ask);
+        await goTo(C.id);
+        await follows(C.id, "first words", "joined");
+        await writes(tab, C.id, "first words, and more");
+        await follows(C.id, "first words, and more", "added to there");
+        // Put before what it had: no words given back by a page that is gone, which would be kept at once.
+        await writes(tab, C.id, "above\n\nfirst words, and more");
+        await follows(C.id, "above\n\nfirst words, and more", "written above there");
+        await writes(tab, C.id, "newer words");
+        await follows(C.id, "newer words", "written over there");
+        if (sent) {
+          await tab.run(`(document.querySelector('form.comp:not([data-parked] *)').requestSubmit(), true)`);
+          await tab.until(`${value} === ''`);
+          await follows(C.id, "", "sent there");
+        }
+        await type("!");
+        await app.until(`${draftOf(C.id)}?.includes('!') && ${pastesOf(C.id)}?.includes(${J(SECRET)})`, 5_000).catch((e) => fail(e, "kept once typed on"));
+        const now = await app.run(draftOf(C.id));
+        // Wherever the caret stood: all but the key typed.
+        const whole = now.replace("!", "").trimEnd();
+        assert.ok(whole.startsWith("See [[pill:paste:") && whole.endsWith(sent ? " typed on" : " typed on\n\nnewer words") && !whole.includes("first words"), now);
+        // The other tab follows in its turn: both show one draft.
+        await tab.until(`${value} === ${J(now)}`);
+      });
+    }
   } finally {
     await app.close();
   }

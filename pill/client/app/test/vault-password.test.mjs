@@ -1030,7 +1030,9 @@ test("where a browser cannot cover the letters, a covered field draws none of th
 test("a field out with the hub shows no caret, where a browser cannot cover the letters too", () => {
   const css = code("design/vault-password.css");
   const busy = css.search(/\.vpf-box\[data-busy\] > input\.vpf-in \{[^}]*caret-color: transparent;/);
-  assert.ok(busy > css.indexOf("caret-color: var(--u-text);"), "after the covered field's own caret, and as exact");
+  const covered = css.indexOf("caret-color: var(--u-text);");
+  assert.ok(covered >= 0, "the covered field's own caret is still said");
+  assert.ok(busy > covered, "after the covered field's own caret, and as exact");
   assert.match(code("secret-form/VaultPassword.tsx"), /<div class="vpf-box"[^>]* data-busy=\{props\.busy \? "" : undefined\}>/);
 });
 

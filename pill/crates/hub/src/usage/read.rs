@@ -1618,11 +1618,14 @@ fn build(tx: &Transaction, ask: &Ask, ctx: &Context, zone: &Zone, window: Window
             providers_of.get(id).copied()
         }
     };
+    // An alias kept beside the model it names (usage from before the book
+    // knew it, and after): shown as written, so the two stay told apart.
+    let model_names: HashSet<&str> = ids.iter().filter(|(_, (kind, _))| *kind == dim::MODEL).map(|(_, (_, name))| name.as_str()).collect();
     for (id, (kind, name)) in ids {
         match *kind {
             dim::MODEL => {
-                let (display, _) = book.info(name);
                 let resolved = book.resolve(name);
+                let display = if resolved.id != *name && model_names.contains(resolved.id.as_str()) { name.clone() } else { book.info(name).0 };
                 models.push(json!([id, name, display, provider_of(id), resolved.estimated_as, resolved.priced]));
             }
             dim::ACCOUNT => {}

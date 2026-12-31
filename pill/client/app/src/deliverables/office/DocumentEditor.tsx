@@ -53,6 +53,7 @@ import {
   bodyFontCss,
   bodySizePt,
   cellBidi,
+  cellEditOps,
   cellSymbols,
   columnsRtl,
   countWord,
@@ -104,6 +105,7 @@ import {
   tableFontCss,
   cellAfterTableTool,
   tableCellDrawn,
+  tableCells,
   tableOverflow,
   tableOverflowWords,
   tablePickStep,
@@ -191,7 +193,6 @@ import {
   paragraphStyleOps,
   paragraphTextOps,
   runFormatOps,
-  tableCellOps,
   tableColOps,
   tableRowOps,
 } from "./officeOps";
@@ -1214,6 +1215,11 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     return !!cellNow && cellNow.block === index && cellNow.row === row && cellNow.col === col;
   }
 
+  /** What writes `after` over a cell that reads `before` (`cellEditOps`), tracked where `OfficeView` stages it so. */
+  const writeCell = (at: { block: number; row: number; col: number }, before: string, after: string) => {
+    const tracking = untrack(() => props.api.redline?.() === true) && liveDoc()?.tracked_changes?.track_revisions_enabled === true;
+    return cellEditOps(at, untrack(shownOf).get(at.block), tableCells(liveTable(at.block))[at.row]?.length ?? 0, before, after, tracking);
+  };
   function commitCell(): void {
     const e = cellNow;
     if (!e) return;
@@ -1230,7 +1236,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         props.api.refused?.(entered);
         return;
       }
-      const ops = tableCellOps(e.block, e.row, e.col, before, after);
+      const ops = writeCell(e, before, after);
       if (ops.length) return props.api.stage("Edit cell", ops, entered);
     });
     syncDraft();
@@ -1271,7 +1277,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       const words = cellDraftNow;
       const opsNow = () => {
         const before = editableCellText(liveTable(e.block), e.row, e.col);
-        return before === null ? [] : tableCellOps(e.block, e.row, e.col, before, words);
+        return before === null ? [] : writeCell(e, before, words);
       };
       if (!opsNow().length) return null;
       const entered = props.api.asked?.();
@@ -1292,7 +1298,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const para = !!e && draftNow !== (blockAt(e.block)?.text ?? draftNow);
     const before = c ? editableCellText(liveTable(c.block), c.row, c.col) : null;
     // A box already closed whose commit is still being staged is a draft too, until it lands (`#48240` m-a).
-    props.api.draft?.(commits.active() || para || (!!c && before !== null && before !== cellDraftNow) || altUnsaved() !== null);
+    props.api.draft?.(commits.active() || para || (!!c && before !== null && writeCell(c, before, cellDraftNow).length > 0) || altUnsaved() !== null);
   }
 
   /** A table as the session holds it now. */
@@ -1504,7 +1510,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     }
     const c = cellNow;
     const held = c ? editableCellText(liveTable(c.block), c.row, c.col) : null;
-    if (c && (held === null || held === cellDraftNow)) {
+    if (c && (held === null || !writeCell(c, held, cellDraftNow).length)) {
       cellStage.cancel();
       editCell(null);
     }
@@ -3213,7 +3219,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   );
   /** A piece of a paragraph or a cell with what stands on it: `words` draws its own text, as it is drawn with no change. */
   const marked = (r: RedlinePiece, words: () => JSX.Element) => {
-    if (r.struck) return <del class={{ "dlv-rl-del": true, "is-move": r.struck.what === "move-from", "is-on": markOn(r.struck) }} data-rev={r.struck.key} data-author={String(r.struck.colour)} style={r.css || undefined} data-words={r.struck.text} />;
+    if (r.struck) return <del class={{ "dlv-rl-del": true, "is-move": r.struck.what === "move-from", "is-on": markOn(r.struck) }} data-rev={r.struck.key} data-author={String(r.struck.colour)} style={r.css || undefined} data-words={r.struck.parts ? undefined : r.struck.text}><For each={r.struck.parts}>{(p) => (p.sym ? symbol(p.sym, p.css) : <span style={p.css || undefined} data-words={p.text} />)}</For></del>;
     // Comments that overlap: the one that starts last is on top, and is the one a press takes.
     const on = r.comments[r.comments.length - 1];
     const by = () => threads().find((t) => t.root.id === on)?.root.author;
@@ -4012,7 +4018,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const aside = () => setAside(engine(), look().dir === "rtl");
     return (
       <div
-        class={["dlv-para", { [`is-h${level}`]: level > 0, "is-kept": kept(), "is-current": current() === b.block_index && editable() && picSel()?.block !== b.block_index, "is-editing": isEditing(), "is-list": !!engine()?.lst, "has-long-marker": !!marker()?.long, "is-set-end": aside() === "end", "is-set-center": aside() === "center", "is-rule": isRule(b, engine()), "is-rl-gone": struckWhole() && markup() === "clean", "is-rl-folded": struckWhole() && markup() === "simple", "is-rl-mark": markup() === "all" && !b.text && !redline()?.marks.length && !!(redline()?.added || redline()?.struck) }]}
+        class={["dlv-para", { [`is-h${level}`]: level > 0, "is-kept": kept(), "is-current": current() === b.block_index && editable() && picSel()?.block !== b.block_index, "is-editing": isEditing(), "is-list": !!engine()?.lst, "has-long-marker": !!marker()?.long, "is-set-end": aside() === "end", "is-set-center": aside() === "center", "is-rule": isRule(b, engine()) && !inline(), "is-rl-gone": struckWhole() && markup() === "clean", "is-rl-folded": struckWhole() && markup() === "simple", "is-rl-mark": markup() === "all" && !b.text && !redline()?.marks.length && !!(redline()?.added || redline()?.struck) }]}
         data-block={String(b.block_index)}
         dir={look().dir}
         role={level ? "heading" : undefined}

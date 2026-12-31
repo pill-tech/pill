@@ -68,7 +68,7 @@ fn helper_of(w: &mut World, parent: &ThreadId, project: Option<&ProjectId>, titl
 }
 
 fn job_on(w: &mut World, thread: &ThreadId) -> JobId {
-    made(&w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })))
+    made(&w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })))
 }
 
 fn row_of(w: &World, thread: &ThreadId) -> Thread {

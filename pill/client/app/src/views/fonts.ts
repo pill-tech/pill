@@ -16,7 +16,8 @@ export const FACES: ReadonlyArray<{ family: string; file: string; weight: string
   { family: "JetBrains Mono", file: "/fonts/JetBrainsMono-latin.woff2", weight: "100 800" },
   // The signs a View types where an icon would stand (`Decide ▾`, `⋯`, `W12 → W14`): Pill's own chevron and dots, and
   // each typeface's own arrows (tools/fonts/instrument-view-signs.py). In no other face here, so without these they are
-  // the machine's, or an empty box. A View's alone: the app draws icons there. In code each is one character wide.
+  // the machine's, or an empty box. The app takes the arrows alone from them (design/fonts.css) and draws icons for the
+  // rest. In code each is one character wide.
   { family: "Instrument Sans", file: "/fonts/InstrumentSans-view-signs.woff2", weight: "400 700", unicodeRange: VIEW_SIGNS_RANGE },
   { family: "JetBrains Mono", file: "/fonts/JetBrainsMono-view-signs.woff2", weight: "100 800", unicodeRange: VIEW_SIGNS_RANGE },
 ];

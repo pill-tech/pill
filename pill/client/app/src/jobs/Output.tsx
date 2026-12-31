@@ -162,6 +162,9 @@ export function Output(props: { job: string; compact?: boolean; stop?: boolean; 
     },
   );
   const why = createMemo(() => (state() === "failed" ? str(out.row()?.log) : ""));
+  // Its own Stop is drawn. Copy is drawn with it, disabled until there is something to copy: come in after the first
+  // words, it would push Stop aside just as it is pressed.
+  const stops = () => props.stop !== false && (state() === "running" || state() === "queued");
   return (
     <div class={`jo${props.compact ? " cpt" : ""}`} data-state={state()}>
       <Show when={out.text().length > 0 || out.dropped()}>
@@ -185,15 +188,16 @@ export function Output(props: { job: string; compact?: boolean; stop?: boolean; 
           <span class="q one">{why()}</span>
         </Show>
         <span class="joa">
-          <Show when={props.stop !== false && (state() === "running" || state() === "queued")}>
+          <Show when={stops()}>
             <button type="button" class="btn" onClick={() => send("job.stop", { job: props.job })}>
               {t("jobs.job.stop")}
             </button>
           </Show>
-          <Show when={out.plain()}>
+          <Show when={stops() || out.plain()}>
             <button
               type="button"
               class="ib"
+              disabled={!out.plain()}
               aria-label={copied() ? t("jobs.job.copied") : t("jobs.job.copyOutput")}
               title={copied() ? t("jobs.job.copied") : t("jobs.job.copy")}
               onClick={() => navigator.clipboard?.writeText(out.plain()).then(() => (setCopied(true), setTimeout(() => setCopied(false), 1200)))}

@@ -4,6 +4,7 @@
 //! - Argo CD and Splunk take ports 1 to 65535 only, so the sheet refuses `:0`
 //!   before the hub does.
 //! - Better Stack names its hosted install like every other hosted server.
+//! - GitHub's sign-in asks for a token that does not expire.
 //!
 //! The setup checks themselves are pinned beside each integration's other
 //! facts: Nextcloud Files' MCP read in `nextcloud_files_integration.rs`,
@@ -28,6 +29,20 @@ fn field_rule(id: &str, field: &str) -> Regex {
     let way = manifest.auth.ways().pop().expect("one way in");
     let pattern = way.fields.iter().find(|f| f.name == field).and_then(|f| f.pattern.clone()).unwrap_or_else(|| panic!("{id}.{field} has a pattern"));
     Regex::new(&format!("^(?:{pattern})$")).unwrap()
+}
+
+/// gh 2.108.0 asks for expiring credentials unless told not to, and renews
+/// them only in its own store. The node reads the token from the profile's
+/// `hosts.yml` and hands it to each run as `GH_TOKEN`, which gh never renews,
+/// so an expiring one would stop working once it ran out.
+#[test]
+fn github_signs_in_with_a_token_that_does_not_expire() {
+    let manifest = built_in("github");
+    let args = &manifest.auth.ways().pop().expect("one way in").login_args;
+    for flag in ["--no-expiring", "--insecure-storage"] {
+        assert!(args.iter().any(|arg| arg == flag), "{flag}: {args:?}");
+    }
+    assert!(!args.iter().any(|arg| arg.starts_with("--expiring") || arg == "--no-expiring=false"), "{args:?}");
 }
 
 /// An address field's value with a port (`""` for none) put in its place.

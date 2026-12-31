@@ -4,6 +4,7 @@
 // the thread with the file still beside it. Not a dialog: nothing here is drawn over the work.
 
 import { createSignal } from "solid-js";
+import { sheetAway } from "../kit/sheetAway";
 import type { DeliverableTarget } from "../deliverables/DeliverableView";
 
 export interface Beside {
@@ -67,6 +68,9 @@ export function besideOf(thread: string): Beside | null {
  */
 export async function openBeside(thread: string, b: Beside): Promise<boolean> {
   const mine = choose(thread);
+  // Pressed in a sheet: that closes first, or the file would be drawn behind it.
+  const away = sheetAway();
+  if (away) await away;
   const was = all()[thread];
   if (was && !sameTarget(was.target, b.target) && !(await mayLeaveBeside(thread))) return false;
   // A newer choice was made while the close steps ran: it stands, and this one is dropped.

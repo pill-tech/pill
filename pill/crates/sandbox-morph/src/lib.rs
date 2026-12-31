@@ -35,7 +35,7 @@ use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::http::{query, segment, Api, ApiError, Method};
 use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::{now_s, positive, var};
-use pill_sandbox_sdk::{call_timeout, codes, epoch_s, exit_code, port, redact_secrets, sandbox_id, shell_line, untar, within_call, Auth, Deadline, Done, Fail, Provider};
+use pill_sandbox_sdk::{call_timeout, codes, epoch_s, exit_code, failed_create, port, redact_secrets, sandbox_id, shell_line, untar, within_call, Auth, Deadline, Done, Fail, Provider};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -576,6 +576,10 @@ impl Morph<'_> {
         }
     }
 
+    /// `create`: an instance for `thread`, waited for until it is ready, its
+    /// work folder made. Still starting when the time is up: `starting`. One
+    /// that failed is deleted, and one that could not be deleted is
+    /// `starting` too, for pill to destroy.
     pub fn create(&self, image: &str, thread: &str, opts: &CreateOpts) -> Result<Value, Fail> {
         let deadline = Deadline::within(self.env.create_wait, "create");
         let image = base_image(image);
@@ -585,20 +589,31 @@ impl Morph<'_> {
         let id = made.get("id").and_then(Value::as_str).ok_or_else(|| Fail::bad_answer("Morph Cloud started an instance and gave no id"))?.to_owned();
         sandbox_id(&id).map_err(|_| Fail::bad_answer("Morph Cloud gave an id pill cannot pass on"))?;
         let said = |state: &str| json!({ "id": id, "state": state, "image": image });
+        // It failed: deleted (one already gone is), else kept as `starting`.
+        let failed = |fail: Fail| {
+            let deleted = match self.call(Method::DELETE, &format!("/instance/{}", segment(&id)), None, deadline.cleanup()) {
+                Err(err) if !gone(&err) => Err(self.fail(err)),
+                _ => Ok(()),
+            };
+            failed_create(said("starting"), fail, deleted, &[self.key])
+        };
         let mut status = status_of(&made).to_owned();
         while status != "ready" {
             if status == "error" {
-                let _ = self.call(Method::DELETE, &format!("/instance/{}", segment(&id)), None, REQUEST);
-                return Err(Fail::new(1, "create_failed", format!("Morph Cloud's instance {id} did not start (it is {status})")));
+                return failed(Fail::new(1, "create_failed", format!("Morph Cloud's instance {id} did not start (it is {status})")));
             }
             if deadline.left() < self.env.poll + Duration::from_millis(200) {
                 return Ok(said("starting"));
             }
             std::thread::sleep(self.env.poll);
-            match self.get(&id, deadline.request()?) {
+            let Ok(within) = deadline.request() else {
+                return Ok(said("starting"));
+            };
+            match self.get(&id, within) {
                 Ok(now) => status = status_of(&now).to_owned(),
-                Err(err) if err.is_transient() || gone(&err) => {}
-                Err(err) => return Err(self.fail(err)),
+                // A moment's trouble, or asked too often: look again.
+                Err(err) if err.is_transient() || gone(&err) || err.status().is_some_and(|s| s >= 500 || s == 429) => {}
+                Err(err) => return failed(self.fail(err)),
             }
         }
         // The work folder, within the call's own time alone: out of time,
@@ -616,8 +631,7 @@ impl Morph<'_> {
                     Ok(done) => format!("it exited {}", done.get("exit_code").map(Value::to_string).unwrap_or_else(|| "without a code".into())),
                     Err(fail) => fail.message,
                 };
-                let _ = self.call(Method::DELETE, &format!("/instance/{}", segment(&id)), None, REQUEST);
-                Err(Fail::new(1, "create_failed", format!("Morph Cloud's instance {id} could not make {WORK_DIR}: {why}")))
+                failed(Fail::new(1, "create_failed", format!("Morph Cloud's instance {id} could not make {WORK_DIR}: {why}")))
             }
         }
     }

@@ -21,20 +21,20 @@
   "binary_name": "tofu",
   "install": {
     "strategy": "github_release",
-    "version": "1.13.11",
+    "version": "1.13.14",
     "download_urls": {
-      "darwin_arm64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_darwin_arm64.tar.gz",
-      "darwin_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_darwin_amd64.tar.gz",
-      "linux_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_linux_amd64.tar.gz",
-      "linux_arm64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_linux_arm64.tar.gz",
-      "windows_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_windows_amd64.zip"
+      "darwin_arm64": "https://github.com/opentofu/opentofu/releases/download/v1.13.14/tofu_1.13.14_darwin_arm64.tar.gz",
+      "darwin_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.14/tofu_1.13.14_darwin_amd64.tar.gz",
+      "linux_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.14/tofu_1.13.14_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/opentofu/opentofu/releases/download/v1.13.14/tofu_1.13.14_linux_arm64.tar.gz",
+      "windows_x86_64": "https://github.com/opentofu/opentofu/releases/download/v1.13.14/tofu_1.13.14_windows_amd64.zip"
     },
     "sha256": {
-      "darwin_arm64": "c8ee182ccaef2385133724d5267143aa209908f959abfa90be327348f21d9c4e",
-      "darwin_x86_64": "d0710fc9792e7a5ff5b4d5e04a60c509c0bcb36cb85dbcb7c762e63a8c64597b",
-      "linux_x86_64": "a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44",
-      "linux_arm64": "f161e2190a1b1c743748bc73acb2a0d9f139e01334d10fbf5213ced0cf7484aa",
-      "windows_x86_64": "69c12bbd6b32a1f65bf7450a81085beae105ba40a06fc9d71f3009eac91182f0"
+      "darwin_arm64": "69c4cf501e9baf654238978d96f5fef4d08c9be5e012d22a7c259f3928114047",
+      "darwin_x86_64": "67c6dd9c31f2856225837f2d2bfebf282fb9d58c89a03afcc5fc3f834b11ac5b",
+      "linux_x86_64": "6edc1135bf241ebed97821e0e818fdc0ce4e374e1650af6591002811b3a8b09c",
+      "linux_arm64": "e266cf6a58b8e03c4ea49c1a8e56b764864f95ce2235cfbd56bf67478bf112fa",
+      "windows_x86_64": "d803a2a1c26d5ee24d492efc1d14742ea62a77af2f008db0704caccbfcbaf6aa"
     },
     "asset_pattern": "tofu",
     "asset_patterns": { "windows_x86_64": "tofu.exe" },

@@ -875,3 +875,66 @@ async fn a_prompt_that_reaches_an_unloaded_session_is_sent_again() {
     assert_ne!(starts[1]["params"]["commandId"], starts[2]["params"]["commandId"]);
     assert!(position(&frames, "session/resume", 0) < position(&frames, "turn/start", 2));
 }
+
+/// The model each `SessionStarted` names, in order.
+fn started_models(events: &[AgentEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::SessionStarted { model, .. } => Some(model.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Muse's own `default` names no model: a wake starts on the session's model
+/// as Muse last said it (`session/modelChanged`, then `session/tokenUsage`),
+/// never on `default` once one is known.
+#[tokio::test]
+async fn a_muse_wake_starts_on_the_sessions_model_never_its_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = harness();
+    let (run, controls) = controls();
+    let mut req = request(dir.path(), "wake-model", "go");
+    req.model = Some("default".into());
+    let mut stream = harness.run(req, run).await.unwrap();
+    let first = turn(&mut stream).await;
+    assert_eq!(done(&first).0, DoneStatus::Completed);
+    assert_eq!(started_models(&first), ["default"], "nothing known yet");
+    let wake = turn(&mut stream).await;
+    assert_eq!(done(&wake).0, DoneStatus::Completed);
+    assert_eq!(texts(&wake), ["woke once"]);
+    assert_eq!(started_models(&wake), ["muse-wonder-1.0-contributor"], "{wake:?}");
+    let usage = wake.iter().filter(|e| matches!(e, AgentEvent::Usage { .. })).count();
+    assert_eq!(usage, 2, "a request naming `default` is still counted");
+    let again = turn(&mut stream).await;
+    assert_eq!(started_models(&again), ["muse-spark-1.3-contributor"], "{again:?}");
+    ends(stream, controls).await;
+}
+
+/// A fresh session Muse opens on its `default`, or names no model for,
+/// is put on the model the run asked for and starts on it; its wakes then
+/// follow what Muse says of the session.
+#[tokio::test]
+async fn a_fresh_muse_session_on_its_default_starts_on_the_model_asked_for() {
+    for scenario in ["wake-model-asked", "wake-model-unnamed"] {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness();
+        let (run, controls) = controls();
+        let mut req = request(dir.path(), scenario, "go");
+        req.model = Some("muse-spark-1.3".into());
+        let mut stream = harness.run(req, run).await.unwrap();
+        let first = turn(&mut stream).await;
+        assert_eq!(done(&first).0, DoneStatus::Completed, "{scenario}");
+        assert_eq!(started_models(&first), ["muse-spark-1.3"], "{scenario}: {first:?}");
+        let wake = turn(&mut stream).await;
+        assert_eq!(started_models(&wake), ["muse-wonder-1.0-contributor"], "{scenario}: {wake:?}");
+        let again = turn(&mut stream).await;
+        assert_eq!(started_models(&again), ["muse-spark-1.3-contributor"], "{scenario}: {again:?}");
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        let set = sent(&frames, "session/setModel");
+        assert_eq!(set.len(), 1, "{scenario}: {frames:?}");
+        assert_eq!(set[0]["params"]["model"]["modelId"], "muse-spark-1.3", "{scenario}");
+    }
+}

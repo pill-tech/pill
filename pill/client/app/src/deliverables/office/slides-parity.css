@@ -277,9 +277,25 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 @media (pointer:coarse){
   @container deck (width > 600px){
     .dlv[data-short-wide=true] .dlv-od-film>li.dlv-sp-new-li{padding-block:0 4px}
-    .dlv[data-short-wide=true] .dlv-sp-new{margin-inline:0 -6px;border:6px solid transparent;background-clip:padding-box}
+    .dlv[data-short-wide=true] .dlv-sp-new{--u-clear:6px;margin-inline:0 -6px;border:6px solid transparent;background-clip:padding-box}
     .dlv[data-short-wide=true] .dlv-sp-new>.dlv-tool{margin-block:-6px;border-block:6px solid transparent;background-clip:padding-box}
     .dlv[data-short-wide=true] .dlv-sp-new>.dlv-sp-new-add{border-start-start-radius:16px 22px;border-end-start-radius:16px 22px}
     .dlv[data-short-wide=true] .dlv-sp-new>.dlv-sp-new-menu{border-start-end-radius:16px 22px;border-end-end-radius:16px 22px}
   }
+}
+/* Windows' High Contrast: New slide is one button in two halves, its edge the pill's and a line between them. */
+@media (forced-colors:active){
+  .dlv-sp-new{forced-color-adjust:none;background-color:ButtonFace;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .dlv-sp-new>.dlv-tool.dlv-sp-new-menu{box-shadow:inset 1px 0 0 ButtonBorder,inset 0 0 0 1px var(--_line)!important}
+  .dlv-sp-new>.dlv-tool.dlv-sp-new-menu:is([dir=rtl],[dir=rtl] *){box-shadow:inset -1px 0 0 ButtonBorder,inset 0 0 0 1px var(--_line)!important}
+}
+/* And there a deck's Find has a frame where it floats, a slide an edge, and the one in view the selection's: each was said
+   by a shadow alone. The one in view says it on its picture, as without High Contrast: a press leaves the focus on the slide
+   itself, whose own outline goes with it (no-focus-outline.css). Clear of the keyboard's ring, which is round it all. */
+@media (forced-colors:active){
+  @container deck not (max-width:600px){.dlv-sp-find:not(.dlv-mfind){outline:1px solid CanvasText;outline-offset:-1px}}
+  .dlv-od-slide{outline:1px solid CanvasText}
+  .dlv-film-thumb{outline:1px solid CanvasText}
+  .dlv-film[aria-current=true] .dlv-film-thumb{outline:2px solid Highlight;outline-offset:var(--_po,2px)}
+  .dlv-film[aria-current=true]:focus-visible{--_po:0px}
 }

@@ -49,6 +49,7 @@ export const secretForm = english("secretForm", {
   "fault.cancelled": "Cancelled",
   "fault.otherHub": "Link not for this hub",
   "fault.refused": "Link refused",
+  "fault.notRead": "Couldn't load this request",
   "fault.none": "No link",
   "fault.incomplete": "Link incomplete",
   "fault.malformed": "Link malformed",
@@ -234,6 +235,7 @@ export const secretForm = english("secretForm", {
   "share.link.none": "None",
   "share.refusal.changed": "This request changed. Check it and answer again",
   "share.refusal.notSent": "Not sent. Try again",
+  "share.refusal.answerNotSent": "“{answer}” not sent. Try again",
   // What a shared card is.
   "card.miniApp": "Mini-app",
 });

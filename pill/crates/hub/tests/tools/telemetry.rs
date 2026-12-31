@@ -56,6 +56,36 @@ const BANNED: &[&str] = &[
 /// their packages, calls and hosts above are looked for.
 const SOURCE_ONLY: &[&str] = &["posthog", "mixpanel", "statsig"];
 
+/// A vendor's SDK by its exact package or call: what no catalog test needs to
+/// name, so it is looked for there whatever the catalog names
+/// ([`catalog_test_banned`]). Narrow on purpose: a manifest may well install
+/// `@sentry/cli` or have a `hotjar` entry, and its tests then name them. Each
+/// holds a banned word, so everywhere else that word finds it.
+const SDK_WORDS: &[&str] = &[
+    "@posthog/ai",
+    "posthog-js",
+    "posthog-node",
+    "posthog-rs",
+    "posthog_rs",
+    "posthog-react-native",
+    "posthog.init(",
+    "posthog.capture(",
+    "posthog.identify(",
+    "@sentry/browser",
+    "@sentry/node",
+    "mixpanel-browser",
+    "mixpanel-node",
+    "mixpanel.init(",
+    "mixpanel.track(",
+    "@amplitude/analytics-",
+    "@datadog/browser-",
+    "@statsig/js-client",
+    "statsig-js",
+    "statsig-node",
+    "hotjar.initialize(",
+    "gtag(",
+];
+
 fn source_banned() -> Vec<&'static str> {
     BANNED.iter().chain(SOURCE_ONLY).copied().collect()
 }
@@ -101,9 +131,9 @@ const CATALOG_FILES: &[&str] = &[
 /// Tests of that catalog. They name its entries, setup pages and site hosts
 /// to check the manifests; they ship nothing, so in them every banned word
 /// is looked for but those the catalog itself names
-/// ([`catalog_test_banned`]: an SDK package, an SDK call or a vendor the
-/// catalog has no entry for is still found). A catalog test is one named for
-/// it, so a new one needs no entry here: a test file directly in
+/// ([`catalog_test_banned`]: an SDK's package or call in [`SDK_WORDS`], or a
+/// vendor the catalog does not name, is still found). A catalog test is one
+/// named for it, so a new one needs no entry here: a test file directly in
 /// `crates/<crate>/tests/` or in its `integrations` group's folder there,
 /// named `integration*.rs`, or directly in `client/app/test/` named
 /// `integrations-*.test.mjs`; and the plugin crate's `mcp_triggers_*.rs`,
@@ -186,10 +216,14 @@ fn catalog_strings(root: &Path) -> Vec<String> {
 }
 
 /// The banned words a catalog test is held to: the source's, but those
-/// that some catalog string itself names (today `posthog`, `posthog.com`,
-/// `sentry.io` and `datadoghq`). It follows the catalog, with no list to keep.
+/// that some catalog string itself names (`posthog.com`, say), which follows
+/// the catalog with no list to keep; and every one of [`SDK_WORDS`], whatever
+/// the catalog names.
 fn catalog_test_banned(strings: &[String]) -> Vec<&'static str> {
-    source_banned().into_iter().filter(|b| !strings.iter().any(|s| s.to_ascii_lowercase().contains(b))).collect()
+    let named = |word: &str| strings.iter().any(|s| s.to_ascii_lowercase().contains(word));
+    let mut held: Vec<&'static str> = source_banned().into_iter().filter(|b| SDK_WORDS.contains(b) || !named(b)).collect();
+    held.extend(SDK_WORDS.iter().filter(|w| !BANNED.contains(w)));
+    held
 }
 
 /// Each of `strings` that names one of `banned`, as the catalog files and
@@ -395,13 +429,30 @@ fn the_built_app_names_no_telemetry_vendor() {
 /// SDK, call or ingest host is found in a catalog file, in any other source
 /// file and in the bundle; a catalog literal is found outside the catalog
 /// files; a catalog test is held to every banned word the catalog does not
-/// itself name. The catalog's strings are read, never written here, so a
-/// manifest's edit cannot turn this red.
+/// itself name, and to an SDK's whatever it names. Held to a catalog of its
+/// own, never the real one: a manifest-only change is merged with no Rust
+/// built, so none may turn this red. The scans above read the real one.
 #[test]
 fn a_catalog_literal_hides_nothing_else() {
-    let root = pill();
     let source = source_banned();
-    let strings = catalog_strings(&root);
+    // Vendors as manifests name them: a folder, a name, a host, a page, a
+    // package, prose, and characters a literal escapes.
+    let strings = [
+        "posthog",
+        "mixpanel",
+        "Statsig",
+        "hotjar",
+        "mcp.posthog.com",
+        "https://docs.sentry.io/product/sentry-mcp/",
+        "mcp-eu.mixpanel.com",
+        "app.datadoghq.com",
+        "@sentry/cli",
+        "npm install -g \"@sentry/cli\"",
+        "Reads PostHog's flags.\nNever a `write`.",
+        "$HOME\\.posthog",
+        "resend",
+    ]
+    .map(str::to_owned);
     let source_literals = catalog_literals(&strings, &source);
     let built_literals = catalog_literals(&strings, BANNED);
 
@@ -467,10 +518,19 @@ fn a_catalog_literal_hides_nothing_else() {
     let test_banned = catalog_test_banned(&strings);
     for word in &source {
         let catalog_names_it = strings.iter().any(|s| s.to_ascii_lowercase().contains(word));
-        assert_eq!(test_banned.contains(word), !catalog_names_it, "a catalog test may name {word} only as the catalog does");
+        assert_eq!(test_banned.contains(word), SDK_WORDS.contains(word) || !catalog_names_it, "a catalog test may name {word} only as the catalog does");
     }
+    for word in SDK_WORDS {
+        assert!(BANNED.iter().any(|b| word.contains(b)), "{word} is looked for in catalog tests alone: ban it, or a word it holds, everywhere");
+    }
+    // A catalog that names every banned word, SDKs and all: the most any
+    // manifest could take off the list.
+    let everything: Vec<String> = source.iter().chain(SDK_WORDS).map(|word| (*word).to_owned()).collect();
+    let least_banned = catalog_test_banned(&everything);
+    assert!(least_banned.iter().all(|word| SDK_WORDS.contains(word)), "nothing but the SDKs is left: {least_banned:?}");
     for sdk in [
         "import * as Sentry from \"@sentry/node\";",
+        "import * as Sentry from \"@sentry/browser\";",
         "import posthog from \"posthog-js\";",
         "posthog.init(key)",
         "posthog.capture(\"signup\")",
@@ -480,7 +540,9 @@ fn a_catalog_literal_hides_nothing_else() {
         "import { StatsigClient } from \"@statsig/js-client\";",
         "hotjar.initialize(id)",
     ] {
-        assert!(!named(sdk, &test_banned, &[]).is_empty(), "a catalog test never names an SDK: {sdk}");
+        for held in [&test_banned, &least_banned] {
+            assert!(!named(sdk, held, &[]).is_empty(), "a catalog test never names an SDK, whatever the catalog names: {sdk}");
+        }
     }
     for s in &vendor {
         let quoted = serde_json::to_string(s).unwrap();

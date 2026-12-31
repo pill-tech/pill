@@ -23,11 +23,11 @@ fn heavy_provider(w: &mut World) {
 }
 
 fn in_sandbox(thread: &ThreadId, sandbox: JobSandbox) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 fn on_machine(thread: &ThreadId) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 fn kept() -> JobSandbox {
@@ -434,7 +434,7 @@ fn a_sandbox_job_naming_a_place_is_refused_before_anyone_is_asked() {
     let reach = Reach { projects: ProjectReach::Only { projects: vec![other] }, threads: ThreadReach::None, lines: Vec::new(), except: Vec::new() };
     w.ok(w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Place { place: kept_from_work.clone() }, reach: Some(reach), force: true }));
     let open = w.place("Studio", 2);
-    let at = |thread: &ThreadId, place: &PlaceId| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: Some(place.clone()), sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None });
+    let at = |thread: &ThreadId, place: &PlaceId| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: Some(place.clone()), sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false });
     let (before, jobs) = (asks(&w), w.store.all::<Job>().unwrap().len());
     for place in [&kept_from_work, &open] {
         for (by, thread) in [(World::agent(&worker), &worker), (World::agent(&hive), &hive), (World::agent(&careful), &careful), (w.member(), &worker)] {

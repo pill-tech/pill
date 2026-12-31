@@ -137,7 +137,10 @@ const SIDEBAR_OVERLAPS = `(() => {
   return [...new Set(bad)];
 })()`;
 
-/** In the page: the phone's Where new runs start: its chevron in its row and clear of its words, whichever way it reads. */
+/** In the page: the phone's Where new runs start: its chevron in its row and clear of its words, whichever way it reads.
+ *  A row ends where its chevron's ink does (settings2.css, "where a row ends"): the 14px box is let 3.1px past the row
+ *  (places2.css), as `i-down` draws short of it. So the row's end is held to the ink, its shape's box and half its
+ *  stroke; the words, to the whole box. */
 const PDEF_CHEVRON = `(() => {
   const s = document.querySelector('#pl-def .pdefs .sel.pd-sel');
   if (!s) return ['no picker'];
@@ -145,12 +148,15 @@ const PDEF_CHEVRON = `(() => {
   if (!ic || !v || !v.getClientRects().length) return ['no chevron or words: ' + !!ic + ' ' + !!v];
   const r = s.getBoundingClientRect(), ir = ic.getBoundingClientRect(), vr = v.getBoundingClientRect(), vs = getComputedStyle(v);
   const from = vr.left + parseFloat(vs.paddingLeft), to = vr.right - parseFloat(vs.paddingRight);
+  const u = ic.querySelector('use'), b = u.getBBox(), m = u.getScreenCTM(), half = (m.a * (parseFloat(getComputedStyle(ic).strokeWidth) || 0)) / 2;
+  const ink = { left: m.a * b.x + m.e - half, right: m.a * (b.x + b.width) + m.e + half };
   const bad = [];
-  if (ir.left < r.left - 0.5 || ir.right > r.right + 0.5) bad.push('chevron ' + Math.round(ir.left) + '..' + Math.round(ir.right) + ' outside its row ' + Math.round(r.left) + '..' + Math.round(r.right));
+  if (!(b.width > 0)) return ['the chevron draws nothing'];
+  if (ink.left < r.left - 0.5 || ink.right > r.right + 0.5) bad.push('chevron ' + ink.left.toFixed(1) + '..' + ink.right.toFixed(1) + ' outside its row ' + Math.round(r.left) + '..' + Math.round(r.right));
   if (ir.left < to - 0.5 && ir.right > from + 0.5) bad.push('chevron ' + Math.round(ir.left) + '..' + Math.round(ir.right) + ' over the words ' + Math.round(from) + '..' + Math.round(to));
   const rtl = getComputedStyle(s).direction === 'rtl';
   // At the row's end, by the way it reads: the right end left to right, the left end right to left.
-  if (rtl ? ir.left > r.left + 0.5 : ir.right < r.right - 0.5) bad.push((rtl ? 'rtl' : 'ltr') + ': chevron ' + Math.round(ir.left) + '..' + Math.round(ir.right) + ' not at the row\\'s end ' + Math.round(r.left) + '..' + Math.round(r.right));
+  if (rtl ? ink.left > r.left + 0.5 : ink.right < r.right - 0.5) bad.push((rtl ? 'rtl' : 'ltr') + ': chevron ' + ink.left.toFixed(1) + '..' + ink.right.toFixed(1) + ' not at the row\\'s end ' + Math.round(r.left) + '..' + Math.round(r.right));
   return bad;
 })()`;
 

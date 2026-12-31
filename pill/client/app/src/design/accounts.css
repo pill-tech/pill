@@ -105,6 +105,15 @@ a.btn.acx-go,a.btn.acx-go:is(:link, :visited, :hover, :focus, :focus-visible, :a
 .u-set-col .u-list > li + li {
   border-top: 1px solid var(--u-rule);
 }
+/* The rows of a long list of models left out above and below those drawn (settings/virtualList.tsx): their room alone.
+   Never what the browser holds the page still by: a jump that lands in one would be carried along with it as rows take
+   its place, on to the list's end. */
+.u-list > li.acx-vpad.acx-vpad {
+  overflow-anchor: none;
+  padding: 0;
+  border: 0;
+  pointer-events: none;
+}
 /* A row: its words start on the column's edge, at least 48 high; it has no fill of its own until the pointer is on it.
    8 above and below what it ends with, so a 44px control under a finger clears both hairlines. */
 .u-set-col .u-list .u-row {
@@ -593,8 +602,10 @@ html[data-u-at="phone"] .u-set-bar {
   overflow-wrap: anywhere;
   text-align: end;
 }
-/* A value that is long by nature (an address, who uses it): the row's end takes more of it, ellipsis past that. */
-.acx .acx-rows .u-row:has(.u-set-v.cd) .u-row-e,
+/* A value that is long by nature (an address, who uses it): the row's end takes more of it, ellipsis past that. This and
+   the phone's rules below ask `:has()` of no model's row (`.acx-ml`, hundreds of them): where the row is comes first in
+   its own compound, as a browser reads one from its start and an ancestor only after all of it. */
+.acx .u-row:is(.acx-rows:where(:not(.acx-ml)) *):has(.u-set-v.cd) .u-row-e,
 .acx .acx-used .u-row-e {
   max-width: 70%;
 }
@@ -856,15 +867,16 @@ html[data-u-at="phone"] .u-set-prices .r5p-sum {
 html[data-u-at="phone"] .acx .acx-rows .u-row {
   min-height: 44px;
 }
-html[data-u-at="phone"] .acx .acx-rows .u-row:has(.u-row-s) {
+html[data-u-at="phone"] .acx .u-row:is(.acx-rows:where(:not(.acx-ml)) *):has(.u-row-s),
+html[data-u-at="phone"] .acx .acx-ml .u-row:not(.pr-bare) {
   min-height: 56px;
 }
 /* The phone (390): a row's words go over what it ends with when that is a value with its button, so neither squeezes. */
-html[data-u-at="phone"] .acx .acx-rows .u-row:has(.u-row-e .u-btn) {
+html[data-u-at="phone"] .acx .u-row:is(.acx-rows:where(:not(.acx-ml)) *):has(.u-row-e .u-btn) {
   flex-wrap: wrap;
   padding-block: 8px;
 }
-html[data-u-at="phone"] .acx .acx-rows .u-row:has(.u-row-e .u-btn) > .u-row-e {
+html[data-u-at="phone"] .acx .u-row:is(.acx-rows:where(:not(.acx-ml)) *):has(.u-row-e .u-btn) > .u-row-e {
   max-width: 100%;
 }
 /* Its name is never broken inside a word to keep them on one line: measured by its words, so they go under it instead, on
@@ -892,11 +904,6 @@ html[data-u-at="phone"] .acx .acx-rows .acx-conn .u-row-e {
   overflow-wrap: anywhere;
   text-overflow: clip;
   text-align: end;
-}
-/* A model list keeps the room for Remove (the last of a row's controls) only where some model has one, so a switch ends
-   its row otherwise. */
-.acx .acx-ml:not(:has(.acx-mx > .u-ib:last-child)) .acx-nb {
-  display: none;
 }
 /* Onboarding draws these panels (and Add provider) on its harness card, a panel, on both steps that show one: their controls take a panel's step, as
    the kit's `.u-on-panel` gives them, never the ground's, which is the card's own tone. */

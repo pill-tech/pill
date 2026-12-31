@@ -151,7 +151,7 @@ test("Appearance: the builder, a theme as a file, and the search", { timeout: 30
       // In a narrow column (an iPad held upright) it is drawn while it fits beside the whole name, at every text size; a
       // longer name has the row to itself, and the chip is read out alone.
       const named = (name) => app.run(`(() => { const i = document.querySelector("input[aria-labelledby='ap-name-n']"); i.value = ${J(name)}; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
-      const LONG = "A calm harbour at dusk, seen from the old quay";
+      const LONG = "M".repeat(48); // the most letters a theme's name has (CUSTOM_THEME_NAME_MAX), the widest there is
       await app.send("Emulation.setDeviceMetricsOverride", { width: 834, height: 1194, deviceScaleFactor: 0, mobile: false });
       await app.until(`document.querySelector('.us-page > .u-bar').dataset.trailRoom === 'one'`, 5_000);
       for (const fontScale of [85, 100, 125])

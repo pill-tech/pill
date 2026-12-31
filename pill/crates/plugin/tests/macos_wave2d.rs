@@ -60,7 +60,7 @@ fn calendar_and_messages_declare_their_panes() {
 /// node agree.
 #[test]
 fn the_homebrew_built_ins_plan_their_formula_and_pin() {
-    for (folder, formula, pin) in [("qpdf", "qpdf", "12.4.3"), ("tesseract-ocr", "tesseract", "5.5.5"), ("diff-pdf", "diff-pdf", "0.5.3")] {
+    for (folder, formula, pin) in [("qpdf", "qpdf", "12.4.4"), ("tesseract-ocr", "tesseract", "5.5.5"), ("diff-pdf", "diff-pdf", "0.5.3")] {
         let manifest = shipped(folder);
         let install = manifest.install.as_ref().unwrap();
         assert_eq!(install.strategy, InstallStrategy::BrewFallback, "{folder}");

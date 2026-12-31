@@ -171,7 +171,10 @@ case "$mode" in
       fi
     } >&2
     ;;
-  ents) sig | sed -n 's/^ent=//p' ;;
+  ents)
+    sig | sed -n 's/^ent=//p'
+    if [ "${FAKE_HOW:-}" = any-library ] && [ "$(basename "$f")" = "$FAKE_BAD" ]; then echo "<key>com.apple.security.cs.disable-library-validation</key>"; fi
+    ;;
 esac
 exit 0
 FAKE
@@ -242,7 +245,7 @@ FAKE
 chmod 755 "$fake/codesign" "$fake/xcrun" "$fake/spctl" "$fake/ditto" "$fake/lipo" "$fake/sleep"
 
 # -------------------------------------------------- the unsigned tarballs
-programs="pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-darwin pill-vm-net cua/cua-driver"
+programs="pill pill-hub pill-node pill-gateway pill-watchdog pill-dictation-worker pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-darwin pill-vm-net cua/cua-driver"
 macho() { # <arch> <path> <name>: a stand-in Mach-O file, thin or universal
   mkdir -p "$(dirname "$2")"
   if [ "$1" = universal ]; then printf '\312\376\272\276\000\000\000\002\n' >"$2"; else printf '\317\372\355\376\014\000\000\001\n' >"$2"; fi
@@ -284,7 +287,7 @@ for arch in aarch64 x86_64 universal; do
   "$gtar" -xpzf "$unsigned/$t.tar.gz" -C "$small/$arch"
   rm -rf "$small/$arch/$t/plugins"
   for p in $programs; do
-    case "$p" in pill | pill-hub | pill-node | pill-vm-darwin | cua/*) ;; *) rm "$small/$arch/$t/$p" ;; esac
+    case "$p" in pill | pill-hub | pill-node | pill-dictation-worker | pill-vm-darwin | cua/*) ;; *) rm "$small/$arch/$t/$p" ;; esac
   done
   "$gtar" -C "$small/$arch" -czf "$slim/$t.tar.gz" "$t"
 done
@@ -416,12 +419,13 @@ refused "a file that is no tarball" 1 "not a readable .tar.gz" -- "${common[@]}"
 
 no_app() { rm -rf "$1/PillNode.app"; }
 no_hub() { rm "$1/pill-hub"; }
+no_worker() { rm "$1/pill-dictation-worker"; }
 no_cua() { rm "$1/cua/cua-driver"; }
 text_hub() { printf '#!/bin/sh\n' >"$1/pill-hub"; chmod 644 "$1/pill-hub"; }
 script_in() { printf '#!/bin/sh\n' >"$1/run-me"; chmod 755 "$1/run-me"; }
 renamed_hub() { mv "$1/pill-hub" "$1/x pill-hub y"; }
 odd_dylib() { printf 'text' >"$1/lib/odd.dylib"; }
-for c in "no PillNode.app|no_app|has no PillNode.app" "no pill-hub|no_hub|has no pill-hub to sign" "a pill-hub in another name alone|renamed_hub|has no pill-hub to sign" "no cua-driver|no_cua|has no cua/cua-driver to sign" \
+for c in "no PillNode.app|no_app|has no PillNode.app" "no pill-hub|no_hub|has no pill-hub to sign" "a pill-hub in another name alone|renamed_hub|has no pill-hub to sign" "no cua-driver|no_cua|has no cua/cua-driver to sign" "no dictation worker|no_worker|has no pill-dictation-worker to sign" \
   "a pill-hub that is not Mach-O|text_hub|has no pill-hub to sign" "a script among the programs|script_in|run-me is a program or library by its name or mode but not Mach-O" "a .dylib that is not one|odd_dylib|odd.dylib is a program or library by its name or mode but not Mach-O"; do
   IFS='|' read -r name fn text <<<"$c"
   smalltar "$tmp/changed" "$fn"
@@ -472,7 +476,7 @@ for arch in aarch64 x86_64 universal; do
   "$gtar" -xpzf "$signed/$t.tar.gz" -C "$tmp/x"
   r="$tmp/x/$t"
   show() { "$fake/codesign" -dvv "$1" 2>&1; "$fake/codesign" -d --entitlements - --xml "$1"; }
-  for want in "pill cli" "pill-hub hub" "pill-node node com.apple.security.automation.apple-events" "pill-vm-darwin vm-darwin com.apple.security.virtualization" \
+  for want in "pill cli" "pill-hub hub" "pill-dictation-worker dictation-worker com.apple.security.cs.disable-library-validation" "pill-node node com.apple.security.automation.apple-events" "pill-vm-darwin vm-darwin com.apple.security.virtualization" \
     "pill-vm-net vm-net" "cua/cua-driver cua-driver com.apple.security.device.screen-capture" "PillNode.app node com.apple.security.automation.apple-events" \
     "PillNode.app/Contents/MacOS/pill-vm-darwin vm-darwin com.apple.security.virtualization" "PillNode.app/Contents/Helpers/cua-driver cua-driver com.apple.security.device.screen-capture" \
     "pill-vm-krun vm-krun com.apple.security.hypervisor" "PillNode.app/Contents/MacOS/pill-vm-krun vm-krun com.apple.security.hypervisor"; do
@@ -522,6 +526,7 @@ is "  ... and the same record of the unsigned ones" "$(sha "$tmp/again/pill-v$ve
 # --------------------------------------------------------- ways to fail
 for c in "adhoc|pill-hub|pill-hub is ad hoc signed" "team|pill-hub|pill-hub is signed by another team than $team (OTHERTEAM9)" "personal|pill-hub|(HVG39427R3)" \
   "development|pill-hub|pill-hub is not signed with a Developer ID Application" "no-runtime|pill-hub|pill-hub has no hardened runtime" "no-timestamp|pill-hub|pill-hub has no secure timestamp" \
+  "any-library|pill-hub|pill-hub holds the entitlement com.apple.security.cs.disable-library-validation, which is pill-dictation-worker's alone" \
   "broken|pill-hub|pill-hub does not verify" "adhoc|pill-shim|PillNode.app/Contents/MacOS/pill-shim is ad hoc signed" "no-timestamp|libkrun.1.dylib|libkrun.1.dylib has no secure timestamp"; do
   IFS='|' read -r how f text <<<"$c"
   refused "the audit: $how ($f)" 1 "$text" FAKE_BAD="$f" FAKE_HOW="$how" -- "${common[@]}"
@@ -562,6 +567,34 @@ refused "Gatekeeper takes it only for being off" 1 "does not take PillNode.app f
 has "  ... its status shown" "$tmp/out" "assessments disabled"
 refused "Gatekeeper, off, says it is not notarized" 1 "does not take PillNode.app for notarized" FAKE_SPCTL=off-unnotarized -- "${common[@]}"
 exits "Gatekeeper, off, still finds it notarized" 0 run FAKE_SPCTL=off -- "${common[@]}" --out "$tmp/off"
+# package.sh's modes, not every file in Helpers or every .dylib executable: a
+# nested app's Info.plist, a framework's data. And a program that came 0644 is
+# packed 0755.
+nested() {
+  local c="$1/PillNode.app/Contents"
+  mkdir -p "$c/Helpers/Nested.app/Contents" "$c/Frameworks/Extra.framework/Resources"
+  printf '<plist/>' >"$c/Helpers/Nested.app/Contents/Info.plist"
+  printf 'not code' >"$c/Frameworks/Extra.framework/Resources/data.dylib"
+  chmod 755 "$c/Helpers/Nested.app/Contents/Info.plist" "$c/Frameworks/Extra.framework/Resources/data.dylib"
+  chmod 644 "$c/MacOS/pill-shim"
+}
+smalltar "$tmp/changed" nested
+exits "a nested app and a framework in PillNode.app" 0 run -- "${common[@]}" --in "$tmp/changed" --out "$tmp/nested"
+"$gtar" -tvzf "$tmp/nested/$top.tar.gz" >"$tmp/list"
+for f in "-rw-r--r-- Helpers/Nested.app/Contents/Info.plist" "-rw-r--r-- Frameworks/Extra.framework/Resources/data.dylib" "-rwxr-xr-x MacOS/pill-shim" "-rwxr-xr-x Helpers/cua-driver" "-rwxr-xr-x Frameworks/libkrun.1.dylib"; do
+  is "  ... ${f#* } packed ${f%% *}" "$(awk -v p="$top/PillNode.app/Contents/${f#* }" '$NF == p { print $1 }' "$tmp/list")" "${f%% *}"
+done
+# The tarball itself is checked, not the folder it was packed from: a tar that
+# loses each file's x bits as it packs.
+mkdir -p "$tmp/badtar"
+cat >"$tmp/badtar/tar" <<FAKE
+#!/bin/bash
+for a; do [ "\$a" != -cf ] || exec "$(command -v "$gtar")" --mode=a-x,a+X "\$@"; done
+exec "$(command -v "$gtar")" "\$@"
+FAKE
+chmod 755 "$tmp/badtar/tar"
+refused "a tarball packed without its programs' +x" 1 "$top.tar.gz packs PillNode.app wrong" PATH="$tmp/badtar:$fake:$PATH" -- "${common[@]}"
+has "  ... naming one" "$tmp/err" "Contents/MacOS/pill-node is missing or not an executable file"
 unreadable() { chmod 600 "$1/LICENSE"; }
 smalltar "$tmp/changed" unreadable
 refused "a file others cannot read" 1 "not world-readable: " -- "${common[@]}" --in "$tmp/changed"
@@ -606,6 +639,32 @@ for h in krun:hypervisor darwin:virtualization; do
   has "  ... naming it" "$tmp/err" "no entitlements at $tmp/lone/scripts/../crates/node/vm/${h%%:*}/$n.entitlements"
   unsigned_yet
 done
+# pill-dictation-worker alone may load a library another team signed.
+worker=pill-dictation-worker anylib=com.apple.security.cs.disable-library-validation
+plist="$here/../crates/dictation-worker/$worker.entitlements"
+is "$worker's plist holds that one key, and nothing else" "$(grep -o '<key>[^<]*</key>' "$plist" | tr '\n' ' ')" "<key>$anylib</key> "
+macho aarch64 "$tmp/m/$worker" "$worker"
+exits "macos-sign.sh: $worker with an identity" 0 sign "$identity" "$here/macos-sign.sh" "$tmp/m/$worker"
+has "  ... with its entitlement" "$tmp/out" "as dev.pill.dictation-worker ($identity, 1 entitlements from $worker.entitlements)"
+has "  ... and the hardened runtime" "$log" "--options runtime"
+macho aarch64 "$tmp/m/$worker" "$worker"
+: >"$log"
+exits "macos-sign.sh: $worker ad hoc" 0 sign - "$here/macos-sign.sh" "$tmp/m/$worker"
+is "  ... with none" "$(grep -- '--sign' "$log")" "codesign --force --sign - --identifier dev.pill.dictation-worker $tmp/m/$worker"
+exits "macos-sign.sh: $worker without its plist is refused" 1 sign "$identity" "$tmp/lone/scripts/macos-sign.sh" "$tmp/m/$worker"
+has "  ... naming it" "$tmp/err" "no entitlements at $tmp/lone/scripts/../crates/dictation-worker/$worker.entitlements"
+macho aarch64 "$tmp/m/pill-hub" pill-hub
+: >"$log"
+exits "macos-sign.sh: pill-hub with $worker's plist is refused" 1 env PILL_MACOS_SIGN_ENTITLEMENTS="$plist" PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" "$tmp/m/pill-hub"
+has "  ... saying why" "$tmp/err" "only $worker may do without library validation"
+lacks "  ... and is not signed" "$log" "--sign"
+cp -Rp "$small/aarch64/$top/PillNode.app" "$tmp/m/PillNode.app"
+node_app() { env PILL_MACOS_SIGN_ENTITLEMENTS="$1" PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"; }
+: >"$log"
+exits "macos-sign.sh: PillNode.app with $worker's plist is refused" 1 node_app "$plist"
+has "  ... saying why" "$tmp/err" "PillNode.app is not signed with $plist: only $worker may do without library validation"
+lacks "  ... and nothing in it is signed" "$log" "--sign"
+exits "  ... with its own it is not" 0 node_app "$here/../crates/node/pill-node.entitlements"
 
 # ------------------------------------------------------------ release.yml
 job() { awk -v j="  $1:" '$0 == j { f = 1; print; next } f && /^  [^ #]/ { exit } f { print }' "$workflow"; }

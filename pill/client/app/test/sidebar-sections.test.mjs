@@ -103,7 +103,7 @@ test("Settings, General: one Sidebar section between Resources and This device, 
   assert.match(settings, /on: \(p\) => !p\.hideSnoozedThreads, field: "hide_snoozed_threads", flip: true,/);
   assert.match(settings, /help: "Threads waiting on a background thread, tool or task fold into a section of their own\. Off, they stay in the list\."/, "Waiting says what it holds");
   const index = fn(settings, "generalIndex");
-  assert.match(index, /\.\.\.SECTION_SWITCHES\.map\(\(k\) => \(\{ name: k\.spoken, words: k\.words, path: \[\] \}\)\),/);
+  assert.match(index, /\.\.\.sectionSwitches\(\)\.map\(\(k\) => \(\{ name: k\.spoken, words: k\.words, path: \[\] \}\)\),/);
   // Each its own words: a search for one finds that one alone.
   const words = [...settings.matchAll(/words: "(sidebar sections [^"]*)"/g)].map((m) => m[1]);
   assert.equal(words.length, 6);

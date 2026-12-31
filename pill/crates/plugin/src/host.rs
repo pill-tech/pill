@@ -168,7 +168,7 @@ struct Running {
     /// in the order they are kept.
     telling: tokio::sync::Mutex<()>,
     /// From where its proxy's refusals count as lately, as the last ask
-    /// left it.
+    /// left it for the watch and for what the plugin says unasked.
     lately: Mutex<Lately>,
     /// How many refusals its proxy counted as the last ask ended.
     refused_by_ask: AtomicU64,
@@ -629,7 +629,8 @@ impl Host {
                     // Its own word for a 403 from the proxy is no better
                     // than its answer to `health` (`ask_health`): trouble is
                     // laid to a refusal the last ask counted or one since,
-                    // never to one from before ([`Lately`]).
+                    // never to one from before; keys, once excused, to none
+                    // since ([`Lately`]).
                     let health = if health.state == HealthState::Ok {
                         health
                     } else {
@@ -735,9 +736,12 @@ impl Host {
         let excused = !works && running.keys_excused.load(Ordering::Relaxed);
         let during = Lately { asked: before, keys: before };
         let lately = if works || excused { during } else { Lately { keys: answered.min(before), ..during } };
-        *locked(&running.lately) = lately;
         running.refused_by_ask.store(running.proxy.refusals(), Ordering::Relaxed);
         let refused = running.proxy.refused();
+        // What it says unasked until the next ask is held to that too: its
+        // keys read as this ask read them, whatever is refused meanwhile.
+        let spent = excused && !refused.iter().any(|one| one.last > before);
+        *locked(&running.lately) = if spent { Lately { keys: u64::MAX, ..lately } } else { lately };
         let read = |lately: Lately, health: Health| apply_proxy_refusals(&running.manifest, &running.spec, &refused, lately, health);
         let as_during = (lately != during).then(|| read(during, health.clone()));
         let health = read(lately, health);
@@ -2235,7 +2239,8 @@ struct Lately {
     /// For keys said to be refused, which is what most plugins make of the
     /// proxy's 403, and may say again from memory: since the ask before that
     /// one ended, unless the plugin worked at the last or an ask has read
-    /// them so already since it did ([`Running::keys_excused`]).
+    /// them so already since it did ([`Running::keys_excused`]). Then what it
+    /// says unasked after an ask that saw no refusal counts none (`u64::MAX`).
     keys: u64,
 }
 
@@ -2339,11 +2344,11 @@ fn said_once<'a>(refused: impl IntoIterator<Item = &'a Refusal>) -> Vec<String> 
 /// What is said of the refusals, by what refused them: hosts (or ports) its
 /// permissions do not name, approved hosts found at a private address, and
 /// hosts named by the TLS of another's tunnel. Each has its own words for the
-/// hosts it is given; none, none.
-fn said_by_cause(refused: &[Refusal], between: &str, [permissions, private, tls]: [fn(&str) -> String; 3]) -> String {
-    let said = |why: fn(Why) -> bool, words: fn(&str) -> String| {
+/// hosts it is given, and whether they are many; none, none.
+fn said_by_cause(refused: &[Refusal], between: &str, [permissions, private, tls]: [fn(&str, bool) -> String; 3]) -> String {
+    let said = |why: fn(Why) -> bool, words: fn(&str, bool) -> String| {
         let hosts = said_once(refused.iter().filter(|one| why(one.why)));
-        (!hosts.is_empty()).then(|| words(&hosts.join(", ")))
+        (!hosts.is_empty()).then(|| words(&hosts.join(", "), hosts.len() > 1))
     };
     let causes = [said(|why| matches!(why, Why::Host | Why::Port(_)), permissions), said(|why| why == Why::Address, private), said(|why| why == Why::TlsName, tls)];
     causes.into_iter().flatten().collect::<Vec<_>>().join(between)
@@ -2354,9 +2359,9 @@ fn tried_to_reach(refused: &[Refusal]) -> String {
         refused,
         "; ",
         [
-            |hosts| format!("it tried to reach {hosts}, which it may not"),
-            |hosts| format!("{hosts} resolved to a private address, which Pill blocks for this plugin"),
-            |hosts| format!("{hosts} went over a connection to another host, which Pill blocks for this plugin"),
+            |hosts, _| format!("it tried to reach {hosts}, which it may not"),
+            |hosts, many| format!("{hosts} resolved to {}, which Pill blocks for this plugin", if many { "private addresses" } else { "a private address" }),
+            |hosts, _| format!("{hosts} went over a connection to another host, which Pill blocks for this plugin"),
         ],
     )
 }
@@ -2412,18 +2417,18 @@ fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[Refusal],
             refused,
             " ",
             [
-                |hosts| format!("Pill blocks {hosts} for this plugin."),
-                |hosts| format!("Pill blocks {hosts} for this plugin while it resolves to a private address."),
-                |hosts| format!("Pill blocks {hosts} for this plugin over a connection to another host."),
+                |hosts, _| format!("Pill blocks {hosts} for this plugin."),
+                |hosts, many| format!("Pill blocks {hosts} for this plugin while {}.", if many { "they resolve to private addresses" } else { "it resolves to a private address" }),
+                |hosts, _| format!("Pill blocks {hosts} for this plugin over a connection to another host."),
             ],
         )),
         detail: Some(said_by_cause(
             refused,
             "; ",
             [
-                |hosts| format!("Blocked by plugin permissions.network: {hosts}"),
-                |hosts| format!("Private network address blocked: {hosts}"),
-                |hosts| format!("TLS name of another host blocked: {hosts}"),
+                |hosts, _| format!("Blocked by plugin permissions.network: {hosts}"),
+                |hosts, _| format!("Private network address blocked: {hosts}"),
+                |hosts, _| format!("TLS name of another host blocked: {hosts}"),
             ],
         )),
         invalid,
@@ -2599,6 +2604,14 @@ mod tests {
         // One no setting names: laid to the plugin, in the same words.
         let own = apply_proxy_refusals(&manifest, &spec, &[refusal("files.example.com", Why::Address, 1)], DURING, Health::default());
         assert_eq!((own.state, own.reason.as_deref()), (HealthState::Degraded, Some("files.example.com resolved to a private address, which Pill blocks for this plugin")));
+        // Several: said as several, the start the setup wizard reads kept.
+        let many = [private[0].clone(), refusal("files.example.com", Why::Address, 2)];
+        let told = apply_proxy_refusals(&manifest, &spec, &many, DURING, refused_keys());
+        assert!(blames_base_url(&told), "{told:?}");
+        assert_eq!(told.reason.as_deref(), Some("Pill blocks api.example.com, files.example.com for this plugin while they resolve to private addresses."));
+        let many = [refusal("cdn.example.com", Why::Address, 1), many[1].clone()];
+        let own = apply_proxy_refusals(&manifest, &spec, &many, DURING, Health::default());
+        assert_eq!(own.reason.as_deref(), Some("cdn.example.com, files.example.com resolved to private addresses, which Pill blocks for this plugin"));
         // What the permissions refuse, they still do.
         let (_, set) = webhook_channel(json!({ "base_url": "https://other.example.net" }));
         assert!(blames_base_url(&apply_proxy_refusals(&manifest, &set, &[refusal("other.example.net", Why::Host, 1)], BEFORE, Health::default())));
@@ -2954,7 +2967,8 @@ done
     /// to a host refused since it was last asked, by the next ask as by its
     /// own word before it. Once an ask has counted that refusal it is spent:
     /// keys still refused at the one after are said as they are. So are those
-    /// refused after another such refusal, until the plugin works again.
+    /// refused after another such refusal, asked or unasked, until the plugin
+    /// works again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_answer_from_memory_is_read_with_what_was_refused_since_the_last_ask() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2993,6 +3007,10 @@ done
         for said in [&plugin, &auth, &auth, &auth] {
             reach().await;
             assert_eq!(ask(keys.clone()).await, *said);
+            // Its own word reads as that ask did, refused again since or not.
+            assert_eq!(push(keys.clone()).await, *said);
+            reach().await;
+            assert_eq!(push(keys.clone()).await, *said);
         }
         // One refused during the ask itself still counts.
         std::fs::write(data.join("hold"), "").unwrap();
@@ -3004,19 +3022,28 @@ done
             std::fs::remove_file(data.join("hold")).unwrap();
         };
         assert_eq!(tokio::join!(ask(keys.clone()), while_asked).0, plugin);
+        assert_eq!(push(keys.clone()).await, plugin, "and for its word after");
         reach().await;
         assert_eq!(ask(keys.clone()).await, auth, "nor does that open it again");
+        reach().await;
+        assert_eq!(push(keys.clone()).await, auth, "nor for its word");
+        // Only keys: another trouble it says is still laid to one refused
+        // since.
+        let away = json!({ "state": "failing", "error_kind": "unreachable", "reason": "the provider is down" });
+        assert_eq!(push(away.clone()).await, plugin);
 
         // It worked after the refusal: keys refused since are said.
         reach().await;
         assert_eq!(ask(ok).await, None);
         assert_eq!(push(keys.clone()).await, auth);
-        assert_eq!(ask(keys).await, auth);
+        assert_eq!(ask(keys.clone()).await, auth);
+        // And its word may be laid to one refused since, as at first.
+        reach().await;
+        assert_eq!(push(keys).await, plugin);
 
         // Only keys refused are read so: another trouble, at an ask that saw
         // no refusal, is its own.
         reach().await;
-        let away = json!({ "state": "failing", "error_kind": "unreachable", "reason": "the provider is down" });
         assert_eq!(ask(away).await.as_deref(), Some("unreachable"));
         reach().await;
         assert_eq!(push(json!({ "state": "degraded", "error_kind": "rate_limited", "reason": "slow down" })).await.as_deref(), Some("rate_limited"));

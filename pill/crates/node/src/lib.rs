@@ -110,6 +110,7 @@ pub mod protobuf;
 pub mod readers;
 pub mod retention;
 pub mod routines;
+pub mod row_hint;
 pub mod run_usage;
 #[cfg(unix)]
 pub mod sandbox_pack;
@@ -142,3 +143,5 @@ pub mod watch;
 pub mod watchdog;
 #[cfg(test)]
 pub(crate) mod test_files;
+#[cfg(test)]
+pub(crate) mod test_log;

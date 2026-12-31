@@ -2235,6 +2235,8 @@ pub(crate) fn image_mime(head: &[u8]) -> Option<&'static str> {
 /// as it did before. The limits are checked from the header, before the
 /// pixels are allocated, so a huge screenshot never balloons the node's
 /// memory. Only the first frame of an animated GIF, WebP or APNG is decoded.
+/// The JPEG decoder fills in what a file cut short lacks and calls it
+/// decoded, so a JPEG must also reach its end ([`jpeg_ends`]).
 pub(crate) fn image_decodes(mime: &str, bytes: &[u8]) -> bool {
     use image::{ImageError, ImageFormat};
     let format = match mime {
@@ -2251,9 +2253,50 @@ pub(crate) fn image_decodes(mime: &str, bytes: &[u8]) -> bool {
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     reader.limits(limits);
     match reader.decode() {
-        Ok(_) | Err(ImageError::Limits(_) | ImageError::Unsupported(_)) => true,
+        Ok(_) => format != ImageFormat::Jpeg || jpeg_ends(bytes),
+        Err(ImageError::Limits(_) | ImageError::Unsupported(_)) => true,
         Err(ImageError::Decoding(_) | ImageError::IoError(_) | ImageError::Parameter(_) | ImageError::Encoding(_)) => false,
     }
+}
+
+/// Whether a JPEG has its end-of-image marker after its first scan: one cut
+/// short has none. Each segment is stepped over by its length, so the end of
+/// an EXIF thumbnail within one is not taken for the picture's; bytes after
+/// the end are fine. A picture that lacks the marker alone counts as cut.
+fn jpeg_ends(bytes: &[u8]) -> bool {
+    const START_OF_IMAGE: u8 = 0xd8;
+    const END_OF_IMAGE: u8 = 0xd9;
+    const START_OF_SCAN: u8 = 0xda;
+    let mut at = 0;
+    let mut scanned = false;
+    // The next marker. A scan's own bytes hold none: there `FF` is followed
+    // by `00`, or by a restart marker (`D0` to `D7`), which has no segment.
+    while let Some(found) = bytes.get(at..).and_then(|rest| {
+        rest.windows(2).position(|pair| {
+            pair[0] == 0xff && !matches!(pair[1], 0x00 | 0x01 | 0xd0..=0xd7 | 0xff)
+        })
+    }) {
+        let marker = bytes[at + found + 1];
+        at += found + 2;
+        match marker {
+            END_OF_IMAGE if scanned => return true,
+            START_OF_IMAGE | END_OF_IMAGE => continue,
+            START_OF_SCAN => scanned = true,
+            _ => {}
+        }
+        let Some(&[high, low]) = bytes.get(at..at + 2) else { return false };
+        at += usize::from(u16::from_be_bytes([high, low]));
+    }
+    false
+}
+
+/// The type `bytes` are by their head ([`image_mime`]) when they decode as
+/// it ([`image_decodes`]); `None` for bytes a model API would refuse as an
+/// image: empty, truncated, corrupt or not one. For a picture a tool's
+/// answer carries, which pill-node checks as [`load_images`] checks an
+/// attachment.
+pub fn decodable_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    image_mime(bytes).filter(|mime| image_decodes(mime, bytes))
 }
 
 /// The most [`image_decodes`] lets the decoder allocate for one image: a
@@ -2440,6 +2483,57 @@ mod tests {
         assert_eq!(loaded.told("look"), format!("look\n\n{DAMAGED_IMAGES_NOTE}"));
         // A type it does not judge goes as before.
         assert!(image_decodes("image/heic", b"anything"));
+    }
+
+    /// A tool's picture is typed by its bytes, and only when they decode.
+    #[test]
+    fn a_decodable_images_type_is_read_from_its_bytes() {
+        assert_eq!(super::decodable_image_mime(TINY_PNG), Some("image/png"));
+        for bytes in [&b""[..], b"\x89PNG\r\n\x1a\n", &TINY_PNG[..TINY_PNG.len() / 2], b"<!doctype html>", b"RIFF\0\0\0\0WEBP"] {
+            assert_eq!(super::decodable_image_mime(bytes), None, "{bytes:?}");
+        }
+    }
+
+    /// A real 32x32 grey JPEG, baseline, in base64.
+    const BASELINE_JPEG: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXz/wAALCAAgACABAREA/8QAGAAAAwEBAAAAAAAAAAAAAAAAAQIDAAT/xAAtEAACAgEDBAECBAcAAAAAAAABAgMRIRITMQAEIkFhI4EUJFFxMjNCUpGh0f/aAAgBAQAAPwBRHtxGBY9qORTt9ui/UlXA8jnSOftY8q6Z4WlOxHEpKEq0KkiNPY1n+o3WPg8HpWZNzQ6bojI1GQaIYjihpsWfIrmiDjPWmOpEnBO0n8XcTJQF6QNC1j9D4/8AeiRFEHjQvtuhYrR3O4zkk1aqf8kXzwC08m0sMsekrp/KwErqsV5HPya+RdjPS6ZncRG5pA5AhQFUjI4uuSLr9eQT1QzI7bg2pZENB3WoowWz7Fk4/exk11Ldcbki9yYw4onG9NeLUcgYoVVfHApvUNjuozFHLkxx28sho3qY1gnHH+r6aWMO4SRSpA0ntoXvTgHyP716x6BNnrniDTPpDfi2VkbaQ1EFNk5HJo17PkOaPVmjUfUjKpuudfclyBq/tT4HAb0AfQvozARx/TZoVBsSL4yzHFBF9AY+1cCx1PMXY0qLBH/L2EcM8rYJJNYFEfY+7rohSybQRXuUflYnsivTHIvk8ZJ+PH//2Q==";
+
+    /// The same picture as a progressive JPEG of six scans.
+    const PROGRESSIVE_JPEG: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXz/wgALCAAgACABAREA/8QAFwABAQEBAAAAAAAAAAAAAAAAAQIAA//aAAgBAQAAAAETZKinnbO//8QAGhAAAwEAAwAAAAAAAAAAAAAAAAERIQIxQf/aAAgBAQABBQKRSnrMRXNKUo0LSDxdcD//xAAlEAACAQMDAgcAAAAAAAAAAAAAARExQVECIWFSoRIyQoGCkrH/2gAIAQEABj8CiITppuyEvaxmM0RNupkW76iGviiKvGCdm+yG/FH6yNShOyqzf6o6uLEq/qNtubswqRkjnyo//8QAIhAAAgEEAgIDAQAAAAAAAAAAAREAITFBUXHwgbFhweHR/9oACAEBAAE/IbCgoCh867eE6JShGzncJFBGyzxeVKwMVw8WH5LgNg10QhUUSxvmIztW0EKTYMkZI1Cp3E++ByGMKBYbbmMabggph33CGANVs6H9mYI6U4RNIGJLJRMUA7Xvv5//2gAIAQEAAAAQCPn/xAAhEAEBAQADAAICAwEAAAAAAAABESEAMUFRYXGBkaHB8f/aAAgBAQABPxApsj4JGtjv9U6cZtLUE9S/VmfT086L0ULchorrURzeKOvxiFgyz4f+uIbbah7NVlT+UvfRqk7F0Jrftn2Wm8hugwFUdWdpZ89i8Yy7CYnXpVz801nJ0QYuaZR2GQkn10YLNrR0bSYudf1eEbEFW9B1+Z5ngteGFqLhVXTtjPXHceA0r3Yf4To8A+F4DADTRZDyDP1OinNl4p8ZVZhE/T7ZwUdp7aTxaXt61frj/9k=";
+
+    /// The JPEG decoder calls a file cut short decoded, so its end is looked
+    /// for too: past every scan, and never an EXIF thumbnail's.
+    #[test]
+    fn a_jpeg_cut_short_does_not_decode() {
+        use base64::Engine;
+        for (name, encoded) in [("baseline", BASELINE_JPEG), ("progressive", PROGRESSIVE_JPEG)] {
+            let whole = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+            let scan = whole.windows(2).position(|pair| pair == b"\xff\xda").unwrap();
+            let header = scan + 2 + usize::from(u16::from_be_bytes([whole[scan + 2], whole[scan + 3]]));
+            let trailing = [&whole[..], b"\0\0more"].concat();
+            // The whole picture as its own thumbnail, in an APP1 segment.
+            let mut thumbnailed = b"\xff\xd8\xff\xe1".to_vec();
+            thumbnailed.extend(u16::try_from(whole.len() + 8).unwrap().to_be_bytes());
+            thumbnailed.extend(b"Exif\0\0");
+            thumbnailed.extend(&whole);
+            let thumbnail = thumbnailed.len() - 2;
+            thumbnailed.extend(&whole[2..]);
+
+            for (what, bytes) in [("whole", &whole), ("trailing bytes", &trailing), ("a thumbnail", &thumbnailed)] {
+                assert_eq!(super::decodable_image_mime(bytes), Some("image/jpeg"), "{name}: {what}");
+            }
+            // Past the half, a cut falls within the scans.
+            assert!(header < whole.len() / 2, "{name}");
+            for (what, bytes) in [
+                ("90%", &whole[..whole.len() * 9 / 10]),
+                ("half", &whole[..whole.len() / 2]),
+                ("the header", &whole[..header]),
+                ("no end marker", &whole[..whole.len() - 2]),
+                ("half, a thumbnail", &thumbnailed[..thumbnail + whole.len() / 2]),
+                ("the header, a thumbnail", &thumbnailed[..thumbnail + header]),
+            ] {
+                assert_eq!(super::decodable_image_mime(bytes), None, "{name}: {what}");
+            }
+        }
     }
 
     /// Nothing damaged, nothing said: the text goes as written.

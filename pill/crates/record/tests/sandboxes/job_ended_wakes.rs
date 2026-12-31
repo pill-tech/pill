@@ -47,7 +47,7 @@ fn project(w: &mut World, name: &str) -> (ProjectId, ThreadId) {
 }
 
 fn start(thread: &ThreadId, command: &str, sandbox: Option<JobSandbox>, notify_on_end: Option<bool>) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox, notify_on_end, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox, notify_on_end, node: None, folder: None, if_allowed: false })
 }
 
 /// A job a thread's agent starts itself in a new sandbox: unasked.

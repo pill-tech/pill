@@ -68,7 +68,6 @@
    (.s10g, .s10e, .s10f, .s10h, .s9b, .th), so no native select ever falls back to browser chrome or doubles its chevron ---------- */
 .sel.pd-sel.pd-sel{position:relative;display:inline-flex;align-items:center;justify-self:start;width:fit-content;min-width:0;max-width:100%}
 .sel.pd-sel.pd-sel>select{box-sizing:border-box;min-width:0;max-width:100%;height:32px;margin:0;padding-block:0;padding-inline:12px 32px;border:0;border-radius:999px;background:var(--step,var(--ctl,var(--control)));color:var(--text);font:var(--t-ui);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
-.sel.pd-sel.pd-sel>select:hover:not(:disabled){opacity:.84}
 .sel.pd-sel.pd-sel>select:focus-visible{outline:2px solid var(--text);outline-offset:1px}
 .sel.pd-sel.pd-sel>select:disabled{opacity:.55;cursor:default}
 .sel.pd-sel.pd-sel :is(option,optgroup){background:var(--panel);color:var(--text)}

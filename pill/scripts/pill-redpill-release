@@ -634,6 +634,41 @@ check_windows_manifest() { # manifest dir version include
 # A file's SHA-256, in hex: the one helper for the whole script.
 sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 
+# What a macOS tarball of <top> packs in PillNode.app that should be a program
+# and is not, from its long listing (`tar -tv`) on stdin: `<file in Contents>
+# (<mode>) <why>`, joined by commas, or nothing. Held to it is every entry but
+# a folder right in Contents/MacOS and Contents/Helpers, and every dylib right
+# in Contents/Frameworks: a regular file with all three x bits, so no link,
+# nor one of those three folders as a link. GNU tar's listing and bsdtar's
+# (macOS's) differ in their columns, but in both the mode is first and the
+# path, spaces and all, follows a space; then ` -> ` and a symbolic link's
+# target, or ` link to ` and a hard link's. The path is found by its folder's
+# name, never by column or as the last word (a link's is its target). A
+# listing with nothing in Contents/MacOS is said too: check_tarballs has
+# found pill-node there by name, so it could not be read.
+node_app_not_programs() { # top
+  awk -v app="$1/PillNode.app/Contents/" '
+    {
+      at = index($0, " " app)
+      if (at) at += 1
+      else if ((at = index($0, " ./" app))) at += 3
+      else next
+      before = substr($0, 1, at - 1)
+      # The target of a link that is not in the app.
+      if (before ~ / (->|link to) (\.\/)?$/) next
+      path = substr($0, at + length(app))
+      kind = substr($1, 1, 1); why = "without +x"
+      if (kind == "l") { sub(/ -> .*/, "", path); why = "as a symbolic link" }
+      else if (kind == "h") { sub(/ link to .*/, "", path); why = "as a hard link" }
+      else if (kind != "-") why = "as no regular file"
+    }
+    path ~ /^MacOS\/[^\/]+$/ { programs++ }
+    path ~ /^(MacOS|Helpers)\/[^\/]+$/ || path ~ /^Frameworks\/[^\/]+\.dylib$/ || (kind == "l" && path ~ /^(MacOS|Helpers|Frameworks)$/) {
+      if ($1 !~ /^-..x..x..x/) { printf "%s%s (%s) %s", sep, path, $1, why; sep = ", " }
+    }
+    END { if (!programs) printf "%sprograms (tar -tv lists none in Contents/MacOS) unreadably", sep }'
+}
+
 # Each release tarball holds pill, pill-hub and pill-node at its top (a
 # Linux one pill-shim, pill-zoho-cliq, pill-dropbox-sign, pill-quickbooks
 # and pill-printenv too, the node's static helpers:
@@ -641,8 +676,16 @@ sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk
 # <app-version> (app/pill-build.json's app_version). With
 # no <app-version>, every tarball's must be the same, and <version> or
 # <version>+<sha12>. A macOS tarball holds PillNode.app too, laid out as
-# make-macos-node-app.sh makes it (its Info.plist, Contents/MacOS/pill-node,
-# Cua Driver in Contents/Helpers): a Mac node's computer use runs in it.
+# make-macos-node-app.sh makes it (its Info.plist, Contents/MacOS/pill-node
+# and the helpers check-macos-app.sh wants beside it, pill-zoho-cliq,
+# pill-dropbox-sign, pill-quickbooks and pill-printenv, Cua Driver in
+# Contents/Helpers): a Mac node's computer use runs in it. And packed
+# executable, as a Mac unpacks it: every file right in Contents/MacOS and
+# Contents/Helpers, and every dylib right in Contents/Frameworks, a
+# regular file with all three x bits (package.sh's 0755), read from the
+# tarball's own long listing (node_app_not_programs), never unpacked
+# (0.1.1-redpill.35 shipped pill-zoho-cliq 0644, and it failed with
+# Permission denied).
 # Unless this is an --allow-missing dry run (never a ship: --allow-missing
 # needs --dry-run), each also holds what package.sh packs from a build that
 # may leave it out under PILL_PACKAGE_ALLOW_MISSING=1: Cua Driver in cua/
@@ -653,7 +696,7 @@ sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk
 # inherited PILL_PACKAGE_ALLOW_MISSING=1) is never signed.
 # Prints the app version found.
 check_tarballs() { # dist version [app-version]
-  local f top b names said seen=""
+  local f top b names long wrong said seen=""
   for f in "$1"/pill-v"$2"-*.tar.gz; do
     [ -f "$f" ] || continue
     top="$(basename "$f" .tar.gz)"
@@ -667,9 +710,12 @@ check_tarballs() { # dist version [app-version]
       done ;;
     esac
     case "$top" in *-macos-*)
-      for b in Info.plist MacOS/pill-node Helpers/cua-driver; do
+      for b in Info.plist MacOS/pill-node MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv Helpers/cua-driver; do
         grep -qxF "$top/PillNode.app/Contents/$b" <<<"$names" || fail "$(basename "$f") has no PillNode.app/Contents/$b: a macOS release carries the node's own app (pill/scripts/make-macos-node-app.sh)"
-      done ;;
+      done
+      long="$(tar -tvzf "$f" 2>/dev/null)" || fail "$(basename "$f") is not a readable tarball"
+      wrong="$(node_app_not_programs "$top" <<<"$long")"
+      [ -z "$wrong" ] || fail "$(basename "$f") packs PillNode.app's $wrong: each must be a regular file with +x, or it would fail once unpacked (pill/scripts/package.sh packs them 0755)" ;;
     esac
     if [ "${allow_missing:-0}" != 1 ]; then
       for b in $(tarball_helpers "$top"); do
@@ -977,7 +1023,7 @@ macos_developer_ids() {
 # so anything else, a path new since, counts as the machines' (fail safe).
 hub_only_path() { # path
   case "$1" in
-    pill/crates/hub/* | pill/crates/record/* | pill/crates/plugin/* | pill/crates/sync/*) return 0 ;;
+    pill/crates/hub/* | pill/crates/dictation-worker/* | pill/crates/record/* | pill/crates/plugin/* | pill/crates/sync/*) return 0 ;;
     pill/crates/sandbox-sdk/* | pill/crates/sandbox-boat/* | pill/crates/sandbox-instabox/* | pill/crates/sandbox-daytona/* | pill/crates/sandbox-e2b/* | pill/crates/sandbox-boxd/* | pill/crates/sandbox-sprites/* | pill/crates/sandbox-modal/* | pill/crates/sandbox-blaxel/* | pill/crates/sandbox-morph/*) return 0 ;;
     pill/client/* | pill/plugins/* | pill/providers/* | pill/forges/* | pill/changelog/* | pill/docs/* | pill/e2e/*) return 0 ;;
     pill/README.md | README.md | CONTRIBUTING.md | SECURITY.md | LICENSE | NOTICE | THIRD_PARTY_NOTICES.md | assets/*) return 0 ;;
@@ -1424,9 +1470,8 @@ if [ "$step" = windows ] || [ "$step" = windows-all ]; then
   mkdir -p "$out/ship/dist"
   # A release's app looks for its updates at the live site alone.
   unset PILL_DESKTOP_RELEASES_BASE PILL_DESKTOP_TEST_BUILD
-  # Its installer speaks Chinese too (build-windows-desktop.sh): the app does on
-  # Redpill (pill-proto's features.rs, i18n_chinese). Not on Stable yet:
-  # release.yml says 0.
+  # Its installer speaks Chinese too (build-windows-desktop.sh), as the app does
+  # on every hub (pill-proto's features.rs, i18n_chinese); release.yml says 1 too.
   PILL_I18N_CHINESE=1 PILL_RELEASE_MODE="$mode" bash scripts/build-release.sh --app-dist client/app/dist "$ver" windows "$out/windows"
   tar -czf "$out/windows.tar.gz" -C "$out/windows/dist" .
   (cd "$out" && sha256sum windows.tar.gz > windows.tar.gz.sha256)

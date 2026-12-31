@@ -31,7 +31,7 @@ use pill_sandbox_sdk::deadline::REQUEST;
 use pill_sandbox_sdk::http::{check_base, query};
 use pill_sandbox_sdk::protocol::EndpointAnswer;
 use pill_sandbox_sdk::util::{clean_name, epoch_s, idempotency_key, now_s};
-use pill_sandbox_sdk::{codes, exit_code, sandbox_id, segment, shell_line, Api, ApiError, Deadline, Done, Fail, Method};
+use pill_sandbox_sdk::{codes, exit_code, failed_create, sandbox_id, segment, shell_line, Api, ApiError, Deadline, Done, Fail, Method};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -568,7 +568,8 @@ pub fn cheapest_offer(got: &Value, models: &BTreeMap<String, MacModel>, in_targe
 /// `create`: a Linux sandbox, or a Mac (`--os macos`), waited for until it
 /// runs and its work folder is made. Still on its way when the time is
 /// up: `starting`. One that failed is deleted (a Mac's reservation stays
-/// the organization's, for the next create).
+/// the organization's, for the next create), and one that could not be
+/// deleted is `starting` too, for pill to destroy.
 pub fn create(d: &V2, env: &Env, cred: &Credential, image: &str, thread: &str, opts: &CreateOpts) -> Result<Value, Fail> {
     let deadline = env.deadline(env.create_wait, "create");
     let tag: String = idempotency_key("").chars().take(24).collect();
@@ -602,10 +603,12 @@ pub fn create(d: &V2, env: &Env, cred: &Credential, image: &str, thread: &str, o
     };
     let id = made.get("id").and_then(Value::as_str).ok_or_else(|| Fail::bad_answer("Daytona made a sandbox and gave no id"))?.to_owned();
     sandbox_id(&id).map_err(|_| Fail::bad_answer("Daytona gave a sandbox id pill cannot pass on"))?;
-    // Deleted where it was last found, so a failed create never leaves one.
-    let cleanup = |api: &Api, fail: Fail| {
-        let _ = destroy_by(api, env, &id, &Deadline::within(REQUEST, "destroy"));
-        fail
+    // Deleted where it was last found. Not deleted, it is `starting`, so
+    // pill knows of it and destroys it.
+    let failed = |api: &Api, fail: Fail| {
+        let deleted = destroy_by(api, env, &id, &Deadline::within(deadline.cleanup(), "destroy"));
+        let held = env.secrets();
+        failed_create(said(json!({ "id": id, "state": "starting" })), fail, deleted, &held.iter().map(String::as_str).collect::<Vec<_>>())
     };
     let path = format!("/sandboxes/{}", segment(&id));
     let mut sandbox = made;
@@ -613,7 +616,7 @@ pub fn create(d: &V2, env: &Env, cred: &Credential, image: &str, thread: &str, o
         let status = status_of(&sandbox).to_owned();
         if FAILED.contains(&status.as_str()) || GONE.contains(&status.as_str()) || STOPPED.contains(&status.as_str()) || STOPPING.contains(&status.as_str()) {
             let kept = if opts.macos { " (its Mac's reservation stays the organization's, for the next create)" } else { "" };
-            return Err(cleanup(&api, Fail::new(1, codes::CREATE_FAILED, format!("Daytona's sandbox {id} did not start (it is {status}){}{kept}", reason(&sandbox)))));
+            return failed(&api, Fail::new(1, codes::CREATE_FAILED, format!("Daytona's sandbox {id} did not start (it is {status}){}{kept}", reason(&sandbox))));
         }
         if deadline.left() < env.poll + Duration::from_millis(500) {
             return Ok(said(json!({ "id": id, "state": "starting" })));
@@ -636,7 +639,7 @@ pub fn create(d: &V2, env: &Env, cred: &Credential, image: &str, thread: &str, o
                 }
             }
             Err(err) if crate::passing(&err) || err.status() == Some(429) => {}
-            Err(err) => return Err(cleanup(&api, fail(err))),
+            Err(err) => return failed(&api, fail(err)),
         }
     }
     if deadline.left() < MKDIR_LEAST {
@@ -644,13 +647,13 @@ pub fn create(d: &V2, env: &Env, cred: &Credential, image: &str, thread: &str, o
     }
     let asking = Asking { retry_for: Duration::from_secs(10), poll: env.poll, most: deadline.left() };
     let made_dir = toolbox(d, &sandbox).and_then(|tb| process(&tb, &id, &format!("mkdir -p {WORK_DIR}"), 15, asking));
-    let failed = match made_dir {
+    let broke = match made_dir {
         Ok(ran) if ran.code == 0 => None,
         Ok(ran) => Some(format!("it exited {}", ran.code)),
         Err(fail) => Some(fail.message),
     };
-    if let Some(why) = failed {
-        return Err(cleanup(&api, Fail::new(1, codes::CREATE_FAILED, format!("Daytona's sandbox {id} could not make its work folder: {why}"))));
+    if let Some(why) = broke {
+        return failed(&api, Fail::new(1, codes::CREATE_FAILED, format!("Daytona's sandbox {id} could not make its work folder: {why}")));
     }
     Ok(said(json!({ "id": id, "state": "running" })))
 }

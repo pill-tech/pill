@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 /// The app's pages' policy: the hub's own `APP_CSP`, word for word (a test
 /// holds the two together).
-const APP_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' ipc: http: https: ws: wss:; worker-src 'self' blob:; frame-src 'self' blob: https://docs.google.com/document/ https://docs.google.com/spreadsheets/ https://docs.google.com/presentation/ https://live.browser-use.com https://*.run.cloud; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
+const APP_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' ipc: http: https: ws: wss:; worker-src 'self' blob:; frame-src 'self' blob: https://docs.google.com/document/ https://docs.google.com/spreadsheets/ https://docs.google.com/presentation/ https://live.browser-use.com https://*.run.cloud https://dashboard.instabox.sh; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
 /// The sandbox host page's (`/sandbox/frame.html`), the hub's own too.
 const SANDBOX_FRAME_CSP: &str = "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'";
 const SANDBOX_FRAME: [&str; 2] = ["sandbox", "frame.html"];

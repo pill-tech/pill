@@ -388,10 +388,19 @@ impl Fill<'_> {
         while let Some(start) = rest.find('{') {
             out.push_str(&rest[..start]);
             let after = &rest[start + 1..];
-            let Some(end) = after.find('}') else {
+            // To the next brace of either kind, never past a `{`: no place's
+            // name holds one, and a search on to a far `}` from each of many
+            // would take minutes.
+            let Some(end) = after.find(['{', '}']) else {
                 out.push_str(&rest[start..]);
                 return Ok(out);
             };
+            if after[end..].starts_with('{') {
+                out.push('{');
+                out.push_str(&after[..end]);
+                rest = &after[end..];
+                continue;
+            }
             let name = &after[..end];
             let value = match name {
                 "address" => Some(self.address.to_owned()),
@@ -1004,6 +1013,9 @@ const OPENCODE_CONFIG_DIR_VAR: &str = "OPENCODE_CONFIG_DIR";
 const OPENCODE_CONFIG_DIR: &str = ".opencode-config";
 /// The file in it that is the node's own ([`write_mode_home`]).
 const OPENCODE_GLOBAL_CONFIG: &str = "opencode.json";
+/// The other config OpenCode reads in it: the shared home's, or none
+/// ([`link_opencode_config_dir`]).
+const OPENCODE_GLOBAL_JSONC: &str = "opencode.jsonc";
 /// OpenCode's global config folder, in its shared home.
 const OPENCODE_SHARED_CONFIG_DIR: &str = "xdg/config/opencode";
 /// OpenCode's settings, in a home: one of each mode's own.
@@ -1052,10 +1064,12 @@ pub fn mode_home(paths: &Paths, harness: &str, mode: RunAuth) -> Result<PathBuf,
 /// where that is no plain path in its home (`{home}/…`, each part of it named
 /// once: no `//`, `.`, `..`, `\` or `/` at its end): each mode's home has one of
 /// its own there, and nowhere else, and it is told from its other files by
-/// how it is written. Nor may it be the `opencode.json` of a mode's global
-/// config folder, in whatever letters: that one is the node's, which writes its
-/// own over it for the gateway's runs and takes it away for the account's
-/// ([`write_mode_home`]).
+/// how it is written. Nor may it be the `opencode.json` or `opencode.jsonc` of
+/// a mode's global config folder, in whatever letters: those are the node's. It
+/// writes its own over the first for the gateway's runs and takes it away for
+/// the account's ([`write_mode_home`]), and puts the second aside, or links it
+/// to the shared home's, before each ([`link_opencode_config_dir`]): a run
+/// starting meanwhile would find no settings there.
 fn opencode_config(home: Option<&pill_proto::wire::HarnessHome>) -> Result<&str, String> {
     let Some(named) = home.and_then(|home| home.env.get(OPENCODE_CONFIG_VAR)).map(|named| named.trim()) else { return Ok(OPENCODE_CONFIG) };
     let plain = named.strip_prefix("{home}/").is_some_and(|rest| {
@@ -1066,8 +1080,8 @@ fn opencode_config(home: Option<&pill_proto::wire::HarnessHome>) -> Result<&str,
     if !plain {
         return Err(format!("{OPENCODE_CONFIG_VAR} is `{named}`: OpenCode's settings are read only from a file in its home ({{home}}/…)"));
     }
-    if named.eq_ignore_ascii_case(&format!("{{home}}/{OPENCODE_CONFIG_DIR}/{OPENCODE_GLOBAL_CONFIG}")) {
-        return Err(format!("{OPENCODE_CONFIG_VAR} is `{named}`: Pill writes that file itself, over any other. Name another file in its home, such as `{OPENCODE_CONFIG}`"));
+    if [OPENCODE_GLOBAL_CONFIG, OPENCODE_GLOBAL_JSONC].iter().any(|own| named.eq_ignore_ascii_case(&format!("{{home}}/{OPENCODE_CONFIG_DIR}/{own}"))) {
+        return Err(format!("{OPENCODE_CONFIG_VAR} is `{named}`: Pill manages that file itself, in place of any other. Name another file in its home, such as `{OPENCODE_CONFIG}`"));
     }
     Ok(named)
 }
@@ -1493,7 +1507,6 @@ fn link_antigravity_mode_home(harness: &HarnessSettings, mode: RunAuth, paths: &
 /// An `opencode.jsonc` is linked where the settings write one in the shared
 /// home, and otherwise put aside, as the shared home's is.
 fn link_opencode_config_dir(harness: &HarnessSettings, home: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
-    const JSONC: &str = "opencode.jsonc";
     let (dir, shared) = (root.join(OPENCODE_CONFIG_DIR), home.join(OPENCODE_SHARED_CONFIG_DIR));
     own_dir(&dir)?;
     // The shared folders its settings name first, so their links lead
@@ -1509,7 +1522,7 @@ fn link_opencode_config_dir(harness: &HarnessSettings, home: &std::path::Path, r
     let written = shared_jsonc(harness).is_some();
     // Its config files (and those put aside), in whatever letters: on macOS
     // and Windows OpenCode opens one written otherwise too.
-    let apart = |name: &str| name.starts_with('.') || (name.to_ascii_lowercase().starts_with("opencode.json") && !(written && name == JSONC));
+    let apart = |name: &str| name.starts_with('.') || (name.to_ascii_lowercase().starts_with("opencode.json") && !(written && name == OPENCODE_GLOBAL_JSONC));
     let mut wanted: std::collections::BTreeSet<String> = names_in(&shared)?.into_iter().chain(made.iter().cloned()).filter(|name| !apart(name)).collect();
     for name in made.iter().filter(|name| !apart(name)) {
         private_dir(&shared.join(name))?;
@@ -1522,7 +1535,7 @@ fn link_opencode_config_dir(harness: &HarnessSettings, home: &std::path::Path, r
             if !own {
                 remove_entry(&at)?;
             }
-        } else if name.eq_ignore_ascii_case(JSONC) && !written {
+        } else if name.eq_ignore_ascii_case(OPENCODE_GLOBAL_JSONC) && !written {
             if own { put_aside(&at)? } else { remove_entry(&at)? }
         } else if !apart(&name) && own {
             if adopt_into_shared(&at, &shared.join(&name), root)? {
@@ -2647,60 +2660,7 @@ fn gateway_policies(policies: &Value) -> Result<Value, String> {
 /// it may deny a provider of the gateway's, and nobody would know. In words
 /// that quote none of it.
 fn opencode_jsonc(body: &str) -> Result<Value, String> {
-    let json = plain_json(body);
-    if json.trim().is_empty() {
-        return Ok(serde_json::json!({}));
-    }
-    let read = serde_json::from_str::<Value>(&json).ok().filter(Value::is_object);
-    read.ok_or_else(|| "not a JSON object (comments and trailing commas are fine), so which of Pill's providers it denies cannot be told".to_owned())
-}
-
-/// `text`, JSON with comments, as plain JSON: a space for each comment, and
-/// no comma before a `]` or `}`. What a string holds is left as it is, and so
-/// is a comment that never ends, which is no JSON.
-fn plain_json(text: &str) -> String {
-    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut out = String::with_capacity(rest.len());
-    // Where the last comma is in `out`, while only blanks have followed it.
-    let mut comma = None;
-    while let Some(next) = rest.chars().next() {
-        let comment = if rest.starts_with("//") {
-            Some(rest.find(['\n', '\r']).unwrap_or(rest.len()))
-        } else if let Some(inner) = rest.strip_prefix("/*") {
-            inner.find("*/").map(|end| end + 4)
-        } else {
-            None
-        };
-        if let Some(end) = comment {
-            out.push(' ');
-            rest = &rest[end..];
-            continue;
-        }
-        let mut end = next.len_utf8();
-        match next {
-            '"' => {
-                let mut escaped = false;
-                let close = rest[1..].find(|c| {
-                    let closes = c == '"' && !escaped;
-                    escaped = c == '\\' && !escaped;
-                    closes
-                });
-                end = close.map_or(rest.len(), |at| at + 2);
-                comma = None;
-            }
-            ',' => comma = Some(out.len()),
-            ']' | '}' => {
-                if let Some(at) = comma.take() {
-                    out.remove(at);
-                }
-            }
-            blank if blank.is_ascii_whitespace() => {}
-            _ => comma = None,
-        }
-        out.push_str(&rest[..end]);
-        rest = &rest[end..];
-    }
-    out
+    pill_proto::jsonc::object(body).map(Value::Object).ok_or_else(|| "not a JSON object (comments and trailing commas are fine), so which of Pill's providers it denies cannot be told".to_owned())
 }
 
 /// Those of `providers`, the gateway's, that `doc`, one of OpenCode's configs,
@@ -3004,6 +2964,32 @@ mod tests {
         let fill = Fill { address: "http://hub:1", api_models: String::new(), tools_at: None, tools_key: None, token: None, model: None, format: "messages", models: &models, tools: &tools, home: Some("/d/homes/h".into()), data: Some("/d".into()) };
         let body = r#"{"a":{"url":"{address}/v1","key":"{env:KEY}"},"model":"{models.default}","n":{},"at":"{home}/x","in":"{data}"}"#;
         assert_eq!(fill.fill(body).unwrap(), r#"{"a":{"url":"http://hub:1/v1","key":"{env:KEY}"},"model":"m","n":{},"at":"/d/homes/h/x","in":"/d"}"#);
+        for (body, want) in [
+            ("{{address}}", "{http://hub:1}"),
+            ("{a{b{home}c}", "{a{b/d/homes/hc}"),
+            ("{models.{data}}", "{models./d}"),
+            ("}{data}{", "}/d{"),
+            ("{日本{data}日本", "{日本/d日本"),
+            ("{data", "{data"),
+            ("{{data", "{{data"),
+        ] {
+            assert_eq!(fill.fill(body).unwrap(), want, "{body}");
+        }
+    }
+
+    /// Many braces before the one that closes are read in one pass. A search
+    /// for it from each took over half a minute at this size.
+    #[test]
+    fn many_open_braces_are_filled_in_at_once() {
+        let (models, tools) = (BTreeMap::new(), Tools::of(&Settings::default()));
+        let fill = Fill { address: "http://hub:1", api_models: String::new(), tools_at: None, tools_key: None, token: None, model: None, format: "messages", models: &models, tools: &tools, home: None, data: Some("/d".into()) };
+        let open = "{".repeat(1_000_000);
+        let began = std::time::Instant::now();
+        for (last, want) in [("}", "{}"), ("data}", "/d"), ("", "{")] {
+            let said = fill.fill(&format!("{open}{last}")).unwrap();
+            assert!(said == format!("{}{want}", &open[1..]), "ends in {last:?}");
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(5), "took {:?}", began.elapsed());
     }
 
     fn table() -> Settings {
@@ -3830,28 +3816,12 @@ mod tests {
         for nothing in ["", " \n", "// mine\n", "/* mine */ // {"] {
             assert_eq!(left(nothing, json!({})).unwrap(), all, "{nothing:?}");
         }
-        let deep = "[".repeat(5_000);
-        for wrong in ["[]", "{ \"sk-mine\": ", "\"sk-mine\"", "{\"a\": '日本'}", "{\"a\": 'aé'}", "{\"a\": '''sk-mine'", "{} /* sk-mine", &deep] {
+        let (deep, endless) = ("[".repeat(5_000), "/* ".repeat(5_000));
+        for wrong in ["[]", "{ \"sk-mine\": ", "\"sk-mine\"", "{\"a\": '日本'}", "{\"a\": 'aé'}", "{\"a\": '''sk-mine'", "{} /* sk-mine", &deep, &endless] {
             let refused = left(wrong, json!({})).unwrap_err();
             assert!(refused.contains("opencode.jsonc") && refused.contains("not a JSON object") && !refused.contains("sk-mine"), "{refused}");
         }
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// Comments and trailing commas go, and nothing in a string does.
-    #[test]
-    fn json_with_comments_is_read_as_plain_json() {
-        for (text, want) in [
-            ("{\"a\": [1, 2, /* two */ ], // end\r}", json!({ "a": [1, 2] })),
-            ("\u{feff}{\"a\": {\"b\": 1,\n},}//", json!({ "a": { "b": 1 } })),
-            (r#"{"url": "http://x//y", "glob": "a/**/b", "c": ",]", "q": "\\", "r": "\",}",}"#, json!({ "url": "http://x//y", "glob": "a/**/b", "c": ",]", "q": "\\", "r": "\",}" })),
-            (r#"{"é": "日本", /* 日本 */ "e": "\ud83d\ude00",}"#, json!({ "é": "日本", "e": "😀" })),
-        ] {
-            assert_eq!(serde_json::from_str::<Value>(&plain_json(text)).unwrap(), want, "{text}");
-        }
-        for wrong in ["{\"a\": 1/**/2}", "[1,,]", "{\"a\": 1} /*", "{\"a\": 1} /*/", "{\"a\": \"b}", "{\"a\": \"\\", "/", "{\"a\" 1}"] {
-            assert!(serde_json::from_str::<Value>(&plain_json(wrong)).is_err(), "{wrong}");
-        }
     }
 
     /// A rule's resource matches a provider as OpenCode matches it.
@@ -4094,7 +4064,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// `OPENCODE_CONFIG` naming the file the node writes itself in each mode's
+    /// `OPENCODE_CONFIG` naming either file the node manages itself in each mode's
     /// global config folder: no run in either mode starts on it, nor a sign-in,
     /// and what to name in its place is said. Any other in that folder's place
     /// or by that name is one's own.
@@ -4112,15 +4082,15 @@ mod tests {
             table.account.as_mut().unwrap().files[0].path = named.into();
             table
         };
-        for named in ["{home}/.opencode-config/opencode.json", " {home}/.opencode-config/opencode.json ", "{home}/.OpenCode-Config/OPENCODE.json"] {
+        for named in ["{home}/.opencode-config/opencode.json", " {home}/.opencode-config/opencode.json ", "{home}/.OpenCode-Config/OPENCODE.json", "{home}/.opencode-config/opencode.jsonc", " {home}/.OpenCode-Config/opencode.JSONC "] {
             let table = name(named);
             for mode in [RunAuth::Api, RunAuth::Account] {
                 let refused = env_for(&settings, &table, Some("tok"), Some("a-model"), mode, &paths).unwrap_err();
-                assert!(refused.contains(named.trim()) && refused.contains("Pill writes that file itself") && refused.contains(OPENCODE_CONFIG), "{mode:?}: {refused}");
+                assert!(refused.contains(named.trim()) && refused.contains("Pill manages that file itself") && refused.contains(OPENCODE_CONFIG), "{mode:?}: {refused}");
                 assert_eq!(home_env(&table, &paths).unwrap_err(), refused, "nor a sign-in");
             }
         }
-        for named in ["{home}/opencode.json", "{home}/mine/.opencode-config/opencode.json"] {
+        for named in ["{home}/opencode.json", "{home}/opencode.jsonc", "{home}/mine/.opencode-config/opencode.json", "{home}/mine/.opencode-config/opencode.jsonc", "{home}/.opencode-config/mine.jsonc"] {
             for mode in [RunAuth::Api, RunAuth::Account] {
                 env_for(&settings, &name(named), Some("tok"), Some("a-model"), mode, &paths).unwrap();
             }

@@ -33,9 +33,8 @@
 :is(.phn,.phw) .rlp{--rl-band:44px;--rl-clear:4px}
 
 /* Discuss with Hive and Add manually: two equals, one flat quiet fill (the ledger's own, no ring), a step firmer under a
-   pointer and firmer again in keyboard focus (the app's rings are off, so the fill alone says it). */
+   pointer (hover-fill.css) and firmer again in keyboard focus (the app's rings are off, so the fill alone says it). */
 .rlp .rlp-acts>.btn.btn{background-color:var(--rl-tint);color:var(--u-text);box-shadow:none}
-.rlp .rlp-acts>.btn.btn:hover{opacity:1;background-color:var(--rl-tint-2)}
 .rlp .rlp-acts>.btn.btn:focus-visible{opacity:1;background-color:var(--rl-tint-3)}
 
 /* The list is its own container: its width says which shape a row takes. */
@@ -175,7 +174,7 @@
 .rlp .rl-ctl>.rlm{display:flex;min-width:0;max-width:100%}
 .rlp .rlm>.cr{display:flex;min-width:0;max-width:100%}
 .rlp .rlm .u-btn.u-mp-chip.u-mp-chip{box-sizing:border-box;min-width:0;max-width:100%;height:var(--rl-band);margin-inline-start:0;padding-inline:12px 10px;border:0;border-radius:999px;background:var(--rl-tint);background-clip:padding-box;box-shadow:none;color:var(--u-text)}
-.rlp .rlm .u-btn.u-mp-chip.u-mp-chip:is(:hover,[aria-expanded=true],[data-state=open],[data-expanded]){background-color:var(--rl-tint-2)}
+.rlp .rlm .u-btn.u-mp-chip.u-mp-chip:is([aria-expanded=true],[data-state=open],[data-expanded]){background-color:var(--rl-tint-2)}
 /* Keyboard focus two steps up: the app's rings are off, so the fill alone says it. */
 .rlp .rlm .u-btn.u-mp-chip.u-mp-chip:focus-visible{background-color:var(--rl-tint-3)}
 .rlp .rlm .u-btn.u-mp-chip>.u-ic{color:var(--u-text-2)}
@@ -219,8 +218,8 @@
    at rest: else its focus, which stays, would leave an inheriting place a step past a place of its own. A finger has no
    pointer to rest on it: its tap would leave the pointer's step behind. */
 @media (hover:hover){
-  .rlp.rlp .rl-ctl>.rl-at .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-3)}
-  .rlp.rlp .rl-ctl>.rl-at[data-inherit] .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-2)}
+  .rlp.rlp .rl-ctl>.rl-at .sel.pd-sel.pd-sel:hover>select{--u-wash:transparent;background-color:var(--rl-tint-3)}
+  .rlp.rlp .rl-ctl>.rl-at[data-inherit] .sel.pd-sel.pd-sel:hover>select{--u-wash:transparent;background-color:var(--rl-tint-2)}
 }
 .rlp.rlp .rl-ctl>.rl-at:not([data-ptr]) .sel.pd-sel.pd-sel>select:focus-visible{background-color:var(--rl-tint-4)}
 .rlp.rlp .rl-ctl>.rl-at[data-inherit]:not([data-ptr]) .sel.pd-sel.pd-sel>select:focus-visible{background-color:var(--rl-tint-3)}
@@ -262,8 +261,8 @@
 @container rlpl (width >= 601px){.rlp .rlc>.rla{flex-wrap:nowrap}}
 .rlp .rla>.btn.rl-edit.rl-edit{min-width:0;background-color:transparent;color:var(--u-text-2)}
 /* A keyboard's or a trackpad's focus shows as the pointer's quiet fill (the app's rings are off), and More's while its
-   menu is open. */
-.rlp .rla>.btn.rl-edit.rl-edit:is(:hover,:focus-visible){opacity:1;background-color:var(--rl-tint);color:var(--u-text)}
+   menu is open. Edit's under the pointer is hover-fill.css's. */
+.rlp .rla>.btn.rl-edit.rl-edit:focus-visible{background-color:var(--rl-tint);color:var(--u-text)}
 .rlp .rla>.ib{color:var(--u-text-2)}
 .rlp .rla>.ib:is(:hover,:focus-visible,[aria-expanded=true],[data-state=open]){background-color:var(--rl-tint);color:var(--u-text)}
 /* Why a removal was refused: a line of its own under the row, to the row's end (from its start edge stacked, from the

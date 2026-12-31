@@ -1249,8 +1249,10 @@ test("P1-2 the app step gets Chrome, CI's env and no tokens; e2e: build runs bef
   });
   Object.assign(process.env, { CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_THREAD_TOKEN: "tok_SECRET", PILL_HUB_RELEASE_CHECK_MS: "60000", LANG: "en_US.UTF-8" });
   const env = suiteEnv(process.env, { tip: "abc", lastGreen: "def" });
-  for (const [k, v] of Object.entries({ CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_HUB_RELEASE_CHECK_MS: "0", LANG: "C.UTF-8", LC_ALL: "C.UTF-8", RUST_BACKTRACE: "1", CARGO_PROFILE_TEST_DEBUG: "line-tables-only", CARGO_PROFILE_DEV_DEBUG: "line-tables-only", CI: "1", PILL_GREEN_MAIN_TIP: "abc", PILL_GREEN_MAIN_LAST_GREEN: "def" })) assert.equal(env[k], v, k);
+  for (const [k, v] of Object.entries({ CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_HUB_RELEASE_CHECK_MS: "0", LANG: "C.UTF-8", LC_ALL: "C.UTF-8", RUST_BACKTRACE: "1", CARGO_PROFILE_DEV_DEBUG: "line-tables-only", CI: "1", PILL_GREEN_MAIN_TIP: "abc", PILL_GREEN_MAIN_LAST_GREEN: "def" })) assert.equal(env[k], v, k);
   assert.equal(env.PILL_THREAD_TOKEN, undefined);
+  delete process.env.CARGO_PROFILE_TEST_DEBUG;
+  assert.ok(!("CARGO_PROFILE_TEST_DEBUG" in suiteEnv(process.env)), "left to boat-rust-env.sh, which keeps one already set");
   delete process.env.CHROME;
   delete process.env.PILL_CHROME_BIN;
   assert.equal(suiteEnv(process.env).CHROME, undefined, "unset: the app step finds Chrome itself");
@@ -1755,6 +1757,107 @@ test("Minor #2: CI parity: the hub's gateway end-to-end test and pill-node's doc
   assert.deepEqual(fullSuite(has(["pill/Cargo.toml", "pill/crates/hub/tests/gateway.rs"]), { suite: ["rust-node"] }), [], "--suite picks");
   for (const s of steps) assert.equal(slugOf(s.name), s.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""), "built-in: plain slugs");
   assert.deepEqual([...needsOf([{ name: "a" }, { name: "b", needs: ["a"] }, { name: "c", needs: ["b"] }], "c")], ["b", "a"]);
+});
+
+test("rust-pill: pill-hub runs apart, in boat-hub-tests.sh's pruned batches; a tree without the script runs the workspace whole", (t) => {
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const base = ["pill/Cargo.toml", "pill/.config/nextest.toml"];
+  const workspace = "rust: pill workspace nextest";
+  const hub = "rust: pill-hub nextest";
+  const steps = fullSuite(has([...base, "pill/scripts/boat-hub-tests.sh"]));
+  assert.deepEqual(steps.map((s) => s.name), [workspace, hub, "rust: pill workspace doc tests"]);
+  assert.ok(steps.every((s) => s.suite === "rust-pill" && s.cwd === "pill" && !s.needs), "one suite, each judged on its own");
+  assert.match(steps[0].cmd, / && cargo nextest run --locked --profile boat --no-fail-fast --workspace --exclude pill-hub$/);
+  const siblings = "cargo build --locked --profile test -p pill-gateway -p pill-watchdog";
+  const examples = "cargo build --locked --profile test -p pill-hub --examples";
+  assert.match(steps[1].cmd, /^bash scripts\/boat-rust-tools\.sh .* && sh scripts\/boat-hub-tests\.sh$/);
+  assert.ok(steps[1].cmd.endsWith(` && ${siblings} && ${examples} && sh scripts/boat-hub-tests.sh`), "the programs its tests run, and its examples, built first");
+  assert.deepEqual(stepsFor(steps, hub).map((s) => s.name), [hub], "a bisect probe runs it alone");
+  assert.equal(slugOf(hub), "rust-pill-hub-nextest", "built-in: plain slug");
+  assert.deepEqual(fullSuite(has([...base, "pill/scripts/boat-hub-tests.sh"]), { suite: ["rust-node"] }), [], "--suite picks");
+
+  const whole = fullSuite(has(base));
+  assert.deepEqual(whole.map((s) => s.name), [workspace, "rust: pill workspace doc tests"]);
+  assert.match(whole[0].cmd, / && cargo nextest run --locked --profile boat --no-fail-fast$/, "no script: pill-hub is not left out");
+
+  // The hub step as sh runs it, its Rust setup, cargo and runner faked: the runner gets no preset debug info and the setup's own
+  // reaches it, the workspace's JUnit is kept beside the batches', and the step's exit is the runner's.
+  const dir = mkdtempSync(join(tmpdir(), "green-main-hub-step-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "scripts"));
+  writeFileSync(join(dir, "scripts/boat-rust-tools.sh"), "");
+  writeFileSync(join(dir, "scripts/boat-rust-env.sh"), 'if [ -z "${CARGO_PROFILE_TEST_DEBUG:-}" ]; then export CARGO_PROFILE_TEST_DEBUG=0; fi\n');
+  writeFileSync(join(dir, "scripts/boat-hub-tests.sh"), 'echo "debug=$CARGO_PROFILE_TEST_DEBUG"\nexit "$FAKE_EXIT"\n');
+  mkdirSync(join(dir, ".local/bin"), { recursive: true });
+  writeFileSync(join(dir, ".local/bin/cargo"), '#!/bin/sh\necho "cargo $*" >> "$HOME/cargo.log"\n[ "$*" != "$FAKE_BROKEN" ] || { echo "error: could not compile" >&2; exit 101; }\n');
+  chmodSync(join(dir, ".local/bin/cargo"), 0o755);
+  const { CARGO_PROFILE_TEST_DEBUG: _debug, ...clean } = process.env;
+  const step = (extra) => spawnSync("sh", ["-c", steps[1].cmd], { cwd: dir, env: { ...suiteEnv(clean), HOME: dir, ...extra }, encoding: "utf8" });
+  for (const target of ["target", "elsewhere"]) {
+    const env = target === "target" ? {} : { CARGO_TARGET_DIR: join(dir, target) };
+    delete clean.CARGO_TARGET_DIR;
+    const reports = join(dir, target, "nextest/boat");
+    const none = step({ ...env, FAKE_EXIT: "0" });
+    assert.equal(none.status, 0, `no JUnit yet: ${none.stderr}`);
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(join(reports, "junit.xml"), "<workspace/>");
+    const red = step({ ...env, FAKE_EXIT: "1" });
+    assert.equal(red.status, 1, "a failing batch is a red step");
+    assert.equal(red.stdout, "debug=0\n");
+    assert.deepEqual(readdirSync(reports), ["junit-workspace.xml"]);
+    assert.equal(readFileSync(join(reports, "junit-workspace.xml"), "utf8"), "<workspace/>");
+  }
+  assert.deepEqual(readFileSync(join(dir, "cargo.log"), "utf8").trim().split("\n").slice(-2), [siblings, examples]);
+  for (const broken of [siblings, examples]) {
+    const red = step({ FAKE_EXIT: "0", FAKE_BROKEN: broken.slice("cargo ".length) });
+    assert.notEqual(red.status, 0, `red: ${broken}`);
+    assert.equal(red.stdout, "", "no batch ran");
+  }
+});
+
+test("rust-pill: a gateway broken in a merge is that merge's, though each probe finds the red head's build in the worktree", (t) => {
+  // cargo, for the watcher: whatever builds pill-gateway puts this commit's beside the hub's program.
+  const home = mkdtempSync(join(tmpdir(), "green-main-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, ".local/bin"), { recursive: true });
+  writeFileSync(join(home, ".local/bin/cargo"), '#!/bin/sh\ncase "$*" in *"-p pill-gateway"* | *--workspace*) mkdir -p target/debug && cp gateway.txt target/debug/pill-gateway ;; esac\n');
+  chmodSync(join(home, ".local/bin/cargo"), 0o755);
+  const { fx, board, git, tick } = setup(t);
+  const lastGreen = fx.land({
+    ".gitignore": "target\n",
+    "pill/Cargo.toml": "",
+    "pill/gateway.txt": "good\n",
+    "pill/scripts/boat-rust-tools.sh": "",
+    "pill/scripts/boat-rust-env.sh": "",
+    "pill/scripts/boat-hub-tests.sh": 'grep -q good target/debug/pill-gateway || { echo "the gateway beside the hub is broken"; exit 1; }\n',
+  });
+  const logDir = mkdtempSync(join(fx.root, "suite-"));
+  const worktree = makeWorktree(git, logDir);
+  t.after(() => worktree.dispose());
+  const limits = {};
+  const runStep = (step, { cwd, env, timeoutMs }) => {
+    limits[step.name] = timeoutMs;
+    return run("sh", ["-c", step.cmd], { cwd, env: { ...env, HOME: home }, replaceEnv: true });
+  };
+  const { stepTimeoutMs, breakStaleLockMin } = parseArgs(["--dry-run"], {});
+  const verify = makeSuiteVerifier({ git, worktree, opts: { logDir, stepTimeoutMs }, fsOf: (dir) => ({ exists: (p) => existsSync(join(dir, p)) }), runStep });
+  tick(verify, { lastGreen });
+  assert.equal(board.labels(board.state).last_green, lastGreen);
+  fx.merge("wip/fine", { "a.txt": "a\n" });
+  const bad = fx.merge("wip/breaks-gateway", { "pill/gateway.txt": "bad\n" });
+  fx.merge("wip/after", { "b.txt": "b\n" });
+  tick(verify);
+  const [incident, ...others] = board.posts("ops/deploys", "incident");
+  assert.deepEqual(others, []);
+  assert.equal(incident.labels.severity, "p0", "a regression, not base-red");
+  assert.equal(incident.labels.step, "rust: pill-hub nextest");
+  assert.ok(bad.sha.startsWith(incident.labels.culprit), `${incident.labels.culprit} is the merge that broke the gateway`);
+  assert.match(incident.body, /the gateway beside the hub is broken/);
+
+  // The hub step alone gets a longer limit, and one the watcher's lock outlives: it is refreshed only around a step.
+  assert.equal(limits["rust: pill workspace nextest"], stepTimeoutMs);
+  assert.equal(limits["rust: pill-hub nextest"], stepTimeoutMs * 1.5);
+  assert.ok(limits["rust: pill-hub nextest"] < breakStaleLockMin * 60_000);
 });
 
 test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is bisected alone and files its incident", (t) => {

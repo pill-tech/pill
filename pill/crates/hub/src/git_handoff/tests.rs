@@ -7912,6 +7912,97 @@ async fn git_fetch_of_a_branch_too_far_beside_the_checkout_lands_and_says_it_is_
     assert_eq!(sh(&near, &["merge-base", "HEAD", &w.b3]), w.b0);
 }
 
+impl FarWorld {
+    /// `names`, a commit each, pushed to origin's `branch`, begun at `from`
+    /// when origin has none: their ids.
+    fn push(&self, branch: &str, from: &str, names: &[&str]) -> Vec<String> {
+        if !joined(&self.dev, branch, branch) {
+            sh(&self.dev, &["branch", "-q", branch, from]);
+        }
+        sh(&self.dev, &["checkout", "-q", branch]);
+        let made = names.iter().map(|n| commit(&self.dev, &format!("{branch}.txt"), &format!("{n}\n"), n)).collect();
+        sh(&self.dev, &["push", "-q", "origin", branch]);
+        made
+    }
+}
+
+/// A sandbox's checkout unshallowed by `git_fetch` is a full one, and takes
+/// as many commits as unshallowing does, not the fewer a shallow one is
+/// bridged: a branch, a commit (asked to unshallow again, which it has no
+/// need of) and a handoff, each further off than those fewer.
+#[tokio::test]
+async fn a_checkout_once_unshallowed_fetches_past_what_a_shallow_one_is_bridged() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    bridge_at_most(&w.url, 5);
+    unshallow_at_most(&w.url, 20, GIT_HANDOFF_BRIDGE_MOST);
+    let tip = w.push("main-dev", "main", &["M1", "M2", "M3", "M4", "M5"]).pop().unwrap();
+    let side = w.push("side", &w.b0, &["S1", "S2", "S3", "S4", "S5", "S6", "S7"]).pop().unwrap();
+    let repo = w.on_dev("sandbox");
+    let full = |what: &str| {
+        assert!(!is_shallow_repo(&repo) && !repo.join(".git/shallow").exists(), "{what}");
+        sh(&repo, &["fsck", "--full", "--no-progress"]);
+    };
+
+    let got = w.fetch(&repo, &origin, true, json!({ "branch": "dev", "unshallow": true })).await.unwrap();
+    assert_eq!(got["unshallowed"].as_bool(), Some(true), "{got}");
+    full("unshallowed");
+    // Seven commits under its tip (B1 to B3, M1 to M4).
+    let got = w.fetch(&repo, &origin, true, json!({ "branch": "main-dev" })).await.unwrap();
+    assert_eq!((got["target_ref"].as_str(), got["bridged_commits"].as_u64(), got.get("warning")), (Some("refs/remotes/origin/main-dev"), Some(7), None), "{got}");
+    assert_eq!((sh(&repo, &["rev-parse", "origin/main-dev"]), sh(&repo, &["merge-base", "HEAD", "origin/main-dev"])), (tip.clone(), w.b0.clone()));
+    full("a branch");
+    let got = w.fetch(&repo, &origin, true, json!({ "commit": side, "unshallow": true })).await.unwrap();
+    assert_eq!((got.get("unshallowed"), got["bridged_commits"].as_u64(), got.get("warning")), (None, Some(6), None), "{got}");
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", &side]), w.b0);
+    full("a commit");
+
+    // A handoff built six commits further on.
+    let base = w.push("main-dev", "main", &["N1", "N2", "N3", "N4", "N5", "N6"]).pop().unwrap();
+    let publisher = w.tmp.0.join("late");
+    sh(&w.tmp.0, &["clone", "-q", "--depth=1", "--branch", "main-dev", &w.url, publisher.to_str().unwrap()]);
+    sh(&publisher, &["checkout", "-q", "-b", "feat/late"]);
+    let late = commit(&publisher, "late.txt", "l\n", "L");
+    let thread = thread_n(73);
+    let node = w.node(&thread, &publisher);
+    let published = publish_with(&flow_of(&w.store, &w.project, &origin, &node, &thread, false, 2), &json!({}), "gho_late".into()).await.unwrap();
+    assert_eq!(published["base_commit"].as_str(), Some(base.as_str()), "{published}");
+    let got = w.fetch(&repo, &origin, false, json!({ "branch": "feat/late" })).await.unwrap();
+    assert_eq!((got["commit"].as_str(), got["bridged_commits"].as_u64(), got.get("warning")), (Some(late.as_str()), Some(6), None), "{got}");
+    assert_eq!(sh(&repo, &["merge-base", "origin/main-dev", &late]), tip);
+    full("a handoff");
+}
+
+/// A full checkout too far behind a commit is told so in `git_fetch`'s own
+/// words, and gets there in steps: a commit landed on its default ref is
+/// where the next bridge starts.
+#[tokio::test]
+async fn git_fetch_reaches_a_commit_too_far_ahead_in_steps() {
+    let w = FarWorld::new().await;
+    let origin = LocalOrigin(w.bare.clone());
+    unshallow_at_most(&w.url, 4, GIT_HANDOFF_BRIDGE_MOST);
+    let repo = w.tmp.0.join("full");
+    sh(&w.tmp.0, &["clone", "-q", &w.url, repo.to_str().unwrap()]);
+    let made = w.push("ahead", "main", &["C1", "C2", "C3", "C4", "C5", "C6"]);
+    let (c3, c6) = (&made[2], &made[5]);
+
+    let why = w.fetch(&repo, &origin, true, json!({ "commit": c6 })).await.unwrap_err();
+    assert!(why.contains("more than 4 commits from the fetched commit's base") && why.contains("git fetch origin") && why.contains("origin credentials"), "{why}");
+    assert!(!why.contains("handoff") && !why.contains("branch_fetch"), "{why}");
+    assert!(sh(&repo, &["for-each-ref", "refs/pill/"]).is_empty(), "nothing landed");
+
+    // Each comes with the commits under it (C1 and C2, then C4 and C5).
+    for sha in [c3, c6] {
+        let got = w.fetch(&repo, &origin, true, json!({ "commit": sha })).await.unwrap();
+        let lands = format!("refs/pill/handoffs/commits/{}", &sha[..12]);
+        assert_eq!((got["target_ref"].as_str(), got["bridged_commits"].as_u64(), got.get("warning")), (Some(lands.as_str()), Some(2), None), "{got}");
+        assert_eq!(sh(&repo, &["rev-parse", &lands]), *sha);
+    }
+    assert_eq!(sh(&repo, &["merge-base", "HEAD", c6]), w.b3);
+    assert!(!is_shallow_repo(&repo));
+    sh(&repo, &["fsck", "--full", "--no-progress"]);
+}
+
 /// The same of a commit named by its id, said by it once: it is on no ref
 /// of origin's the call named.
 #[tokio::test]

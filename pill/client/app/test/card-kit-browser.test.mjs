@@ -60,6 +60,8 @@ after(async () => {
 });
 
 const EACH = `<body class="stack"><pill-figure id="f" value="-40.5" currency="USD" unit="a month"></pill-figure><pill-chart id="c"></pill-chart><pill-tabs id="t" options="One,Two,Three" value="1"></pill-tabs><button id="b">Go</button><input id="r" type="range" min="0" max="10" value="4"><input id="i"><select id="s"><option>One</option></select><table><tr><th>Year</th></tr></table><script>document.getElementById('c').series=[{name:'Paid',values:[1,2,3]},{name:'Grown',values:[0,1,'x']}]</script></body>`;
+/** Says, once it can, the colour its words had as the page began: before any message could have changed it. */
+const FIRST = `<body><p>Words</p><script>var first=getComputedStyle(document.body).color;setTimeout(function(){pillCard.action({first:first,bad:__bad})},700)</script></body>`;
 const LOOK = `(function(){var g=function(i,p){return getComputedStyle(document.getElementById(i))[p]};var c=document.getElementById('c');return {bad:__bad,ink:getComputedStyle(document.body).color,soft:getComputedStyle(document.querySelector('th')).color,button:g('b','backgroundColor'),radius:g('b','borderRadius'),field:g('i','backgroundColor'),select:g('s','borderRadius'),edges:[].map.call(c.querySelectorAll('.edge'),function(e){return getComputedStyle(e).stroke}),washes:[].map.call(c.querySelectorAll('.wash'),function(e){return getComputedStyle(e).fill}),lines:[].every.call(c.querySelectorAll('path'),function(e){return e.getAttribute('d').length>10&&e.getAttribute('d').indexOf('NaN')<0}),figure:document.getElementById('f').getAttribute('aria-label'),rolled:!!document.querySelector('number-flow').shadowRoot,chart:c.getAttribute('aria-label'),picked:document.querySelector('pill-tabs [aria-checked=true]').textContent,fill:document.getElementById('r').style.getPropertyValue('--f'),dir:document.documentElement.dir,alone:'alone' in document.documentElement.dataset}})()`;
 
 test("drawn with no policy broken, and in the app's own colours, Dark and Light, whatever the machine's scheme is", { skip, timeout: 180_000 }, async () => {
@@ -77,6 +79,43 @@ test("drawn with no policy broken, and in the app's own colours, Dark and Light,
     assert.deepEqual([got.dir, got.alone], ["", false]);
   }
   await app.send("Emulation.setEmulatedMedia", { features: [] });
+});
+
+test("a card out of view is drawn first in the theme there is as it is scrolled to; one already drawn is not loaded anew", { skip, timeout: 180_000 }, async () => {
+  await show([]);
+  const made = (n) => ({ card: view(n, "interactive_html", null, `Lazy ${n}`), content: { kind: "interactive_html", title: `Lazy ${n}`, caption: "", subcaption: "", summary: "", page: withKit(FIRST, EAR), kit: 1 } });
+  const [far, near] = [made(88), made(89)];
+  const at = Date.now();
+  const said = (c, i) => ({ message_id: `c${i}`, side: "in", text: "", at: at - (100 - i) * 60_000, card: { id: c.card.id, title: c.card.title, view: c.card } });
+  const words = Array.from({ length: 40 }, (_, i) => ({ message_id: `w${i}`, side: "in", text: Array(8).fill(`Line ${i}`).join("\n\n"), at: at - (90 - i) * 60_000 }));
+  await app.run(`__pill.inApp.cards(${J({ cards: [far, near], features: V2 })})`);
+  await app.run(`__pill.inApp.standIn(${J({ feed: { rev: 10, thread: "thr_stand_in", typing: false, reactions: {}, messages: [said(far, 0), ...words, said(near, 99)] } })})`);
+  await app.run(`__pill.go(${J({ project: null, screen: { kind: "in-app" } })})`);
+  await app.until(`!!${FRAME(88)} && !!${FRAME(89)}`, 20_000);
+  await app.run(`${FRAME(89)}.scrollIntoView({ block: 'end' }); true`);
+  const actions = async (n) => (await app.run(`__pill.inApp.cardActions()`)).filter((a) => a.card === id(n)).map((a) => a.payload);
+  const until = async (n) => {
+    for (let i = 0; i < 80; i++) {
+      const got = await actions(n);
+      if (got.length) return got;
+      await wait(250);
+    }
+    throw new Error(`card ${n} said nothing`);
+  };
+  const ink = (mode) => app.run(`(() => { const e = document.createElement('i'); document.querySelector('.iac-card.v2').append(e); e.style.color = 'var(--u-text)'; const c = getComputedStyle(e).color; e.remove(); return [c, document.documentElement.dataset.mode === ${J(mode)}]; })()`);
+  const [dark, isDark] = await ink("ink");
+  assert.ok(isDark);
+  assert.deepEqual(await until(89), [{ first: dark, bad: [] }], "the one in view is drawn in Dark");
+  assert.deepEqual(await actions(88), [], "the other is far enough away not to have loaded");
+  await app.run(`(localStorage.setItem('pill.theme', 'light'), dispatchEvent(new StorageEvent('storage', { key: 'pill.theme', newValue: 'light', storageArea: localStorage })), true)`);
+  await app.until(`document.documentElement.dataset.mode === 'paper'`);
+  await wait(500);
+  const [light, isLight] = await ink("paper");
+  assert.ok(isLight && light !== dark, `${light}, ${dark}`);
+  assert.deepEqual(await actions(88), [], "still not loaded as the theme changes");
+  await app.run(`${FRAME(88)}.scrollIntoView({ block: 'center' }); true`);
+  assert.deepEqual(await until(88), [{ first: light, bad: [] }], "its first words are in Light");
+  assert.equal((await actions(89)).length, 1, "the one in view kept its page");
 });
 
 test("as tall as its page, to 560px; past that there is Expand, which shows the rest", { skip, timeout: 180_000 }, async () => {

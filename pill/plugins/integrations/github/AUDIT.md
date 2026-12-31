@@ -9,21 +9,34 @@
 
 ## Pinned release
 
-- Version: 2.107.0 (tag `v2.107.0`), published 2026-12-10T22:12:56Z. It is the release returned by `GET https://api.github.com/repos/cli/cli/releases/latest` on 2026-12-13.
-- Release page: https://github.com/cli/cli/releases/tag/v2.107.0
+- Version: 2.108.0 (tag `v2.108.0`), published 2026-12-16T21:45:37Z, the latest release on 2026-12-30. It replaced 2.107.0 that day (see "Moved to 2.108.0").
+- Release page: https://github.com/cli/cli/releases/tag/v2.108.0
 
 | Platform | URL | SHA-256 |
 |---|---|---|
-| darwin_arm64 | https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_macOS_arm64.zip | 91e143fc21df77ec3130b7e68711f71075dd6aae330296f25fc8819a2f574fbe |
-| darwin_x86_64 | https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_macOS_amd64.zip | fdaeb8bc75e2af94ef5beb57723c9d7521e546070479dffa370f98de95f006be |
-| linux_x86_64 | https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz | 3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270 |
-| linux_arm64 | https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_arm64.tar.gz | 2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f |
+| darwin_arm64 | https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_macOS_arm64.zip | 1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509 |
+| darwin_x86_64 | https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_macOS_amd64.zip | 6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4 |
+| linux_x86_64 | https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz | 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e |
+| linux_arm64 | https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_arm64.tar.gz | 46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02 |
 
 Where the sums came from: the release's own checksum file
-https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_checksums.txt. Each line was also
+https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_checksums.txt. Each line was also
 cross-checked against the GitHub API asset `digest` field (`sha256:...`) of the same release; all four agree.
 
-Sandbox verification: re-checked on a clean cloud sandbox (2026-12-13). All four files were downloaded again and their SHA-256 recomputed: every sum matches the manifest. The archive listings hold the program at `gh_2.107.0_macOS_arm64/bin/gh`, `gh_2.107.0_macOS_amd64/bin/gh`, `gh_2.107.0_linux_amd64/bin/gh` and `gh_2.107.0_linux_arm64/bin/gh`. The manifest also passes the manifest JSON schema (python-jsonschema and ajv, Draft 2020-12) and `IntegrationManifest::from_json` + `check(None, allow_built_in = true)`; the re-verification after the hardening fixes is under Hardening fixes below.
+Sandbox verification: checked in a clean cloud sandbox (2026-12-30). All four files, and the Windows one below, were downloaded and their SHA-256 computed: every sum matches the manifest. The archive listings hold the program at `gh_2.108.0_macOS_arm64/bin/gh`, `gh_2.108.0_macOS_amd64/bin/gh`, `gh_2.108.0_linux_amd64/bin/gh` and `gh_2.108.0_linux_arm64/bin/gh`. On 2026-12-13 the manifest, then at 2.107.0, also passed the manifest JSON schema (python-jsonschema and ajv, Draft 2020-12) and `IntegrationManifest::from_json` + `check(None, allow_built_in = true)`; the re-verification after the hardening fixes is under Hardening fixes below.
+### Moved to 2.108.0 (2026-12-30)
+
+2.108.0 fixes two low advisories: `GHSA-jxhj-jfw3-9f2v` (a local file name taken as an `scp` option by `gh codespace cp`, <= 2.107.0) and `GHSA-pm92-hqc9-6v6p` (an extension's own manifest could redirect `gh extension upgrade`; listed for <= 2.105.0, fixed in 2.108.0). Both commands are blocked here. No published advisory covers 2.108.0.
+
+**Sign-in asks for a token that does not expire (`--no-expiring`).** 2.108.0 asks for expiring credentials unless told not to (`expiring_credentials` now defaults to `enabled`, `internal/config/config.go`), and renews them only in its own store. The node hands each run the token from `hosts.yml` as `GH_TOKEN` (see Known gaps), which gh never renews, so an expiring one would stop working once it ran out. `login_args` therefore passes `--no-expiring`, which 2.108.0 adds and 2.107.0 refuses as unknown. It is a preference: a host set up to issue only expiring tokens still does. A profile signed in before is not touched: its token is the kind that does not expire. The hub does not check the installed `gh`'s version before it starts `auth login`, so on a machine connected before the pin moved, two kinds of sign-in fail with gh's unknown-flag error for `--no-expiring` until the reconciler has installed 2.108.0: "Sign in again" on an existing profile, and one an agent starts (`integration_owner_step_start`, or `integration_owner_step` with `login`). A first sign-in or another account added in Settings installs the pinned `gh` first, and stops there if that fails. Existing sign-ins are untouched.
+
+Compared with 2.107.0, on the pinned Linux build and in the source between the two tags:
+
+- The same 241 commands. No option differs but that one: `--expiring` is now hidden and deprecated in its favour. `gh event` also takes a new event type, for comments on a pull request.
+- `auth login` with these flags (and the scope `repo` alone) starts the device flow and prints a one-time code; it was not completed with an account. `api user` with a made-up token answers HTTP 401.
+- `search prs`, `pr view`, `run list` and `release list` print the same `--json` field names, so the triggers read what they did.
+- The links and line numbers in this file point at `v2.107.0`, where they were read. Of the files they name, these changed: `config.go`, `auth/login/login.go`, `auth/shared/login_flow.go` and `auth/refresh/refresh.go` for the new default and its messages, `auth/status/status.go` and `auth/token/token.go` in help text, `skills/install/install.go` (blocked) and `go.mod`.
+
 ## Install strategy
 
 `github_release`. GitHub publishes plain archives per platform with a checksum file, built by goreleaser
@@ -35,10 +48,10 @@ the `.pkg`, `.msi`, `.deb` and `.rpm` installers are not.
 
 | Platform | Program path inside the archive |
 |---|---|
-| darwin_arm64 | `gh_2.107.0_macOS_arm64/bin/gh` |
-| darwin_x86_64 | `gh_2.107.0_macOS_amd64/bin/gh` |
-| linux_x86_64 | `gh_2.107.0_linux_amd64/bin/gh` |
-| linux_arm64 | `gh_2.107.0_linux_arm64/bin/gh` |
+| darwin_arm64 | `gh_2.108.0_macOS_arm64/bin/gh` |
+| darwin_x86_64 | `gh_2.108.0_macOS_amd64/bin/gh` |
+| linux_x86_64 | `gh_2.108.0_linux_amd64/bin/gh` |
+| linux_arm64 | `gh_2.108.0_linux_arm64/bin/gh` |
 
 ## Telemetry & self-update
 
@@ -105,7 +118,7 @@ Not listed: `cafe.github.com` (telemetry, disabled) and `gist.github.com` (only 
   agent may run. The device endpoint is `https://github.com/login/device/code` and the
   token endpoint `https://github.com/login/oauth/access_token` (cli/oauth `NewGitHubHost`, oauth.go#L43-L45). The device flow
   needs no client secret. gh uses `DetectFlow`, which tries the device flow first (oauth.go `DetectFlow`, #L105-L106).
-- `login_args`: `gh auth login --hostname github.com --web --git-protocol https --insecure-storage --scopes <the scopes above, comma-joined>`. `--insecure-storage`
+- `login_args`: `gh auth login --hostname github.com --web --git-protocol https --insecure-storage --no-expiring --scopes <the scopes above, comma-joined>`. `--insecure-storage`
   (https://github.com/cli/cli/blob/v2.107.0/pkg/cmd/auth/login/login.go#L194 , passed as `SecureStorage: !opts.InsecureStorage` at #L289)
   keeps the token in the profile's `hosts.yml` (internal/config/config.go#L556-L560) instead of the member's keychain item
   `gh:github.com`/<login> (#L548-L550), which the member's own gh would share. With prompts off (`GH_PROMPT_DISABLED`)
@@ -377,8 +390,8 @@ Owner directive: an agent reaches everything gh does, through the same gates.
 
 ## Windows (added 2026-12-27)
 
-`windows_x86_64` is [gh_2.107.0_windows_amd64.zip](https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.zip), SHA-256 `c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135`, computed over the download and equal to the one its publisher gives. The program is `bin/gh.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+`windows_x86_64` is [gh_2.108.0_windows_amd64.zip](https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_windows_amd64.zip), SHA-256 `fbf16c540c4c167fd0b55da15e52cd62ee47a36bdb54e3092583699eff301ef7`, computed over the download and equal to the one its publisher gives. The program is `bin/gh.exe`. 2.107.0's imported no Visual C++ runtime (`objdump -p`), which a clean Windows lacks; 2.108.0's was not looked at again. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
 gh's keyring there is Windows Credential Manager, the signed-in person's own, which moving those folders does not move. What Known gaps says of the member's login keychain under Keyring sharing holds of it: a profile's sign-in keeps its token in its own `hosts.yml` and a run is handed that one as `GH_TOKEN`, but a profile with no token of its own runs on gh's own lookup (`ActiveToken`), which finds the person's stored sign-in.
 
-Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. The profile's check ran `gh api user`, which asked for a sign-in; no account was signed in, so the device-code sign-in is still untried there.
+2.107.0 was run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. The profile's check ran `gh api user`, which asked for a sign-in; no account was signed in, so the device-code sign-in is still untried there.

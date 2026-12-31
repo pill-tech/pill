@@ -832,6 +832,17 @@ test("sandbox host page: a frame loads it by address on a channel of its own and
   assert.equal(sent.length, 1, "a frame stopped before it was ready is handed nothing");
   assert.equal(handed, 1, "and never told it started");
   assert.equal(listeners.size, 0);
+  // A page given as a function is asked for once, as its own frame says it is ready: what it says is of then.
+  let theme = "old";
+  let asked = 0;
+  SF.handDoc(el, ch, () => (asked++, Promise.resolve(`<p>${theme}</p>`)), ear, () => handed++);
+  fire(win, { type: "pill-frame-ready", channel: "ef".repeat(16) });
+  assert.equal(asked, 0, "not asked for before the frame is ready");
+  theme = "new";
+  fire(win, { type: "pill-frame-ready", channel: ch });
+  fire(win, { type: "pill-frame-ready", channel: ch });
+  await Promise.resolve();
+  assert.deepEqual([asked, handed, sent.length, sent.at(-1)[0].html], [1, 2, 2, "<p>new</p>"]);
   // Emptied to about:blank, never to a srcdoc page (which would take the app's policy).
   const attrs = new Map([["srcdoc", "<p>old</p>"]]);
   const frame = { removeAttribute: (n) => attrs.delete(n), src: "/sandbox/frame.html#x" };

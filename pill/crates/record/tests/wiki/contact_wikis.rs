@@ -337,6 +337,7 @@ fn a_trusted_person_reads_the_trusted_circles_wikis_and_writes_their_own_alone()
     // Pin, Hive Review and watched paths are never a contact's.
     assert!(matches!(s.w.refused(tara.clone(), Command::WikiPin(WikiPin { contact: Some(s.tara.clone()), slug: "plans".into(), pinned: true, ..Default::default() })), Rejected::NotAllowed { .. }));
     assert!(matches!(s.w.refused(tara.clone(), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { paths: vec!["a".into()], ..Default::default() })), Rejected::NotAllowed { .. }));
+    assert!(matches!(s.w.refused(tara.clone(), Command::WikiClearReview(WikiClearReview { slug: Some("plans".into()), ..Default::default() })), Rejected::NotAllowed { .. }));
 }
 
 /// WB-3F residual r3: a contact's conversation with no tag (a channel
@@ -378,6 +379,15 @@ fn an_untagged_contacts_conversation_splits_no_projects_page_and_learns_of_none(
     assert!(not_allowed(&there).contains("reads and writes contact wikis alone, never a project's"), "{there}");
     assert!(!not_allowed(&there).contains("can't do that"), "the guard of tagged conversations never fired: {there}");
     assert!(s.w.store.all::<WikiPage>().unwrap().iter().all(|page| page.slug != "guide/a"), "nothing split");
+    // Nor is a review mark made or withdrawn, or learned of.
+    let check = |id: &ProjectId| Command::WikiCheckWatchPaths(WikiCheckWatchPaths { project: Some(id.clone()), paths: vec!["src/a.rs".into()], ..Default::default() });
+    let clear = |id: &ProjectId| Command::WikiClearReview(WikiClearReview { project: Some(id.clone()), slug: Some("guide".into()), ..Default::default() });
+    let nowhere = ProjectId::parse("prj_01JD0000000000000000000099").unwrap();
+    for (real, unreal) in [(check(&p), check(&nowhere)), (clear(&p), clear(&nowhere))] {
+        let (there, gone) = (s.w.refused(World::agent(&theirs), real), s.w.refused(World::agent(&theirs), unreal));
+        assert_eq!(not_allowed(&there), not_allowed(&gone), "an oracle: {there} / {gone}");
+        assert!(not_allowed(&there).contains("reads and writes contact wikis alone, never a project's"), "{there}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

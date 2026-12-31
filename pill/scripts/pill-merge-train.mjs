@@ -235,6 +235,12 @@ export const PILL_DEPLOY_SURFACE = Object.freeze([
   "pill/e2e/lib/install.mjs",
 ]);
 /**
+ * The macOS signing scripts' offline test, and what it checks that is no script of its own name: pill-dictation-worker's
+ * entitlements (that one key, given to no other program), and macos-sign.sh, which refuses them to any other.
+ */
+export const SIGN_MACOS_TEST = "pill/scripts/tests/sign-macos-tarballs.sh";
+export const SIGN_MACOS_SURFACE = Object.freeze(["pill/crates/dictation-worker/pill-dictation-worker.entitlements", "pill/scripts/macos-sign.sh"]);
+/**
  * The prebuilt Office WASM's light check (SHA256SUMS + the SOURCES fingerprint,
  * no build) and its own test. Run from pill/.
  */
@@ -1391,6 +1397,14 @@ export const AGENT_SKILL_PKG = "pill/agent-skill";
 export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mjs", scans: /^src\/.+\.[cm]?[jt]sx?$/, says: /iframe/i });
 
 /**
+ * pill-link's vectors, which the client packages' tests (`test/*.test.mjs`, `test/*.test.ts`) hold their TypeScript to,
+ * as the crypto crate's hold the Rust: a change to one plans the tests that name it (planVerification), found by
+ * reading them, so no table can miss one. `skip`: the tests that start a real relay or hub (Rust builds) say so in
+ * their names, as CI's "Sync client pill.link tests (no hub)" relies on too.
+ */
+export const CLIENT_VECTORS = Object.freeze({ files: /^pill\/(vendor\/pill-link\/web\/test\/vectors[^/]*\.json)$/, skip: "the real hub" });
+
+/**
  * The checks a change to `files` needs, scoped to what it touched.
  * `fs` answers questions about the tree being verified:
  *   exists(path), readJson(path), listDir(path), readText(path)
@@ -1413,6 +1427,8 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  * plans that table's drift guard (MOBILE_READS_GUARD).
  * A client script that says `iframe` plans its package's test of every frame
  * (FRAME_TEST), beside the tests that name the script.
+ * One of pill-link's vectors files (CLIENT_VECTORS) plans the client packages'
+ * tests that name it, beside the crypto crate's.
  * A file another crate's tests read at run time (RUNTIME_READS: a
  * `CARGO_MANIFEST_DIR` join, as pill-hub's sidebar_page_smoke.rs reads the
  * app's route.ts) plans just the test target that reads it (`--test`,
@@ -1430,6 +1446,10 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  * vm/wire) that links, itself or through others, such a crate or any crate
  * of such a manifest's workspace: pill/Cargo.toml's (pill-proto), but not
  * the root Cargo.toml's, whose zeron-* crates only pill-node links.
+ *
+ * A crate its workspace excludes (EXCLUDED_CRATES: the vendored keepass) can't
+ * be tested there: a change to it plans the crate that builds it by path and
+ * holds our tests of it (pill-vault-sync).
  *
  * A workspace root that is a package too (pill-node's): a change to its own
  * Cargo.toml or Cargo.lock reaches every member, but plans only that
@@ -1490,6 +1510,24 @@ export function planVerification(files, fs, plan = {}) {
       // Strict as `npm test` and green-main-watch: a CDP deviceScaleFactor other than the launch's throws (app test/browser.mjs).
       add({ name: `${pkg}: node tests (${tests.size})`, cmd: `PILL_DSF_STRICT=1 node --test --test-concurrency=1 --test-timeout=180000 ${[...tests].sort().map(sh).join(" ")}`, ...js });
     }
+  }
+
+  // pill-link's vectors: the client tests that read them, on every lane.
+  const vectors = files.map((f) => CLIENT_VECTORS.files.exec(f)?.[1]).filter(Boolean);
+  for (const name of vectors.length > 0 ? fs.listDir("pill/client") : []) {
+    const pkg = `pill/client/${name}`;
+    if (!fs.exists(`${pkg}/package.json`)) continue;
+    const tests = fs.listDir(`${pkg}/test`).filter((n) => /\.test\.(?:mjs|ts)$/.test(n)).filter((n) => {
+      const text = fs.readText(`${pkg}/test/${n}`) || "";
+      return vectors.some((v) => text.includes(v));
+    });
+    if (tests.length === 0) continue;
+    const forceCi = files.includes(`${pkg}/package.json`) || files.includes(`${pkg}/package-lock.json`);
+    const js = { cwd: pkg, pkg, forceCi, prepPkgs: [...siblingPackages(pkg, fs), pkg], keys: [`js:${pkg}`] };
+    // The TypeScript ones run as built (client/sync's, into dist/); client/app's compile what they load themselves.
+    if (tests.some((n) => n.endsWith(".ts"))) add({ name: `${pkg}: build`, cmd: "npm run build", ...js });
+    const run = tests.map((n) => (n.endsWith(".ts") ? `dist/test/${n.slice(0, -3)}.js` : `test/${n}`));
+    add({ name: `${pkg}: tests that read pill-link's vectors (${run.length})`, cmd: `node --test --test-concurrency=1 --test-timeout=180000 --test-skip-pattern=${sh(CLIENT_VECTORS.skip)} ${run.map(sh).join(" ")}`, ...js });
   }
 
   // pill/mobile: the shell's static checks (every scripts/*.test.mjs: the iOS Swift read as text, beside the installed
@@ -1559,6 +1597,9 @@ export function planVerification(files, fs, plan = {}) {
   if (files.some((f) => WINDOWS_DESKTOP_SURFACE.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s))) && fs.exists(WINDOWS_DESKTOP_TEST)) {
     add({ name: "pill/scripts: build-windows-desktop.sh", cwd: ".", cmd: `bash ${sh(WINDOWS_DESKTOP_TEST)}`, keys: ["scripts:build-windows-desktop"] });
   }
+  if (files.some((f) => SIGN_MACOS_SURFACE.includes(f)) && fs.exists(SIGN_MACOS_TEST)) {
+    add({ name: "pill/scripts: sign-macos-tarballs.sh", cwd: ".", cmd: `bash ${sh(SIGN_MACOS_TEST)}`, keys: ["scripts:sign-macos-tarballs"] });
+  }
   // Likewise: a change that breaks the split, or the gate a ruleset requires, is stopped before main has it.
   if (files.some((f) => OFFLINE_SHARDS_SURFACE.includes(f)) && fs.exists(OFFLINE_SHARDS_TEST)) {
     add({ name: "pill/scripts: offline-tests.sh", cwd: ".", cmd: `bash ${sh(OFFLINE_SHARDS_TEST)}`, keys: ["scripts:offline-tests"] });
@@ -1623,11 +1664,15 @@ export function planVerification(files, fs, plan = {}) {
   const ownWorkspaceFiles = new Set();
   // crate name -> its changed files, to tell a test-target-only change (C-leaf scoping).
   const crateFiles = new Map();
-  // The crate a folder is in (crateOf, by folder): a batch's many files in one folder walk up once.
+  // The crate a folder's changes plan (crateOf, by folder; for one in EXCLUDED_CRATES, the crate that tests it): a
+  // batch's many files in one folder walk up once.
   const crateByDir = new Map();
   const crateOfCached = (file) => {
     const dir = dirname(file);
-    if (!crateByDir.has(dir)) crateByDir.set(dir, crateOf(file, fs));
+    if (!crateByDir.has(dir)) {
+      const testedBy = EXCLUDED_CRATES.find(([excluded]) => `${dir}/`.startsWith(`${excluded}/`))?.[1];
+      crateByDir.set(dir, crateOf(testedBy ? `${testedBy}/Cargo.toml` : file, fs));
+    }
     return crateByDir.get(dir);
   };
   // The crate in a folder COMPILED_IN_ELSEWHERE names, once each.
@@ -1825,7 +1870,7 @@ export function planVerification(files, fs, plan = {}) {
 
 /** The crates of the programs Pill ships for Windows: their build scripts share pill/crates/win_versioninfo.rs. */
 const WINDOWS_PROGRAM_CRATES = Object.freeze([
-  "pill/crates/gateway", "pill/crates/hub", "pill/crates/node", "pill/crates/node/vm/krun", "pill/crates/plugin",
+  "pill/crates/dictation-worker", "pill/crates/gateway", "pill/crates/hub", "pill/crates/node", "pill/crates/node/vm/krun", "pill/crates/plugin",
   "pill/crates/sandbox-blaxel", "pill/crates/sandbox-boat", "pill/crates/sandbox-boxd",
   "pill/crates/sandbox-daytona", "pill/crates/sandbox-e2b", "pill/crates/sandbox-instabox",
   "pill/crates/sandbox-modal", "pill/crates/sandbox-morph", "pill/crates/sandbox-sprites", "pill/crates/shim",
@@ -1877,6 +1922,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/client/app/test/fixtures/telegram-before-in-app-login.json", ["pill/crates/hub"]],
   // pill-hub's sidebar_page_lint tests compile in this one fixture, not the folder (#40235).
   ["pill/client/app/test/fixtures/sidebar-pages-lint.json", ["pill/crates/hub"]],
+  // They lint this one demo View too, not the folder.
+  ["pill/client/app/demo/views/pull-requests/index.html", ["pill/crates/hub"]],
   // The page a sign-in comes back to: pill-proto's tests hold its look, pill-hub's the hashes its policy pins.
   ["pill/client/app/public/oauth/callback.html", ["pill/crates/hub", "pill/crates/proto"]],
   ["pill/mobile/test-vectors/", ["pill/crates/hub"]],
@@ -1889,6 +1936,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/desktop/tauri.windows.conf.json", ["pill/crates/shim"]],
   ["pill/vendor/pill-link/web/test/vectors.json", ["pill/vendor/pill-link/crates/crypto"]],
   ["pill/vendor/pill-link/web/test/vectors-v2.json", ["pill/vendor/pill-link/crates/crypto"]],
+  ["pill/vendor/pill-link/web/test/vectors-v3.json", ["pill/vendor/pill-link/crates/crypto"]],
   // In another crate.
   ["crates/proto/src/agent.rs", ["pill/crates/hub"]],
   ["crates/harness/src/acp/mod.rs", ["pill/crates/hub"]],
@@ -1914,6 +1962,9 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   // What a Stripe Link spend may be, one table for the three that check it.
   ["pill/crates/proto/fixtures/link-spend-amounts.json", ["pill/crates/hub", "pill/crates/record"]],
   ["pill/crates/proto/src/card_payloads_kept.txt", ["pill/crates/hub"]],
+  // How keys are found in a job's text: pill-record's upkeep test holds its rules' version to these sources.
+  ["pill/crates/proto/src/link_tokens.rs", ["pill/crates/record"]],
+  ["pill/crates/proto/src/userinfo.rs", ["pill/crates/record"]],
   ["pill/crates/proto/src/wire.rs", ["pill/crates/release"]],
   ["pill/crates/record/tests/common/", ["pill/crates/hub"]],
   // pill-hub's local_key tests look in this one for each call they expect tried, not the folder.
@@ -1922,6 +1973,19 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/desktop/src/oauth_capture.rs", ["pill/crates/proto"]],
   // The stack scan compiles in the crypto crate's channel (#[path]), to reach what it keeps to itself.
   ["pill/vendor/pill-link/crates/crypto/src/channel.rs", ["pill/scripts/pill-link-stack-scan"]],
+]);
+
+/**
+ * Crates their workspace leaves out (`exclude`) that are no workspace of their
+ * own: another project's, vendored, which `cargo nextest run -p` refuses there
+ * ("requires dev-dependencies and is not a member of the workspace"). A change
+ * to one plans the clippy and tests of the crate that builds it by path and
+ * holds our tests of it instead. `[crate folder, that crate's folder]`; a test
+ * holds this to the tree's `exclude`s.
+ */
+export const EXCLUDED_CRATES = Object.freeze([
+  // KeePassXC databases: keepassxc.rs's tests (history_versions_*) cover our fix to it.
+  ["pill/vendor/keepass", "pill/crates/vault-sync"],
 ]);
 
 /** The merge train's test of COMPILED_IN_ELSEWHERE against the tree, and the name pattern that runs it alone. */
@@ -1968,7 +2032,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/client/app/src/onboarding/data.ts", ["pill/crates/hub/tests/walls/local_key_gate.rs"]],
   ["pill/client/app/src/route.ts", ["pill/crates/hub/src/sidebar_page_smoke.rs"]],
   ["pill/client/app/src/settings/briefs.ts", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/client/app/src/settings/integrations/catalog.ts", ["pill/crates/hub/src/integrations.rs"]],
+  ["pill/client/app/src/settings/integrations/catalog.ts", ["pill/crates/hub/src/integrations/tests/catalog.rs"]],
   // The stub-vs-bridge parity test joins the folder with types.ts and bridge.ts (#38183).
   ["pill/client/app/src/sidebar-pages/", ["pill/crates/hub/src/sidebar_page_smoke.rs"]],
   ["pill/client/app/src/sidebar-pages/frame.ts", ["pill/crates/hub/src/sidebar_page_smoke.rs", "pill/crates/hub/tests/sidebar_page_smoke.rs"]],
@@ -1977,10 +2041,10 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/crates/hub/src/sandboxes.rs", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/crates/node/src/node.rs", ["crates/harness/tests/harness_contracts.rs"]],
   ["pill/crates/plugin/tests/fixtures/spec2/", ["pill/crates/hub/tests/channels/released_files.rs", "pill/crates/hub/tests/channels/sendblue_spec2.rs", "pill/crates/hub/tests/channels/staged_reads.rs"]],
-  ["pill/crates/plugin/tests/fixtures/webhook-channel/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/channels/channel_actions.rs", "pill/crates/hub/tests/channels/channel_cards.rs", "pill/crates/hub/tests/channels/channel_check.rs", "pill/crates/hub/tests/channels/channel_files.rs", "pill/crates/hub/tests/channels/channel_location.rs", "pill/crates/hub/tests/channels/channel_react.rs", "pill/crates/hub/tests/channels/channel_send.rs", "pill/crates/hub/tests/channels/channel_steer.rs", "pill/crates/hub/tests/channels/channels.rs", "pill/crates/hub/tests/channels/pair_finish_lane.rs", "pill/crates/hub/tests/nodes/places.rs", "pill/crates/hub/tests/restarts/startup_gate.rs"]],
+  ["pill/crates/plugin/tests/fixtures/webhook-channel/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/channels/channel_actions.rs", "pill/crates/hub/tests/channels/channel_cards.rs", "pill/crates/hub/tests/channels/channel_check.rs", "pill/crates/hub/tests/channels/channel_files.rs", "pill/crates/hub/tests/channels/channel_location.rs", "pill/crates/hub/tests/channels/channel_react.rs", "pill/crates/hub/tests/channels/channel_send.rs", "pill/crates/hub/tests/channels/channel_steer.rs", "pill/crates/hub/tests/channels/channels.rs", "pill/crates/hub/tests/channels/pair_finish_lane.rs", "pill/crates/hub/tests/duplicate_work/call_admission.rs", "pill/crates/hub/tests/nodes/places.rs", "pill/crates/hub/tests/restarts/startup_gate.rs"]],
   // The bridge's test looks each row type's fields up in the protocol's own source, wherever it is.
   ["pill/crates/proto/src/", ["pill/crates/hub/src/sidebar_page_bridge.rs"]],
-  ["pill/crates/proto/tests/fixtures/bsk/", ["pill/crates/hub/src/integrations.rs", "pill/crates/node/src/integrations.rs"]],
+  ["pill/crates/proto/tests/fixtures/bsk/", ["pill/crates/hub/src/integrations/tests/setup.rs", "pill/crates/node/src/integrations.rs"]],
   ["pill/desktop/Info.plist", ["pill/crates/node/src/update.rs"]],
   ["pill/mobile/test-vectors/ota-verify-vectors.json", ["pill/crates/release/tests/ota_vectors.rs"]],
   ["pill/packaging/macos-node/Info.plist", ["pill/crates/node/src/cua/os_permissions/macos.rs", "pill/crates/node/src/update.rs"]],
@@ -1990,11 +2054,14 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/apple-calendar/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/apple-notes/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/aws/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/src/integration.rs", "pill/crates/plugin/tests/aws_integration.rs", "pill/crates/plugin/tests/macos_pkg.rs"]],
+  ["pill/plugins/integrations/better-stack/pill-plugin.json", ["pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs"]],
   ["pill/plugins/integrations/betterleaks/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/bigcapital/pill-plugin.json", ["pill/crates/plugin/tests/bigcapital_books.rs"]],
   ["pill/plugins/integrations/browser-use-cloud/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/retention_e2e.rs"]],
   ["pill/plugins/integrations/cloudflare/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/node/src/integrations.rs", "pill/crates/plugin/tests/cloudflare_integration.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/contabo/", ["pill/crates/plugin/tests/secret_config_file.rs"]],
+  ["pill/plugins/integrations/conftest/", ["pill/crates/plugin/tests/pinned_config_file.rs"]],
+  ["pill/plugins/integrations/conftest/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/contabo/", ["pill/crates/plugin/tests/pinned_config_file.rs", "pill/crates/plugin/tests/secret_config_file.rs"]],
   ["pill/plugins/integrations/contabo/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/courtlistener/", ["pill/crates/hub/tests/retention_e2e.rs"]],
   ["pill/plugins/integrations/dropbox/", ["pill/crates/plugin/tests/remote_mcp_oauth.rs"]],
@@ -2002,16 +2069,16 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/emails/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/ffmpeg/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/flighty/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations/tests/catalog.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/google-analytics/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
-  ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs", "pill/crates/hub/tests/integration_subscriptions.rs"]],
-  ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
+  ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/jira/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs"]],
   ["pill/plugins/integrations/microsoft-365/pill-plugin.json", ["pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs"]],
-  ["pill/plugins/integrations/notion/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/tests/integration_subscriptions.rs"]],
+  ["pill/plugins/integrations/notion/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integration_triggers.rs"]],
   ["pill/plugins/integrations/opentofu/AUDIT.md", ["pill/crates/plugin/tests/builtin_blocked_flags.rs"]],
   ["pill/plugins/integrations/pandoc/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/integrations/perplexity/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/src/mcp_proxy.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/integrations/perplexity/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations/tests/planning.rs", "pill/crates/hub/src/integrations/tests/tools.rs", "pill/crates/hub/src/mcp_proxy.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/quickbooks/pill-plugin.json", ["pill/crates/hub/tests/oauth_broker_cli.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/replicate/AUDIT.md", ["pill/crates/plugin/tests/macos_wave2d.rs"]],
   ["pill/plugins/integrations/run-cloud/", ["pill/crates/proto/tests/integration_sessions.rs"]],
@@ -2029,12 +2096,12 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/your-browser/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/a3b2_profiles.rs"]],
   ["pill/plugins/integrations/zendesk/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/integrations/zoho-cliq/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
-  ["pill/plugins/linq/", ["pill/crates/plugin/src/bin/pill-linq.rs"]],
+  ["pill/plugins/linq/", ["pill/crates/hub/src/channels.rs", "pill/crates/plugin/src/bin/pill-linq.rs"]],
   ["pill/plugins/photon/", ["pill/crates/plugin/src/bin/pill-photon.rs"]],
   ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/src/notifications/tests.rs", "pill/crates/hub/tests/channels/replies.rs"]],
   ["pill/plugins/template-integration/README.md", ["pill/crates/plugin/tests/agent_managed_nodes.rs"]],
   ["pill/plugins/template-integration/icon.svg", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/src/integrations/vault_lease.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/sandbox_links/vm_files_confinement.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations/tests/planning.rs", "pill/crates/hub/src/integrations/tests/setup.rs", "pill/crates/hub/src/integrations/tests/tools.rs", "pill/crates/hub/src/integrations/vault_lease.rs", "pill/crates/hub/tests/integration_triggers.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/sandbox_links/vm_files_confinement.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/audit-integrations.mjs", ["pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/mcp_triggers_w3v3b.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/harness-smoke-install.sh", ["crates/harness/tests/harness_contracts.rs"]],
   ["pill/scripts/install.sh", ["pill/crates/hub/src/config.rs", "pill/crates/plugin/tests/tui/shots.rs", "pill/crates/tui/src/host.rs"]],
@@ -2053,7 +2120,7 @@ export const RUNTIME_READS_LEFT_TO_CI = Object.freeze([
   // is RUNTIME_READS'.
   ["pill/plugins", "*", "the built-in catalog, read whole"],
   ["pill/plugins/integrations", "*", "the built-in integrations, read whole"],
-  ["pill/client/app/src/settings/integrations/roster.gen.ts", ["pill/crates/hub/src/integrations.rs"], "written from every built-in's manifest, so as they are"],
+  ["pill/client/app/src/settings/integrations/roster.gen.ts", ["pill/crates/hub/src/integrations/tests/catalog.rs"], "written from every built-in's manifest, so as they are"],
   ["pill/client/app/src/settings/integrations/said", ["pill/crates/hub/tests/tools/telemetry.rs"], "scanned with the rest of pill/, which is left too"],
   // Joined with install.sh and install.ps1 alone, which COMPILED_IN_ELSEWHERE plans pill-release for.
   ["pill/scripts", ["pill/crates/release-sign/tests/console.rs", "pill/crates/release/tests/cli.rs"], "the installers' folder"],
@@ -2318,7 +2385,8 @@ export const COMPILED_IN_FILES = Object.freeze(["pill/desktop/Pill.entitlements"
 /**
  * A file in a crate that is never compiled in: its Markdown docs, git's own
  * ignore/attributes files, and codesigning entitlements (read by
- * macos-sign.sh, checked by the pill-deploy suite: PILL_DEPLOY_SURFACE).
+ * macos-sign.sh, checked by the pill-deploy suite and the signing scripts'
+ * test: PILL_DEPLOY_SURFACE, SIGN_MACOS_SURFACE).
  * Anything under a compiled-in folder (COMPILED_IN_DIRS: `assets/`,
  * `fixtures/`, `templates/`, ...) is compiled in, Markdown too (zeron-engine's
  * `assets/plugin-guides/*.md`), and so is a file COMPILED_IN_FILES names.
@@ -3700,8 +3768,10 @@ export class CliBoard {
     const answer = this.#call(["cmd", "item.close", JSON.stringify({ item, proof: { kind: "manual", note } })]);
     return answer.ok === true ? { ok: true } : { ok: false, error: errorText(answer) };
   }
-  checkWatchPaths(paths, commit) {
+  /** `repo` (`owner/name`): the one they are in, so another repository's pages of the same path are left alone. */
+  checkWatchPaths(paths, commit, repo) {
     const args = { paths, commit };
+    if (repo) args.repo = repo;
     if (this.project) args.project = this.project;
     const answer = this.#call(["cmd", "wiki.check_watch_paths", JSON.stringify(args)]);
     return answer.ok === true ? { ok: true } : { ok: false, error: errorText(answer) };
@@ -4446,7 +4516,7 @@ export function runBatch(opts, deps) {
     }
     for (const f of stack.generated || []) paths.add(f);
     if (paths.size > 0) {
-      const res = board.checkWatchPaths([...paths].sort(), head);
+      const res = board.checkWatchPaths([...paths].sort(), head, mergedRepo(stack.merged));
       if (!res.ok) log(`wiki watch paths: ${res.error}`);
     }
     return summary;
@@ -4571,6 +4641,13 @@ export function verifyAndBisect({ git, base, live, stack: given = null, build, v
     current = stack.merged.map((m) => m.cand);
   }
   return { live: [], stack: emptyStack(base), ejected, deferred };
+}
+
+/** The repository every merged candidate's `repo` label names (`owner/name`); none when one names none, or another. */
+export function mergedRepo(merged) {
+  const repos = new Set(merged.map((m) => String(m.cand.labels.repo ?? "").trim().toLowerCase()));
+  const [repo] = repos;
+  return repos.size === 1 && /^[\w.-]+(\/[\w.-]+)+$/.test(repo) ? repo : undefined;
 }
 
 function mergedEntry(m, head) {

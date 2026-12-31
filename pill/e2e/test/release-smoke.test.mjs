@@ -1,0 +1,232 @@
+// The release gate's own judgements: its arguments, the model each harness runs, when a turn passed.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { ROUTER_HARNESSES, candidateModels, checkModel, crashesIn, failedTries, isolationSaid, judgeTurn, modelsNoted, parseArgs, pooled, saidHi, verdict } from "../lib/release-smoke.mjs";
+
+const path = (p) => fileURLToPath(new URL(p, import.meta.url));
+const NEEDED = ["--hub", "h", "--node", "n", "--router", "http://127.0.0.1:8317"];
+
+test("the harnesses are the ones the hub serves from pill-router", () => {
+  const src = readFileSync(path("../../crates/record/src/reduce/account.rs"), "utf8");
+  const list = src.match(/const PILL_ROUTER_SHIPPED: &\[&str\] = &\[([^\]]*)\]/)[1];
+  assert.deepEqual([...ROUTER_HARNESSES].sort(), [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort());
+});
+
+test("arguments: defaults, and what is refused", () => {
+  const got = parseArgs([...NEEDED.slice(0, 5), "http://127.0.0.1:8317//"], "linux");
+  assert.equal(got.router, "http://127.0.0.1:8317");
+  assert.deepEqual(got.harnesses, ROUTER_HARNESSES);
+  assert.equal(got.guard, "strict");
+  assert.equal(parseArgs(NEEDED, "darwin").guard, "attributed");
+  assert.equal(got.strictIsolation, false);
+  assert.equal(parseArgs([...NEEDED, "--strict-isolation"]).strictIsolation, true);
+  assert.deepEqual(parseArgs([...NEEDED, "--harnesses", "pi, codex,pi"]).harnesses, ["pi", "codex"]);
+  for (const bad of [["--hub", "h"], [...NEEDED, "--harnesses", "cursor"], [...NEEDED, "--harnesses", ","], [...NEEDED, "--turn-ms", "soon"], [...NEEDED, "--guard", "off"], [...NEEDED, "--out"], [...NEEDED, "--what"], [...NEEDED, "stray"]]) assert.throws(() => parseArgs(bad), Error, bad.join(" "));
+});
+
+test("a bad call exits 2 and starts nothing", () => {
+  const r = spawnSync(process.execPath, [path("../release-os-harness-smoke.mjs"), "--hub", "/no/such/pill-hub", "--node", "/no/such/pill-node", "--router", "http://127.0.0.1:9"], { encoding: "utf8" });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /no file at \/no\/such\/pill-hub/);
+});
+
+const model = (id, harnesses, wires, more = {}) => ({ id, available: true, dry: false, image_generation: false, recommended_harnesses: harnesses, wires, ...more });
+const CLAUDE = [["claude-code", "opencode", "pi"], ["anthropic", "openai_chat"]];
+const GPT = [["codex", "opencode", "pi"], ["openai_responses", "openai_chat"]];
+const LEASED = [["antigravity"], ["antigravity_grant"]];
+const OPEN = [["opencode", "pi", "muse"], ["openai_chat"]];
+
+test("models: named for the harness, in a wire it speaks, served now, small and newest first", () => {
+  const caps = {
+    models: [
+      model("claude-opus-5-6", ...CLAUDE),
+      model("claude-haiku-4-5-20251001", ...CLAUDE),
+      model("claude-haiku-5-5", ...CLAUDE),
+      model("gpt-5.6-luna", ...GPT),
+      model("gpt-6-luna", ...GPT),
+      model("gpt-7-luna", ...GPT, { available: false }),
+      model("gpt-8-luna", ...GPT, { dry: true }),
+      model("gemini-4-neon", ...LEASED),
+      model("gemini-4-hydrogen-high", ...LEASED),
+      model("gemini-4-hydrogen", ...LEASED),
+      model("gemini-nano-banana-3", ["antigravity"], [], { image_generation: true }),
+      model("glm-5.3-flash", ...OPEN),
+      model("kimi-k3", ...OPEN),
+    ],
+  };
+  const of = (harness, synced) => candidateModels(harness, caps, synced).models;
+  assert.deepEqual(of("claude-code"), ["claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-opus-5-6"]);
+  assert.deepEqual(of("codex"), ["gpt-6-luna", "gpt-5.6-luna"]);
+  assert.deepEqual(of("codex-security"), of("codex"));
+  assert.deepEqual(of("antigravity"), ["gemini-4-hydrogen", "gemini-4-hydrogen-high", "gemini-4-neon"]);
+  assert.equal(of("pi")[0], "glm-5.3-flash");
+  assert.deepEqual(of("codex", ["gpt-5.6-luna"]), ["gpt-5.6-luna"], "only what the hub synced");
+  assert.match(candidateModels("codex", caps, []).why, /none of the 4 models .* available now and synced/);
+  assert.match(candidateModels("codex", { models: [] }).why, /names no model for it/);
+});
+
+test("Muse Code speaks the Responses API alone: chat-only models named for it are none it can run", () => {
+  const chat = candidateModels("muse", { models: [model("glm-5.3-flash", ...OPEN), model("kimi-k3", ...OPEN), model("gpt-6-luna", ...GPT)] });
+  assert.deepEqual(chat.models, []);
+  assert.match(chat.why, /names 2 models for it, none served over openai_responses/);
+  const both = candidateModels("muse", { models: [model("glm-5.3-flash", OPEN[0], ["openai_responses", "openai_chat"])] });
+  assert.deepEqual(both, { models: ["glm-5.3-flash"], why: null });
+  const named = [["codex", "opencode", "pi", "muse"], GPT[1]];
+  const fixed = { models: [model("gpt-6-sol", ...named), model("gpt-5.6-luna", ...named), model("gpt-6-luna", ...named), model("glm-5.3-flash", ["opencode", "pi"], ["openai_chat"])] };
+  assert.deepEqual(candidateModels("muse", fixed).models, ["gpt-6-luna", "gpt-5.6-luna", "gpt-6-sol"], "named for Responses models: the newest small one first");
+});
+
+test("pooled runs every one, no more at once than asked, and answers in order", async () => {
+  let now = 0;
+  let most = 0;
+  const out = await pooled([5, 1, 3, 2], 2, async (n) => {
+    most = Math.max(most, ++now);
+    await new Promise((r) => setTimeout(r, n * 4));
+    now--;
+    return n * 10;
+  });
+  assert.deepEqual(out, [50, 10, 30, 20]);
+  assert.equal(most, 2);
+  assert.deepEqual(await pooled([], 3, () => assert.fail("nothing to run")), []);
+});
+
+test("a turn passes only when it completed, said HI and called nothing", () => {
+  for (const said of ["HI", " hi.\n", "**HI**", '"Hi!"']) assert.ok(saidHi(said), said);
+  for (const said of ["", "HI there", "This", "HI HI", "Error: hi"]) assert.ok(!saidHi(said), said);
+  const done = { how: "completed" };
+  assert.deepEqual(judgeTurn({ ended: done, reply: "HI" }), { pass: true, why: null });
+  assert.match(judgeTurn({ ended: null, reply: "HI" }).why, /did not end/);
+  assert.match(judgeTurn({ ended: { how: "failed", reason: "no account" }, reply: "HI" }).why, /failed: no account/);
+  assert.match(judgeTurn({ ended: done, reply: " " }).why, /no reply/);
+  assert.match(judgeTurn({ ended: done, reply: "Hello" }).why, /not HI/);
+  assert.match(judgeTurn({ ended: done, reply: "HI", actions: [4] }).why, /1 tool$/);
+});
+
+test("a report that cannot be written exits 2 before anything starts", () => {
+  const r = spawnSync(process.execPath, [path("../release-os-harness-smoke.mjs"), "--hub", process.execPath, "--node", process.execPath, "--router", "http://127.0.0.1:9", "--harnesses", "pi", "--out", "/dev/null/report.json"], { encoding: "utf8" });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /--out: /);
+});
+
+test("a run that cannot start says so in its report, which is written though the run's folder is gone", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-rel-test-"));
+  try {
+    const out = join(dir, "new", "report.json");
+    // `false` is no pill-hub: its `--version` fails.
+    const bin = ["/usr/bin/false", "/bin/false"].find((p) => spawnSync(p).status === 1);
+    const r = spawnSync(process.execPath, [path("../release-os-harness-smoke.mjs"), "--hub", bin, "--node", bin, "--router", "http://127.0.0.1:9", "--harnesses", "pi", "--out", out], { encoding: "utf8", env: { ...process.env, HOME: dir } });
+    assert.equal(r.status, 1, r.stderr);
+    const report = JSON.parse(readFileSync(out, "utf8"));
+    assert.equal(report.pass, false);
+    assert.equal(report.complete, false);
+    assert.equal(report.error, "a packaged program does not run");
+    assert.deepEqual(report.leftovers, []);
+    assert.match(r.stdout, /complete: false \(1 harnesses/);
+    assert.match(r.stdout, /FAIL 0\/1/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const mark = (turn) => ({ entry: null, turn });
+
+test("the model is verified by its usage alone; the transcript can only tell against it", () => {
+  const entries = [{ entry: { kind: "message" }, turn: null }, mark({ mark: "started", model: "gpt-5.6-luna" }), { entry: { kind: "text", text: "HI" } }, mark({ mark: "ended", error: null })];
+  assert.deepEqual(modelsNoted(entries), ["gpt-5.6-luna"]);
+  assert.deepEqual(modelsNoted([mark({ mark: "started", model: "" })]), []);
+  const ok = { verified: true, wrong: null };
+  // What was asked, said back, proves nothing.
+  assert.deepEqual(checkModel("codex", "gpt-6-luna", { noted: ["gpt-6-luna"] }), { verified: false, wrong: null });
+  assert.deepEqual(checkModel("opencode", "glm-5.3-flash", {}), { verified: false, wrong: null });
+  assert.deepEqual(checkModel("codex", "gpt-6-luna", { used: ["gpt-6-luna"], noted: ["gpt-6-luna"] }), ok);
+  assert.deepEqual(checkModel("opencode", "glm-5.3-flash", { used: ["glm-5.3-flash"] }), ok);
+  // Another in the usage is a swap, whatever the transcript says.
+  assert.deepEqual(checkModel("codex", "gpt-6-luna", { used: ["gpt-6-sol"], noted: ["gpt-6-luna"] }), { verified: false, wrong: "it ran gpt-6-sol, not gpt-6-luna" });
+  assert.match(checkModel("pi", "glm-5.3-flash", { used: ["glm-5.3-flash", "kimi-k3"] }).wrong, /ran kimi-k3/);
+  assert.match(checkModel("muse", "glm-5.3-flash", { noted: ["gpt-5.6-luna"] }).wrong, /ran gpt-5\.6-luna/);
+  // As usage names them: no date stamp, no effort.
+  assert.deepEqual(checkModel("claude-code", "claude-haiku-4-5-20251001", { used: ["claude-haiku-4-5"] }), ok);
+  assert.deepEqual(checkModel("antigravity", "gemini-4-hydrogen", { used: ["gemini-4-hydrogen"], noted: ["gemini-4-hydrogen-high"] }), ok);
+  assert.deepEqual(checkModel("antigravity", "gemini-4-hydrogen-high", { used: ["gemini-4-hydrogen"] }), ok);
+  for (const other of ["gemini-4-neon-high", "gemini-4-hydrogen-lite", "gemini-4-hydrogen-lite-high"]) {
+    assert.ok(checkModel("antigravity", "gemini-4-hydrogen", { noted: [other] }).wrong, other);
+    assert.ok(checkModel("antigravity", "gemini-4-hydrogen", { used: [other] }).wrong, other);
+  }
+  assert.ok(checkModel("codex", "gpt-6-luna", { noted: ["gpt-6-luna-high"] }).wrong, "an effort is noted for Antigravity alone");
+});
+
+test("every failed try is kept, those before a pass too", () => {
+  const ended = (error, outcome) => mark({ mark: "ended", error, outcome });
+  assert.deepEqual(failedTries([ended("no account", "failed"), ended("refused", "failed"), { entry: { kind: "message" }, turn: null }, ended(null, "completed")]), ["no account", "refused"]);
+  assert.deepEqual(failedTries([ended(null, "failed")]), ["failed"], "with no words of its own");
+  assert.deepEqual(failedTries([ended(null, "completed"), mark({ mark: "started", model: "m" })]), []);
+});
+
+test("a node or gateway that crashed under the hub is seen in the hub's own words", () => {
+  const src = (name) => readFileSync(path(`../../crates/hub/src/${name}.rs`), "utf8");
+  assert.ok(src("local").includes(`"pill-hub: this machine's node exited ({said}); it is started again`), "local.rs says it another way now");
+  assert.ok(src("local").includes(`"pill-hub: this machine's node stopped ({said})"`), "local.rs says it another way now");
+  assert.ok(src("gateway").includes(`"pill-hub: the gateway exited ({exit}); it is started again"`), "gateway.rs says it another way now");
+  const node = "pill-hub: this machine's node exited (signal: 11 (SIGSEGV) (core dumped)); it is started again in 1 s";
+  const gateway = "pill-hub: the gateway exited (exit status: 101); it is started again";
+  assert.deepEqual(crashesIn(`pill-hub: listening\n${node}\n${gateway}\n`), [{ program: "node", said: node }, { program: "gateway", said: gateway }]);
+  assert.deepEqual(crashesIn("pill-hub: this machine's node stopped (exit status: 0)\npill-hub: this machine's node stopped (signal: 15 (SIGTERM))\npill-hub: the gateway without a loopback listener (process 7) stopped\n"), []);
+  for (const how of ["signal: 9 (SIGKILL)", "signal: 11 (SIGSEGV)", "exit status: 101"]) assert.equal(crashesIn(`pill-hub: this machine's node stopped (${how})`).length, 1, how);
+  assert.deepEqual(crashesIn(undefined), []);
+});
+
+const good = (more = {}) => ({
+  error: null,
+  harnesses: ROUTER_HARNESSES.map((harness) => ({ harness, pass: true, why: null })),
+  crashes: [],
+  supervised: { node: { pid: 5, starts: 1, last_exit: null }, gateway: { pid: 6, starts: 1, last_exit: null } },
+  hub_exit: { by_itself: false, code: 0, signal: null },
+  leftovers: [],
+  isolation: { pass: true, violations: [], truncated: [] },
+  ...more,
+});
+const judged = (more, opts = {}) => verdict(good(more), { harnesses: ROUTER_HARNESSES, ...opts });
+
+test("the verdict passes a clean run of every harness, and fails on anything that went wrong around the turns", () => {
+  assert.deepEqual(judged(), { pass: true, complete: true, why: [] });
+  const fails = (more, why, opts) => {
+    const got = judged(more, opts);
+    assert.equal(got.pass, false, String(why));
+    assert.equal(got.why.length, 1, got.why.join(" | "));
+    assert.match(got.why[0], why);
+  };
+  fails({ error: "pill-router did not sync" }, /did not sync/);
+  fails({ harnesses: good().harnesses.map((h) => (h.harness === "muse" ? { ...h, pass: false, why: "refused" } : h)) }, /^muse: refused/);
+  fails({ harnesses: good().harnesses.slice(1) }, /^claude-code: it was not run/);
+  fails({ crashes: [{ program: "gateway", said: "it exited" }] }, /the gateway crashed/);
+  fails({ supervised: { node: { starts: 3, last_exit: "signal: 11" } } }, /its node 3 times: signal: 11/);
+  fails({ hub_exit: { by_itself: true, code: 0, signal: null } }, /stopped by itself/);
+  fails({ hub_exit: { by_itself: false, code: 101, signal: null } }, /did not stop cleanly: exit 101/);
+  fails({ hub_exit: { by_itself: false, code: null, signal: "SIGKILL" } }, /did not stop cleanly: signal SIGKILL/);
+  fails({ hub_exit: null }, /never ran/);
+  fails({ leftovers: [{ pid: 9, command: "pill-node run" }] }, /left 1 process running/);
+  fails({ leftovers: null, process_error: "ps: not there" }, /not known: ps: not there/);
+  fails({ isolation: { pass: false, violations: [{}], truncated: [] } }, /1 changes to the real/);
+  fails({ isolation: null }, /were not checked/);
+  assert.equal(judged({ crashes: [{ program: "node", said: "x" }], supervised: { node: { starts: 2, last_exit: "x" } } }).why.length, 1, "one crash is one reason");
+});
+
+test("a listing cut short is never a plain pass, and fails where that is asked", () => {
+  const isolation = { pass: true, violations: [], truncated: ["/home/a/.claude"] };
+  assert.equal(isolationSaid(isolation), "PARTIAL (truncated: /home/a/.claude)");
+  assert.equal(isolationSaid({ ...isolation, pass: false }), "FAIL (truncated: /home/a/.claude)");
+  assert.equal(isolationSaid({ ...isolation, truncated: [] }), "PASS");
+  assert.equal(isolationSaid(null), "NOT CHECKED");
+  assert.equal(judged({ isolation }).pass, true);
+  assert.match(judged({ isolation }, { strictIsolation: true }).why[0], /not all .* listed: \/home\/a\/\.claude/);
+});
+
+test("fewer harnesses than all may pass, and is said to be incomplete", () => {
+  assert.deepEqual(judged({ harnesses: [{ harness: "pi", pass: true }] }, { harnesses: ["pi"] }), { pass: true, complete: false, why: [] });
+});

@@ -19,17 +19,18 @@
 //! - **Non-executable.** A card is a reference to a catalog entry and its
 //!   stock template; previewing it reads the stock bundle and its sample,
 //!   read-only. No offer pins, connects, binds a slot or makes a View.
-//! - **Updates.** A built-in View whose template the hub now ships newer is
-//!   said by `view_offer.updates` and brought to it by `view_offer.update`,
-//!   when the member asks: the one way here that publishes. Compare-and-set
-//!   on the View's live version, and never a View edited since (forked).
+//! - **Updates.** A built-in View whose template the hub now ships newer, in
+//!   a kit it offers, is said by `view_offer.updates` and brought to it by
+//!   `view_offer.update`, when the member asks: the one way here that
+//!   publishes. Compare-and-set on the View's live version, and never a View
+//!   edited since (forked).
 //! - **One lease.** At most one card per member and scope, and at most one
 //!   unsolicited impression per scope every seven days, shared with every
 //!   other proactive path ([`ViewOffers::try_claim_proactive_lease`]).
 //! - **Checked again.** The card shown is checked again whenever it is read
 //!   (`view_offer.current`): the member, the scope, a pending
-//!   `outcome_propose`, work already there, the template still shipped and
-//!   the family not quieted; a stale card is let go.
+//!   `outcome_propose`, work already there, the template still shipped in a
+//!   kit the hub offers and the family not quieted; a stale card is let go.
 
 pub mod arbiter;
 pub mod catalog;
@@ -168,9 +169,11 @@ async fn scope_now(record: &Record, member: &MemberId, scope: &ViewOfferScope, t
     Ok(Some(Scope { key, home: scope.home, live }))
 }
 
-/// Whether the registry ships a template for a sidebar.
-fn ships(registry: &[StockViewSpec], template: &str, home: bool) -> bool {
-    crate::stock_views::find(registry, template).is_some_and(|spec| crate::stock_views::scope_refusal(spec, home).is_none())
+/// Whether the registry ships a template for a sidebar, in a kit the hub
+/// offers (`kit`, [`crate::sidebar_pages::SidebarPages::kit`]): one made with
+/// a newer kit could not be published here, so it is never offered.
+fn ships(registry: &[StockViewSpec], template: &str, home: bool, kit: u32) -> bool {
+    crate::stock_views::find(registry, template).is_some_and(|spec| crate::stock_views::scope_refusal(spec, home).is_none() && crate::stock_views::kit_refusal(spec, kit).is_none())
 }
 
 fn quiet(reason: &str) -> Value {
@@ -184,7 +187,7 @@ fn new_offer_id() -> Result<String, String> {
 }
 
 /// Why the card shown now is stale, if it is.
-fn stale(offers: &ViewOffers, scope: &Scope, row: &OfferRow, rows: &[OfferRow], now: i64) -> Option<&'static str> {
+fn stale(offers: &ViewOffers, kit: u32, scope: &Scope, row: &OfferRow, rows: &[OfferRow], now: i64) -> Option<&'static str> {
     let card = row.active.as_ref()?;
     if scope.live.archived {
         return Some("archived");
@@ -192,7 +195,7 @@ fn stale(offers: &ViewOffers, scope: &Scope, row: &OfferRow, rows: &[OfferRow], 
     if scope.live.pending_outcome_propose {
         return Some("outcome_propose_pending");
     }
-    if !ships(offers.registry(), &card.template_id, scope.home) {
+    if !ships(offers.registry(), &card.template_id, scope.home, kit) {
         return Some("template_gone");
     }
     let catalog = offers.catalog();
@@ -216,6 +219,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
     };
     let way = with.way.ok_or("a View offer is weighed on the hub")?;
     let offers = way.view_offers.clone();
+    let kit = way.sidebar_pages.kit();
     let args = if args.is_null() { json!({}) } else { args };
     let now = with.now;
     match name {
@@ -223,14 +227,14 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let asked: ViewOfferEvaluateArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             asked.signals.check()?;
             let Some(scope) = scope_now(record, member, &asked.scope, asked.thread.as_ref()).await? else { return Ok(quiet("unresolved_scope")) };
-            evaluate(&offers, member, &scope, &asked, now)
+            evaluate(&offers, kit, member, &scope, &asked, now)
         }
         "view_offer.current" => {
             let asked: ViewOfferCurrentArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             let Some(scope) = scope_now(record, member, &asked.scope, None).await? else { return Ok(quiet("unresolved_scope")) };
             let Some(row) = offers.store.current(member.as_str(), &scope.key)? else { return Ok(json!(ViewOfferAnswer::default())) };
             let rows = offers.store.rows(member.as_str(), &scope.key)?;
-            if let Some(why) = stale(&offers, &scope, &row, &rows, now) {
+            if let Some(why) = stale(&offers, kit, &scope, &row, &rows, now) {
                 let key = FamilyKey { member: member.to_string(), scope_key: scope.key.clone(), workflow_family: row.workflow_family.clone(), candidate_family: row.candidate_family.clone() };
                 offers.store.cancel_active(&key, row.cas_rev, now)?;
                 return Ok(quiet(why));
@@ -258,6 +262,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             Ok(json!({
                 "template_id": spec.template_id,
                 "template_version": spec.template_version,
+                "kit": spec.kit,
                 "title": spec.title,
                 "icon": spec.icon,
                 "layout": spec.layout,
@@ -268,7 +273,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
         "view_offer.updates" => {
             let _: ViewOfferUpdatesArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             let registry = offers.registry();
-            let updates: Vec<_> = views_of(record, member).await?.iter().filter_map(|page| crate::stock_views::update_of(page, registry)).collect();
+            let updates: Vec<_> = views_of(record, member).await?.iter().filter_map(|page| crate::stock_views::update_of(page, registry, kit)).collect();
             Ok(json!({ "updates": updates }))
         }
         "view_offer.update" => {
@@ -281,7 +286,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 return refused(ViewOfferErrorCode::Conflict, "the View changed since: read it again");
             }
             let registry = offers.registry();
-            let update = crate::stock_views::update_of(&page, registry);
+            let update = crate::stock_views::update_of(&page, registry, kit);
             let spec = page.origin.as_ref().and_then(|origin| crate::stock_views::find(registry, &origin.template_id));
             let (Some(update), Some(spec)) = (update, spec) else {
                 return refused(ViewOfferErrorCode::Invalid, "this View has no update to take");
@@ -322,13 +327,13 @@ async fn views_of(record: &Record, member: &MemberId) -> Result<Vec<SidebarPage>
 }
 
 /// `view_offer.evaluate`, past its scope.
-fn evaluate(offers: &ViewOffers, member: &MemberId, scope: &Scope, asked: &ViewOfferEvaluateArgs, now: i64) -> Result<Value, String> {
+fn evaluate(offers: &ViewOffers, kit: u32, member: &MemberId, scope: &Scope, asked: &ViewOfferEvaluateArgs, now: i64) -> Result<Value, String> {
     let rows = offers.store.rows(member.as_str(), &scope.key)?;
     let catalog = offers.catalog();
     let registry = offers.registry();
     let signals: &ViewOfferSignals = &asked.signals;
     let moment = Moment { moment: asked.moment, trigger: asked.trigger, home: Some(scope.home), signals };
-    let verdict = arbiter::arbitrate(&catalog, &moment, &scope.live, &|template, home| ships(registry, template, home), &|fit, print| {
+    let verdict = arbiter::arbitrate(&catalog, &moment, &scope.live, &|template, home| ships(registry, template, home, kit), &|fit, print| {
         store::quieted(&rows, &fit.workflow_family, &fit.candidate_family, print, now).is_some()
     });
     let (fit, template_id, fingerprint) = match verdict {

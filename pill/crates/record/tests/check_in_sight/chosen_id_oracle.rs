@@ -192,7 +192,7 @@ fn naming(f: &Fixture, name: &str, id: &str) -> Command {
             at_once: 1,
             when_full: WhenFull::Queue,
         }),
-        "job.start" => Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: Some(id.parse().unwrap()), thread: worker.clone(), command: "cargo test".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None }),
+        "job.start" => Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: Some(id.parse().unwrap()), thread: worker.clone(), command: "cargo test".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false }),
         "job.start (sandbox)" => Command::JobStart(JobStart {
             secret_ask: None,
             id: Some(id.parse().unwrap()),
@@ -204,6 +204,7 @@ fn naming(f: &Fixture, name: &str, id: &str) -> Command {
             notify_on_end: None,
             node: None,
             folder: None,
+            if_allowed: false,
         }),
         "page.create" => command(name, json!({ "id": id, "project": open, "title": "probe.md", "content": "x" })),
         "note.add" => command(name, json!({ "id": id, "page": "pag_01JD0000000000000000000009", "kind": "text" })),
@@ -329,14 +330,14 @@ fn a_thread_on_the_members_turn_names_no_jobs_id_either() {
     assert!(matches!(on_his_turn.turn_by, Some(Actor::Member { .. })), "{:?}", on_his_turn.turn_by);
     // Left out, the record takes it as ever: asked of the member under an
     // id it mints, or started.
-    let left_out = f.w.ok(World::agent(&home), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: home.clone(), command: "cargo build".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None }));
+    let left_out = f.w.ok(World::agent(&home), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: home.clone(), command: "cargo build".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false }));
     assert!(matches!(left_out.output, Output::Created { .. }), "{:?}", left_out.output);
     let jobs = f.w.store.all::<Job>().unwrap().len();
     let asks = f.w.store.all::<Ask>().unwrap().len();
     let by = World::agent(&home);
     let ids = f.four("job_");
     for id in &ids {
-        let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: Some(id.parse().unwrap()), thread: home.clone(), command: "cargo test".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+        let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: Some(id.parse().unwrap()), thread: home.clone(), command: "cargo test".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
         let before = f.w.store.revision();
         assert_eq!(f.w.refused(by.clone(), job), chosen(), "{id}");
         assert_eq!(f.w.store.revision(), before);
@@ -497,7 +498,7 @@ fn raised(applied: &Applied) -> Ask {
 fn a_job_asked_of_the_member_still_starts_under_the_minted_id() {
     let mut w = World::new();
     let build = w.thread(None, "Build");
-    let asked = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: build.clone(), command: "cargo test --locked".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let asked = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: build.clone(), command: "cargo test --locked".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     let ask = raised(&w.ok(World::agent(&build), asked));
     let kept = match &ask.parts[0].spec {
         PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } => match &**command {

@@ -115,13 +115,13 @@ html[data-mode="paper"] .dlva-list[data-on=panel]{--_chosen:color-mix(in srgb,va
   /* 44px to press, 32px of it painted, as the tools under them are. */
   .dlva-head{height:48px;padding-inline-end:0}
   .dlva-lhead,.dlva-head:has(>.dlva-contents){padding-inline-start:0}
-  .dlva-head>.dla-tool{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlva-head>.dla-tool{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
   .dlva .dlva-field>input[type=search]{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
   .dlva-field>.ic{inset-inline-start:16px}
   .dlva-field>.dlv-clear{inset-inline-end:6px}
   .dlva-facts{min-height:32px;padding-inline-end:0}
   .dlva-lhead>.dlva-facts{padding-inline-start:12px}
-  .dlva-hidden{height:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlva-hidden{--u-clear:6px;height:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
   .dlva-list>.dlva-facts:has(.dlva-hidden){min-height:44px}
 }
 

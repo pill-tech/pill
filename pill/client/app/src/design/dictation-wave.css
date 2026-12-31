@@ -208,12 +208,6 @@ html[data-u-at="phone"] .nc-row > .vb > .ib {
   opacity: 0.4;
   cursor: default;
 }
-@media (hover: hover) {
-  .vcb > .ib.tn.vcb-done:not(:disabled):hover,
-  .bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done:not(:disabled):hover {
-    opacity: 0.86;
-  }
-}
 /* The words' row of a phone, or of a frame under a finger, is 44 tall: so are the bar and its buttons. */
 .bd .app.phn .vcb,
 .bd .app.phn .vcb > .vcb-mid,
@@ -495,12 +489,6 @@ html[data-u-at="phone"] .vcb > .ib:is(.vcb-cancel, .vcb-done) {
 .bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done.vcb-send:disabled {
   opacity: 0.4;
 }
-@media (hover: hover) {
-  .vcb > .ib.tn.vcb-done.vcb-send:not(:disabled):hover,
-  .bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done.vcb-send:not(:disabled):hover {
-    opacity: 0.86;
-  }
-}
 /* The tick turned Send: its arrow rises into place, the swipe's own way up. */
 .vcb > .vcb-send > .ic {
   animation: vcb-send-in 200ms var(--u-ease-out, ease-out);
@@ -522,6 +510,7 @@ html[data-u-at="phone"] .vcb > .ib:is(.vcb-cancel, .vcb-done) {
 /* Armed: the ink is the pill's now, the tick a quiet step behind it. */
 .vcb > .ib.tn.vcb-done[data-swipe="armed"]:not(:disabled),
 .bd .app .comp > .comp-t > .vcb > .ib.tn.vcb-done[data-swipe="armed"]:not(:disabled) {
+  --u-wash: inherit;
   background-color: var(--vcb-tone);
   color: var(--u-text-2, var(--text-2));
   opacity: 1;

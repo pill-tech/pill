@@ -2,7 +2,7 @@
 
 `tunnel.ts` and `chacha20poly1305.ts` come from
 [`pill-tech/pill-link`](https://github.com/pill-tech/pill-link) `web/src/`
-at commit `77ad9c1` (identical to `836470f`), unchanged but for five things.
+at commit `77ad9c1` (identical to `836470f`), unchanged but for six things.
 First, `tunnel.ts` imports `./chacha20poly1305.js` (not `.ts`), as this package's
 `NodeNext` build expects. Second, `Initiator.finish` throws a
 `HubKeyMismatchError` (a `TunnelError` with code 4001) when the hub's
@@ -54,8 +54,18 @@ while `sealAsync` copies its data before it returns, as `framed()` does:
 the caller may write over its bytes once `send` is back
 (`test/relay-v2.test.ts` holds both versions to it).
 
+Sixth, `tunnel.ts` speaks version 3 (`PLK3`) and carries hellos in the
+WebSocket upgrade, neither of which upstream's web client does (its Rust side
+has both, and pins version 3 in `vectors-v3.json`). `TunnelOptions.carry` and
+`TunnelOptions.early` ask for them, and `TunnelOptions.told` says how it went;
+with none of them given, a dial is as it was. The key
+`early` seals to is one the hub's welcome gave (`relay_early_key`); `../relay.ts`
+keeps it, and what else is known of a relay (`RelayHint`).
+`test/relay-early.test.ts` checks all of it.
+
 `../relay.ts` builds on them: pairing links, and a WebSocket-shaped transport
 over a tunnel for `Line`, `Engine` and `pair`. The tests in
-`test/relay.test.ts` (version 1) and `test/pill-link-v2-vectors.test.ts`
-(version 2) check this copy against `vectors.json` and `vectors-v2.json` in
+`test/relay.test.ts` (version 1), `test/pill-link-v2-vectors.test.ts`
+(version 2) and `test/relay-early.test.ts` (version 3) check this copy against
+`vectors.json`, `vectors-v2.json` and `vectors-v3.json` in
 `pill/vendor/pill-link/web/test/`, the files the Rust side is pinned to. The wire format is `pill/vendor/pill-link/docs/protocol.md`.

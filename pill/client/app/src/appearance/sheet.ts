@@ -7,10 +7,10 @@
 // Every value written here is a color the engine made or `isHex` passed: a name or a color of a member's theme never
 // reaches the sheet as text.
 
-import { fixEither, isHex, mix, toneOf, withAlpha } from "./color";
+import { fillWash, fixEither, isHex, mix, toneOf, withAlpha } from "./color";
 import { accentOn } from "./palettes";
 import { ansiFor } from "./terminalColors";
-import type { Palette, PaletteMode, Shade } from "./types";
+import type { Hex, Palette, PaletteMode, Shade } from "./types";
 
 /** The style element's id, on the page and in the boot guard. */
 export const SHEET_ID = "pill-appearance";
@@ -25,6 +25,12 @@ export const WHERE: Readonly<Record<Shade, string>> = {
 export const NAME_HUES: Readonly<Record<Shade, readonly string[]>> = {
   dark: ["#E78F9A", "#B7AA20", "#97B249", "#5FBC76", "#13BC98", "#00BBBB", "#00B6D6", "#49B2F3", "#DE8DD6", "#F088B2"],
   light: ["#A63746", "#676012", "#516600", "#0C6D32", "#006C4F", "#006A6C", "#006782", "#00639B", "#894684", "#974067"],
+};
+
+/** What a primary's fill takes under the pointer (`fillWash`). */
+const washPri = (fill: Hex, on: Hex): string => {
+  const w = fillWash(fill, on);
+  return withAlpha(w.color, w.alpha);
 };
 
 /** The roles of one mode of a palette, by their tokens. */
@@ -60,6 +66,8 @@ export function paletteVars(p: Palette, shade: Shade): Record<string, string> {
     "--u-modified": m.modified,
     "--u-renamed": m.renamed,
   };
+  // The page's own already where it is the words' color, as in every preset; a member's own button may need the other.
+  if (fillWash(m.button, m.on_button).color !== m.on_button) out["--u-wash-pri"] = washPri(m.button, m.on_button);
   if (p.strongRule) out["--u-rule"] = m.line;
   if (m.tint_added) out["--u-tint-added"] = m.tint_added;
   if (m.tint_deleted) out["--u-tint-deleted"] = m.tint_deleted;
@@ -77,7 +85,7 @@ export function accentVars(accent: string | null | undefined, p: Palette, shade:
   const m = p[shade];
   const got = accentOn(accent, m, shade);
   if (!got) return {};
-  return { "--u-button": got.fill, "--u-on-button": got.on, "--u-caret": got.fill, "--u-select": withAlpha(got.fill, 0.24), "--u-current": mix(m.panel, got.fill, 0.1) };
+  return { "--u-button": got.fill, "--u-on-button": got.on, "--u-wash-pri": washPri(got.fill, got.on), "--u-caret": got.fill, "--u-select": withAlpha(got.fill, 0.24), "--u-current": mix(m.panel, got.fill, 0.1) };
 }
 
 /** Both modes' values, or null where the page's own are the ones to draw: Pill Default and no accent. */

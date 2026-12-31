@@ -844,7 +844,7 @@ fn child_of(w: &mut World, by: Actor, parent: &ThreadId, parent_as: ParentAs, pr
 
 /// A job of `thread`, started by the member: the seq of its `job.asked`.
 fn job_of(w: &mut World, thread: &ThreadId) -> u64 {
-    let started = w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None }));
+    let started = w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false }));
     seq_of(&started, EventKind::JobAsked)
 }
 

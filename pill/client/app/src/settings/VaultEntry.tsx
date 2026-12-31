@@ -330,8 +330,9 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
   const deletable = () => !synced() || (vaultSyncEnabled() && (source() ? !entry().read_only && loginDeletes(source()) : sourcesIn()));
   const clock = useNow();
   // Changed here: whatever Pill keeps itself, of any kind; a synced login only where its manager takes the change back
-  // (`loginEdits`: never pull only, live fetched, or 1Password's, which a write would cost its passkey). What a login's sheet
-  // cannot show (notes, a code key), the hub carries over; of any other kind it keeps what is sent (`startOf`).
+  // (`loginEdits`: never pull only, live fetched, or 1Password's, which a write would cost its passkey). What a login's or a
+  // card's sheet cannot show (notes, a code key, billing details), the hub carries over; of any other kind it keeps what is
+  // sent (`startOf`).
   const editable = () => !unread() && !gone() && !conflict() && (!synced() || (vaultSyncEnabled() && !entry().read_only && loginEdits(source()) !== "none"));
   const [sheet, setSheet] = createSignal<"" | "resolve" | "delete">("");
   // The entry as it was when Edit or Replace was pressed: one read again meanwhile (an agent's write, a source that synced)

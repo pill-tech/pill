@@ -306,6 +306,15 @@ async fn the_check_in_digest_names_only_the_holds_the_work_sees() {
             let held = markdown.lines().find_map(|l| l.strip_prefix("  Held: ")).unwrap_or_default();
             assert!(!held.contains(item.as_str()), "{who}: the hidden hold on {item} is told: {markdown}");
         }
+        // Each section read alone is held to the same sight.
+        for section in ["ledger", "needs_recovery", "stalled", "ready", "roles"] {
+            let alone = read(client, "project.check_in_state", json!({ "project": launch, "section": section }));
+            let text = alone.to_string();
+            for (item, title) in [(&walled, "Order the paper stock"), (&booked, "Book the dinner")] {
+                assert!(!text.contains(item.as_str()) && !text.contains(title) && !text.contains(&reason(item)) && !text.contains(&recheck(item)), "{who}: {item} is told by `{section}`: {text}");
+            }
+            assert!(section != "ledger" || alone["ledger"] == state["ledger"], "{who}: {alone}");
+        }
     }
     hub.stop().await;
 }
@@ -357,6 +366,8 @@ async fn release_item_told_only_where_seen(name: &str) {
         }
         let state = read(&mut client, "project.check_in_state", json!({ "project": launch }));
         assert!(!state.to_string().contains(walled.as_str()), "{who}: the digest names it: {state}");
+        let alone = read(&mut client, "project.check_in_state", json!({ "project": launch, "section": "ledger" }));
+        assert_eq!(alone, json!({ "project": launch, "ledger": state["ledger"] }), "{who}: read alone, the same");
         assert_eq!(held_ids(&state["ledger"]), std::slice::from_ref(&kit), "{who}: {state}");
         let board = read(&mut client, "board.read", json!({ "all": true }));
         assert_eq!(board["project"], json!(launch), "{who}: its own project's board: {board}");

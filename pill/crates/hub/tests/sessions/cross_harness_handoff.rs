@@ -118,7 +118,7 @@ async fn run_ending(node: &mut StandIn, thread: &ThreadId, mut seq: u64, pieces:
 }
 
 fn action(label: &str, state: ActionState) -> EntryBody {
-    EntryBody::Action { label: label.into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }
+    EntryBody::Action { label: label.into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }
 }
 
 async fn speaking(hub: &HubProcess, handoffs: bool) -> StandIn {

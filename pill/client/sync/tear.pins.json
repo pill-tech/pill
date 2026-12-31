@@ -48,6 +48,22 @@
       "token": "tpbt1_VFBCVAEBa0NF2yUma04VABASAAAAAAANEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAoSAAAAAAATGAAAAAAAAAEAAAAAy757EQ",
       "test": "mobile-lifecycle",
       "title": "the commands made while the launch's read of the copy was on its way are kept on the device once it lands, and outlive a relaunch"
+    },
+    {
+      "id": "slow-zombie-drain",
+      "kind": "bug",
+      "file": "test/mobile-lifecycle.tear.ts",
+      "token": "tpbt1_VFBCVAEB_WghzCamcPsVAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAkSAAAAAAAQGAAAAAAACBgAAAAAAAATAAAAAAAGEwAAAAAAAAEAAAAARVresg",
+      "test": "mobile-lifecycle",
+      "title": "a command made on a zombie line whose round trip was timed as slow is sent once the line is found dead (up to 90 s, not 45 s)"
+    },
+    {
+      "id": "slow-zombie-drain-converged",
+      "kind": "bug",
+      "file": "test/mobile-lifecycle.tear.ts",
+      "token": "tpbt1_VFBCVAEB_WghzCamcPsVAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAAEgAAAAAAABIAAAAAAAASAAAAAAAJEgAAAAAAEBgAAAAAAAgYAAAAAAAGEwAAAAAAAAEAAAAAnya1pQ",
+      "test": "mobile-lifecycle",
+      "title": "a copy left behind on a zombie line whose round trip was timed as slow catches up once the line is found dead (up to 90 s, not 45 s)"
     }
   ]
 }

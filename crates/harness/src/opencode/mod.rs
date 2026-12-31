@@ -5761,12 +5761,39 @@ fn v2_question_form_payload(form: &Value) -> Vec<Value> {
 /// `session.error` properties (`{name, data: {message}}`). Provider
 /// failures can carry an EMPTY message (observed live: `provider.auth`
 /// with `message: ""`) — fall back to the type so the chip isn't blank.
+/// The provider's HTTP `status`, where the error carries one, leads the
+/// message (`HTTP 400: …`) unless the message already opens on it: what
+/// reads the error tells a refusal from a limit by it.
 fn v2_error_payload(data: &Value) -> Value {
     let error = data.get("error").cloned().unwrap_or(Value::Null);
     let name = error.get("type").and_then(Value::as_str).unwrap_or("");
     let message = match error.get("message").and_then(Value::as_str) {
-        Some(message) if !message.is_empty() => message,
-        _ => name,
+        Some(message) if !message.is_empty() => Some(message),
+        _ => None,
+    };
+    let status = error
+        .get("status")
+        .and_then(Value::as_u64)
+        .filter(|code| (400..600).contains(code));
+    let message = match (status, message) {
+        (Some(code), Some(message)) => {
+            let headline = format!("HTTP {code}");
+            let after = |at: usize| message.as_bytes().get(at);
+            // The status whole: never the `HTTP 400` of an `HTTP 4001`.
+            let led = (message
+                .get(..headline.len())
+                .is_some_and(|lead| lead.eq_ignore_ascii_case(&headline))
+                && !after(headline.len()).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_'))
+                || (message.starts_with(&code.to_string()) && matches!(after(3), Some(b' ' | b':')));
+            if led {
+                message.to_owned()
+            } else {
+                format!("{headline}: {message}")
+            }
+        }
+        (Some(code), None) if name.is_empty() => format!("HTTP {code}"),
+        (Some(code), None) => format!("HTTP {code} {name}"),
+        (None, message) => message.unwrap_or(name).to_owned(),
     };
     json!({
         "type": "session.error",

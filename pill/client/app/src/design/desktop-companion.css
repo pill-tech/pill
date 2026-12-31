@@ -87,6 +87,7 @@
 }
 @media (hover: hover) {
   .dcs .dcs-act.u-btn:hover:not(:disabled) {
+    --u-wash: transparent;
     color: var(--u-text);
   }
 }
@@ -335,8 +336,8 @@ html[data-tray] body {
   opacity: 1;
   cursor: pointer;
 }
-.tpop .tpop-send[data-ready]:is(:hover, :focus-visible) {
-  opacity: 0.84;
+.tpop .tpop-send[data-ready]:focus-visible {
+  background-image: linear-gradient(var(--u-wash), var(--u-wash));
 }
 .tpop .tpop-send[data-ready][aria-busy="true"] {
   opacity: 0.65;

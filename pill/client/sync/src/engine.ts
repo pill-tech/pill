@@ -3,7 +3,8 @@
 // for their answers, saves them to the device, and sends the page what it
 // subscribed to whenever that changes.
 
-import { RELAY_DIAL_MOST, relaySocket } from "./relay.js";
+import { MAX_EARLY } from "./pill_link/tunnel.js";
+import { RELAY_DIAL_MOST, hubGaveEarlyKey, relaySocket, rememberRelayHint, sameRelayHint } from "./relay.js";
 import type { RelayTarget } from "./relay.js";
 import { Copy, fresh, placeOf, splitPlace } from "./copy.js";
 import type { Applied, Place } from "./copy.js";
@@ -15,8 +16,9 @@ import type { GraceBounds } from "./grace.js";
 import { WEB_TOKEN_HARDENING } from "./browserKeys.js";
 import type { DeviceAuth } from "./browserKeys.js";
 import { Credentials, authOf } from "./deviceAuth.js";
+import type { HelloAuth } from "./deviceAuth.js";
 import { BINARY_BYTES, COLLECTIONS, CUA_FRAME_DEFERRAL, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, LIVE_SCREENS_RECEIVED_MOST, LIVE_SCREEN_THREADS_MOST, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, SLOW_LINK_TUNING, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
-import type { AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, LiveScreenHeld, LiveScreenReceived, Pace, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
+import type { Hello, AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, LiveScreenHeld, LiveScreenReceived, Pace, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
 import { Line } from "./line.js";
 import { NARROW_FRAGMENT, Pacer, RECEIPT_FROM, TOO_LARGE_FOR_RELAY, relayCost } from "./pace.js";
@@ -32,6 +34,12 @@ import type { Edit } from "./predict.js";
 import type { Answer, LowBandwidth, Picks, PicksDelta, Status, SyncPhase, SyncProgress, ThreadsPageQuery, ToPage, ToWorker, Value, Want, Window } from "./protocol.js";
 import { BOUNDS, Threads, liveLast } from "./threads.js";
 import type { Bounds, Run } from "./threads.js";
+
+/**
+ * The feature a hub offers a project's redesigned Overview with. Its working set also holds every open task stuck or on a
+ * member, whatever place is on screen: that page counts them from the rows held. A copy kept from before lacks some.
+ */
+export const OVERVIEW2_FEATURE = "feat:project_overview_v2";
 
 /**
  * The browser's lock manager (`navigator.locks`), or one like it. Every tab
@@ -257,6 +265,26 @@ const HELD_SCREENS_MOST = 32;
 /** What a `pace` asks for: that of what the client has changes with every picture, and is no reason to say one. */
 function askedIn({ live_screens_received: _, ...asks }: Pace): string {
   return JSON.stringify(asks);
+}
+
+/** What a dial was given to say before its line is open (`Engine.early`): what `greet` holds it to. */
+interface EarlySaid {
+  /** `helloKey` of its hello. */
+  hello: string;
+  project: string | null;
+  /** Its `pace`, as JSON; null: none was said. */
+  pace: string | null;
+  /** The threads it opened. */
+  opens: ReadonlySet<string>;
+}
+/** The most threads on screen opened early: as many as the line shows at once, and few enough to fit. */
+const EARLY_OPENS = 8;
+/** Stands for what a socket that said nothing early said. */
+const NOTHING_EARLY = {};
+
+/** All of a hello that another cannot be taken for: not its tails (only what is not sent again) nor its project (`view` changes it). */
+function helloKey({ tails: _, project: __, ...rest }: Hello): string {
+  return JSON.stringify(rest);
 }
 
 /** The mode given, or `auto` for anything that is none. */
@@ -648,6 +676,12 @@ export class Engine {
    * from before may hold every job and thread ever made, so it is let go once, at the first such welcome (`welcome`).
    */
   private wsJobsBounded = false;
+  /**
+   * The copy was taken from a hub whose working set holds every task stuck or on a member, wherever it was opened
+   * (`OVERVIEW2_FEATURE`; kept on the device). One kept from before lacks those it never held, and a catch-up says only
+   * what changed since: it is let go once, at the first such welcome.
+   */
+  private wsFlagged = false;
   /** How many jobs the last whole catch-up of a working set sent, as `wsSeedThreads`. */
   private wsSeedJobs: number | null | undefined = undefined;
   /** The catch-up going sends the open collection (jobs in it) whole: begun, and all here only at its end. */
@@ -671,6 +705,10 @@ export class Engine {
   private paceLine = false;
   /** What the hub was last asked of this line, as the `pace` that asks it (or the hello's `low_bandwidth`): `askedIn`. */
   private paceSaid = askedIn(NOT_PACED);
+  /** What each dial was given to say early (`early`), by the very frames it was given: the socket that said them names them. */
+  private readonly earlySaid = new WeakMap<object, EarlySaid>();
+  /** The next dial says nothing early: what the last one said no longer held once its line was open. */
+  private earlyOff = false;
   /** The page wants live pictures of screens held back while the line is on a slow link (`setDeferLiveScreens`). */
   private deferScreens = false;
   /** The threads on screen whose live pictures it wants all the same, the latest asked for last (`allowLiveScreen`). */
@@ -1016,7 +1054,7 @@ export class Engine {
     this.preloadLeft = (opts.preload ?? PRELOAD).threads;
     this.line = new Line({
       url: opts.url,
-      socket: opts.socket ?? (opts.relay ? relaySocket(opts.relay) : undefined),
+      socket: opts.socket ?? (opts.relay ? relaySocket(opts.relay, {}, { early: () => this.early() }) : undefined),
       ...(opts.waitFirst !== undefined ? { waitFirst: opts.waitFirst } : {}),
       ...(opts.waitMost !== undefined ? { waitMost: opts.waitMost } : {}),
       // Through the relay a dial is two answers (the relay's, the hub's):
@@ -1042,8 +1080,9 @@ export class Engine {
   /** How this browser says which device it is, where it says no token of its own. */
   private creds: Credentials | null = null;
 
-  /** Settles what the hello on `ws` says of this device; null where it says its token. */
+  /** Settles what the hello on `ws` says of this device; null where it says its token, or has said it already (`early`). */
   private authorise(ws: WebSocket, url: string | null): Promise<void> | null {
+    if ((ws as { saidEarly?: unknown }).saidEarly) return null;
     return this.creds ? this.creds.authorise(ws, url) : null;
   }
 
@@ -1066,6 +1105,7 @@ export class Engine {
       ...(this.opts.pageSecure !== undefined && this.opts.multi?.pageSecure === undefined ? { pageSecure: this.opts.pageSecure } : {}),
       authorise: (ws, url) => this.authorise(ws, url),
       idle: () => this.idle(),
+      early: () => this.early(),
       learned: (keys) => {
         this.hubKey = keys.hubKey;
         this.e2eKey = keys.e2eKey;
@@ -1151,6 +1191,7 @@ export class Engine {
         this.saveWhole = true;
         this.counts.modeReset++;
         if (saved.route) {
+          if (this.opts.relay && saved.route.kind === "relay") rememberRelayHint(this.opts.relay, saved.route.relay);
           this.lastRoute = saved.route;
           this.multi?.remember(saved.route);
         }
@@ -1164,6 +1205,7 @@ export class Engine {
         this.partial = saved.partial === true;
         this.wsSeedThreads = saved.wsSeedThreads;
         this.wsJobsBounded = saved.wsJobsBounded === true;
+        this.wsFlagged = saved.wsFlagged === true;
         this.wsSeedJobs = saved.wsSeedJobs;
         if (saysCounts(saved.otherItemCounts)) this.hubOtherItemCounts = otherCountsOf(saved.otherItemCounts);
         // The rest not read: the collections it is in are at nothing, so any hub sends them whole, and the save after
@@ -1175,6 +1217,7 @@ export class Engine {
         this.savedTails = { ...saved.tails };
         this.deltas = saved.deltas;
         if (saved.route) {
+          if (this.opts.relay && saved.route.kind === "relay") rememberRelayHint(this.opts.relay, saved.route.relay);
           this.lastRoute = saved.route;
           this.multi?.remember(saved.route);
         }
@@ -1677,6 +1720,59 @@ export class Engine {
 
   // ------------------------------------------------------------------ the line
 
+  /** The hello, as this device stands now. `auth`: what the socket it goes on settled it says of the device (`authOf`). */
+  private hello(tails: Record<string, number>, auth?: HelloAuth): Hello {
+    return {
+      t: "hello",
+      token: auth ? auth.token : this.opts.token,
+      ...(auth?.proof ? { proof: auth.proof } : {}),
+      have: { ...this.copy.have },
+      project: this.project,
+      tails,
+      ...(this.opts.whole ? {} : { parts: true }),
+      version: VERSION,
+      min_version: MIN_VERSION,
+      max_version: VERSION,
+      features: this.opts.workingSet ? [...FEATURES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE] : [...FEATURES],
+      ...(this.paces && this.slowLink ? { low_bandwidth: true } : {}),
+    };
+  }
+
+  /** The threads on screen, to open on a new line. */
+  private opens(): Array<{ t: "open"; thread: string; have: number }> {
+    return [...this.threads.onScreen].filter((thread) => isThreadId(thread) && !this.parked.has(thread)).map((thread) => ({ t: "open", thread, have: this.lastOf(thread) }));
+  }
+
+  /**
+   * The line's first frames for a dial to say in its end-to-end hello, a round trip before the line is open: the hello,
+   * with the tails that fit (a hub sends anew what it is not told of), and the threads on screen. Only what a relay may
+   * play to the hub again: no command, and nothing that waits for an answer. `greet` says the rest, and what changed.
+   * A browser that proves which device it is (`Credentials`) says nothing early: it does so by a challenge of the very
+   * line, and no token of its goes ahead of one.
+   */
+  private early(): readonly Uint8Array[] | null {
+    if (this.creds) return null;
+    if (!this.ready || this.earlyOff) {
+      this.earlyOff = false;
+      return null;
+    }
+    const pace = this.paceFrame();
+    for (const [tails, threads] of [[32, EARLY_OPENS], [8, 1], [0, 0]] as const) {
+      const hello = this.hello(tails === 0 ? {} : this.allTails(tails));
+      const opens = this.opens().slice(0, threads);
+      const frames = [hello, ...(pace.defer_live_screens ? [pace] : []), ...opens].map((frame) => encode(frame));
+      if (frames.reduce((n, f) => n + 4 + f.length, 16) > MAX_EARLY) continue;
+      this.earlySaid.set(frames, {
+        hello: helloKey(hello),
+        project: this.project,
+        pace: pace.defer_live_screens ? JSON.stringify(pace) : null,
+        opens: new Set(opens.map((o) => o.thread)),
+      });
+      return frames;
+    }
+    return null;
+  }
+
   private greet(moved: boolean): Array<ClientFrame | Uint8Array<ArrayBuffer>> {
     this.counts.opened = now();
     this.movedWarm = moved && this.caughtUp && this.everCaughtUp && !this.opts.whole;
@@ -1700,26 +1796,25 @@ export class Engine {
     const turns = this.pacer.reset(this.throughRelay(), this.lineFragment());
     // Moved to this line without a drop, too: a thread nothing shows is not opened on it.
     this.forgetClosing();
-    const tails = this.allTails();
-    const auth = authOf(this.line.socket);
-    const out: Array<ClientFrame | Uint8Array<ArrayBuffer>> = [
-      {
-        t: "hello",
-        token: auth ? auth.token : this.opts.token,
-        ...(auth?.proof ? { proof: auth.proof } : {}),
-        have: { ...this.copy.have },
-        project: this.project,
-        tails,
-        ...(this.opts.whole ? {} : { parts: true }),
-        version: VERSION,
-        min_version: MIN_VERSION,
-        max_version: VERSION,
-        features: this.opts.workingSet ? [...FEATURES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE] : [...FEATURES],
-        ...(slow.low_bandwidth ? { low_bandwidth: true } : {}),
-      },
-    ];
+    const hello = this.hello(this.allTails(), authOf(this.line.socket));
+    const out: Array<ClientFrame | Uint8Array<ArrayBuffer>> = [];
+    // What this socket said before it was open. A copy let go or taken since cannot go on from what that hello said the
+    // device holds: said afresh, on another line.
+    const early = this.earlySaid.get((this.line.socket as { saidEarly?: readonly Uint8Array[] | null } | null)?.saidEarly ?? NOTHING_EARLY);
+    if (!early) out.push(hello);
+    else if (early.hello !== helloKey(hello)) {
+      this.earlyOff = true;
+      this.line.restart("the device's copy changed as the line was dialled");
+      return [];
+    } else {
+      if (early.project !== this.project) out.push({ t: "view", project: this.project });
+      if (early.pace && !pace.defer_live_screens) {
+        out.push(pace);
+        this.paceSaid = askedIn(pace);
+      }
+    }
     if (pace.defer_live_screens) {
-      out.push(pace);
+      if (early?.pace !== JSON.stringify(pace)) out.push(pace);
       this.paceSaid = askedIn(pace);
     }
     // Thread rows asked for whole on the line before are asked for again.
@@ -1750,9 +1845,9 @@ export class Engine {
     // One waits its turn: a read receipt after everything that went, so it goes as soon as the hub has read them.
     const receipt = this.pacer.receipt();
     if (receipt !== null) out.push({ t: "ping", n: receipt });
-    for (const thread of this.threads.onScreen) {
-      if (isThreadId(thread) && !this.parked.has(thread)) out.push({ t: "open", thread, have: this.lastOf(thread) });
-    }
+    const opens = this.opens();
+    for (const open of opens) if (!early?.opens.has(open.thread)) out.push(open);
+    for (const thread of early?.opens ?? []) if (!opens.some((o) => o.thread === thread)) out.push({ t: "close", thread });
     this.paging.clear();
     this.pagingThread.clear();
     this.pageFailed.clear();
@@ -1888,6 +1983,17 @@ export class Engine {
               return;
             }
           }
+          // The same, once, of one kept from before a working set held every task stuck or on a member: a project's page
+          // would count too few. From a hub that does not offer that page it may lack them again.
+          const flagged = workingSet && (frame.features ?? []).includes(OVERVIEW2_FEATURE);
+          const lacks = flagged && !this.wsFlagged && this.partial && this.copy.have.open > 0;
+          this.wsFlagged = flagged;
+          if (lacks) {
+            this.letGo(true);
+            this.workingSetActive = true;
+            this.line.restart("the hub's working set holds what is stuck or on a member: the copy is taken afresh");
+            return;
+          }
           this.workingSetActive = workingSet;
           if (workingSet && !this.partial) {
             // What comes from here on is a working set: the copy is no longer every row. Its revisions are kept apart
@@ -1924,6 +2030,12 @@ export class Engine {
         this.device = frame.device ?? null;
         this.features = Array.isArray(frame.features) ? frame.features.filter((f): f is string => typeof f === "string") : [];
         this.notificationsV1 = this.features.includes("notifications_v1");
+        // Taken only where this hub proved its key end to end on this very line.
+        const proven = (this.line.socket as { provenKey?: string | null } | null)?.provenKey;
+        if (proven) {
+          this.multi?.gaveEarlyKey(proven, frame.relay_early_key);
+          if (this.opts.relay?.hubKey === proven) hubGaveEarlyKey(this.opts.relay, frame.relay_early_key);
+        }
         this.binaryLine = this.features.includes(BINARY_BYTES);
         this.jobsLine = this.workingSetActive && this.features.includes(WORKING_SET_JOBS_FEATURE);
         this.forgetJobsAsked();
@@ -4931,7 +5043,7 @@ export class Engine {
   /** A way to the hub answered (`MultiLine`): kept on the device, to be dialled first and at once next time. */
   private wonRoute(route: LastRoute) {
     const last = this.lastRoute;
-    if (last && last.id === route.id && last.url === route.url && last.kind === route.kind && last.hubKey === route.hubKey && (last.rttMs === undefined) === (route.rttMs === undefined)) return;
+    if (last && last.id === route.id && last.url === route.url && last.kind === route.kind && last.hubKey === route.hubKey && (last.rttMs === undefined) === (route.rttMs === undefined) && sameRelayHint(last.relay, route.relay) && Math.abs((last.relay?.at ?? 0) - (route.relay?.at ?? 0)) < 60_000) return;
     this.lastRoute = route;
     if (!this.disk.saveRoute) return;
     void this.decided
@@ -5076,6 +5188,7 @@ export class Engine {
     if (this.wsSeedThreads !== undefined) delta.wsSeedThreads = this.wsSeedThreads;
     // Not said before a hub was heard: a copy kept from before stays known as one.
     if (this.wsJobsBounded || this.features) delta.wsJobsBounded = this.wsJobsBounded;
+    if (this.wsFlagged || this.features) delta.wsFlagged = this.wsFlagged;
     if (this.wsSeedJobs !== undefined) delta.wsSeedJobs = this.wsSeedJobs;
     if (!this.unread.has("open")) delta.jobsKept = this.copy.kind("job").size;
     // As the hub said them: what a waiting command moves is worked out again from the outbox.

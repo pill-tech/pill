@@ -31,7 +31,7 @@ use pill_sandbox_sdk::args::{after_dashes, count_up_to, flag, no_more, one_of, o
 use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST};
 use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::{clean_name, now_s, positive, var};
-use pill_sandbox_sdk::{call_timeout, codes, exit_code, port, sandbox_id, shell_line, untar, within_call, Deadline, Done, Fail};
+use pill_sandbox_sdk::{call_timeout, codes, exit_code, failed_create, port, sandbox_id, shell_line, untar, within_call, Deadline, Done, Fail};
 use proto::{client as cp, router as tr};
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -607,6 +607,10 @@ impl Modal<'_> {
         }
     }
 
+    /// `create`: a sandbox for `thread`, waited for until its task is ready,
+    /// its work folder made. Still starting when the time is up: `starting`.
+    /// One that failed is terminated, and one that could not be is
+    /// `starting` too, for pill to destroy.
     pub fn create(&self, image: &str, thread: &str, opts: &CreateOpts) -> Result<Value, Fail> {
         let deadline = Deadline::within(self.env.create_wait, "create");
         let registry = registry_image(image);
@@ -618,14 +622,15 @@ impl Modal<'_> {
         let id = made.sandbox_id;
         sandbox_id(&id).map_err(|_| Fail::bad_answer("Modal gave a sandbox id pill cannot pass on"))?;
         let said = |state: &str| json!({ "id": id, "state": state, "image": registry });
+        let failed = |fail: Fail| {
+            let held = self.env.secrets();
+            failed_create(said("starting"), fail, self.terminate(&id, deadline.cleanup()), &held.iter().map(String::as_str).collect::<Vec<_>>())
+        };
         let task = match self.ready_task(&id, &deadline) {
             Ok(Some(task)) => task,
             // Still starting when the call's time is up: pill asks `status`.
             Ok(None) => return Ok(said("starting")),
-            Err(fail) => {
-                let _ = self.terminate(&id, REQUEST);
-                return Err(Fail::new(1, "create_failed", format!("Modal's sandbox {id} did not start: {}", fail.message)));
-            }
+            Err(fail) => return failed(Fail::new(1, "create_failed", format!("Modal's sandbox {id} did not start: {}", fail.message))),
         };
         // The work folder, within the call's own time alone: past it the hub
         // stops waiting and would never learn this sandbox's id. Out of
@@ -643,8 +648,7 @@ impl Modal<'_> {
                     Ok(ran) => format!("it exited {}", ran.exit),
                     Err(fail) => fail.message,
                 };
-                let _ = self.terminate(&id, REQUEST);
-                Err(Fail::new(1, "create_failed", format!("Modal's sandbox {id} could not make {WORK_DIR}: {why}")))
+                failed(Fail::new(1, "create_failed", format!("Modal's sandbox {id} could not make {WORK_DIR}: {why}")))
             }
         }
     }

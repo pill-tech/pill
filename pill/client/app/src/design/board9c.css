@@ -137,7 +137,6 @@ body{margin:0}
 /* buttons: 32px, quiet by default (a tone step). The one main button of an ask is filled */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--step);color:var(--text);font:var(--t-ui);white-space:nowrap}
 .scr .btn.pri,.scr .btn[aria-pressed=true]{background:var(--button);color:var(--on-button)}
-.btn:hover,.chip:hover{opacity:.84}
 .btn:active,.chip:active,.ib:active{transform:translateY(1px)}
 .ib{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2)}
 .ib:hover,.ib[aria-expanded=true]{background:var(--step);color:var(--text)}
@@ -434,7 +433,6 @@ textarea.dr{display:block;width:100%;border:0;color:inherit;resize:none;field-si
 /* a value that is chosen from a list, edited in place */
 .sel{position:relative;display:inline-flex;max-width:100%}
 .sel select{min-width:0;max-width:calc(100% + 8px);height:32px;margin:0 -4px;padding:0 22px 0 8px;border:4px solid transparent;border-radius:999px;background:var(--step) padding-box;color:var(--text);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
-.sel select:hover{opacity:.84}
 .sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);translate:0 -50%;pointer-events:none;color:var(--text-2)}
 /* pieces of a screen, as many side by side as fit */
 .fl{columns:328px;column-gap:16px}
@@ -503,7 +501,6 @@ textarea.dr{display:block;width:100%;border:0;color:inherit;resize:none;field-si
 .cr{display:flex;flex-wrap:wrap;align-items:center;gap:0 4px;min-width:0;min-height:32px}
 .cr>.q{margin-left:4px}
 .scr .cr .add{margin:0 -4px;border:4px solid transparent;background:var(--step) padding-box;color:var(--text)}
-.cr .add:hover{opacity:.84}
 /* the model's chips and the mark after them: as wide as they are, so the panel reaches under the mark */
 .cr.mc{position:relative;justify-self:start;max-width:100%}
 
@@ -682,7 +679,6 @@ textarea.dr{display:block;width:100%;border:0;color:inherit;resize:none;field-si
 .ed:focus::after{display:none}
 .scr .ib.fil{background:var(--button);color:var(--on-button)}
 .scr .hc:has(.ed:empty) .ib.fil{background:var(--step);color:var(--text-2)}
-.scr .ib.fil:hover{opacity:.84}
 .phn .hc{padding:4px;border-radius:22px}
 .phn .ed{min-height:44px;margin:0 12px;padding:11px 0}
 

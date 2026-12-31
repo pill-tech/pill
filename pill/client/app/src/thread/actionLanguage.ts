@@ -10,7 +10,7 @@
 // keeps. Only what is drawn is said in the app's language: `saidLabel`, `saidStep`, `saidVerb`, `saidJob` and the lines
 // that sum up a run. Never hand one of those back to anything here.
 
-import { factGap } from "../i18n/join";
+import { factGapIn } from "../i18n/join";
 import { actionWord, fileVerbSaid, jobTitleSaid, lineSaid, rollupSaid } from "./actionWords";
 import { bareToolId } from "./toolId";
 
@@ -434,10 +434,10 @@ export function shownLabel(item: { text: string; state?: string; category?: Acti
 
 /**
  * What a mid-dot is while a line is put in the app's language: a character no line has, and a space, so its words are
- * told as they are beside a comma. The mark the language writes takes its place once they are said (`gapped`).
+ * told as they are beside a comma. The mark the line's own language writes takes its place once they are said (`gapped`).
  */
 const GAP = "\ufdd0 ";
-const gapped = (said: string): string => (said.includes("\ufdd0") ? said.replace(/\ufdd0 ?/g, factGap()).trim() : said);
+const gapped = (said: string): string => (said.includes("\ufdd0") ? said.replace(/\ufdd0 ?/g, factGapIn(said)).trim() : said);
 
 /** An action's line as it is drawn, in the app's language: `shownLabel` in English, and for words of the agent's own. */
 export function saidLabel(item: { text: string; state?: string; category?: ActionCategory; toolId?: string; more?: number }): string {

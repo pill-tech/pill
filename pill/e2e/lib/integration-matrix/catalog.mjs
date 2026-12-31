@@ -152,7 +152,7 @@ export function trackOf(name = DEFAULT_TRACK) {
 /**
  * What of a manifest's sign-in its sheet offers on a hub that offers `features`: where Telegram's sign-in in the app is
  * not among them, its page is drawn with the one way in from before it, as the hub serves it
- * (`crates/hub/src/integrations.rs` `before_in_app_login`).
+ * (`crates/hub/src/integrations/owner_setup.rs` `before_in_app_login`).
  */
 export function offeredAuth(auth, features = trackOf().features) {
   const ways = Array.isArray(auth?.providers) ? auth.providers : [];

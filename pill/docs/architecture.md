@@ -122,7 +122,11 @@ One per place that can run work: this computer, a virtual machine on it, a serve
   bound as its parent's. A token lasts for a turn, so each later task a helper is given is
   asked for the same way. The hub answers at once with one of three: it may start, it may
   not (with the reason), or it is queued, and then the node holds it until the hub says, or
-  until the asking turn ends, when the node withdraws the question.
+  until the asking turn ends, when the node withdraws the question. A task given while the
+  token still stands (the helper works, or did a moment ago) needs no leave, but the thread
+  that asks may have moved to another machine: the node asks the hub that alone, and starts
+  nothing without its yes (a hub from before this is not asked). In a cloud sandbox that yes,
+  like leave, is only for a helper the asking thread itself started.
   Hearing nothing for 30 s counts as a refusal. The engine's tool for starting a helper
   cannot name a role, so such a helper is in the role of the thread that started it; a
   thread that wants another role uses the hub's own command for starting a thread.

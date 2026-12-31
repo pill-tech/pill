@@ -16,7 +16,7 @@ import { getPlatform, isConnectOnly } from "../platform";
 import { onHubSwitch } from "../shell/hubSwitch";
 import { plainWords } from "../shell/refusals";
 import { send } from "../sync";
-import { ANSWER_MOST_MS, FOLLOW_MOST_MS, LEFT_MS, REMOTE_HELP_AFTER_MS, STARTING_MOST_MS, captureStands, catchReturn, finishedElsewhere, helpClock, loopbackOf, offersHelp, pageIsUp, portFor, returnedTo } from "./oauthCapture";
+import { ANSWER_MOST_MS, FOLLOW_MOST_MS, LEFT_MS, REMOTE_HELP_AFTER_MS, STARTING_MOST_MS, captureStands, catchReturn, finishedElsewhere, helpClock, isRemoteWebOrigin, loopbackOf, offersHelp, pageIsUp, portFor, returnedTo } from "./oauthCapture";
 import type { CaptureView, Catcher, HelpClock, Loopback, OwnWord } from "./oauthCapture";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
@@ -383,7 +383,8 @@ export function accountCapture(account: string, link: string | undefined): Captu
   const view = captureStands({ ...s, elsewhere: browsesElsewhere() });
   // Waited for since before this page loaded: its wait is not begun again.
   const resumedRemote = !link && onlyMachine(s);
-  return { ...view, asking: false, port: s?.port ?? loopbackOf(link)?.port, why: s?.why ?? "", help: (!!s?.late || resumedRemote) && offersHelp(view) };
+  // Served from another machine, the link may be all that comes back: how to paste it is offered from the start.
+  return { ...view, asking: false, port: s?.port ?? loopbackOf(link)?.port, why: s?.why ?? "", help: (!!s?.late || resumedRemote || isRemoteWebOrigin()) && offersHelp(view) };
 }
 
 // ------------------------------------------------------------------ the hub's word

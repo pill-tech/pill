@@ -307,6 +307,8 @@ impl Templates {
             Some(thread) => json!({"thread": thread, "lease_until": START + 3_600_000}),
             None => Value::Null,
         };
+        // On nobody: the template was filed by a member, for themselves.
+        item["holder"] = json!({"kind": "none"});
         item["rev"] = json!(0);
         item["created_rev"] = json!(0);
         item

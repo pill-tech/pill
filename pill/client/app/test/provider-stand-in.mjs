@@ -3,7 +3,7 @@
 //
 //   /big      240 models, ids alone          /forty    40 models        /nolist   no list; answers any model asked
 //   /deny     the key turned down (401)      /slow     its list after 6 s
-//   /four     400 models
+//   /four     400 models                          /long     460, one in seven of them a long id
 //   /hang     listed as the key is tried, then never again              /fail     then an error
 //
 // Nothing here reaches past this machine, and no key is kept.
@@ -29,11 +29,14 @@ const LISTED = KNOWN.filter(([, id]) => !id.startsWith("llama")).map(([, id]) =>
 const FAMILIES = ["atlas", "birch", "cobalt", "delta", "ember", "falcon", "garnet", "harbor", "indigo", "juniper"];
 export const many = (n) => [...LISTED, ...Array.from({ length: n - LISTED.length }, (_, i) => `${FAMILIES[i % FAMILIES.length]}-${1 + Math.floor(i / FAMILIES.length)}-chat`)];
 
+/** As long as OpenRouter's list, its rows of more than one height: a long id wraps on a phone. */
+export const long = (n = 460) => many(n).map((id, i) => (i % 7 === 3 ? `${id}-instruct-extended-context-preview-2026-12-01-experimental` : id));
+
 const listen = (server) => new Promise((done) => server.listen(0, "127.0.0.1", () => done(`http://127.0.0.1:${server.address().port}`)));
 
-/** A pill-router on this machine that serves 40 models by API key. */
-export async function routerStandIn() {
-  const models = many(40).map((id) => ({ id, wires: ["openai_responses", "openai_chat", "anthropic"], recommended_harnesses: ["pi"], http_tools_supported: true, available: true, tier_kinds: ["api"], input: { modalities: ["text"], tiers: [{ kind: "api", provider: "api" }] }, efforts: [] }));
+/** A pill-router on this machine that serves `ids` (40 models) by API key. */
+export async function routerStandIn(ids = many(40)) {
+  const models = ids.map((id) => ({ id, wires: ["openai_responses", "openai_chat", "anthropic"], recommended_harnesses: ["pi"], http_tools_supported: true, available: true, tier_kinds: ["api"], input: { modalities: ["text"], tiers: [{ kind: "api", provider: "api" }] }, efforts: [] }));
   const server = createServer((req, res) => {
     const known = req.url === "/v1/capabilities";
     res.writeHead(known ? 200 : 404, { "content-type": "application/json" }).end(known ? JSON.stringify({ service: "pill-router", version: "0.4.0", auth: { data_plane_protected: false }, grant_brokers: { antigravity: { available: false } }, models }) : "{}");
@@ -55,6 +58,7 @@ export async function standIns() {
     tried.set(mode, n);
     if (mode === "forty") return list(many(40));
     if (mode === "four") return list(many(400));
+    if (mode === "long") return list(long());
     if (mode === "slow") return void setTimeout(() => list(many(12)), 6000);
     if (n > 1 && mode === "hang") return undefined;
     if (n > 1 && mode === "fail") return say(500, { error: { message: "down" } });

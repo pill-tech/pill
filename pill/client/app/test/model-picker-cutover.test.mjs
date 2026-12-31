@@ -583,7 +583,8 @@ test("onClose is told once for every close and never for an unmount", () => {
   // The part itself: onClose is called in one place only, behind the transition, and no cleanup calls it.
   const mp = read("kit/ModelPicker.tsx");
   assert.equal(mp.match(/props\.onClose\?\.\(/g)?.length, 1, "one call of onClose");
-  assert.match(mp, /if \(change === "close"\) props\.onClose\?\.\(stoodAway\(stand, why\)\);/);
+  assert.match(mp, /if \(change === "close"\) props\.onClose\?\.\(!left && stoodAway\(stand, why\), left\);/);
+  assert.match(mp, /onAddressChange\(\(\) => untrack\(open\) && shut\(false, undefined, true\)\);/, "closed by the address, and said so");
   assert.doesNotMatch(mp, /onCleanup\([^)]*onClose/, "an unmount says no close");
 });
 

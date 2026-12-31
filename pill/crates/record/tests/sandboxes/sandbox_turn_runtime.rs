@@ -53,7 +53,7 @@ fn add_provider(w: &mut World, plugin: &str, name: &str, capabilities: Option<Sa
 /// alone), its own target `workspace`, and a model that is up.
 fn lab(workspace: impl FnOnce(&SandboxProviderId, &SandboxProviderId) -> Option<ExecTarget>) -> Lab {
     let mut w = World::new();
-    let isolated = Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false });
+    let isolated = Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() });
     let lab = add_provider(&mut w, "/opt/pill-sandbox-lab", "Lab", isolated.clone());
     let cloud = add_provider(&mut w, "/opt/pill-sandbox-cloud", "Cloud", isolated);
     let jobs = add_provider(&mut w, "/opt/pill-sandbox-jobs", "Jobs only", None);
@@ -153,7 +153,7 @@ fn a_sandbox_auto_thread_runs_in_the_provider_its_turn_was_placed_at_for_that_tu
 fn a_chained_thread_keeps_only_a_provider_its_chain_names() {
     let mut lab = lab(|_, _| None);
     let (provider_lab, cloud, jobs) = (lab.lab.clone(), lab.cloud.clone(), lab.jobs.clone());
-    let spare = add_provider(&mut lab.w, "/opt/pill-sandbox-spare", "Spare", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }));
+    let spare = add_provider(&mut lab.w, "/opt/pill-sandbox-spare", "Spare", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }));
     let unknown: SandboxProviderId = "sbx_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
     let chain = ExecTarget::SandboxChain { providers: vec![cloud.clone(), provider_lab.clone()] };
     for (spoofed, what) in [(&spare, "one that runs threads, outside the chain"), (&jobs, "one for jobs alone"), (&unknown, "one no one knows")] {
@@ -289,7 +289,7 @@ fn a_sandbox_turn_that_retargets_itself_to_a_vm_keeps_its_sandbox_for_the_turn()
 fn a_thread_bounces_from_a_machine_to_its_sandbox_and_back() {
     let mut lab = lab(|_, _| None);
     let cloud = lab.cloud.clone();
-    let spare = add_provider(&mut lab.w, "/opt/pill-sandbox-spare", "Spare", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }));
+    let spare = add_provider(&mut lab.w, "/opt/pill-sandbox-spare", "Spare", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }));
     let studio: NodeId = made(&lab.w.ok(lab.w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "09".repeat(32)) })));
     let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::vm::VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
     lab.w.hub(Command::HubNodeVmReported(NodeVmReported { node: studio.clone(), report })).unwrap();
@@ -460,7 +460,7 @@ fn holds(thread: &ThreadId, holds_work: bool, provider: Option<&SandboxProviderI
 
 /// A provider that runs threads, in no chain a test here names.
 fn spare(lab: &mut Lab) -> SandboxProviderId {
-    add_provider(&mut lab.w, "/opt/pill-sandbox-spare", "Spare", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }))
+    add_provider(&mut lab.w, "/opt/pill-sandbox-spare", "Spare", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }))
 }
 
 type Placed = (bool, Option<SandboxProviderId>, Option<String>);

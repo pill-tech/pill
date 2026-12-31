@@ -424,6 +424,38 @@ fn a_resume_mid_pause_waits_for_the_pause() {
 }
 
 #[test]
+fn a_resume_whose_last_ask_gets_no_answer_says_what_e2b_said_last() {
+    // `connect` answers these statuses in turn, then never in time.
+    let resume = |first: &'static [u16]| {
+        let asked = Arc::new(AtomicU32::new(0));
+        let n = asked.clone();
+        let f = fixture_with(
+            move |req| {
+                if !req.path().ends_with("/connect") {
+                    return control(req);
+                }
+                match first.get(n.fetch_add(1, Ordering::SeqCst) as usize) {
+                    Some(&status) => Reply::json(status, json!({ "code": status, "message": format!("said {status}") })),
+                    None => Reply::fault(Fault::Stall(Duration::from_secs(10))),
+                }
+            },
+            envd,
+        );
+        let out = f.plugin.run_with(&["resume", "--", "paused1"], None, &[("PILL_SANDBOX_E2B_RESUME_WAIT_MS", "1500")]);
+        assert_eq!(asked.load(Ordering::SeqCst) as usize, first.len() + 1, "{}", out.stdout);
+        out
+    };
+    // Still being paused, the last E2B said: `sandbox_stopping`, in its words.
+    let out = resume(&[409]);
+    assert_eq!((out.code, out.error_code()), (1, Some("sandbox_stopping")), "{}", out.stdout);
+    assert!(out.stdout.contains("said 409"), "{}", out.stdout);
+    // Nothing said, or something else since: it may be resuming.
+    for first in [&[][..], &[409, 503]] {
+        assert_eq!(resume(first).json, json!({ "id": "paused1", "state": "starting" }), "{first:?}");
+    }
+}
+
+#[test]
 fn no_room_is_capacity_exhausted_and_a_broken_sandbox_is_destroyed() {
     let f = fixture_with(|req| if req.path() == "/v2/sandboxes" { Reply::json(503, json!({ "code": 503, "error_code": "sandbox_capacity_unavailable", "message": "no capacity" })) } else { control(req) }, envd);
     let out = f.plugin.run(&["create", "--image", "default", "--thread", "t"]);
@@ -1020,4 +1052,14 @@ fn e2b_passes_the_sdk_conformance_checks() {
     // envd echoes the sandbox's token back: never shown.
     conformance::no_secret_is_echoed(&f.plugin, &f.envd, &["exec", "--", ID, "true"]);
     conformance::answers_within_its_time(&f.plugin, &f.control, &["resume", "--", ID], 5);
+}
+
+#[test]
+fn a_failed_sandbox_that_cannot_be_killed_is_starting() {
+    let refuses = |req: &Seen| if req.method == "DELETE" { Reply::json(403, json!({ "code": 403, "message": "not now" })) } else { control(req) };
+    let f = fixture_with(refuses, |req| if req.path() == "/process.Process/Start" { bytes(200, stream(b"", b"denied", json!({ "exitCode": 1, "exited": true }))) } else { envd(req) });
+    let out = f.plugin.run(&["create", "--image", "default", "--thread", "t"]);
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": ID, "state": "starting", "image": "default" })), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+    assert!(f.control.seen().iter().any(|r| r.method == "DELETE" && r.path() == "/sandboxes/isbx01abc"));
 }

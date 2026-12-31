@@ -2,8 +2,8 @@
 // Other asks, Agent activity and Tasks done off), and how a device and a project follow the global choice unless they
 // choose for themselves. In Dark and in Light, at 1440x900 (mouse), 834x1194 and 390x844 (finger).
 //   1 the list of categories as nothing was ever chosen
-//   2 this device's page: every category "Default (On|Off)", as the global choice
-//   3 a project's page with its own choices (Agent activity on, Discussions done off) beside the defaults
+//   2 this device's page: every category a switch, on or off as the global choice
+//   3 a project's page with its own choices (Agent activity on, Discussions done off) beside the global ones
 //   4 the list again once Agent activity is turned on globally: the device still follows it
 //   node test/m7b-notify-defaults-shots.mjs [out dir]     (a release pill-hub built, CHROME set)
 import { mkdirSync } from "node:fs";

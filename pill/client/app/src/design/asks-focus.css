@@ -242,7 +242,7 @@
 .bd .akn .akno-gh{display:flex;align-items:center;gap:8px;min-width:0}
 .bd .akn .akno-gh>h2{flex:0 1 auto;min-width:0;margin:0}
 .bd .akn .akno-ca{flex:none;height:var(--u-tap);padding:0 12px;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);font:var(--u-t-ui)}
-.bd .akn .akno-ca:is(:hover,:focus-visible){color:var(--u-text);background:var(--u-hover)}
+.bd .akn .akno-ca:is(:hover,:focus-visible){--u-wash:transparent;color:var(--u-text);background:var(--u-hover)}
 /* The same three tracks as an ask's row: the Snooze column stays empty, Dismiss stands where the tick does. A notice
    reads as the phone's row does (owner, 16 Dec 2026): one button, the whole row, holds its mark, its title (13px, one
    line on the desktop, two at most under 900px of pane), one quiet line of the rest of its words, plain, and, when it

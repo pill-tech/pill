@@ -182,9 +182,10 @@ const THINGS = /^[\w./-]+(?: [\w./-]+){0,5}$/;
 /**
  * What a command line did on an integration (the node's `Subcommand::phrase`): its verb by the node's table (`cli.*`),
  * with the kinds of thing it was done to or none (`Merged pull requests on GitHub`, `Searched GitHub`, `Read from Notion`).
+ * Space at either end says nothing; a verb alone, or words on more than one line, are shown as they were written.
  */
 function commandSaid(done: string): string | null {
-  const words = done.split(" ");
+  const words = done.trim().split(" ");
   // `Rolled back`, `Commented on`: two words before one.
   for (const n of [2, 1]) {
     const verb = words.length > n ? actionWord(`cli.${keyOf(words.slice(0, n).join(" "))}`) : null;
@@ -192,8 +193,8 @@ function commandSaid(done: string): string | null {
     const rest = words.slice(n).join(" ");
     const on = /^(.+) on (.+)$/.exec(rest);
     if (on && THINGS.test(on[1]!) && !SENTENCE.test(on[1]!) && NAMED.test(on[2]!)) return actionWord("with.didOn", { verb, things: on[1]!, name: on[2]! });
-    const all = /^(?:(?:on|from) )?(.+)$/.exec(rest)!;
-    if (NAMED.test(all[1]!)) return words[0] === "Checked" ? null : actionWord("with.didAllOn", { verb, name: all[1]! });
+    const all = /^(?:(?:on|from) )?(.+)$/.exec(rest);
+    if (all && NAMED.test(all[1]!)) return words[0] === "Checked" ? null : actionWord("with.didAllOn", { verb, name: all[1]! });
   }
   return null;
 }

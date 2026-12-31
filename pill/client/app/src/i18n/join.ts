@@ -6,6 +6,8 @@ import { localeNow } from "./current";
 import { spaced } from "./spacing";
 
 const english = (): boolean => localeNow() === "en";
+/** Whether Chinese is written in `words`: a line of the agent's own may be in English whatever the app speaks. */
+const han = (words: string): boolean => /\p{Script=Han}/u.test(words);
 
 /** Names of one kind, in a list: `PDF, CSV`, `PDF、CSV`. */
 export const joinList = (items: readonly string[]): string => items.join(english() ? ", " : "、");
@@ -22,8 +24,11 @@ export const bracketed = (words: string, inner: string): string => (english() ? 
 /** What stands between two facts, where each is drawn in its own element. */
 export const factGap = (): string => (english() ? ", " : "，");
 
+/** The same within `words`, which may be the agent's own: English's where no Chinese is in them. */
+export const factGapIn = (words: string): string => (han(words) ? factGap() : ", ");
+
 /** The mark that closes `words` said as a sentence, where none does: a full stop, or `。` after a sentence in Chinese. */
-export const fullStop = (words: string): string => (english() || !/\p{Script=Han}/u.test(words) ? "." : "。");
+export const fullStop = (words: string): string => (english() || !han(words) ? "." : "。");
 
 /** What stands between one sentence and the next, where each is drawn in its own element. */
 export const sentenceGap = (): string => (english() ? " " : "");

@@ -475,6 +475,8 @@ fn a_straddler_reads_and_writes_no_wiki() {
                 ("wiki.write", json!({ "slug": "notes", "title": "Notes", "summary": "Notes.", "body": "# Notes" })),
                 ("wiki.flag_stale", json!({ "slug": "plan", "reason": "The date moved." })),
                 ("wiki.verify", json!({ "slug": "plan" })),
+                ("wiki.check_watch_paths", json!({ "paths": ["plan.md"] })),
+                ("wiki.clear_review", json!({ "slug": "plan" })),
             ] {
                 let kept = w.refused(me.clone(), command(name, args(extra.clone())));
                 let gone = w.refused(me.clone(), command(name, ghost_args(extra)));

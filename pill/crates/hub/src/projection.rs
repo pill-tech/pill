@@ -945,7 +945,7 @@ pub fn brief_wiki_page_for_a_thread(answer: &mut Value, held: bool) {
     }
     let page = &mut answer["page"];
     bound_text(page, "stale_reason");
-    for key in ["watch_paths", "review_paths", "source_threads", "source_commits", "retention_sources"] {
+    for key in ["watch_paths", "review_paths", "source_threads", "source_commits", "review_commits", "retention_sources"] {
         bound_names(page, key);
     }
     if let (cut, true) = truncate_json_bytes(page["preview"].as_str().unwrap_or_default(), OUTLINE_PREVIEW_BYTES) {

@@ -18,7 +18,7 @@
 
 import type { Row } from "./frames.js";
 import { relayLineUrl } from "./relay.js";
-import type { RelayTarget } from "./relay.js";
+import type { RelayHint, RelayTarget } from "./relay.js";
 import { IPV4, isTailscaleIp } from "./tailnet.js";
 
 export { pageIsSecure } from "./page.js";
@@ -71,6 +71,8 @@ export interface LastRoute {
   at: number;
   /** A way through a relay whose round trips were slow (`SLOW_ROUTE_RTT`): how long one took, in milliseconds. Left out of any other. */
   rttMs?: number;
+  /** A way through a relay: what is known of it, so the next start's first dial is as short as the last one's. Left out of any other. */
+  relay?: RelayHint;
 }
 
 /** The round trip past which a way through a relay is slow, in milliseconds: it is given longer alone in the next race (`multiline.ts`). */

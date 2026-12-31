@@ -589,6 +589,10 @@ const NOTIFY_SOUNDS = ["default", "subtle", "silent"];
 const HOME_CATEGORIES = ["in_app_assistant", "updates"];
 const NOTIFY_OFF_BY_DEFAULT = ["inbox_asks_nonblocking", "agent_activity", "task_done", "updates"];
 const notifyOnByDefault = (c: string) => !NOTIFY_OFF_BY_DEFAULT.includes(c);
+/** On in the app unless chosen off (`NotificationCategory::on_by_default_for`, in-app): calmer than a push. */
+const NOTIFY_IN_APP_ON_BY_DEFAULT = ["inbox_asks_blocking", "agent_pings"];
+/** Whether a shared switch is each way's default (a push's and the app's), so is kept nowhere. */
+const notifyDefaultBothWays = (c: string, on: boolean) => on === notifyOnByDefault(c) && on === NOTIFY_IN_APP_ON_BY_DEFAULT.includes(c);
 const MINUTES_IN_DAY = 1440;
 
 /** Categories as a patch names them: every key one of the record's and every value a boolean, else null (refused). */
@@ -620,6 +624,40 @@ function categorySoundsOf(v: Json | undefined, nulls: boolean): Record<string, s
 /** One of `allowed`, left out (`undefined`), or refused (`null`). */
 const choiceOf = (v: Json | undefined, allowed: readonly string[]): string | undefined | null => (v === undefined || v === null ? undefined : typeof v === "string" && allowed.includes(v) ? v : null);
 
+/** The two ways a notification reaches a device, each with its own choices (`NotificationChannel`). */
+const NOTIFY_CHANNELS = ["in_app", "push"] as const;
+
+/**
+ * A channel's choices (`in_app`, `push`) as a patch leaves them, as the hub's `ChannelOverrideChoices::applied` does:
+ * `null` lets them go; `enabled` set, or let go by `null`; categories merged, one let go by `null`. Undefined when
+ * nothing is left (none kept), null when the patch is refused.
+ */
+function channelPatch(held: Json | undefined, patch: Json | undefined): Row | undefined | null {
+  if (patch === null || patch === undefined) return undefined;
+  const p = obj(patch);
+  if (p !== patch || Object.keys(p).some((k) => k !== "enabled" && k !== "categories")) return null;
+  const out: Row = { ...obj(held) };
+  const cats: Row = { ...obj(out.categories) };
+  if ("enabled" in p) {
+    if (p.enabled === null) delete out.enabled;
+    else if (typeof p.enabled === "boolean") out.enabled = p.enabled;
+    else return null;
+  }
+  if (p.categories !== undefined && p.categories !== null) {
+    const c = obj(p.categories);
+    if (c !== p.categories) return null;
+    for (const [k, on] of Object.entries(c)) {
+      if (!NOTIFY_CATEGORIES.includes(k)) return null;
+      if (on === null) delete cats[k];
+      else if (typeof on === "boolean") cats[k] = on;
+      else return null;
+    }
+  }
+  if (Object.keys(cats).length) out.categories = cats;
+  else delete out.categories;
+  return Object.keys(out).length ? out : undefined;
+}
+
 /**
  * Overrides as a patch names them (`OverrideChoices` for a device, `ProjectOverrideChoices` for a project, or `null` to
  * let one go), each written as the record keeps it. A project's takes its switches alone.
@@ -628,7 +666,7 @@ function overridesPatch(held: Json | undefined, patch: Json | undefined, device:
   const p = obj(patch);
   if (p !== patch) return null;
   const out: Row = { ...obj(held) };
-  const fields = device ? ["enabled", "categories", "badge_source", "preview_privacy", "sound", "category_sounds"] : ["enabled", "categories"];
+  const fields = device ? ["enabled", "categories", "badge_source", "preview_privacy", "sound", "category_sounds", ...NOTIFY_CHANNELS] : ["enabled", "categories"];
   for (const [id, choice] of Object.entries(p)) {
     if (choice === null) {
       delete out[id];
@@ -645,6 +683,15 @@ function overridesPatch(held: Json | undefined, patch: Json | undefined, device:
     const sound = choiceOf(c.sound, NOTIFY_SOUNDS);
     const sounds = c.category_sounds === undefined ? {} : categorySoundsOf(c.category_sounds, false);
     if (badge === null || preview === null || sound === null || !sounds) return null;
+    // A device's channels, whole: each as sent over nothing.
+    const channels: Row = {};
+    if (device) {
+      for (const ch of NOTIFY_CHANNELS) {
+        const kept = channelPatch(undefined, c[ch]);
+        if (kept === null) return null;
+        if (kept) channels[ch] = kept;
+      }
+    }
     const kept: Row = {
       ...(typeof c.enabled === "boolean" ? { enabled: c.enabled } : {}),
       ...(Object.keys(cats).length ? { categories: cats } : {}),
@@ -652,6 +699,7 @@ function overridesPatch(held: Json | undefined, patch: Json | undefined, device:
       ...(preview ? { preview_privacy: preview } : {}),
       ...(sound ? { sound } : {}),
       ...(Object.keys(sounds).length ? { category_sounds: sounds as Row } : {}),
+      ...channels,
     };
     if (Object.keys(kept).length) out[id] = kept;
     else delete out[id];
@@ -2264,6 +2312,8 @@ export const PREDICT: Record<string, Predict> = {
       ...(typeof was.sound === "string" ? { sound: was.sound } : {}),
       category_sounds: { ...obj(was.category_sounds) },
       ...(was.updates_in_app === false ? { updates_in_app: false } : {}),
+      ...(was.in_app ? { in_app: was.in_app } : {}),
+      ...(was.push ? { push: was.push } : {}),
     };
     let named = false;
     if (a.enabled !== undefined && a.enabled !== null) {
@@ -2276,7 +2326,8 @@ export const PREDICT: Record<string, Predict> = {
       if (!cats) return [];
       const held = next.categories as Row;
       for (const [k, on] of Object.entries(cats)) {
-        if (on === notifyOnByDefault(k)) delete held[k];
+        // A shared switch reaches both ways: let go only where it is each way's default.
+        if (notifyDefaultBothWays(k, on)) delete held[k];
         else held[k] = on;
       }
       named = true;
@@ -2321,6 +2372,15 @@ export const PREDICT: Record<string, Predict> = {
       if (typeof a.updates_in_app !== "boolean") return [];
       if (a.updates_in_app) delete next.updates_in_app;
       else next.updates_in_app = false;
+      named = true;
+    }
+    // In-app and push apart: merged into what is kept, `null` letting a channel's choices go.
+    for (const ch of NOTIFY_CHANNELS) {
+      if (a[ch] === undefined) continue;
+      const kept = channelPatch(next[ch], a[ch]);
+      if (kept === null) return [];
+      if (kept) next[ch] = kept;
+      else delete next[ch];
       named = true;
     }
     if (a.category_sounds !== undefined && a.category_sounds !== null) {

@@ -3,12 +3,12 @@
 //! shipped under `plugins/integrations/nextcloud-files/`
 //! (`itm_01M9QGEG9HQ7FRNPWRMWH9D7WZ`, Step 0 spec `waves/active` #13147).
 //!
-//! `nextcloud-mcp-server` 0.267.1 runs as a stdio MCP server, pinned to
+//! `nextcloud-mcp-server` 0.304.0 runs as a stdio MCP server, pinned to
 //! `run --transport stdio --enable-app webdav --no-oauth`. These tests hold
 //! the manifest to that pin and check that a caller's words can never
 //! widen it: no other transport or listener, no other Nextcloud app, no
 //! OAuth, no other server or credentials, no other log level, and none of
-//! the `worker` / `db` commands. The live-binary checks (tool list, real
+//! the `worker` / `db` / `vector-store` commands. The live-binary checks (tool list, real
 //! WebDAV calls against a mock server, the four #10230 vectors) ran in a
 //! boat.dev sandbox and are recorded in the integration's AUDIT.md.
 
@@ -20,7 +20,7 @@ use serde_json::Value;
 
 const FOLDER: &str = "nextcloud-files";
 
-/// Every option `nextcloud-mcp-server run --help` lists at 0.267.1, as
+/// Every option `nextcloud-mcp-server run --help` lists at 0.304.0, as
 /// `(long, short)`, apart from `--help` itself (Click's `run` gives `-h` to
 /// `--host`, so `--help` has no short form). Read from upstream's
 /// `nextcloud_mcp_server/cli.py` and the live `run --help` in the sandbox.
@@ -92,7 +92,7 @@ fn it_is_the_audited_stdio_server_pinned_to_files_over_basic_auth() {
     assert_eq!(v["upstream_repo"], "https://github.com/cbcoutinho/nextcloud-mcp-server");
     assert_eq!(v["category"], "files_documents");
     assert_eq!(v["subcategory"], "docs_knowledge");
-    assert_eq!(v["install"], serde_json::json!({ "strategy": "uv", "version": "0.267.1", "package_spec": "nextcloud-mcp-server", "no_auto_update": true }));
+    assert_eq!(v["install"], serde_json::json!({ "strategy": "uv", "version": "0.304.0", "package_spec": "nextcloud-mcp-server", "no_auto_update": true }));
 
     let runtime = &v["runtime"];
     assert_eq!(runtime["mode"], "stdio_mcp");
@@ -222,19 +222,19 @@ fn a_caller_cannot_widen_the_pinned_scope() {
 }
 
 #[test]
-fn worker_and_db_are_blocked_and_never_reachable_through_run() {
+fn every_other_command_is_blocked_and_never_reachable_through_run() {
     let (manifest, _) = load();
     let blocked = &manifest.runtime.blocked_subcommands;
-    assert_eq!(blocked, &vec![strings(&["worker"]), strings(&["db"])]);
-    for argv in [&["worker"][..], &["db"], &["db", "upgrade"], &["db", "downgrade", "--yes"], &["WORKER", "--concurrency", "4"], &["--verbose", "db", "current"]] {
+    assert_eq!(blocked, &vec![strings(&["worker"]), strings(&["db"]), strings(&["vector-store"])]);
+    for argv in [&["worker"][..], &["db"], &["db", "upgrade"], &["db", "downgrade", "--yes"], &["WORKER", "--concurrency", "4"], &["--verbose", "db", "current"], &["vector-store", "maintain"], &["vector-store", "build-index"]] {
         assert!(blocked_prefix(blocked, &strings(argv)).is_some(), "{argv:?} is refused on its own");
     }
-    // `runtime.args` puts `run` first, so a caller's `worker` or `db` is a
-    // word under `run`, never a command: `run` takes no arguments and Click
+    // `runtime.args` puts `run` first, so a caller's `worker`, `db` or
+    // `vector-store` is a word under `run`, never a command: `run` takes no arguments and Click
     // exits 2 ("Got unexpected extra argument"), checked live (AUDIT.md).
     // The runner reads the vector the same way: `run` is the command.
     assert_eq!(manifest.runtime.args.first().map(String::as_str), Some("run"));
-    for argv in [&["worker"][..], &["db", "upgrade"]] {
+    for argv in [&["worker"][..], &["db", "upgrade"], &["vector-store", "maintain"]] {
         assert!(check_blocked_subcommands(&manifest, &strings(argv)).is_ok(), "{argv:?} runs under `run`, which Click refuses");
     }
 }

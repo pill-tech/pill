@@ -870,13 +870,30 @@ impl PillRouterModel {
         self.tier_kinds.iter().any(|k| k == "subscription")
     }
 
-    /// The request format a harness speaks to it through the gateway:
-    /// Anthropic's Messages API where it is served there, else OpenAI's
-    /// Responses API, else chat completions. None where it is served over
-    /// no HTTP wire (Antigravity's leased account alone).
+    /// Whether every tier pill-router says it serves it on (`input`'s
+    /// `tiers`) is an API key speaking chat completions (`openai_chat`):
+    /// its other wires are pill-router's translations then. False where it
+    /// says no tier (an older pill-router), or any is a subscription, which
+    /// names no dialect.
+    pub fn chat_only_upstream(&self) -> bool {
+        self.input.as_ref().is_some_and(|input| {
+            !input.tiers.is_empty()
+                && input.tiers.iter().all(|tier| tier.kind.trim().eq_ignore_ascii_case("api") && tier.dialect.as_deref().is_some_and(|d| d.trim().eq_ignore_ascii_case("openai_chat")))
+        })
+    }
+
+    /// The request format a harness that speaks any of them sends it
+    /// through the gateway: chat completions where it is served there and
+    /// its upstreams speak nothing else
+    /// ([`PillRouterModel::chat_only_upstream`]), so nothing is translated
+    /// on the way; else Anthropic's Messages API where it is served there,
+    /// else OpenAI's Responses API, else chat completions. None where it is
+    /// served over no HTTP wire (Antigravity's leased account alone).
     pub fn format(&self) -> Option<&'static str> {
         let has = |wire: PillRouterWire| self.wires.contains(&wire);
-        if has(PillRouterWire::Anthropic) {
+        if has(PillRouterWire::OpenaiChat) && self.chat_only_upstream() {
+            Some("chat")
+        } else if has(PillRouterWire::Anthropic) {
             Some("messages")
         } else if has(PillRouterWire::OpenaiResponses) {
             Some("responses")
@@ -1030,20 +1047,39 @@ pub fn pill_router_serves(pill_router: Option<&PillRouter>, model: &str, harness
     pill_router_model(pr, model).is_some_and(|m| m.enabled && pill_router_model_runs_in(harness, m) && (harness_id(harness) == "antigravity" || m.speaks_with(harness)))
 }
 
-/// Whether `harness` is Antigravity put on pill-router and pill-router's
-/// grant broker leases it `model` ([`pill_router_serves`], which for
-/// Antigravity asks for [`PillRouterWire::AntigravityGrant`]): such a model
-/// runs there whatever maker's it is, so the maker's-family gate
-/// ([`runs_family`]) is lifted for it alone. Every other harness, and
-/// Antigravity on its own account, an API provider or a pill-router that
-/// does not lease it (one that has synced nothing yet among them), stays
-/// held to its family.
+/// The makers' harnesses that may run another maker's model where the
+/// source they are on gives it them ([`source_grants`]).
+pub const SOURCE_GRANTED_HARNESSES: &[&str] = &["antigravity", "muse"];
+
+/// Whether `harness` is Antigravity or Muse Code put on pill-router and
+/// pill-router serves it `model` ([`pill_router_serves_for`]): one its grant
+/// broker leases Antigravity ([`PillRouterWire::AntigravityGrant`]), or one
+/// it names Muse Code for, over the Responses API. Such a model runs there
+/// whatever maker's it is, so the maker's-family gate ([`runs_family`]) is
+/// lifted for it alone. Every other harness, and either of these on its own
+/// account or a pill-router that does not serve it the model (one that has
+/// synced nothing yet among them), stays held to its family.
 ///
 /// A harness's own choice of the model on pill-router
-/// ([`Routing::harness_models`]) is honoured: one Antigravity turned off is
-/// leased it no more ([`pill_router_serves_for`]).
+/// ([`Routing::harness_models`]) is honoured: one it turned off is granted
+/// it no more.
 pub fn pill_router_grants(harness: &str, model: &str, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> bool {
-    harness_id(harness) == "antigravity" && harness_auth(harness, routing, accounts) == EffectiveAuth::PillRouter && pill_router_serves_for(pill_router, model, harness, routing)
+    SOURCE_GRANTED_HARNESSES.contains(&harness_id(harness).as_str()) && harness_auth(harness, routing, accounts) == EffectiveAuth::PillRouter && pill_router_serves_for(pill_router, model, harness, routing)
+}
+
+/// Whether `harness` is Muse Code put on an API provider that is there: it
+/// runs whatever maker's models the provider serves it, so the
+/// maker's-family gate ([`runs_family`]) is lifted. Which those are is the
+/// provider's to say, asked besides.
+pub fn api_provider_grants(harness: &str, routing: &Routing, accounts: &[Account]) -> bool {
+    harness_id(harness) == "muse" && matches!(harness_auth(harness, routing, accounts), EffectiveAuth::Api { provider: Some(_) })
+}
+
+/// Whether the source `harness` is on lifts the maker's-family gate
+/// ([`runs_family`]) for `model`: pill-router ([`pill_router_grants`]) or an
+/// API provider ([`api_provider_grants`]).
+pub fn source_grants(harness: &str, model: &str, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> bool {
+    pill_router_grants(harness, model, routing, accounts, pill_router) || api_provider_grants(harness, routing, accounts)
 }
 
 /// Whether the member put Antigravity on pill-router (`routing.harnesses`,
@@ -1091,9 +1127,10 @@ pub fn pill_router_refuses(harness: &str, model: &str, pill_router: Option<&Pill
 
 /// Whether `harness` may run the model `row`, as everything that pairs a
 /// model with a harness reads it: by its names or its maker's family
-/// ([`model_runs_in`]), or, where no harness has a name for it, because it
-/// is Antigravity on pill-router and the grant broker leases it the model
-/// whatever maker's ([`pill_router_grants`]). The one answer threads,
+/// ([`model_runs_in`]), or, where no harness has a name for it, because the
+/// source it is on gives it the model whatever maker's ([`source_grants`]:
+/// Antigravity and Muse Code on pill-router, Muse Code on an API provider).
+/// The one answer threads,
 /// Dictation's cleanup, built-in roles and the hub's system jobs share.
 ///
 /// Never a model the harness has turned off on the source it runs on now
@@ -1101,7 +1138,7 @@ pub fn pill_router_refuses(harness: &str, model: &str, pill_router: Option<&Pill
 /// switched on and off for each harness on it alone.
 pub fn model_runs_in_on(row: &crate::rows::Model, harness: &str, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> bool {
     let linked = |account: &str| row.accounts.iter().any(|a| a == account);
-    (model_runs_in(row, harness, accounts) || (row.names.harnesses.is_empty() && pill_router_grants(harness, &row.name, routing, accounts, pill_router)))
+    (model_runs_in(row, harness, accounts) || (row.names.harnesses.is_empty() && source_grants(harness, &row.name, routing, accounts, pill_router)))
         && harness_allows_model_linked(harness, &row.name, &linked, routing, accounts, pill_router)
 }
 
@@ -1182,13 +1219,29 @@ fn sign_in_model_default(account: &Account, model: &str) -> bool {
     account.catalog.models.get(model.trim()).is_none_or(|m| m.enabled || m.refused.is_some())
 }
 
+/// Whether pill-router's model `m` is on for `harness` until the harness
+/// says otherwise ([`Routing::harness_models`]): the member's switch of it
+/// there ([`PillRouterModel::enabled`]) and, for Muse Code, either a
+/// subscription among the tiers pill-router says it has
+/// ([`PillRouterModel::subscription_backed`]) or Meta's own family, which
+/// Muse Code runs wherever it is served. Any other (another maker's, or of
+/// no maker's family: GLM) served by API key alone waits to be turned on. This goes by the tiers said, never by which
+/// of them a request ends up on: a model with both may still be served, and
+/// billed, by the key. A pill-router that says no model's tiers (one from
+/// before `tier_kinds`) leaves the switch to decide. `pr` is all of
+/// pill-router, never some of its models: whether it says any tier is read
+/// across them.
+pub fn pill_router_model_default_for(pr: &PillRouter, harness: &str, m: &PillRouterModel) -> bool {
+    m.enabled && (harness_id(harness) != "muse" || m.subscription_backed() || crate::catalog::model_family(&m.id) == Some("muse") || pr.models.values().all(|x| x.tier_kinds.is_empty()))
+}
+
 /// Whether `model` is on for `harness` on `source`: the harness's own word
 /// where it has one ([`harness_model_override`]); else the source's switch,
 /// shared by every harness on it: a sign-in's catalog
 /// ([`sign_in_model_default`]; none at the hub, as for Muse Code's own, is
 /// on), an API provider's ([`account_model_default`]; one gone, none), and
-/// pill-router's ([`PillRouterModel::enabled`]; one it routes no model of,
-/// on, so a pill-router that synced nothing yet narrows nothing here).
+/// pill-router's ([`pill_router_model_default_for`]; one it routes no model
+/// of, on, so a pill-router that synced nothing yet narrows nothing here).
 pub fn harness_model_enabled(harness: &str, source: &str, model: &str, routing: &Routing, accounts: &[Account], pill_router: Option<&PillRouter>) -> bool {
     harness_model_enabled_linked(harness, source, model, &|_| false, routing, accounts, pill_router)
 }
@@ -1202,7 +1255,7 @@ pub fn harness_model_enabled_linked(harness: &str, source: &str, model: &str, li
         return on;
     }
     if source == SOURCE_PILL_ROUTER {
-        return pill_router.and_then(|pr| pill_router_model(pr, model)).is_none_or(|m| m.enabled);
+        return pill_router.is_none_or(|pr| pill_router_model(pr, model).is_none_or(|m| pill_router_model_default_for(pr, harness, m)));
     }
     if let Some(provider) = api_source_provider(source) {
         // A provider that lists no models serves whatever it is asked:
@@ -1255,11 +1308,12 @@ pub fn harness_allows_model_linked(harness: &str, model: &str, linked: &dyn Fn(&
 /// [`pill_router_serves`], with each harness's own choice of pill-router's
 /// models ([`Routing::harness_models`] under `pill_router`): a model the
 /// harness turned on is served it though the member turned it off for the
-/// rest, and one it turned off is not though it is on for the rest.
+/// rest, and one it turned off is not though it is on for the rest. With no
+/// choice of its own, [`pill_router_model_default_for`].
 pub fn pill_router_serves_for(pill_router: Option<&PillRouter>, model: &str, harness: &str, routing: &Routing) -> bool {
     let Some(pr) = pill_router.filter(|pr| pr.enabled) else { return false };
     pill_router_model(pr, model).is_some_and(|m| {
-        let on = harness_model_override(routing, harness, SOURCE_PILL_ROUTER, &m.id).unwrap_or(m.enabled);
+        let on = harness_model_override(routing, harness, SOURCE_PILL_ROUTER, &m.id).unwrap_or_else(|| pill_router_model_default_for(pr, harness, m));
         on && pill_router_model_runs_in(harness, m) && (harness_id(harness) == "antigravity" || m.speaks_with(harness))
     })
 }
@@ -1285,7 +1339,8 @@ pub const MULTI_SOURCE_HARNESSES: &[&str] = &["opencode", "pi"];
 
 /// The AI labs' own harnesses: each runs on one source alone (its own
 /// account, one API provider or pill-router; never several), and only the
-/// models the harness itself lists ([`harness_native_models`]).
+/// models the harness itself lists where that bounds it
+/// ([`harness_native_models`], [`native_bound_applies`]).
 pub const AI_LAB_HARNESSES: &[&str] = &["claude-code", "codex", CODEX_SECURITY, "muse", "antigravity"];
 
 /// The sign-in providers of [`AI_LAB_HARNESSES`]: a model is never added to
@@ -1685,10 +1740,12 @@ pub fn pill_router_native_allows(harness: &str, native: &std::collections::BTree
 /// pill-router. On its own account its sign-in says what it runs.
 /// Antigravity on pill-router runs on an Antigravity account leased from
 /// its grant broker: the broker's list is Antigravity's own, so it is not
-/// bounded again here.
+/// bounded again here. Muse Code is bounded by neither: it lists Meta's
+/// models alone, and off its own account runs what pill-router names it for
+/// or its API provider serves.
 pub fn native_bound_applies(harness: &str, auth: &EffectiveAuth) -> bool {
     let id = harness_id(harness);
-    is_ai_lab_harness(&id) && match auth {
+    id != "muse" && is_ai_lab_harness(&id) && match auth {
         EffectiveAuth::Api { .. } => true,
         EffectiveAuth::PillRouter => id != "antigravity",
         _ => false,
@@ -2482,16 +2539,22 @@ pub fn model_runs_in(row: &crate::rows::Model, harness: &str, accounts: &[Accoun
 /// told it may run, and what the gateway sends to it from that harness.
 ///
 /// An AI Lab harness ([`AI_LAB_HARNESSES`]) runs on it only what the
-/// harness itself lists ([`harness_native_allows`]).
+/// harness itself lists ([`harness_native_allows`]), where its list bounds
+/// it there ([`native_bound_applies`]).
 pub fn provider_model_runs_in(harness: &str, model: &str, id: &str, models: &[crate::rows::Model], accounts: &[Account]) -> bool {
-    provider_model_fits(harness, model, id, models, accounts) && harness_native_allows(harness, model, Some(id), models, accounts)
+    provider_model_fits(harness, model, id, models, accounts)
+        && (!native_bound_applies(harness, &EffectiveAuth::Api { provider: None }) || harness_native_allows(harness, model, Some(id), models, accounts))
 }
 
 /// [`provider_model_runs_in`] but for the harness's own list: by the
-/// model's row, or its maker's family. A caller that asks of many models
-/// works the list out once ([`harness_native_models`], [`native_allows_in`]).
+/// model's row, or its maker's family. Muse Code on a provider runs any
+/// maker's ([`api_provider_grants`]), but where harnesses have names for the
+/// model, only one of those. A caller that asks of many models works the
+/// list out once ([`harness_native_models`], [`native_allows_in`]).
 pub fn provider_model_fits(harness: &str, model: &str, id: &str, models: &[crate::rows::Model], accounts: &[Account]) -> bool {
     match models.iter().find(|row| row.name == model) {
+        Some(row) if !row.names.harnesses.is_empty() => model_runs_in(row, harness, accounts),
+        _ if harness_id(harness) == "muse" => true,
         Some(row) => model_runs_in(row, harness, accounts),
         None => runs_family(harness, crate::catalog::model_family(model).or_else(|| crate::catalog::model_family(id))),
     }
@@ -3408,6 +3471,183 @@ mod tests {
         }
     }
 
+    fn tiered(id: &str, wires: &[PillRouterWire], harnesses: &[&str], kinds: &[&str]) -> PillRouterModel {
+        PillRouterModel { tier_kinds: kinds.iter().map(|k| (*k).to_owned()).collect(), ..routed(id, wires, harnesses) }
+    }
+
+    fn router_of(models: Vec<PillRouterModel>) -> PillRouter {
+        PillRouter { url: "http://127.0.0.1:8317".into(), enabled: true, has_key: false, status: None, models: models.into_iter().map(|m| (m.id.clone(), m)).collect() }
+    }
+
+    fn bare_row(name: &str) -> crate::rows::Model {
+        serde_json::from_value(serde_json::json!({ "name": name, "efforts": [], "state": { "state": "up" }, "rev": 1, "created_rev": 1 })).unwrap()
+    }
+
+    fn put_on(harness: &str, mode: AuthMode, provider: Option<&str>) -> Routing {
+        let mut routing = Routing::default();
+        routing.harnesses.insert(harness.into(), HarnessAuth { mode, provider: provider.map(str::to_owned) });
+        routing
+    }
+
+    /// Muse Code on pill-router runs what pill-router names it for over the
+    /// Responses API, whatever maker's, and nothing else: on its own account
+    /// it is held to Meta's.
+    #[test]
+    fn muse_code_on_pill_router_runs_only_what_it_is_named_for_over_responses() {
+        use PillRouterWire::*;
+        let pr = router_of(vec![
+            tiered("gpt-6-sol", &[OpenaiResponses, OpenaiChat], &["codex", "muse", "opencode"], &["subscription"]),
+            tiered("gpt-6-chat", &[OpenaiChat], &["muse", "opencode"], &["subscription"]),
+            tiered("glm-5.3", &[OpenaiResponses, OpenaiChat], &["opencode", "pi"], &["subscription"]),
+            tiered("claude-opus-5-5", &[Anthropic, OpenaiResponses], &[], &["subscription"]),
+            tiered("muse-spark-1.3", &[OpenaiResponses], &[], &["subscription"]),
+        ]);
+        let on = put_on("Muse Code", AuthMode::PillRouter, None);
+        let runs = |model: &str, routing: &Routing| (pill_router_grants("muse", model, routing, &[], Some(&pr)), model_runs_in_on(&bare_row(model), "muse", routing, &[], Some(&pr)));
+        assert_eq!(runs("gpt-6-sol", &on), (true, true), "named for it over Responses");
+        assert_eq!(runs("gpt-6-chat", &on), (false, false), "chat completions alone");
+        assert_eq!(runs("claude-opus-5-5", &on), (false, false), "named for none: by family");
+        assert_eq!(runs("muse-spark-1.3", &on), (true, true), "named for none: Meta's own");
+        assert!(!pill_router_grants("muse", "glm-5.3", &on, &[], Some(&pr)) && pill_router_refuses_for("muse", "glm-5.3", Some(&pr), &on), "never one it is not named for");
+        // Its own account: held to its family, though pill-router is there.
+        let own = put_on("muse", AuthMode::Account, None);
+        assert_eq!(runs("gpt-6-sol", &own), (false, false));
+        // Synced nothing: granted nothing, and refused (Antigravity's leased
+        // account alone is left to run then).
+        let empty = router_of(Vec::new());
+        assert!(!pill_router_grants("muse", "gpt-6-sol", &on, &[], Some(&empty)) && pill_router_refuses_for("muse", "gpt-6-sol", Some(&empty), &on));
+        // Another maker's harness stays held to its own, named or not.
+        assert!(!pill_router_grants("codex", "gpt-6-sol", &put_on("codex", AuthMode::PillRouter, None), &[], Some(&pr)));
+    }
+
+    /// What pill-router serves Muse Code on an API key alone is off for it
+    /// until it is turned on; on a subscription, on, and so is Meta's own
+    /// however it is served. Every other harness goes by the member's
+    /// switch, and so does Muse Code on a pill-router that says no model's
+    /// tiers.
+    #[test]
+    fn muse_code_has_pill_routers_subscription_models_on_and_its_api_ones_off() {
+        use PillRouterWire::*;
+        let wires = [OpenaiResponses, OpenaiChat];
+        let named = ["muse", "codex", "opencode"];
+        let mut pr = router_of(vec![
+            tiered("gpt-sub", &wires, &named, &["subscription"]),
+            tiered("gpt-both", &wires, &named, &["api", "subscription"]),
+            tiered("gpt-api", &wires, &named, &["api"]),
+            tiered("gpt-unsaid", &wires, &named, &[]),
+        ]);
+        let on = |pr: &PillRouter, harness: &str, routing: &Routing| -> Vec<String> {
+            let ids: Vec<String> = pr.models.keys().filter(|id| pill_router_serves_for(Some(pr), id, harness, routing)).cloned().collect();
+            for id in pr.models.keys() {
+                assert_eq!(ids.contains(id), harness_model_enabled(harness, SOURCE_PILL_ROUTER, id, routing, &[], Some(pr)), "{harness} {id}: one answer");
+            }
+            ids
+        };
+        let mut routing = put_on("muse", AuthMode::PillRouter, None);
+        assert_eq!(on(&pr, "muse", &routing), ["gpt-both", "gpt-sub"]);
+        for other in ["codex", "opencode"] {
+            assert_eq!(on(&pr, other, &routing), ["gpt-api", "gpt-both", "gpt-sub", "gpt-unsaid"], "{other}");
+        }
+        // Its own word over the default, either way.
+        let words = BTreeMap::from([("gpt-api".to_owned(), true), ("gpt-sub".to_owned(), false)]);
+        routing.harness_models.insert("muse".into(), BTreeMap::from([(SOURCE_PILL_ROUTER.to_owned(), words)]));
+        assert_eq!(on(&pr, "muse", &routing), ["gpt-api", "gpt-both"]);
+        assert!(model_runs_in_on(&bare_row("gpt-api"), "muse", &routing, &[], Some(&pr)));
+        routing.harness_models.clear();
+        // Meta's own on an API key alone: on beside another maker's that is
+        // off, until Muse Code or the member turns it off.
+        let mut metas = router_of(vec![tiered("muse-spark-1.3", &wires, &named, &["api"]), tiered("gpt-6-mini", &wires, &named, &["api"]), tiered("glm-5.3", &wires, &named, &["api"]), tiered("gpt-6-sol", &wires, &named, &["subscription"])]);
+        assert_eq!(on(&metas, "muse", &routing), ["gpt-6-sol", "muse-spark-1.3"]);
+        routing.harness_models.insert("muse".into(), BTreeMap::from([(SOURCE_PILL_ROUTER.to_owned(), BTreeMap::from([("muse-spark-1.3".to_owned(), false)]))]));
+        assert_eq!(on(&metas, "muse", &routing), ["gpt-6-sol"]);
+        routing.harness_models.clear();
+        metas.models.get_mut("muse-spark-1.3").unwrap().enabled = false;
+        assert_eq!(on(&metas, "muse", &routing), ["gpt-6-sol"]);
+        // The member's switch off there: off for all.
+        pr.models.get_mut("gpt-sub").unwrap().enabled = false;
+        assert_eq!(on(&pr, "muse", &routing), ["gpt-both"]);
+        // No model's tiers said: the switch decides.
+        for m in pr.models.values_mut() {
+            m.tier_kinds.clear();
+        }
+        assert_eq!(on(&pr, "muse", &routing), ["gpt-api", "gpt-both", "gpt-unsaid"]);
+    }
+
+    /// Muse Code on an API provider runs whatever maker's models it serves,
+    /// its own list bounding nothing there; the other makers' harnesses stay
+    /// held to their family and their list.
+    #[test]
+    fn muse_code_on_an_api_provider_runs_any_makers_model_it_serves() {
+        let mut router = account("router", AccountKind::Key, "api-custom", "responses", provider(ApiWire::OpenaiCompatible, &["muse", "codex"]), 1);
+        router.models = ["gpt-6-sol", "anthropic/claude-opus-5.6", "glm-5.3"].iter().map(|m| ((*m).to_owned(), String::new())).collect();
+        let accounts = [router];
+        let on = put_on("muse", AuthMode::Api, Some("router"));
+        let mut listed = bare_row("muse-spark-1.3");
+        listed.from_harness = Some("muse".into());
+        let models = [listed, bare_row("gpt-6-sol")];
+        assert!(harness_native_models("muse", &models, &accounts).is_some(), "it lists Meta's");
+        assert!(api_provider_grants("Muse Code", &on, &accounts));
+        for model in ["gpt-6-sol", "anthropic/claude-opus-5.6", "glm-5.3"] {
+            assert!(provider_model_runs_in("muse", model, "", &models, &accounts), "{model}");
+            assert!(model_runs_in_on(&bare_row(model), "muse", &on, &accounts, None), "{model}");
+        }
+        assert!(!model_runs_in_on(&bare_row("gpt-6-luna"), "muse", &on, &accounts, None), "one it does not serve");
+        // A provider that is gone, its own account, or another harness: none.
+        assert!(!api_provider_grants("muse", &put_on("muse", AuthMode::Api, Some("gone")), &accounts));
+        assert!(!api_provider_grants("muse", &put_on("muse", AuthMode::Account, None), &accounts));
+        for other in ["codex", "claude-code", "antigravity", CODEX_SECURITY, "opencode"] {
+            assert!(!api_provider_grants(other, &put_on(other, AuthMode::Api, Some("router")), &accounts), "{other}");
+        }
+        assert!(!provider_model_runs_in("codex", "anthropic/claude-opus-5.6", "", &models, &accounts));
+        // Whose own list bounds it where.
+        let api = EffectiveAuth::Api { provider: Some("router".into()) };
+        let bound: Vec<(bool, bool)> = ["claude-code", "codex", CODEX_SECURITY, "antigravity", "Muse Code", "opencode"].iter().map(|h| (native_bound_applies(h, &api), native_bound_applies(h, &EffectiveAuth::PillRouter))).collect();
+        assert_eq!(bound, [(true, true), (true, true), (true, true), (true, false), (false, false), (false, false)]);
+    }
+
+    /// OpenCode and Pi speak chat completions to a model whose every
+    /// upstream does, and nothing else; the harnesses of one wire keep it.
+    #[test]
+    fn a_model_whose_upstreams_speak_chat_alone_is_sent_chat_completions() {
+        use PillRouterWire::*;
+        /// A model's upstreams: each one's kind and dialect.
+        type Tiers<'a> = &'a [(&'a str, Option<&'a str>)];
+        let all = [Anthropic, OpenaiResponses, OpenaiChat];
+        let with = |wires: &[PillRouterWire], tiers: Option<Tiers<'_>>| PillRouterModel {
+            input: tiers.map(|tiers| PillRouterInput {
+                tiers: tiers.iter().map(|(kind, dialect)| PillRouterInputTier { kind: (*kind).into(), dialect: dialect.map(str::to_owned), ..Default::default() }).collect(),
+                ..Default::default()
+            }),
+            ..routed("glm-5.3", wires, &[])
+        };
+        let chat = with(&all, Some(&[("api", Some("openai_chat")), ("API", Some("OpenAI_Chat"))]));
+        assert!(chat.chat_only_upstream());
+        assert_eq!(chat.format(), Some("chat"));
+        for (harness, format) in [("opencode", "chat"), ("pi", "chat"), ("claude-code", "messages"), ("codex", "responses"), ("muse", "responses")] {
+            assert_eq!(chat.format_for(harness), Some(format), "{harness}");
+        }
+        assert_eq!(PillRouterModel { id: "gpt-6-sol".into(), ..chat.clone() }.format_for(CODEX_SECURITY), Some("responses"));
+        // Not served in chat completions: as its wires go.
+        assert_eq!(with(&[Anthropic, OpenaiResponses], Some(&[("api", Some("openai_chat"))])).format(), Some("messages"));
+        // Any upstream of another dialect or a subscription, or none said.
+        let others: [Option<Tiers<'_>>; 8] = [
+            Some(&[("api", Some("openai_responses"))]),
+            Some(&[("api", Some("anthropic_messages"))]),
+            Some(&[("api", Some("gemini_native"))]),
+            Some(&[("api", Some("openai_chat")), ("api", Some("openai_responses"))]),
+            Some(&[("subscription", None), ("api", Some("openai_chat"))]),
+            Some(&[("api", None)]),
+            Some(&[]),
+            None,
+        ];
+        for tiers in others {
+            let model = with(&all, tiers);
+            assert!(!model.chat_only_upstream(), "{tiers:?}");
+            assert_eq!((model.format(), model.format_for("pi")), (Some("messages"), Some("messages")), "{tiers:?}");
+            assert_eq!(with(&[OpenaiResponses, OpenaiChat], tiers).format(), Some("responses"), "{tiers:?}");
+        }
+    }
+
     /// A model row pairs with a harness by its names or family, and with
     /// Antigravity on pill-router where the grant broker leases it, but only
     /// where no harness has a name for it.
@@ -3972,8 +4212,11 @@ mod tests {
         let rows = [model("claude-for-muse", &["muse"]), plain.clone()];
         assert!(provider_model_runs_in("muse", "claude-for-muse", "", &rows, &[]));
         assert!(!provider_model_runs_in("opencode", "claude-for-muse", "", &rows, &[]), "names leave OpenCode out");
-        assert!(!provider_model_runs_in("muse", "house-large", "", &rows, std::slice::from_ref(&as_claude)));
-        assert!(provider_model_runs_in("muse", "house-large", "", &rows, &[]), "no family known");
+        assert!(!provider_model_runs_in("codex", "house-large", "", &rows, std::slice::from_ref(&as_claude)));
+        assert!(provider_model_runs_in("codex", "house-large", "", &rows, &[]), "no family known");
+        // Muse Code on a provider runs any maker's, but where names leave it out.
+        assert!(provider_model_runs_in("muse", "house-large", "", &rows, std::slice::from_ref(&as_claude)));
+        assert!(!provider_model_runs_in("muse", "claude-for-pi", "", &[model("claude-for-pi", &["pi"])], &[]), "names leave Muse Code out");
         assert!(!provider_model_runs_in("antigravity", "claude-haiku-5-5", "", &[], &[]));
         assert!(!provider_model_runs_in("antigravity", "house-small", "anthropic/claude-haiku-5.5", &[], &[]), "by the id it is served as");
         assert!(provider_model_runs_in("antigravity", "gemini-4-carbon", "", &[], &[]));

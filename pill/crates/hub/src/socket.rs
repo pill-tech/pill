@@ -388,7 +388,8 @@ pub(crate) const WEIGHED: &[&str] = &[
 /// The hub's own, no record's (`integrations::UNRECORDED_COMMANDS`), that say
 /// yes as the owner or act at a service as him: a render approved, or put
 /// down whole as if it were; a pull request approved or merged, with the ask
-/// that pins it answered; Production rolled back; a vault unlocked for a
+/// that pins it answered; a cloud sandbox's screen taken from its agent, or
+/// handed back; Production rolled back; a vault unlocked for a
 /// lease; a plugin of the owner's let be used by agents, or put in force as
 /// its file says now; a sign-in a tool's own CLI keeps on a machine looked
 /// for, used for a profile, or that use called off; a connected profile's
@@ -409,6 +410,7 @@ pub(crate) const HELD_BY_NAME: &[&str] = &[
     pill_proto::media_render::MEDIA_RENDER_APPROVE_COMMAND,
     pill_proto::media_render::MEDIA_RENDER_UPSERT_COMMAND,
     pill_proto::integrations_exec::PR_ACTION_COMMAND,
+    pill_proto::SESSION_TAKEOVER_COMMAND,
     pill_proto::integrations_exec::WEB_DEPLOY_ROLLBACK_COMMAND,
     pill_proto::integrations_exec::SECRET_LEASE_UNLOCK_COMMAND,
     crate::integrations::PLUGIN_APPROVE_COMMAND,

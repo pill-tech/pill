@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Runs the web app's test files (test/*.test.mjs) in three passes: those that
-// drive no browser and start no hub (tools/list-unit-tests.mjs picks them)
+// Runs the web app's test files (test/*.test.mjs, and the src/**/*.test.mjs
+// none of those imports) in three passes: those that drive no browser and start
+// no hub (tools/list-unit-tests.mjs picks them)
 // side by side; then, one at a time, those of them that read the clock, whose
 // budgets (`assert.ok(ms < 50)`) a busy machine would fail; then the rest,
 // which share Chrome and a hub's memory, one at a time as ever. Each pass runs

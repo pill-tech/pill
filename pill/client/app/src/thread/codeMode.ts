@@ -6,6 +6,8 @@
 
 import { bareToolId, readCategory, readVisibility } from "./actionLanguage";
 import type { ActionCategory, ActionVisibility } from "./actionLanguage";
+import { readRowHint } from "./rowHint";
+import type { RowHint } from "./rowHint";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/thread";
 
@@ -51,6 +53,8 @@ export interface CodeModeStep {
   visibility?: ActionVisibility;
   /** The integration it used (`github`, a custom plugin's id): its icon. */
   integration?: string;
+  /** What its folded line says beside its words, as a direct call's does. */
+  rowHint?: RowHint;
   /** The entities this call made (`itm_…`), when the node read them from it. */
   createdEntities?: string[];
   /** When it started (ms), when the node said so. */
@@ -136,6 +140,8 @@ function readStep(v: unknown, i: number): CodeModeStep | null {
   if (visibility) step.visibility = visibility;
   const integration = readIntegration(o.integration);
   if (integration) step.integration = integration;
+  const rowHint = readRowHint(o.rowHint ?? o.row_hint);
+  if (rowHint) step.rowHint = rowHint;
   const made = readCreatedEntities(o.createdEntities ?? o.created_entities);
   if (made.length) step.createdEntities = made;
   const startedAt = num(o.startedAt ?? o.started_at);

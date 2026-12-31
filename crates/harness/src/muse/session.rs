@@ -6,6 +6,9 @@
 //!   host's `turn/completed` — authoritative, also for the wake turns Muse
 //!   starts on its own when background work finishes (`turn/started` for a
 //!   turn nobody submitted).
+//! - MODEL. A session on another model than the run asks for is switched
+//!   (`session/setModel`) before a prompt goes out, as it opens and before
+//!   each steer; when Muse does not switch it, that prompt is not sent.
 //! - STEERING. Every later prompt is `turn/start` with `ifBusy: "steer"`:
 //!   one atomic command that steers the running turn or starts one when
 //!   idle, so a prompt can never fall between the two. Each is confirmed
@@ -69,6 +72,10 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// refusal, so a slow or wedged catalog never holds a run's open, a steer,
 /// a Stop or the stop deadline.
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long Muse may take to switch a live session's model before a steer
+/// (`session/setModel`, answered at once also mid-turn): past it the prompt is
+/// not sent.
+const SET_MODEL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a turn stop (`TurnControl::stop_turn`) may go without Muse
 /// confirming the turn `cancelled`: then the run ends, the turn closes as
 /// stopped and the host is retired; the next message resumes the session in
@@ -179,6 +186,57 @@ fn prompt_refused(reason: &str, session: &str) -> String {
     }
 }
 
+/// Muse's own words in a refused command: without the command it names first
+/// (`session/setModel command <id> rejected: `), and none at all when they
+/// still name an id or say nothing.
+fn refusal_reason<'a>(message: &'a str, session: &str) -> &'a str {
+    let message = message.trim().trim_end_matches('.');
+    let reason = match message.split_once(" rejected") {
+        Some((command, reason)) if command.contains("command ") => {
+            reason.trim_start_matches(':').trim()
+        }
+        _ => message,
+    };
+    let names_an_id = !session.is_empty() && reason.contains(session)
+        || reason
+            .split(|c: char| !c.is_ascii_hexdigit() && c != '-')
+            .any(|word| word.len() == 36 && uuid::Uuid::parse_str(word).is_ok());
+    if names_an_id || reason == "request failed" {
+        ""
+    } else {
+        reason
+    }
+}
+
+/// The error for a message not sent because its session is not on the model it
+/// asks for: that model, Muse's own reason ([`refusal_reason`]), and the model
+/// Muse has it on, when it said.
+fn model_refused(wanted: &str, actual: Option<&str>, reason: &str, session: &str) -> String {
+    let why = match refusal_reason(reason, session) {
+        "" => String::new(),
+        reason => format!(" ({reason})"),
+    };
+    let on = actual
+        .map(|actual| format!(". It is on {actual}"))
+        .unwrap_or_default();
+    format!(
+        "Muse didn't switch this session to {wanted}{why}{on}, so this message wasn't answered. \
+         Pick another model or send it again"
+    )
+}
+
+/// The model the last `session/modelChanged` of `session` in `frames` names.
+fn model_changed<'a>(frames: &'a [Inbound], session: &str) -> Option<&'a str> {
+    frames.iter().rev().find_map(|frame| match frame {
+        Inbound::Notification { method, params }
+            if method == "session/modelChanged" && string(params, "sessionId") == session =>
+        {
+            Some(string(params, "modelId")).filter(|model| !model.is_empty())
+        }
+        _ => None,
+    })
+}
+
 /// How often a session is reopened for one prompt, when what came meanwhile
 /// says it was unloaded again. Past it `turn/start`'s own answer decides.
 const REOPENINGS: usize = 2;
@@ -256,6 +314,10 @@ pub(super) struct Runner {
     /// The user message each delivery carries, by its `turn/start` command
     /// id: named on its `Steered` confirmation.
     delivery_messages: HashMap<String, String>,
+    /// Prompts not sent, their model refused while a turn ran: the error of
+    /// each and its user message, said once that turn is over
+    /// ([`Self::say_refused`]).
+    refused: VecDeque<(String, Option<String>)>,
     /// The first user message of the opening prompt is not a delivery.
     initial_message: bool,
     seen_messages: HashSet<String>,
@@ -305,8 +367,12 @@ pub(super) struct Runner {
     /// The resumed session said it has no standing effort (its snapshot
     /// carries none): nothing to reset.
     standing_unset: bool,
-    /// The session's model as Muse last said it.
+    /// The session's model as Muse last said it, its own `default` too: what
+    /// a prompt's model is checked against.
     session_model: Option<String>,
+    /// The last model known by name, never Muse's `default`: what a turn
+    /// Muse starts itself is said to run on.
+    named_model: Option<String>,
     /// The catalog's default efforts, read when a standing effort must go
     /// back to the model's own.
     efforts: Option<ModelEfforts>,
@@ -350,6 +416,7 @@ impl Runner {
             pending: HashMap::new(),
             deliveries: VecDeque::new(),
             delivery_messages: HashMap::new(),
+            refused: VecDeque::new(),
             initial_message: true,
             seen_messages: HashSet::new(),
             input: None,
@@ -373,6 +440,7 @@ impl Runner {
             published_tools: Vec::new(),
             standing_unset: false,
             session_model: None,
+            named_model: None,
             efforts: None,
             watchdog: TurnWatchdog::new(WatchdogConfig::default()),
             waits: crate::watchdog::HumanWaits::default(),
@@ -444,11 +512,14 @@ impl Runner {
     }
 
     fn model(&self) -> Option<&str> {
-        self.request
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty() && *m != "default")
+        self.request.model.as_deref().and_then(real_model)
+    }
+
+    /// Keep `said` as the session's model by name, if it names one.
+    fn name_model(&mut self, said: Option<&str>) {
+        if let Some(model) = said.and_then(real_model) {
+            self.named_model = Some(model.to_owned());
+        }
     }
 
     fn approval_mode(&self) -> &'static str {
@@ -975,15 +1046,33 @@ impl Runner {
                 })
                 .await;
         };
-        let mut model = opened["session"]["modelId"].as_str().map(str::to_owned);
+        let mut model = opened["session"]["modelId"]
+            .as_str()
+            .filter(|model| !model.is_empty())
+            .map(str::to_owned);
         if let Some(wanted) = self.model().map(str::to_owned)
             && model.as_deref() != Some(&wanted)
-            && self.request.resume.is_some()
         {
-            self.set_model(&wanted)?;
+            if let Err(error) = self
+                .require_model(&wanted, model.as_deref(), OPEN_TIMEOUT, &mut backlog)
+                .await?
+            {
+                // As when Muse refuses to open it: no prompt goes to another
+                // model, and the stored session is tried again next message.
+                self.opening = false;
+                return self
+                    .emit(AgentEvent::Done {
+                        status: DoneStatus::Errored,
+                        result: None,
+                        error: Some(error),
+                        session_id: None,
+                    })
+                    .await;
+            }
             model = Some(wanted);
         }
         self.session_model = model.clone();
+        self.name_model(model.as_deref());
         // The session's standing effort, so the turns Muse starts itself
         // (wakes) think as hard as the ones this run sends. A run with no
         // effort leaves Muse's default, also on a resumed session that may
@@ -1027,6 +1116,7 @@ impl Runner {
         }
         let mut open = !self.read_only;
         loop {
+            self.say_refused().await?;
             if self.over() || !open && self.active.is_none() && self.pending.is_empty() {
                 return Ok(());
             }
@@ -1201,10 +1291,11 @@ impl Runner {
             });
         }
         let efforts = self.efforts.as_ref().expect("read above");
+        // The one it is on, also when it did not switch to the run's.
         let model = self
-            .model()
-            .map(str::to_owned)
-            .or_else(|| self.session_model.clone())
+            .session_model
+            .clone()
+            .or_else(|| self.model().map(str::to_owned))
             .or_else(|| efforts.current.clone());
         Ok(model.and_then(|model| efforts.by_model.get(&model).cloned()))
     }
@@ -1224,14 +1315,64 @@ impl Runner {
         }
     }
 
-    fn set_model(&mut self, model: &str) -> Result<(), HarnessError> {
-        self.session_model = Some(model.to_owned());
-        let id = self.client.request(
-            "session/setModel",
-            json!({"sessionId": self.session, "model": {"modelId": model, "providerId": "meta"}}),
-        )?;
-        self.pending.insert(id, Pending::Other("session/setModel"));
-        Ok(())
+    /// Put the session, on the model `on` as far as Muse said, on the one
+    /// this run asks for, and wait for Muse to say so: a new session may open
+    /// on another than `session/start` named, a resumed one may hold an
+    /// earlier run's, and a prompt may come with another. `Err` is the error
+    /// to say, when Muse refused, did not answer within `limit`, or said the
+    /// session is on another model: no prompt may follow.
+    async fn require_model(
+        &mut self,
+        wanted: &str,
+        on: Option<&str>,
+        limit: Duration,
+        backlog: &mut Vec<Inbound>,
+    ) -> Result<Result<(), String>, HarnessError> {
+        let before = backlog.len();
+        let params =
+            json!({"sessionId": self.session, "model": {"modelId": wanted, "providerId": "meta"}});
+        let answer =
+            tokio::time::timeout(limit, self.host.call("session/setModel", params, backlog)).await;
+        let changed = model_changed(&backlog[before..], &self.session).map(str::to_owned);
+        let (actual, reason) = match answer {
+            Ok(answer) => match answer? {
+                Ok(answer) => {
+                    let answered = [&answer["session"]["modelId"], &answer["modelId"]]
+                        .into_iter()
+                        .filter_map(Value::as_str)
+                        .find(|model| !model.is_empty())
+                        .map(str::to_owned);
+                    let other = [answered, changed]
+                        .into_iter()
+                        .flatten()
+                        .find(|model| model != wanted);
+                    (other, None)
+                }
+                Err(failure) => (changed.or(on.map(str::to_owned)), Some(failure.message)),
+            },
+            // It may yet switch: which one it is on is not known.
+            Err(_) => (None, Some("Muse did not answer in time".to_owned())),
+        };
+        // Said here: a change that came before the switch is not one after it.
+        backlog.retain(|frame| model_changed(std::slice::from_ref(frame), &self.session).is_none());
+        if actual.is_none() && reason.is_none() {
+            self.session_model = Some(wanted.to_owned());
+            self.name_model(Some(wanted));
+            return Ok(Ok(()));
+        }
+        let reason = reason.unwrap_or_default();
+        tracing::warn!(
+            target: "zeron_harness::muse",
+            session = %self.session,
+            %wanted,
+            ?on,
+            ?actual,
+            "the session is not on the run's model; the prompt is not sent: {reason}"
+        );
+        let error = model_refused(wanted, actual.as_deref(), &reason, &self.session);
+        self.name_model(actual.as_deref());
+        self.session_model = actual;
+        Ok(Err(error))
     }
 
     /// `turn/start` for `prompt`; returns the id a fresh turn would get.
@@ -1298,52 +1439,75 @@ impl Runner {
     }
 
     async fn steer(&mut self, steer: SteerMessage) -> Result<(), HarnessError> {
-        // A changed model applies on the live session before the prompt it
-        // came with (commands run in order); the effort rides the turn.
         match self.reopen_if_needed().await? {
             Reopened::Ready => {}
             Reopened::Refused => return self.not_reopened().await,
             Reopened::Stopped => return self.stopped_reopening(None).await,
         }
+        let (mut model_changed, mut effort_changed) = (false, false);
         if let Some(next) = steer.config {
-            let model_changed = next.model != self.request.model;
-            let effort_changed = next.reasoning != self.request.reasoning;
+            model_changed = next.model != self.request.model;
+            effort_changed = next.reasoning != self.request.reasoning;
             self.request.model = next.model.clone();
             self.request.reasoning = next.reasoning;
             self.request.model_options = next.model_options.clone();
-            if model_changed && let Some(model) = self.model().map(str::to_owned) {
-                self.set_model(&model)?;
+        }
+        // The run's model applies on the live session before the prompt; the
+        // effort rides the turn. Looked at on every prompt: the host says a
+        // changed model once, so one Muse did not switch to is asked for again
+        // with the next.
+        let mut backlog = Vec::new();
+        let mut refused = None;
+        if let Some(wanted) = self.model().map(str::to_owned)
+            && self.session_model.as_deref() != Some(&wanted)
+        {
+            model_changed = true;
+            let on = self.session_model.clone();
+            refused = self
+                .require_model(&wanted, on.as_deref(), SET_MODEL_TIMEOUT, &mut backlog)
+                .await?
+                .err();
+        }
+        match catalog::effort(self.request.reasoning) {
+            // A changed effort also becomes the session's standing one.
+            Some(effort) if effort_changed => self.set_effort(effort)?,
+            Some(_) => {}
+            // No effort now: a standing one an earlier prompt (or run)
+            // set goes back to the model's own default, also when the
+            // model changes under it.
+            None if effort_changed || (model_changed && self.standing_effort.is_some()) => {
+                self.reset_effort(&mut backlog).await?;
             }
-            match catalog::effort(next.reasoning) {
-                // A changed effort also becomes the session's standing one.
-                Some(effort) if effort_changed => self.set_effort(effort)?,
-                Some(_) => {}
-                // No effort now: a standing one an earlier prompt (or run)
-                // set goes back to the model's own default, also when the
-                // model changes under it.
-                None if effort_changed || (model_changed && self.standing_effort.is_some()) => {
-                    let mut backlog = Vec::new();
-                    self.reset_effort(&mut backlog).await?;
-                    // (Not one of an earlier prompt's.)
-                    self.reopen_stopped = false;
-                    let mut stopped = false;
-                    for frame in backlog {
-                        Box::pin(self.frame(frame)).await?;
-                        // One found it unloaded, and it was not reopened: no
-                        // prompt may follow.
-                        if self.over() {
-                            return Ok(());
-                        }
-                        stopped |= self.reopen_stopped;
-                    }
-                    // Nor when the turn was stopped as it was reopened: that
-                    // end was this prompt's too.
-                    if stopped {
-                        return Ok(());
-                    }
-                }
-                None => {}
+            None => {}
+        }
+        // (Not one of an earlier prompt's.)
+        self.reopen_stopped = false;
+        let mut stopped = false;
+        for frame in backlog {
+            Box::pin(self.frame(frame)).await?;
+            // One found it unloaded, and it was not reopened: no
+            // prompt may follow.
+            if self.over() {
+                return Ok(());
             }
+            stopped |= self.reopen_stopped;
+        }
+        // Nor when the turn was stopped as it was reopened: that
+        // end was this prompt's too.
+        if stopped {
+            return Ok(());
+        }
+        if let Some(error) = refused {
+            // As a prompt Muse refused: the turn it would have started ends
+            // with the error; one still running goes on first, on its own
+            // model.
+            if self.active.is_some() {
+                self.refused.push_back((error, steer.message_id));
+                return Ok(());
+            }
+            self.begin(command_id());
+            self.error = Some(error);
+            return self.end(DoneStatus::Errored).await;
         }
         let turn = self
             .submit(&steer.prompt, &steer.attachments, "steer")
@@ -1355,6 +1519,27 @@ impl Runner {
         if self.active.is_none() {
             // Idle: this prompt starts the next turn, under its own id.
             self.begin(turn);
+        }
+        Ok(())
+    }
+
+    /// With no turn running, nor one a sent prompt may yet start: each prompt
+    /// whose model was refused while one ran gets a turn of its own, which
+    /// ends with the error. The host holds the prompt as accepted until it is
+    /// named in a `Steered`, and the thread as working with it.
+    async fn say_refused(&mut self) -> Result<(), HarnessError> {
+        while !self.over() && self.active.is_none() && self.deliveries.is_empty() {
+            let Some((error, message_id)) = self.refused.pop_front() else {
+                break;
+            };
+            let turn = command_id();
+            if let Some(message_id) = message_id {
+                self.delivery_messages.insert(turn.clone(), message_id);
+            }
+            self.begin(turn.clone());
+            self.steered(&turn).await?;
+            self.error = Some(error);
+            self.end(DoneStatus::Errored).await?;
         }
         Ok(())
     }
@@ -1639,10 +1824,6 @@ impl Runner {
             }
             (Pending::Other(method), Err(failure)) => {
                 tracing::warn!(target: "zeron_harness::muse", %method, kind = %failure.kind, "{}", failure.message);
-                if method == "session/setModel" {
-                    self.note(format!("Muse kept its model: {}", failure.message))
-                        .await?;
-                }
             }
             (Pending::Other(_), Ok(_)) => {}
         }
@@ -1689,13 +1870,14 @@ impl Runner {
                     self.turn.note_wake();
                     self.begin(turn);
                     self.assistant = uuid::Uuid::new_v4().to_string();
-                    self.started(
-                        self.request
-                            .model
-                            .clone()
-                            .unwrap_or_else(|| "default".into()),
-                    )
-                    .await?;
+                    // The session's model by name, never Muse's `default`
+                    // when one is known.
+                    let wake_model = self
+                        .named_model
+                        .clone()
+                        .or_else(|| self.model().map(str::to_owned))
+                        .unwrap_or_else(|| "default".into());
+                    self.started(wake_model).await?;
                 }
             }
             "item/started" | "item/updated" | "item/completed" => {
@@ -1896,6 +2078,7 @@ impl Runner {
             "session/modelChanged" => {
                 if let Some(model) = params["modelId"].as_str().filter(|m| !m.is_empty()) {
                     self.session_model = Some(model.to_owned());
+                    self.name_model(Some(model));
                 }
             }
             "turn/completed" => {
@@ -1926,6 +2109,7 @@ impl Runner {
                 if self.active.is_some()
                     || turn.as_ref().is_some_and(|turn| self.ended.contains(turn)) =>
             {
+                self.name_model(params["modelId"].as_str().or_else(|| params["model"].as_str()));
                 self.emit(token_usage(&params)).await?;
             }
             "session/contextUsage" => {
@@ -1976,6 +2160,10 @@ impl Runner {
         let deliveries = std::mem::take(&mut self.deliveries);
         let waiting = carried_deliveries(status, deliveries, |delivery| self.unanswered(delivery));
         self.deliveries = waiting;
+        if status == DoneStatus::Interrupted {
+            // Cancelled with it, as every prompt the host still holds.
+            self.refused.clear();
+        }
         // Deliveries dropped unconfirmed (refused, unqueued, retracted,
         // settled, stopped) take their message ids with them.
         let carried = &self.deliveries;
@@ -2235,6 +2423,13 @@ fn answer(question: &UserInputQuestion, labels: &[String]) -> Value {
     answer
 }
 
+/// A model's id as Muse or the request says it, if it names one: neither
+/// empty nor Muse's own `default`, which names no model.
+fn real_model(raw: &str) -> Option<&str> {
+    let model = raw.trim();
+    (!model.is_empty() && !model.eq_ignore_ascii_case("default")).then_some(model)
+}
+
 /// One request's `session/tokenUsage` as the turn's usage. Muse's prompt
 /// (`promptTokens`, `usage.inputTokens`) holds what the cache served and
 /// took, and its output the reasoning: the cache is said apart, and the
@@ -2407,6 +2602,18 @@ mod tests {
         assert!(!muse_pre_approved(&json!({ "toolName": "mcp__pill_cua_muse_test__click", "subject": { "kind": "shell", "command": "ls" } })));
         assert!(!muse_pre_approved(&json!({ "toolName": "mcp__pill_cua_muse_test__click", "subject": { "path": "a.txt" } })));
         assert!(!muse_pre_approved(&json!({ "toolName": "mcp__other__click", "subject": { "kind": "tool" } })));
+    }
+
+    /// Muse's own `default`, in any case, and an empty id name no model;
+    /// any other id is the model, trimmed.
+    #[test]
+    fn muse_default_names_no_model() {
+        for raw in ["default", "DEFAULT", " Default ", "", "   "] {
+            assert_eq!(real_model(raw), None, "{raw:?}");
+        }
+        assert_eq!(real_model(" muse-wonder-1.0-contributor "), Some("muse-wonder-1.0-contributor"));
+        assert_eq!(real_model("muse-spark-1.3"), Some("muse-spark-1.3"));
+        assert_eq!(real_model("default-2"), Some("default-2"), "only the word itself");
     }
 
     #[test]
@@ -2644,7 +2851,25 @@ fn session_mcp_config(
 
 #[cfg(test)]
 mod resume_refused_tests {
-    use super::{ResumeRefusal, closed_reason, prompt_refused, resume_refused};
+    use super::{ResumeRefusal, closed_reason, prompt_refused, refusal_reason, resume_refused};
+
+    #[test]
+    fn a_refused_command_is_said_by_its_reason_alone() {
+        let id = "01a2c885-71ff-7a5d-895d-702a5f74f1d2";
+        let route = "unsupported_route: provider route is not in the catalog";
+        for (message, reason) in [
+            (format!("session/setModel command {id} rejected: {route}"), route),
+            (format!("command {id} rejected: {route}."), route),
+            (format!("session/setModel command {id} rejected"), ""),
+            (format!("no command {id}"), ""),
+            (format!("session/setModel command {id} rejected: session s-1 is busy"), ""),
+            ("request failed".into(), ""),
+            ("usage limit reached.".into(), "usage limit reached"),
+            ("the model was rejected: too old".into(), "the model was rejected: too old"),
+        ] {
+            assert_eq!(refusal_reason(&message, "s-1"), reason, "{message}");
+        }
+    }
 
     #[test]
     fn a_refused_prompt_never_names_the_session() {
@@ -2942,7 +3167,7 @@ mod default_tier_tests {
         let host = Host::spawn(
             &silent_host(),
             dir.path(),
-            Mode::Session { sandbox: true },
+            Mode::Session { sandbox: true, trusted: true },
             &Default::default(),
         )
         .unwrap();
@@ -3002,7 +3227,7 @@ mod drain_tests {
         let host = Host::spawn(
             &silent_host(),
             dir,
-            Mode::Session { sandbox: true },
+            Mode::Session { sandbox: true, trusted: true },
             &Default::default(),
         )
         .unwrap();

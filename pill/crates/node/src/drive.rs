@@ -98,6 +98,8 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         HubFrame::GatewayHttpHead(_) | HubFrame::GatewayHttpChunk(_) | HubFrame::GatewayHttpEnd(_) => None,
         // A piece of a file the hub keeps goes to the read that waits.
         HubFrame::AttachmentPiece(_) => None,
+        // Whether a thread may still ask goes to the run that waits.
+        HubFrame::AskerChecked(_) => None,
         // So does a piece of a skill's file or bundle; a look at the node's
         // own skill folders is answered under its own id.
         HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => None,
@@ -151,6 +153,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         | HubFrame::CuaRemoteTurnEnded(_)
         | HubFrame::Settings(_)
         | HubFrame::HelperRefused(_)
+        | HubFrame::AskerChecked(_)
         | HubFrame::HelperQueued(_)
         | HubFrame::ToolResult(_)
         | HubFrame::StopNode(_)
@@ -304,6 +307,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::Settings(_) => "Settings",
         HubFrame::HelperGranted(_) => "HelperGranted",
         HubFrame::HelperRefused(_) => "HelperRefused",
+        HubFrame::AskerChecked(_) => "AskerChecked",
         HubFrame::Answer(_) => "Answer",
         HubFrame::HelperQueued(_) => "HelperQueued",
         HubFrame::Tools(_) => "Tools",
@@ -616,10 +620,12 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, raw: String, session: 
         // standbys and idle warm sessions are ended here, their folders
         // gone; a warm session whose turn runs leaves the pool and is put
         // away as that turn ends; a standby being opened is turned away as
-        // it is put ([`crate::ask::shed_sign_ins`]).
+        // it is put ([`crate::ask::shed_sign_ins`]). Where nothing was held
+        // to take back, a warm session that only ever ran through the
+        // gateway is kept ([`shed_scope`]).
         if revoked
             && node.shared.is_sandbox_server()
-            && let Err(why) = crate::ask::shed_sign_ins(node, Some(&harness), "its grant was taken back").await
+            && let Err(why) = crate::ask::shed_sign_ins(node, Some(&harness), shed_scope(&written), "its grant was taken back").await
         {
             tracing::warn!(harness = %harness, "a grant taken back left copies in system jobs' folders: {why}");
         }
@@ -1328,7 +1334,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
         HubFrame::ToolCatalog(_) => Ok(()),
         // Taken by the line itself (`link`), never an order.
         HubFrame::GatewayHttpHead(_) | HubFrame::GatewayHttpChunk(_) | HubFrame::GatewayHttpEnd(_) => Ok(()),
-        HubFrame::AttachmentPiece(_) | HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => Ok(()),
+        HubFrame::AskerChecked(_) | HubFrame::AttachmentPiece(_) | HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => Ok(()),
         // Taken beside the line (`crate::mcp_proxy`); one that came this
         // way anyway goes to it still.
         frame @ (HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_) | HubFrame::McpProxyReply(_) | HubFrame::McpProxyCancel(_) | HubFrame::McpProxyClose(_) | HubFrame::McpProxyServerNotice(_) | HubFrame::McpTest(_)) => {
@@ -1360,6 +1366,23 @@ fn finish_with(node: &Arc<Node>, id: String, result: anyhow::Result<()>, rotated
 /// `Nodes::flush_sandbox_orders`).
 const SLEEP_BARRIER: &str = "sandbox-revoke:";
 
+/// Which warm sessions a grant's take-back that came to `written` closes:
+/// those that may hold a copy of a sign-in alone where it came to no grant
+/// held and none of its files put back; every one of its harness's
+/// otherwise, a take-back that failed or whose end is not known included.
+///
+/// `Ok(false)` speaks of the harness's own files alone. OpenCode's store,
+/// which only it may write, may have been left uncleared (noted there, to
+/// try again) and is not said here. The sessions spared are right to be all
+/// the same: they are those no turn ever left a copy of a sign-in in,
+/// whatever the take-back found.
+fn shed_scope(written: &Result<crate::grants::Written<bool>, tokio::task::JoinError>) -> crate::ask::ShedScope {
+    match written {
+        Ok(written) if matches!(written.outcome, Ok(false)) => crate::ask::ShedScope::SignInHoldersOnly,
+        _ => crate::ask::ShedScope::All,
+    }
+}
+
 /// Whether settings under `id` are the hub's order that a sandbox's
 /// take-backs were carried out before it sleeps.
 fn is_sleep_barrier(id: &str) -> bool {
@@ -1381,7 +1404,7 @@ async fn fence_sleep(node: &Arc<Node>) -> anyhow::Result<()> {
     // Then its system jobs' copies of every sign-in (standbys, warm
     // consults): once fenced, none signs in again, and one signed in
     // before is ended here, its folder gone.
-    let shed = crate::ask::shed_sign_ins(node, None, "the sandbox goes to sleep").await.map_err(|why| format!("the sandbox's system jobs' sign-ins were not all taken away: {why}"));
+    let shed = crate::ask::shed_sign_ins(node, None, crate::ask::ShedScope::All, "the sandbox goes to sleep").await.map_err(|why| format!("the sandbox's system jobs' sign-ins were not all taken away: {why}"));
     let swept = match fenced {
         Ok(written) => {
             for (harness, drifted) in &written.drifted {
@@ -2271,8 +2294,9 @@ fn say(mut to: Value, prompt: &str, words: Option<&str>) -> Value {
 }
 
 /// The tag Pill's own words before a turn's message stand in
-/// ([`with_opening`]).
-const OPENING_TAG: &str = "pill_instructions";
+/// ([`with_opening`]). The engine's name for it: it keeps a block so tagged
+/// whole when it replays a long edited message.
+const OPENING_TAG: &str = zeron_engine::sessions::HOST_OPENING_TAG;
 
 /// What [`OPENING_TAG`]'s block says of itself first: Pill put it there,
 /// never the sender of the message under it, whom it does not name (a
@@ -3696,6 +3720,14 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         // What is held for the thread stays where it is as it moves to another
         // chat, from before the turn in the chat it leaves is stopped.
         let mut moving = None;
+        // A draining slot taken up again in a chat of its own: what runs in the
+        // chat it leaves is ended first, which is awaited, so nothing goes
+        // there from before that until the thread has moved. An error on the
+        // way lets what is held go where it was.
+        let _leaving = match &promoted {
+            Some((slot, _)) if !drain && slot.chat_id != held.chat => Some(threads::leaving(node, &row.thread).await),
+            _ => None,
+        };
         if drain {
             // Let go only once the thread has moved, below: a message released
             // in between would run in the chat it leaves. Nothing is awaited
@@ -5730,6 +5762,9 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
     let row = node.store().thread(&order.thread)?;
     if row.is_some() {
         end(node, ThreadOrder { id: order.id.clone(), thread: order.thread.clone() }, !order.remove).await?;
+    } else if order.remove && node.shared.vm.stop_for_good(order.thread.as_str()).await? {
+        // (Its row may have gone without it, where the node ended meanwhile.)
+        tracing::info!(thread = %order.thread, "the VM of a thread that is no more was stopped");
     }
     // Removed: its file checkpoints go first, while its folder (or the
     // repository its worktree is of) is there to name them.
@@ -5764,7 +5799,9 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
     })
     .await??;
     if remove {
-        let _ = node.shared.vm.let_out(order.thread.as_str());
+        // On a thread that may wait: what an earlier run left in a VM of its is ended first.
+        let (inner, thread) = (node.clone(), order.thread.clone());
+        tokio::task::spawn_blocking(move || inner.shared.vm.removed(thread.as_str())).await?;
     }
     if swept.is_some() {
         crate::retention::defer_owed_images(node, &order.thread);
@@ -6807,7 +6844,13 @@ async fn take_settings(node: &Arc<Node>, order: Settings) -> anyhow::Result<()> 
     // model's format): a standby started under the settings before is never
     // asked under these.
     let ends_standbys = crate::ask::settings_end_standbys(&before, &order);
-    let changed = take_settings_in(&node.shared, order).await?;
+    let taken = take_settings_in(&node.shared, order).await;
+    // The warm sessions that may hold a copy of a sign-in under the settings
+    // runs read from now: noted here, on the line, so before a take-back
+    // behind these settings looks at them ([`shed_scope`]), and though they
+    // could not all be written, for they are the ones read all the same.
+    node.asks.warm.note_settings(&node.shared.settings());
+    let changed = taken?;
     // Which of a Mac's folders are kept out of Spotlight: looked at with the
     // first settings after a welcome too, though they changed nothing.
     crate::spotlight::settings_taken(node);
@@ -7372,6 +7415,62 @@ pub fn project_of(store: &crate::store::Store, row: &ThreadRow) -> Option<Projec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grant's take-back spares a warm session that never held a sign-in
+    /// only where it is known that nothing was held to take back: one that
+    /// took something back, failed, or never came to its end closes every
+    /// one of its harness's.
+    #[tokio::test]
+    async fn only_a_take_back_known_to_be_of_nothing_spares_a_warm_session() {
+        use crate::ask::ShedScope;
+        let came_to = |outcome: Result<bool, String>| Ok(crate::grants::Written { outcome, drifted: Vec::new() });
+        assert_eq!(shed_scope(&came_to(Ok(false))), ShedScope::SignInHoldersOnly);
+        assert_eq!(shed_scope(&came_to(Ok(true))), ShedScope::All);
+        assert_eq!(shed_scope(&came_to(Err("could not be put back".into()))), ShedScope::All);
+        let cut = tokio::spawn(std::future::pending::<crate::grants::Written<bool>>());
+        cut.abort();
+        let cut = cut.await;
+        assert!(cut.is_err());
+        assert_eq!(shed_scope(&cut), ShedScope::All);
+    }
+
+    /// The hub's settings, taken, note the warm sessions whose harness no
+    /// longer reaches the gateway under them before anything behind them on
+    /// the line is done: a take-back of nothing right after closes those.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settings_taken_note_the_warm_sessions_that_may_hold_a_sign_in() {
+        use crate::ask::{ShedScope, WarmState};
+        use pill_proto::wire::{HarnessSettings, SettingsFile};
+        let place = crate::node::test_node::Place::new("settings-warm");
+        let node = place.node().await;
+        let order = |id: &str, body: &str| Settings {
+            id: id.into(),
+            harnesses: vec![HarnessSettings { harness: "codex".into(), files: vec![SettingsFile { path: "{home}/config.toml".into(), body: body.into() }], ..HarnessSettings::default() }],
+            ..Settings::default()
+        };
+        take_settings(&node, order("settings:through", "base_url = \"{address}\"")).await.unwrap();
+        let state = WarmState {
+            harness: "codex".into(),
+            thread: None,
+            read_only_thread: None,
+            folder: place.data().join("ephemeral").join("ws-running"),
+            chat: None,
+            journal_seq: 0,
+            mode: None,
+            resume: None,
+            history: Vec::new(),
+            auth: crate::grants::RunAuth::Api,
+            may_hold_sign_in: false,
+        };
+        node.asks.warm.open("ws-running", state, std::time::Instant::now()).unwrap();
+        take_settings(&node, order("settings:through-again", "# changed\nbase_url = \"{address}\"")).await.unwrap();
+        assert!(node.asks.warm.close_all(Some("codex"), ShedScope::SignInHoldersOnly).is_empty());
+        assert_eq!(node.asks.warm.len(), 1, "still through the gateway: kept");
+        take_settings(&node, order("settings:lost", "model = \"m\"")).await.unwrap();
+        assert!(node.asks.warm.close_all(Some("codex"), ShedScope::SignInHoldersOnly).is_empty(), "its turn puts it away");
+        assert!(node.asks.warm.is_empty(), "closed");
+        node.engine.shutdown().await;
+    }
 
     /// The folder VMs' sockets are in on Windows is Pill's own data whether or
     /// not it was made yet: no thread works in it, and no one makes, puts or
@@ -8903,6 +9002,22 @@ mod tests {
         assert_eq!((gateway.model.as_deref(), gateway.reasoning), (Some("gemini-4-neon"), Some(zeron_proto::ReasoningLevel::Low)));
     }
 
+    /// A Muse thread's run names the thread's model, by the settings Muse
+    /// ships with: not told it, Muse runs on a default of its own. A new model
+    /// is adopted in place, so the thread's process is not ended for it.
+    #[test]
+    fn a_muse_run_is_told_the_threads_model() {
+        use zeron_harness::Harness;
+        let table: pill_proto::wire::HarnessSettings = serde_json::from_str(include_str!("../../../harnesses/muse.json")).unwrap();
+        let (was, now) = (thread_on("muse", Some("glm-5.3-flash"), None), thread_on("muse", Some("openai/gpt-5.6-luna"), None));
+        assert_eq!(crate::node::run_model(&table, Some(&was)).as_deref(), Some("glm-5.3-flash"));
+        assert_eq!(crate::node::run_model(&table, Some(&thread_on("muse", None, None))), None, "none chosen: Muse's own default");
+        assert!(!restart_for_settings(&was, &now, table.model_in_run));
+        let muse = zeron_harness::MuseHarness::new();
+        let (was, now) = (run_of(&was, table.model_in_run), run_of(&now, table.model_in_run));
+        assert!(!muse.same_runtime(&was, &now) && muse.reconfigures_in_place(&was, &now), "a new model is seen, and adopted in place");
+    }
+
     /// Where the run cannot say the change, or Antigravity's model slug
     /// moves, the thread's process is ended so the next run resumes its
     /// session on the turn's settings; nothing changed, nothing is ended.
@@ -9646,6 +9761,10 @@ mod tests {
         // command still one.
         let blank = Opening { role: " \n".into(), rules: vec!["  ".into()], registry: Some(" ".into()), wiki: Some("\n".into()) };
         assert_eq!(with_opening(Some(&blank), &[], "/compact"), "/compact");
+        // What the block adds to every opening, which the hub's budgets count
+        // (`OPENING_FRAME_CHARS` in pill-hub's `prompt.rs`): change both.
+        let bare = Opening { role: "R".into(), rules: Vec::new(), registry: None, wiki: None };
+        assert_eq!(with_opening(Some(&bare), &[], "M").chars().count(), 343 + "RM".len(), "pill-hub's `OPENING_FRAME_CHARS` counts the block's own words");
     }
 
     /// What the block says of itself, however few words it takes: Pill put
@@ -10622,6 +10741,82 @@ mod tests {
             assert!(folder.exists() && meta.exists(), "it went, or was taken for gone, with the disk away");
             vm.remove_leftovers();
             assert!(!folder.exists() && !meta.exists(), "remove: {remove}");
+            node.engine.shutdown().await;
+        }
+    }
+
+    /// A thread that is no more here, but whose VM is, is let out as it is removed: the VM is
+    /// stopped first, and goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_thread_with_no_row_leaves_no_vm() {
+        let place = crate::node::test_node::Place::new("removed-no-row");
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        place.vm_left_for(&thread, "vm-1");
+        let node = place.node().await;
+        assert!(node.store().thread(&thread).unwrap().is_none() && node.shared.vm.id_for(thread.as_str()).is_some(), "the premise");
+        archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: thread.clone(), remove: true }).await.unwrap();
+        assert!(node.shared.vm.id_for(thread.as_str()).is_none() && !crate::vm::image::instances_dir(&place.data()).join("vm-1").exists());
+        assert!(crate::vm::isolated_keys_at(&place.data()).unwrap().is_empty() && !place.data().join("vm-owed.json").exists());
+        node.engine.shutdown().await;
+    }
+
+    /// An isolated thread removed while its VM's disk is away leaves its worktree to the
+    /// sweep, which cannot tell yet whether a VM writes there. Once the disk is back it goes,
+    /// work not committed and all, though the node was started again meanwhile, with the disk
+    /// back or before that was; and another thread's VM holds its own back still.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_isolated_thread_removed_while_its_vms_disk_is_away_leaves_no_worktree() {
+        if !git_in(&std::env::temp_dir(), &["--version"]).0 {
+            return;
+        }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Restarted {
+            Never,
+            WhileAway,
+            OnceBack,
+        }
+        for restarted in [Restarted::Never, Restarted::WhileAway, Restarted::OnceBack] {
+            let place = crate::node::test_node::Place::new("removed-away");
+            let (disk, away) = (place.work().join("disk"), place.work().join("away"));
+            std::fs::create_dir(&disk).unwrap();
+            std::os::unix::fs::symlink(&disk, place.data().join("vm")).unwrap();
+            let mut at = Reopening::on(place.work(), place.data());
+            let repo = at.repo.clone();
+            let [(row, tree), (other, other_tree)] = [at.thread(&repo, "").await, at.thread(&repo, "").await];
+            for (row, tree, id) in [(&row, &tree, "vm-1"), (&other, &other_tree, "vm-2")] {
+                std::fs::write(tree.join("page.ts"), "not committed\n").unwrap();
+                place.vm_left_for(&row.thread, id);
+            }
+            let node = place.node().await;
+            assert_eq!(node.shared.vm.id_for(row.thread.as_str()).as_deref(), Some("vm-1"), "the premise");
+            let sweep = async |node: &Arc<Node>| {
+                let host = crate::retention::NodeHost(node.clone());
+                tokio::task::spawn_blocking(move || crate::retention::sweep(&host, &crate::retention::Config::default(), std::time::SystemTime::now()).worktrees).await.unwrap()
+            };
+            std::fs::rename(&disk, &away).unwrap();
+            archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove: true }).await.unwrap();
+            assert!(node.store().thread(&row.thread).unwrap().is_none());
+            assert_eq!(node.store().deferred_worktree_removals().unwrap(), std::slice::from_ref(&row.thread));
+            assert_eq!(sweep(&node).await, 0, "a VM may write in it");
+            assert!(tree.join("page.ts").is_file(), "it went with the disk away");
+
+            let again = async |node: Arc<Node>| {
+                node.engine.shutdown().await;
+                drop(node);
+                place.node().await
+            };
+            let node = if restarted == Restarted::WhileAway { again(node).await } else { node };
+            std::fs::rename(&away, &disk).unwrap();
+            let node = if restarted == Restarted::OnceBack { again(node).await } else { node };
+            // (As the node does each minute.)
+            node.shared.vm.remove_leftovers();
+            assert_eq!(sweep(&node).await, 1, "{restarted:?}");
+            assert!(tree.symlink_metadata().is_err() && other_tree.join("page.ts").is_file(), "{restarted:?}");
+            assert!(node.store().deferred_worktree_removals().unwrap().is_empty());
+            let kept = crate::vm::isolated_keys_at(&place.data()).unwrap();
+            assert_eq!(kept, std::collections::HashSet::from([other.thread.as_str().to_owned()]), "{restarted:?}");
+            assert!(!crate::vm::image::instances_dir(&place.data()).join("vm-1").exists());
             node.engine.shutdown().await;
         }
     }

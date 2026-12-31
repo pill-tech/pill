@@ -57,6 +57,22 @@ async fn get(client: &mut Client, req: u64, what: Wanted) -> FeedFrame {
     client.replies.remove(&req).unwrap()
 }
 
+fn items_held(client: &Client) -> HashMap<ItemId, Item> {
+    client.rows[1].values().filter_map(|row| if let AnyRow::Item(i) = row { Some((i.id.clone(), Item::clone(i))) } else { None }).collect()
+}
+
+/// `item` as it stands once said to be stuck.
+fn stuck(mut item: serde_json::Value) -> serde_json::Value {
+    item["stuck"] = json!({"reason": "Waits on the new icons", "by": {"kind": "hub"}, "at": START});
+    item
+}
+
+/// `item` once on a member.
+fn on_member(mut item: serde_json::Value, member: &MemberId) -> serde_json::Value {
+    item["holder"] = json!({"kind": "member", "member": member});
+    item
+}
+
 fn page_of(frame: FeedFrame) -> PageGot {
     match frame {
         FeedFrame::ThreadsPage(page) | FeedFrame::NoticesPage(page) | FeedFrame::ItemsPage(page) => page,
@@ -208,7 +224,7 @@ fn small() -> Small {
     held.extend(named.iter().cloned());
     synth.put_all(rows);
     // Items: one claimed elsewhere and one of the place on screen are held;
-    // one elsewhere, unclaimed, is read a page at a time.
+    // one elsewhere, unclaimed and on nobody, is read a page at a time.
     // One elsewhere an open ask is about, and one a pending wake is for, are held too; and an item's link to a
     // thing goes with it.
     let mut ask_about = t.ask(2, &running);
@@ -308,6 +324,122 @@ async fn a_working_set_holds_what_matters_now_and_leaves_the_rest() {
     let after = hub.feed.stats();
     assert!(after.snapshot_hits > before.snapshot_hits, "a working set sent whole is made once: {before:?} {after:?}");
     hub.stop();
+}
+
+/// A task stuck or on a member is held by a device opened elsewhere (Home,
+/// another project), which counts them from the rows it holds; one that is
+/// neither, one closed, and one no more so are not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_working_set_holds_what_is_stuck_or_on_a_member_wherever_it_was_opened() {
+    let world = small();
+    let t = templates();
+    let elsewhere = |n: u64| t.item(n, &world.other, None);
+    let mut later = stuck(elsewhere(103));
+    later["state"] = json!("later");
+    let mut closed = on_member(stuck(elsewhere(104)), &world.member);
+    closed["state"] = json!("closed");
+    world.synth.put_all(vec![elsewhere(100), stuck(elsewhere(101)), on_member(elsewhere(102), &world.member), later, closed, stuck(elsewhere(105))]);
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    let mut from_home = Client::dial(hub.addr, ws_hello(Have::default(), None)).await;
+    from_home.catch_up().await;
+    assert!(from_home.broken.is_empty(), "{:?}", from_home.broken);
+    let held = items_held(&from_home);
+    let among: Vec<u64> = (100..106).filter(|n| held.contains_key(&item_id(*n))).collect();
+    assert_eq!(among, vec![101, 102, 103, 105]);
+    assert!(held[&item_id(101)].stuck.is_some() && matches!(held[&item_id(102)].holder, Holder::Member { .. }));
+
+    // No longer stuck, and on nobody: a device opened next is not sent it. The set is cut afresh as they change.
+    world.synth.put_all(vec![elsewhere(101), elsewhere(102)]);
+    hub.level().await;
+    let mut next = Client::dial(hub.addr, ws_hello(Have::default(), None)).await;
+    next.catch_up().await;
+    let held = items_held(&next);
+    assert_eq!((100..106).filter(|n| held.contains_key(&item_id(*n))).collect::<Vec<u64>>(), vec![103, 105]);
+    hub.stop();
+}
+
+/// A client connected on another place is told as a task gets stuck or comes
+/// to a member, and as it is so no more or closes, whether it held it or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_getting_stuck_or_coming_to_a_member_reaches_a_client_already_connected() {
+    let world = small();
+    let t = templates();
+    let elsewhere = |n: u64| t.item(n, &world.other, None);
+    world.synth.put_all(vec![elsewhere(100), elsewhere(101), stuck(elsewhere(102))]);
+    let hub = SynthHub::start(world.synth.clone(), &world.member, quick(), None).await;
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, ws_hello(Have::default(), None)).await;
+    client.catch_up().await;
+    let held = items_held(&client);
+    assert!(!held.contains_key(&item_id(100)) && !held.contains_key(&item_id(101)) && held.contains_key(&item_id(102)));
+
+    world.synth.put_all(vec![stuck(elsewhere(100)), on_member(elsewhere(101), &world.member)]);
+    client.reach(world.synth.rev()).await;
+    let held = items_held(&client);
+    assert!(held[&item_id(100)].stuck.is_some(), "stuck since: told");
+    assert!(matches!(held[&item_id(101)].holder, Holder::Member { .. }), "on a member since: told");
+
+    // Cleared, given to an agent, and closed (it leaves the collection).
+    world.synth.put_all(vec![elsewhere(100), elsewhere(101)]);
+    world.synth.gone(RowRef::new(RowKind::Item, item_id(102).to_string()));
+    client.reach(world.synth.rev()).await;
+    let held = items_held(&client);
+    assert!(held[&item_id(100)].stuck.is_none(), "stuck no more: told");
+    assert!(matches!(held[&item_id(101)].holder, Holder::None), "on nobody: told");
+    assert!(!held.contains_key(&item_id(102)), "closed: gone");
+    assert!(client.broken.is_empty(), "{:?}", client.broken);
+    hub.stop();
+}
+
+/// Back after a while, the same of what came to be so meanwhile: a task made
+/// and stuck while the client was away is sent, one made that is neither is
+/// not; and one it held that is stuck no more, or closed, is not left so.
+/// From the copy, and from the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_stuck_or_on_a_member_while_a_client_was_away_is_caught_up_with() {
+    for markers_kept in [Config::default().markers_kept, 2] {
+        let world = small();
+        let t = templates();
+        let elsewhere = |n: u64| t.item(n, &world.other, None);
+        world.synth.put_all(vec![elsewhere(100), stuck(elsewhere(101)), on_member(elsewhere(102), &world.member)]);
+        let hub = SynthHub::start(world.synth.clone(), &world.member, Config { markers_kept, ..quick() }, None).await;
+        hub.level().await;
+        let mut client = Client::dial(hub.addr, ws_hello(Have::default(), None)).await;
+        client.catch_up().await;
+        let (have, rows) = (client.have, client.rows.clone());
+        drop(client);
+
+        let old = |mut item: serde_json::Value| {
+            item["created_rev"] = json!(5);
+            item
+        };
+        world.synth.put_all(vec![
+            old(stuck(elsewhere(100))),
+            old(elsewhere(101)),
+            stuck(elsewhere(200)),
+            on_member(elsewhere(201), &world.member),
+            elsewhere(202),
+        ]);
+        world.synth.gone(RowRef::new(RowKind::Item, item_id(102).to_string()));
+        // More leave than the copy keeps markers of, when it keeps two.
+        for k in 0..5u64 {
+            world.synth.gone(RowRef::new(RowKind::Notice, notice_id(k).to_string()));
+        }
+        hub.level().await;
+        let reads = hub.feed.stats().record_reads;
+        let mut back = Client::dial(hub.addr, ws_hello(have, None)).await;
+        back.rows = rows;
+        back.catch_up().await;
+        assert!(back.broken.is_empty(), "{:?}", back.broken);
+        assert!(back.resets.is_empty(), "nothing goes whole: {:?}", back.resets);
+        assert_eq!(hub.feed.stats().record_reads > reads, markers_kept == 2, "read from the record only when the copy forgot");
+        let held = items_held(&back);
+        assert!(held[&item_id(100)].stuck.is_some() && held[&item_id(101)].stuck.is_none());
+        assert!(!held.contains_key(&item_id(102)), "closed meanwhile: gone");
+        assert_eq!((200..203).filter(|n| held.contains_key(&item_id(*n))).collect::<Vec<u64>>(), vec![200, 201]);
+        hub.stop();
+    }
 }
 
 /// A client that does not say `working_set` is sent every row, as before,

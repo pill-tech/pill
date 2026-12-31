@@ -43,8 +43,8 @@
 //! - **Resident runners** keep the local model in use loaded between
 //!   recordings ([`crate::dictation_resident`]), readied as the member
 //!   starts to speak ([`Dictation::warm`]): Parakeet in the hub's own
-//!   `pill-hub dictation-worker` over pipes, Whisper in `whisper-server`
-//!   on a private Unix socket, never a port. A WAV goes to them as it came
+//!   `pill-dictation-worker` over pipes ([`own_worker`]), Whisper in
+//!   `whisper-server` on a private Unix socket, never a port. A WAV goes to them as it came
 //!   (no scratch file); any failure of theirs is written down by the runner
 //!   run once. The hub installs what they need in the background, once a
 //!   run at most, never changing how a model's runner stands.
@@ -1125,12 +1125,14 @@ impl Dictation {
             LocalRuntime::ParakeetOnnx => {
                 let Some(worker) = self.local.resident_worker() else { return };
                 let Some(pin) = pinned_resident_runner(&self.resident_pins, os, arch) else { return };
-                // This very program may never load this pin's library (macOS
-                // library validation): not fetched again until either changes.
+                // This very worker may never load this pin's library (macOS
+                // library validation): not fetched again until either
+                // changes. A hub that ran it itself and was refused has
+                // another worker once `pill-dictation-worker` is beside it.
                 if runners::resident_unsupported(&self.data, &worker, &pin) {
                     let mut installs = self.resident_installs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if !std::mem::replace(&mut installs.parakeet_tried, true) {
-                        eprintln!("pill-hub: dictation: Parakeet's resident library is not loadable by this build of the hub (code signing): recordings are run once");
+                        eprintln!("pill-hub: dictation: Parakeet's resident library is not loadable by this build's worker (code signing): recordings are run once");
                     }
                     return;
                 }
@@ -1150,7 +1152,10 @@ impl Dictation {
                         Err(why) => Err(why),
                     };
                     match done {
-                        Ok(()) => eprintln!("pill-hub: dictation: Parakeet's resident library is installed"),
+                        Ok(()) => {
+                            runners::clear_unsupported(&me.data);
+                            eprintln!("pill-hub: dictation: Parakeet's resident library is installed");
+                        }
                         Err(why) => {
                             eprintln!("pill-hub: dictation: Parakeet's resident library did not install (recordings are run once instead): {why}");
                             if runners::signing_refused(&why) {
@@ -3565,11 +3570,22 @@ fn prepared(runtime: LocalRuntime, bytes: Vec<u8>) -> Result<Prepared, String> {
     }
 }
 
-/// The hub's own program, as Parakeet's resident worker: only when it is
-/// `pill-hub` (never a test's binary, which would run its tests).
+/// The program Parakeet's resident worker is run as ([`worker_of`]).
 pub fn own_worker() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    exe.file_name().is_some_and(|name| name.to_string_lossy().starts_with("pill-hub")).then_some(exe)
+    worker_of(&std::env::current_exe().ok()?)
+}
+
+/// Parakeet's resident worker for the hub's program `hub`: the
+/// `pill-dictation-worker` beside it, which alone may load the resident
+/// library in a signed macOS release, else the hub's own program (a hub run
+/// from its sources, an older install). None unless it is `pill-hub` (never
+/// a test's binary, which would run its tests).
+fn worker_of(hub: &Path) -> Option<PathBuf> {
+    if !hub.file_name()?.to_string_lossy().starts_with("pill-hub") {
+        return None;
+    }
+    let beside = crate::config::beside_in(hub.parent()?, "pill-dictation-worker").filter(|worker| crate::sandboxes::runnable(worker));
+    Some(beside.unwrap_or_else(|| hub.to_owned()))
 }
 
 /// The model's file of these two it has: the int8 one first.
@@ -4985,6 +5001,26 @@ impl PcmStreams {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Parakeet's worker is the program beside the hub's own where it can be
+    /// run, else the hub's own; none for a program that is not the hub.
+    #[cfg(unix)]
+    #[test]
+    fn the_worker_is_the_program_beside_the_hub_else_the_hub_itself() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("pill-own-worker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (hub, beside) = (dir.join("pill-hub"), dir.join("pill-dictation-worker"));
+        assert_eq!(worker_of(&hub), Some(hub.clone()), "a hub from its sources, or an older install");
+        std::fs::write(&beside, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(worker_of(&hub), Some(hub.clone()), "one that cannot be run");
+        std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(worker_of(&hub), Some(beside));
+        assert_eq!(worker_of(&dir.join("dictation-0a1b2c")), None, "a test's own program");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_runner_is_never_taken_from_a_relative_path_entry() {

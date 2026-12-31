@@ -456,6 +456,12 @@ struct World {
 
 impl World {
     async fn new(name: &str) -> World {
+        World::weighing(name, true).await
+    }
+
+    /// One whose hub weighs in-app and push apart, or (`apart` false) does
+    /// not offer that ([`FEATURE`]).
+    async fn weighing(name: &str, apart: bool) -> World {
         let dir = scratch(name);
         let clock = Arc::new(ManualClock::at(NOW));
         let path = dir.join("record.db");
@@ -467,7 +473,7 @@ impl World {
         let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
         let relay = Arc::new(Relay::default());
         let identity = Arc::new(pill_link_client::HubIdentity::generate());
-        let notifications = Notifications::new(record.clone(), keys.clone(), Lines::default(), clock.clone(), Some(identity.clone()), relay.clone());
+        let notifications = Notifications::new(record.clone(), keys.clone(), Lines::default(), clock.clone(), Some(identity.clone()), relay.clone(), apart);
         let w = World { dir, record, keys, clock, owner, relay, identity, notifications, n: AtomicUsize::new(0), _transcripts: transcripts };
         w.member("device.pair", json!({ "id": DEV, "name": "A phone", "public_key": format!("sha256:{}", "ab".repeat(32)) })).await;
         // The hub says, as it starts, its key at the relay; the owner turns the relay on.
@@ -1156,6 +1162,7 @@ fn a_device_is_in_use_while_any_of_its_lines_is() {
         Arc::new(ManualClock::at(NOW)),
         None,
         Arc::new(Relay::default()),
+        true,
     );
     let member = MemberId::parse("mem_01JD0000000000000000000003").unwrap();
     let on = Focus { focused: true, surface: None };
@@ -1459,6 +1466,7 @@ fn a_device_shown_it_live_is_pushed_to_unless_it_is_in_use() {
         Arc::new(ManualClock::at(NOW)),
         None,
         Arc::new(Relay::default()),
+        true,
     );
     let member = MemberId::parse("mem_01JD0000000000000000000003").unwrap();
     let reached: HashSet<DeviceId> = [dev()].into();
@@ -2475,6 +2483,7 @@ fn the_assistants_message_stays_off_a_device_with_the_chat_open() {
         Arc::new(ManualClock::at(NOW)),
         None,
         Arc::new(Relay::default()),
+        true,
     );
     let member = MemberId::parse("mem_01JD0000000000000000000003").unwrap();
     n.focus(&member, &dev(), 1, &Focus { focused: true, surface: Some(IN_APP_SURFACE.into()) });
@@ -2512,6 +2521,7 @@ fn each_device_is_sent_its_own_badge_words_and_sound() {
         sound: Some("default".into()),
         quick_approve: None,
         quick_reply: None,
+        channel: None,
     };
     let counts = Some(Counts { open_asks: 2, unread: 3, assistant_thread: None });
     let category = Some(NotificationCategory::InAppAssistant);
@@ -3225,4 +3235,429 @@ async fn a_new_sender_whose_request_was_not_read_is_pushed_without_their_words()
     assert_eq!(posts.len(), 1);
     let got = opened(&posts[0].1, &w.hub_id());
     assert_eq!((got.title.as_str(), got.body.as_str()), ("New message request", "Open Requests in Pill to see it."));
+}
+
+// ------------------------------------------------- in-app and push apart
+
+const IPAD: &str = "dev_01JD0000000000000000000017";
+
+fn ipad() -> DeviceId {
+    DeviceId::parse(IPAD).unwrap()
+}
+
+/// Each category's switches, for one way alone, as a member sends them.
+fn only(on: &[NotificationCategory]) -> Value {
+    Value::Object(NotificationCategory::ALL.iter().map(|c| (c.as_str().to_owned(), json!(on.contains(c)))).collect())
+}
+
+/// The way of a channel is checked after the device's switch and before the
+/// category; the in-app defaults are calmer than a push's.
+#[test]
+fn a_channel_is_held_to_its_own_switch_and_categories() {
+    use NotificationCategory::*;
+    use NotificationChannel::{InApp, Push};
+    let prefs = MemberNotificationPrefs::default();
+    for category in NotificationCategory::ALL {
+        let c = candidate(category);
+        assert_eq!(evaluate_notification(&prefs, &c, Some(&dev()), false), evaluate_notification_for(&prefs, &c, Some(&dev()), false, Push), "{category:?}: as a push");
+        let in_app = evaluate_notification_for(&prefs, &c, Some(&dev()), false, InApp);
+        assert_eq!(in_app.is_ok(), matches!(category, InboxAsksBlocking | AgentPings), "{category:?} in the app: {in_app:?}");
+    }
+    let prefs = MemberNotificationPrefs {
+        in_app: Some(ChannelNotificationPrefs { enabled: Some(false), categories: BTreeMap::new() }),
+        device_overrides: BTreeMap::from([
+            (dev(), DeviceNotificationPrefs { push: Some(ChannelNotificationPrefs { enabled: Some(false), categories: BTreeMap::new() }), ..Default::default() }),
+            (other_dev(), DeviceNotificationPrefs { in_app: Some(ChannelNotificationPrefs { enabled: Some(true), categories: BTreeMap::from([(TaskDone, true)]) }), ..Default::default() }),
+            (ipad(), DeviceNotificationPrefs { enabled: Some(false), push: Some(ChannelNotificationPrefs { enabled: Some(true), categories: BTreeMap::new() }), ..Default::default() }),
+        ]),
+        ..Default::default()
+    };
+    let blocking = candidate(InboxAsksBlocking);
+    assert_eq!(evaluate_notification_for(&prefs, &blocking, Some(&dev()), false, InApp), Err(Suppressed::ChannelOff), "the member's in-app switch");
+    assert_eq!(evaluate_notification_for(&prefs, &blocking, Some(&dev()), false, Push), Err(Suppressed::ChannelOff), "the device's push switch");
+    assert_eq!(evaluate_notification_for(&prefs, &blocking, None, false, Push), Ok(()));
+    assert_eq!(evaluate_notification_for(&prefs, &candidate(TaskDone), Some(&other_dev()), false, InApp), Ok(()), "the device's own in the app");
+    assert_eq!(evaluate_notification_for(&prefs, &candidate(TaskDone), Some(&other_dev()), false, Push), Err(Suppressed::CategoryOff));
+    assert_eq!(evaluate_notification_for(&prefs, &blocking, Some(&ipad()), false, Push), Err(Suppressed::DeviceOff), "the device off, whatever its channels say");
+    let master_off = MemberNotificationPrefs { enabled: false, ..prefs.clone() };
+    assert_eq!(evaluate_notification_for(&master_off, &blocking, Some(&other_dev()), false, InApp), Err(Suppressed::MasterOff));
+    let focused = evaluate_notification_for(&prefs, &blocking, None, true, Push);
+    assert_eq!(focused, Err(Suppressed::FocusedElsewhere));
+}
+
+impl World {
+    async fn pair(&self, id: &str, name: &str, key: &str) {
+        self.member("device.pair", json!({ "id": id, "name": name, "public_key": format!("sha256:{}", key.repeat(32)) })).await;
+    }
+
+    /// Raises an approval from a thread of its own, blocking or not.
+    async fn raise(&self, blocking: bool, title: &str) -> Ask {
+        let asker = ThreadId::parse("thr_01JD000000000000000000000A").unwrap();
+        let exists = { let id = asker.clone(); self.record.read(move |s| s.find::<Thread>(id.as_str())).await.unwrap().is_some() };
+        if !exists {
+            self.member("thread.create", json!({ "id": asker, "title": "Release" })).await;
+        }
+        let part = json!({ "id": "p1", "kind": "approve", "action": "Publish the build", "does": "Puts it on the internal track.", "where": "releases", "undo": "Pull the release." });
+        let raised = self
+            .as_thread(&asker, "ask.raise", json!({ "title": title, "context": "The build passed every check; publishing puts it on the internal track, and pulling it undoes that.", "blocking": blocking, "parts": [part] }))
+            .await;
+        raised_ask(&raised)
+    }
+}
+
+fn kinds_by_channel(frames: &[pill_proto::client::FeedFrame]) -> Vec<(String, Option<NotificationChannel>)> {
+    notified(frames).into_iter().map(|n| (n.kind, n.channel)).collect()
+}
+
+/// The owner's own: in the app, blocking asks alone; pushed, blocking and
+/// non-blocking asks; the iPad, nothing. The desktop in use is shown a
+/// blocking ask in the app; the phone in the background is pushed both
+/// asks; the iPad is told nothing, and a notice reaches no one.
+#[tokio::test]
+async fn in_app_blocking_alone_push_every_ask_and_the_ipad_nothing() {
+    let w = World::new("channels-owner").await;
+    w.register().await;
+    w.pair(OTHER_DEV, "A desktop", "cd").await;
+    w.pair(IPAD, "An iPad", "ef").await;
+    let phone = w.notifications.lines.stand_in(&w.owner, Some(DEV));
+    let desk = w.notifications.lines.stand_in(&w.owner, Some(OTHER_DEV));
+    let tablet = w.notifications.lines.stand_in(&w.owner, Some(IPAD));
+    let _watching = w.notifications.start();
+    use NotificationCategory::*;
+    w.member(
+        "member.set_notification_prefs",
+        json!({
+            "suppress_when_focused_elsewhere": false,
+            "in_app": { "categories": only(&[InboxAsksBlocking]) },
+            "push": { "categories": only(&[InboxAsksBlocking, InboxAsksNonBlocking]) },
+            "device_overrides": { IPAD: { "enabled": false } }
+        }),
+    )
+    .await;
+    w.notifications.focus(&w.owner, &other_dev(), 2, &Focus { focused: true, surface: Some("inbox".into()) });
+    w.raise(true, "Publish the build?").await;
+    let posts = w.posts(1).await;
+    assert_eq!(posts.len(), 1, "the phone pushed the blocking ask");
+    assert_eq!(opened(&posts[0].1, &w.hub_id()).channel, None, "a sealed push names no channel");
+    assert_eq!(kinds_by_channel(&w.frames(desk, 1).await), vec![("inbox_ask_blocking".to_owned(), Some(NotificationChannel::InApp))]);
+    assert_eq!(kinds_by_channel(&w.frames(phone, 1).await), vec![("inbox_ask_blocking".to_owned(), Some(NotificationChannel::Push))]);
+
+    w.raise(false, "Publish the other build?").await;
+    let posts = w.posts(2).await;
+    assert_eq!(posts.len(), 2, "the phone pushed the non-blocking ask");
+    assert_eq!(opened(&posts[1].1, &w.hub_id()).kind, "inbox_ask_nonblocking");
+    assert_eq!(kinds_by_channel(&w.frames(phone, 2).await)[1], ("inbox_ask_nonblocking".to_owned(), Some(NotificationChannel::Push)));
+
+    w.agent_notice(json!({ "text": "A report is ready." })).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(w.relay.posts().len(), 2, "a notice goes nowhere: {:?}", w.relay.posts());
+    let on_desk = notified(&w.notifications.lines.stand_in_frames(desk));
+    assert_eq!(on_desk.iter().map(|n| (n.kind.as_str(), n.channel)).collect::<Vec<_>>(), vec![("inbox_ask_blocking", Some(NotificationChannel::InApp)), (DISMISS_KIND, Some(NotificationChannel::InApp))], "the desktop in use: the blocking ask alone, then the badge");
+    assert_eq!((on_desk[1].badge, on_desk[1].collapse_id.as_deref(), on_desk[1].sound.as_deref()), (Some(2), None, None), "its badge alone: both asks open");
+    assert_eq!(kinds_by_channel(&w.notifications.lines.stand_in_frames(phone)).len(), 2);
+    assert!(w.notifications.lines.stand_in_frames(tablet).is_empty(), "the iPad: nothing");
+}
+
+/// A phone in use with in-app notifications off is never shown a push
+/// banner over the open app; once in the background it is pushed again.
+#[tokio::test]
+async fn a_phone_in_use_with_in_app_off_is_never_pushed_over_the_app() {
+    let w = World::new("channels-in-use").await;
+    w.register().await;
+    let phone = w.notifications.lines.stand_in(&w.owner, Some(DEV));
+    let _watching = w.notifications.start();
+    w.member("member.set_notification_prefs", json!({ "device_overrides": { DEV: { "in_app": { "enabled": false } } } })).await;
+    w.notifications.focus(&w.owner, &dev(), 1, &Focus { focused: true, surface: Some("inbox".into()) });
+    w.raise(true, "Publish the build?").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(w.relay.posts().is_empty(), "no push over the open app: {:?}", w.relay.posts());
+    let shown = notified(&w.notifications.lines.stand_in_frames(phone));
+    assert_eq!(shown.iter().map(|n| (n.kind.as_str(), n.badge)).collect::<Vec<_>>(), vec![(DISMISS_KIND, Some(1))], "nor a toast: its badge alone");
+    w.notifications.focus(&w.owner, &dev(), 1, &Focus { focused: false, surface: None });
+    w.raise(true, "Publish the other build?").await;
+    assert_eq!(w.posts(1).await.len(), 1, "in the background: pushed");
+    assert_eq!(kinds_by_channel(&w.frames(phone, 2).await)[1], ("inbox_ask_blocking".to_owned(), Some(NotificationChannel::Push)));
+}
+
+/// A phone whose pushes are switched off is shown none on a line it keeps
+/// open in the background either; a test names each line's way.
+#[tokio::test]
+async fn a_phone_with_pushes_off_is_shown_none_live_and_a_test_names_its_way() {
+    let w = World::new("channels-push-off").await;
+    w.register().await;
+    w.pair(OTHER_DEV, "A desktop", "cd").await;
+    let phone = w.notifications.lines.stand_in(&w.owner, Some(DEV));
+    let desk = w.notifications.lines.stand_in(&w.owner, Some(OTHER_DEV));
+    let _watching = w.notifications.start();
+    w.notifications.focus(&w.owner, &other_dev(), 2, &Focus { focused: true, surface: None });
+    w.member("notifications.test", json!({})).await;
+    assert_eq!(w.frames(desk, 1).await.len(), 1);
+    assert_eq!(notified(&w.frames(desk, 1).await)[0].channel, Some(NotificationChannel::InApp));
+    assert_eq!(notified(&w.frames(phone, 1).await)[0].channel, Some(NotificationChannel::Push));
+    w.member("device.set_push_meta", json!({ "device": DEV, "enabled": false })).await;
+    w.member("member.set_notification_prefs", json!({ "suppress_when_focused_elsewhere": false })).await;
+    w.raise(true, "Publish the build?").await;
+    assert_eq!(w.frames(desk, 2).await.len(), 2);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(w.notifications.lines.stand_in_frames(phone).len(), 1, "the test alone");
+}
+
+/// The Off preset turns a device off in both ways.
+#[tokio::test]
+async fn the_off_preset_holds_a_device_both_ways() {
+    let w = World::new("channels-off").await;
+    w.register().await;
+    let phone = w.notifications.lines.stand_in(&w.owner, Some(DEV));
+    let _watching = w.notifications.start();
+    let off = serde_json::to_value(DevicePreset::Off.choices().unwrap()).unwrap();
+    w.member("member.set_notification_prefs", json!({ "device_overrides": { DEV: off } })).await;
+    w.raise(true, "Publish the build?").await;
+    w.notifications.focus(&w.owner, &dev(), 1, &Focus { focused: true, surface: None });
+    w.raise(true, "Publish the other build?").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(w.relay.posts().is_empty() && w.notifications.lines.stand_in_frames(phone).is_empty());
+}
+
+/// A phone in use whose category is off in the app, and on as a push, is
+/// neither shown it nor pushed it over the open app, nor counted as told:
+/// its line is sent the badge alone.
+#[tokio::test]
+async fn a_phone_in_use_with_its_category_off_in_the_app_is_sent_its_badge_alone() {
+    let w = World::new("channels-badge-alone").await;
+    w.register().await;
+    let phone = w.notifications.lines.stand_in(&w.owner, Some(DEV));
+    // Other asks pushed (off by default both ways), still off in the app.
+    w.member("member.set_notification_prefs", json!({ "push": { "categories": { "inbox_asks_nonblocking": true } } })).await;
+    // Not watching: the ask is raised, and its notification is delivered here.
+    w.raise(false, "Publish the build?").await;
+    w.raise(true, "Publish the other build?").await;
+    w.notifications.focus(&w.owner, &dev(), 1, &Focus { focused: true, surface: Some("inbox".into()) });
+    let prefs = w.record.read({ let owner = w.owner.clone(); move |s| s.find::<Member>(owner.as_str()) }).await.unwrap().unwrap().notification_prefs.unwrap_or_default();
+    let c = candidate(NotificationCategory::InboxAsksNonBlocking);
+    assert_eq!(evaluate_notification_for(&prefs, &c, Some(&dev()), false, NotificationChannel::InApp), Err(Suppressed::CategoryOff), "off in the app");
+    assert_eq!(evaluate_notification_for(&prefs, &c, Some(&dev()), false, NotificationChannel::Push), Ok(()), "on as a push");
+    let notification = w.notifications.notification("inbox_ask_nonblocking", "Publish the build?".into(), String::new(), None, None, Some("ask:x".into()), None);
+    let out = Outgoing { member: w.owner.clone(), category: Some(NotificationCategory::InboxAsksNonBlocking), project: None, words_of: Vec::new(), notification, priority: PushPriority::Normal, ttl_secs: 3600 };
+    let delivery = w.notifications.deliver(out, true).await;
+    assert!(!delivery.channels.contains(&"mobile"), "not shown: {delivery:?}");
+    assert_eq!(delivery.suppressed, Some(Suppressed::CategoryOff));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(w.relay.posts().is_empty(), "no push over the open app: {:?}", w.relay.posts());
+    let frames = notified(&w.notifications.lines.stand_in_frames(phone));
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    let badge = &frames[0];
+    assert_eq!((badge.kind.as_str(), badge.channel, badge.badge), (DISMISS_KIND, Some(NotificationChannel::InApp), Some(2)), "the two open asks");
+    assert_eq!((badge.collapse_id.as_deref(), badge.sound.as_deref(), badge.title.as_str()), (None, None, ""), "dismisses nothing, says nothing");
+}
+
+/// A hub that does not offer the two ways apart tells a member as it did
+/// before them: by the one list, whatever was chosen for one way (a member
+/// moved off Redpill keeps those choices), and naming no way, so his app says
+/// what it said then.
+#[tokio::test]
+async fn a_hub_that_does_not_offer_them_weighs_one_list_and_names_no_way() {
+    let w = World::weighing("channels-not-offered", false).await;
+    w.register().await;
+    let phone = w.notifications.lines.stand_in(&w.owner, Some(DEV));
+    let _watching = w.notifications.start();
+    w.member(
+        "member.set_notification_prefs",
+        json!({ "in_app": { "enabled": false }, "push": { "enabled": false }, "device_overrides": { DEV: { "push": { "categories": { "inbox_asks_blocking": false } } } } }),
+    )
+    .await;
+    w.raise(true, "Publish the build?").await;
+    assert_eq!(opened(&w.posts(1).await[0].1, &w.hub_id()).kind, "inbox_ask_blocking", "pushed, both ways off or not");
+    assert_eq!(kinds_by_channel(&w.frames(phone, 1).await), vec![("inbox_ask_blocking".to_owned(), None)]);
+    // In use: a notice, off in the app where the ways are apart, reaches the
+    // line as before, and no push goes over it.
+    w.notifications.focus(&w.owner, &dev(), 1, &Focus { focused: true, surface: None });
+    w.agent_notice(json!({ "text": "A report is ready." })).await;
+    assert_eq!(kinds_by_channel(&w.frames(phone, 2).await)[1], ("inbox_notice".to_owned(), None));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(w.relay.posts().len(), 1, "{:?}", w.relay.posts());
+}
+
+/// The open app says a release itself: with updates on for both ways, a
+/// screen in use is sent no second word of it, and one not in use is pushed.
+#[tokio::test]
+async fn a_release_is_never_a_notification_in_the_app() {
+    let c = candidate(NotificationCategory::Updates);
+    let on = BTreeMap::from([(NotificationCategory::Updates, true)]);
+    let shared = MemberNotificationPrefs { categories: on.clone(), ..Default::default() };
+    let way = ChannelNotificationPrefs { enabled: None, categories: on };
+    let apart = MemberNotificationPrefs { in_app: Some(way.clone()), push: Some(way), ..Default::default() };
+    for prefs in [&shared, &apart] {
+        assert_eq!(evaluate_notification_for(prefs, &c, Some(&dev()), false, NotificationChannel::InApp), Err(Suppressed::CategoryOff));
+        assert_eq!(evaluate_notification_for(prefs, &c, Some(&dev()), false, NotificationChannel::Push), Ok(()));
+    }
+    // Its push has the push's own switch.
+    let off = MemberNotificationPrefs { push: Some(ChannelNotificationPrefs { enabled: Some(false), ..Default::default() }), ..shared };
+    assert_eq!(evaluate_notification(&off, &c, Some(&dev()), false), Err(Suppressed::ChannelOff));
+}
+
+impl World {
+    /// The assistant's `words` sent and gone out on the chat, a second
+    /// after the last, as ones it may edit or take back: their ids.
+    async fn assistant_sends(&self, assistant: &ThreadId, words: &[&str]) -> Vec<String> {
+        self.clock.advance(1_000);
+        let previews: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+        let send = format!("test-{}", self.n.fetch_add(1, Ordering::SeqCst));
+        let command = pill_proto::command::ChannelSend { channel: Some(crate::in_app::NAME.into()), to: Some("member".into()), messages: previews.clone(), attachments: Vec::new(), reply_to: None, choices: Vec::new() };
+        let sent = self.record.apply(Envelope::new(send.clone(), pill_proto::Actor::Thread { thread: assistant.clone() }, Command::ChannelSend(command))).await.unwrap();
+        let pill_proto::Output::ChannelSent { to, .. } = sent.output else { panic!("{:?}", sent.output) };
+        let ids = crate::in_app::sent_ids(&send, words.len(), &[]);
+        let delivered = pill_proto::command::ChannelDelivered { channel: crate::in_app::NAME.into(), thread: Some(assistant.clone()), send: send.clone(), sent: words.len() as u32, to: Some(to), ids: ids.clone(), previews };
+        self.record.hub(format!("delivered-{send}"), Command::HubChannelDelivered(delivered)).await.unwrap();
+        ids
+    }
+
+    async fn edits(&self, assistant: &ThreadId, id: &str, text: &str) {
+        self.as_thread(assistant, "channel.edit", json!({ "message_id": id, "text": text })).await;
+    }
+
+    async fn unsends(&self, assistant: &ThreadId, id: &str) {
+        self.as_thread(assistant, "channel.unsend", json!({ "message_id": id })).await;
+    }
+
+    /// The relay's posts once nothing more can be on its way, a badge set
+    /// alone among them: it has no collapse id, so [`World::settled`] does
+    /// not wait for it.
+    async fn posts_after_a_while(&self) -> Vec<(String, Value)> {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        self.relay.posts()
+    }
+}
+
+/// M1: an edit or an unsend that moves the unread count sets the pushed
+/// device's badge again, silently and alone (the chat's notification
+/// stays while one is unread); one that does not move it pushes nothing;
+/// and the one that leaves none unread takes the notification off.
+#[tokio::test]
+async fn an_edit_or_an_unsend_that_moves_the_unread_count_sets_the_badge_again() {
+    let w = World::new("in-app-edit-badge").await;
+    w.register().await;
+    let assistant = w.in_app().await;
+    let _watching = w.notifications.start();
+    let ids = w.assistant_sends(&assistant, &["One", "Two", "Three"]).await;
+    assert_eq!(opened(&w.posts(1).await[0].1, &w.hub_id()).badge, Some(3));
+
+    // Words to other words: counted before and after.
+    w.edits(&assistant, &ids[0], "One, again").await;
+    assert_eq!(w.posts_after_a_while().await.len(), 1, "the count never moved");
+
+    let badge_alone = |post: &Value, badge: u32| {
+        assert_eq!(post["priority"], "silent");
+        assert!(post.get("collapse_id").is_none(), "{post}");
+        let set = opened(post, &w.hub_id());
+        assert_eq!((set.kind.as_str(), set.collapse_id.as_deref(), set.badge), (DISMISS_KIND, None, Some(badge)), "the badge, and nothing taken off");
+    };
+    // Words to nothing, and back.
+    w.edits(&assistant, &ids[0], "\u{feff}").await;
+    badge_alone(&w.posts(2).await[1].1, 2);
+    w.edits(&assistant, &ids[0], "Words after all").await;
+    badge_alone(&w.posts(3).await[2].1, 3);
+    // Taken back.
+    w.unsends(&assistant, &ids[0]).await;
+    badge_alone(&w.posts(4).await[3].1, 2);
+    w.unsends(&assistant, &ids[1]).await;
+    badge_alone(&w.posts(5).await[4].1, 1);
+    // The last one: as when the chat is read.
+    w.unsends(&assistant, &ids[2]).await;
+    let posts = w.posts(6).await;
+    assert_eq!(posts.len(), 6);
+    let gone = opened(&posts[5].1, &w.hub_id());
+    let collapse = crate::in_app::notification_collapse_id(&assistant);
+    assert_eq!((gone.kind.as_str(), gone.collapse_id.as_deref(), gone.badge), (DISMISS_KIND, Some(collapse.as_str()), Some(0)));
+    assert_eq!(w.chat().await["unread_count"], 0);
+    assert_eq!(w.posts_after_a_while().await.len(), 6);
+}
+
+/// M1: a badge set again leaves the chat's push remembered: reading the
+/// chat still takes its notification off.
+#[tokio::test]
+async fn reading_the_chat_after_an_unsend_still_takes_the_notification_away() {
+    let w = World::new("in-app-unsend-read").await;
+    w.register().await;
+    let assistant = w.in_app().await;
+    let _watching = w.notifications.start();
+    let ids = w.assistant_sends(&assistant, &["One", "Two"]).await;
+    w.posts(1).await;
+    w.unsends(&assistant, &ids[0]).await;
+    assert_eq!(opened(&w.posts(2).await[1].1, &w.hub_id()).badge, Some(1));
+    let newest = w.chat().await["newest_in_at"].as_i64().unwrap();
+    w.member("member.mark_in_app_read", json!({ "read_at": newest })).await;
+    let posts = w.posts(3).await;
+    assert_eq!(posts.len(), 3);
+    let gone = opened(&posts[2].1, &w.hub_id());
+    assert_eq!((gone.collapse_id, gone.badge), (Some(crate::in_app::notification_collapse_id(&assistant)), Some(0)));
+    // One already read, taken back: nothing was unread of it.
+    w.unsends(&assistant, &ids[1]).await;
+    assert_eq!(w.posts_after_a_while().await.len(), 3);
+}
+
+/// M1: nothing is pushed where no badge counts the chat, nor for a count
+/// that fell where no push ever counted it.
+#[tokio::test]
+async fn an_unsend_pushes_nothing_where_no_badge_counted_it() {
+    let w = World::new("in-app-unsend-no-badge").await;
+    w.register().await;
+    let assistant = w.in_app().await;
+    let _watching = w.notifications.start();
+    w.member("member.set_notification_prefs", json!({ "device_overrides": { DEV: { "badge_source": "inbox_only" } } })).await;
+    let ids = w.assistant_sends(&assistant, &["One", "Two"]).await;
+    assert_eq!(opened(&w.posts(1).await[0].1, &w.hub_id()).badge, Some(0), "asks alone");
+    w.unsends(&assistant, &ids[0]).await;
+    assert_eq!(w.posts_after_a_while().await.len(), 1, "its badge counts no message");
+
+    let w = World::new("in-app-unsend-held").await;
+    w.register().await;
+    let assistant = w.in_app().await;
+    let _watching = w.notifications.start();
+    w.member("member.set_notification_prefs", json!({ "categories": { "in_app_assistant": false } })).await;
+    let ids = w.assistant_sends(&assistant, &["One", "Two"]).await;
+    w.unsends(&assistant, &ids[0]).await;
+    assert!(w.posts_after_a_while().await.is_empty(), "never pushed: no badge to set again");
+}
+
+/// M1: live, the badge alone, each line's as its own device counts it.
+#[tokio::test]
+async fn a_live_unsend_sets_each_devices_own_badge_and_takes_nothing_off() {
+    let w = World::new("in-app-live-unsend").await;
+    let assistant = w.in_app().await;
+    let phone = w.notifications.lines.stand_in(&w.owner, Some(DEV));
+    let desk = w.notifications.lines.stand_in(&w.owner, Some(OTHER_DEV));
+    let _watching = w.notifications.start();
+    w.member("member.set_notification_prefs", json!({ "device_overrides": { DEV: { "badge_source": "inbox_only" } } })).await;
+    let ids = w.assistant_sends(&assistant, &["One", "Two"]).await;
+    w.unsends(&assistant, &ids[0]).await;
+    let got = |frames: &[pill_proto::client::FeedFrame]| dismissed(frames).into_iter().map(|d| (d.collapse_id, d.badge)).collect::<Vec<_>>();
+    assert_eq!(got(&w.frames(desk, 2).await), vec![(String::new(), 1)]);
+    assert_eq!(got(&w.frames(phone, 2).await), vec![(String::new(), 0)]);
+}
+
+/// M2: a delivery the chat draws nothing for is pushed nowhere, live or
+/// not; given words since, it is counted, so the badge says so.
+#[tokio::test]
+async fn a_blank_delivery_is_told_of_nowhere() {
+    let w = World::new("in-app-blank").await;
+    w.register().await;
+    let assistant = w.in_app().await;
+    let desk = w.notifications.lines.stand_in(&w.owner, Some(OTHER_DEV));
+    let _watching = w.notifications.start();
+    let ids = w.assistant_sends(&assistant, &["\u{feff}"]).await;
+    assert!(w.posts_after_a_while().await.is_empty(), "{:?}", w.relay.posts());
+    assert!(w.notifications.lines.stand_in_frames(desk).is_empty());
+    assert_eq!(w.chat().await["unread_count"], 0);
+
+    w.edits(&assistant, &ids[0], "Now words").await;
+    let posts = w.posts(1).await;
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].1["priority"], "silent", "an edit alerts nobody");
+    let set = opened(&posts[0].1, &w.hub_id());
+    assert_eq!((set.kind.as_str(), set.collapse_id, set.badge), (DISMISS_KIND, None, Some(1)));
+    // Beside words, the words alone are said.
+    w.assistant_sends(&assistant, &["\u{feff}", "Your table is booked"]).await;
+    let posts = w.posts(2).await;
+    let shown = opened(&posts[1].1, &w.hub_id());
+    assert_eq!((shown.body.as_str(), shown.badge), ("Your table is booked", Some(2)));
 }

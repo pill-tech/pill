@@ -587,7 +587,7 @@ fn resolve_mentions(ctx: &Ctx, project: &ProjectId, viewer: Option<&Thread>, bod
 // -------------------------------------------------------------- waking
 
 /// The text a queued board wake carries.
-const BOARD_WAKE: &str = "board:";
+pub(crate) const BOARD_WAKE: &str = "board:";
 
 /// Whether a queued message is a wake of `stem`: one queued as
 /// `<stem>:<ulid>`, or one an older record queued as the stem alone.

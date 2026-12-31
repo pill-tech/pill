@@ -256,9 +256,9 @@ test("High Contrast alone shows the keyboard's place: `:focus-visible` only, in 
     const drawn = all.filter((d) => d.prop !== "outline-offset" && !zero(d.value));
     assert.deepEqual(drawn.filter((d) => !inHC(d)).map((d) => `${d.sels[0]} { ${d.prop}: ${d.value} }`), [], `${sheet}: no ring outside High Contrast`);
     // A View's field has no ring: its border and this line inside it are its 2px of the selection's colour (the kit draws no shadow).
-    // So has a message box, whose line drawn as a shadow would opt all in it out of the forced colours.
+    // So have a message box and the Vault password's field, whose line drawn as a shadow would opt all in it out of the forced colours.
     const line = drawn.filter((d) => inHC(d) && /^[12]px solid Highlight !important$/.test(d.value));
-    assert.deepEqual(line.flatMap((d) => d.sels), sheet === OFF ? [`${BOX}:has(:is(textarea,input:not([type="file"]),.rte):focus-visible)`] : [":is(.u-input, .u-select):focus-visible"], sheet);
+    assert.deepEqual(line.flatMap((d) => d.sels), sheet === OFF ? [`${BOX}:has(:is(textarea,input:not([type="file"]),.rte):focus-visible)`, ".vpf-box:has(>.vpf-in:focus-visible)"] : [":is(.u-input, .u-select):focus-visible"], sheet);
     const rings = drawn.filter((d) => inHC(d) && !line.includes(d));
     assert.ok(rings.length >= 2, `${sheet}: its rings are read (${rings.length})`);
     for (const d of rings) {

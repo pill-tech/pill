@@ -524,7 +524,7 @@ impl Matcher {
         }
         // The bare one's is an object of the integration that names none.
         let id = Some(self.integration_id.as_str());
-        let bare = || rest.split(['{', '}']).any(|object| said(object, "integration").contains(&id) && values(object, "profile").all(|value| value.is_some_and(nothing)));
+        let bare = || rest.split(['{', '}']).any(|object| said(object, "integration").contains(&id) && names_none(object));
         unread && (*written || (self.include_bare && bare()))
     }
 
@@ -544,8 +544,7 @@ impl Matcher {
         let runs: Vec<&str> = code.split(crate::integrations::EXEC_TOOL).skip(1).filter(|run| run.contains(id)).collect();
         let runs = if runs.is_empty() { vec![code] } else { runs };
         runs.into_iter().any(|run| {
-            let profiles = said(run, "profile");
-            if profiles.is_empty() { self.profile_named(None) } else { profiles.into_iter().flatten().any(|named| self.profile_named(Some(named))) }
+            if names_none(run) { self.profile_named(None) } else { said(run, "profile").into_iter().flatten().any(|named| self.profile_named(Some(named))) }
         })
     }
 
@@ -626,6 +625,11 @@ fn values<'a, 'k>(code: &'a str, key: &'k str) -> impl Iterator<Item = Option<&'
         let rest = code[at + key.len()..].trim_start_matches(['\\', '"', '\'', '`']).trim_start();
         Some(rest.strip_prefix([':', '='])?.trim_start().trim_start_matches('\\'))
     })
+}
+
+/// Whether `code` names no profile: it says none, or each it says is nothing.
+fn names_none(code: &str) -> bool {
+    values(code, "profile").all(|value| value.is_some_and(nothing))
 }
 
 /// Whether a value ([`values`]) is `null` or `undefined`: as good as none.
@@ -810,6 +814,7 @@ pub fn stampable(command: &Command) -> bool {
             | Command::ItemFile(_)
             | Command::ItemHold(_)
             | Command::ItemStuck(_)
+            | Command::ItemUpdate(_)
             | Command::ItemClose(_)
             | Command::ItemReopen(_)
             | Command::ItemDrop(_)
@@ -855,6 +860,7 @@ pub fn sources_in(command: &Command) -> Vec<RetentionSource> {
         Command::ItemFile(file) => file.retention_sources.clone(),
         Command::ItemHold(hold) => hold.retention_sources.clone(),
         Command::ItemStuck(stuck) => stuck.retention_sources.clone(),
+        Command::ItemUpdate(update) => update.retention_sources.clone(),
         Command::ItemClose(close) => close.retention_sources.clone(),
         Command::ItemReopen(note) | Command::ItemDrop(note) => note.retention_sources.clone(),
         Command::ItemBatch(batch) => batch.retention_sources.clone(),
@@ -934,6 +940,7 @@ pub fn stamp(way: &WayIn, actor: &pill_proto::Actor, envelope_id: &str, command:
         Command::ItemFile(file) => file.retention_sources = sources,
         Command::ItemHold(hold) => hold.retention_sources = sources,
         Command::ItemStuck(stuck) => stuck.retention_sources = sources,
+        Command::ItemUpdate(update) => update.retention_sources = sources,
         Command::ItemClose(close) => close.retention_sources = sources,
         Command::ItemReopen(note) | Command::ItemDrop(note) => note.retention_sources = sources,
         Command::ItemBatch(batch) => batch.retention_sources = sources,

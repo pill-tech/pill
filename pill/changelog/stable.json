@@ -3,6 +3,231 @@
   "channel": "stable",
   "releases": [
     {
+      "version": "1.0.4",
+      "released_at": "2026-12-30",
+      "title": "Simplified & Traditional Chinese, Near-Instant Thread Switching, Redesigned Asks & Notices, Dedicated Terminal, Vault Logins Anywhere, Save Cards on File, MCP Triggers, Remote Browser, and Model Input Controls",
+      "summary": "Pill 1.0.4 brings full Simplified and Traditional Chinese localization across Web, Desktop, iPad, Phone, and secrets.pill.link, near-instant thread and discussion switching, clickable structured breadcrumbs, theme-matched window and status-bar chrome, and redesigned Asks and Notices with tabbed files and inline notice replies. It also graduates the dedicated multi-pane Terminal, drag-and-@ View references, editable email and calendar drafts in Inbox, Vault logins anywhere, Save card on file approvals, 89 MCP polling triggers across 48 integrations, isolated remote Web Browser sessions, per-model media input controls, Antigravity verification and auto-recovery, live linked Device and Machine activity, simpler harness names, instant Linux Isolated VM wake, and broad reliability and security hardening.",
+      "highlights": [
+        {
+          "id": "chinese-localization-simplified-and-traditional",
+          "title": "Simplified and Traditional Chinese across Pill",
+          "description": "Use Pill in Simplified Chinese (简体中文) or Traditional Chinese (繁體中文) across Web, macOS and Linux Desktop (including native menus and permission prompts), iPad, Phone, live Action Language, built-in integration summaries, pre-pairing Sign-In screens, and secrets.pill.link. Choose System, English, 简体中文, or 繁體中文 in Settings → General to switch in place without reloading and sync across devices, with Chinese typography, relative dates, and IME composition handling so pressing Enter while picking characters never sends early."
+        },
+        {
+          "id": "near-instant-switching-breadcrumbs-and-theme-chrome",
+          "title": "Near-instant thread switching, Structured Breadcrumbs, theme-matched chrome, and direct Deliverable stepping",
+          "description": "Switching between threads, discussions, and channels is dramatically faster with no blank loading flashes thanks to warm Hub caching, hover pre-warming, and background kept thread panes. Clickable structured breadcrumbs replace header Back buttons across every screen, your Appearance theme now carries cleanly into browser top bars, live Safari switches, native macOS and Linux window chrome, pop-out windows, and mobile status bars, and Deliverable bars replace breadcrumbs with direct Close, Previous, and Next stepping."
+        },
+        {
+          "id": "asks-and-notices-redesign",
+          "title": "Redesigned Asks and Notices with tabbed files, thread receipts, and inline replies",
+          "description": "Multi-question asks lead with a summary of your answers, key figures, and amounts up front alongside a clear Send button, while single-question asks use one tidy answer bar. Attached files open in tabs — and sit side by side beside the decision when expanded — thread ask cards stay compact and settle into two-line receipts once answered, every notice includes a ready-to-type reply line with voice dictation, and returning from a full-screen attached file on a notice keeps your exact scroll position."
+        },
+        {
+          "id": "dedicated-terminal-machines-and-sandboxes",
+          "title": "Dedicated multi-pane Terminal across Machines and cloud sandboxes",
+          "description": "Open an owner-only multi-pane Terminal workspace from Home's menu, any Project menu (reusing your active shell even inside subfolders), any Sandbox's Settings page, or the phone More sheet. Includes immediate keystroke dispatch, instant tab switching, owner-gated Get Clipboard from remote Machines, a stutter-free docked mobile Controls Deck, automatic cloud sandbox keepalive against idle sleep while active, and seamless reconnects across Hub restarts and updates."
+        },
+        {
+          "id": "editable-outward-drafts-and-view-references",
+          "title": "Editable email and calendar drafts in Inbox and drag-or-@ View references",
+          "description": "Across Email, Google Workspace, Fastmail, Microsoft 365, and Apple Calendar, agents now raise an editable draft card in Inbox so you can review or edit recipients, text, event details, and attachments before your direct approval sends it once. You can also drag any View from the sidebar into the composer, attach it, or cite it with @ to insert a live View chip with hover preview cards and click-to-open navigation."
+        },
+        {
+          "id": "vault-logins-anywhere-and-save-card-approvals",
+          "title": "Vault logins anywhere and dedicated Save card on file approvals",
+          "description": "Once you grant access to a vaulted login, agents can fill it on any HTTPS web page (honoring any allowed domains you set), type it through sealed Computer Use into desktop apps and system prompts, or pass it to jobs as environment variables without exposing passwords in chat or logs. When an agent needs to save a Vault payment card on file with a merchant at $0 charged today, a dedicated owner-only Save card Inbox ask displays a clear warning that the merchant may charge later and restricts filling to one browser tab within a 4-hour checkout window."
+        },
+        {
+          "id": "mcp-polling-triggers-and-remote-web-browser",
+          "title": "89 MCP polling triggers across 48 integrations and isolated remote Web Browser",
+          "description": "Routines, Views, and live thread subscriptions can react automatically to 89 read-only polling triggers across 48 hosted and local MCP integrations — including Linear, Jira, Slack, Sentry, Stripe, Better Stack, PagerDuty, Notion, Telegram, WHOOP, Calendly, and Canva. Threads running in cloud sandboxes or on other Machines can also browse the public web through a fresh per-session confined Web Browser profile hosted on the Machine that keeps it."
+        },
+        {
+          "id": "multimodal-input-controls-antigravity-and-harness-names",
+          "title": "Per-model media input controls, Antigravity verification and recovery, and simpler harness names",
+          "description": "View and manually toggle Vision, PDFs, Audio, and Video inputs per model in Settings → Models (including pill-router capability badges), with clear composer by-path badges before sending whenever an attached file will be read from disk instead of inline. When Google requests Antigravity verification, an actionable card right above the composer lets you verify, reconnect, and retry in place, while dropped Antigravity sessions recover automatically. Claude Code, Codex, and Muse Code are now simply Claude, ChatGPT, and Muse across Pill."
+        },
+        {
+          "id": "linked-device-activity-linux-vms-and-machine-security",
+          "title": "Live Device and Machine activity, instant Linux VM wake, and owner-only Machine security",
+          "description": "Settings → Devices and Settings → Notifications show live Active now indicators and relative Last active times linked to each paired device's Machine. Linux Isolated VMs now sleep and wake instantly without multi-minute stalls and run commands under unified user permissions, while Machine management, local files, plugins, MCP servers, and Hub moves are strictly locked to the workspace owner alongside hardened Hub network edges and direct in-memory encrypted sync streams."
+        }
+      ],
+      "sections": [
+        {
+          "id": "languages-navigation-appearance-and-deliverables",
+          "title": "Languages, Navigation, Appearance & Deliverables",
+          "items": [
+            {
+              "id": "simplified-and-traditional-chinese-localization",
+              "title": "Simplified and Traditional Chinese across Web, Desktop, Mobile, and secrets.pill.link",
+              "description": "Translates Home, threads, discussions, Inbox, Deliverables, Files, Vault, Integrations, Terminal, the Setup Guide, Settings, live Action Language, built-in integration summaries, pre-pairing Sign-In screens, secrets.pill.link, and Desktop and Mobile native shells into Simplified Chinese (简体中文) and Traditional Chinese (繁體中文). Pick System, English, 简体中文, or 繁體中文 in Settings → General to switch instantly without reloading and sync across devices, with pre-pairing device-language detection, Chinese sidebar group icons, localized typography and relative dates, and IME composition guards so pressing Enter while selecting characters never submits early."
+            },
+            {
+              "id": "near-instant-thread-and-discussion-switching",
+              "title": "Near-instant thread and discussion switching and faster first screen",
+              "description": "Keeps the latest screenful of your active conversations warm in Hub memory (open asks, project coordinators, threads opened in the last day, and busiest project threads), pre-warms discussions on hover or keyboard focus, keeps recently visited thread panes alive in the background (up to 6 on Desktop and iPad, 3 on Phone) while pausing off-screen timers, focus, dictation, and sheets, and caches recent deliverables and history. Loads Attach and Settings overlays on demand so Pill's first screen opens faster."
+            },
+            {
+              "id": "structured-breadcrumbs-thread-bumping-and-tooltips",
+              "title": "Structured breadcrumbs, active-thread bumping, and unified icon hover tooltips",
+              "description": "Replaces header Back buttons across Desktop, Tablet, PWA, and Phone with clickable structured breadcrumbs (folding earlier steps into an overflow menu on narrow screens and supporting modifier-click to open ancestors in a new window). Sending a message, attaching files, steering a running turn, or replying from a channel now bumps that unpinned thread straight to the top of its sidebar list without background agent activity reshuffling your order, and icon buttons across Pill gain smoothly timed unified hover tooltips with instant follow-up hovering and clean Escape dismissal."
+            },
+            {
+              "id": "appearance-theme-matched-chrome-and-status-bars",
+              "title": "Appearance theme matching across top bars, status bars, and window chrome",
+              "description": "Carries your chosen Appearance theme into web browser top bars, Safari (updating live as you switch themes without reloading), home-screen web apps, macOS and Linux Desktop window chrome, pop-out windows (opening in the readable tone with accurate footer sizing), and mobile status and navigation bars with companion app updates. Automatically chooses light or dark contrast for system clocks, battery indicators, Android bar icons, and window titles even on custom themes with inverted backgrounds, and persists theme changes cleanly across immediate reloads."
+            },
+            {
+              "id": "direct-deliverable-stepping-and-compare-controls",
+              "title": "Direct Close, Previous, and Next stepping in Deliverables",
+              "description": "Replaces Deliverable header breadcrumbs with direct Close, Previous, and Next controls plus your position in the current list — stepping through a thread's files, a sorted and filtered folder, the Deliverables Library, a gallery, or an ask or notice's attachments and pins while returning to the last file shown on close. Stacks narrow phone filenames cleanly above count and revision beside PDF editing controls, keeps one consistent bar visible while loading or unreadable, and switches Compare's change stepper to up and down arrows so left and right always step between files."
+            },
+            {
+              "id": "mermaid-13-spreadsheets-pdf-and-office-updates",
+              "title": "Mermaid 13 diagrams, crisper Spreadsheets, and updated PDF and Office engines",
+              "description": "Upgrades Wiki and document diagrams to Mermaid 13 styled in Pill's light and dark themes with cleaner box sizing, labels, entity tables, group outlines, and static link cursors. Draws continuous spreadsheet selection rings with crisp inner rims across merged cells, hidden rows, copied ranges, and frozen panes, improves Alt+Down navigation, wide-cell clamping, rapid column filter switching, and older iOS touch dropdowns. Updates the built-in PDF viewer engine (safer cross-page image redaction, faster tiled JPEG 2000 rendering, consistent form fonts, and PDF Revert validation fix) and trims over 1.2 MB from the built-in Office engine."
+            }
+          ]
+        },
+        {
+          "id": "inbox-terminal-composer-and-polish",
+          "title": "Inbox, Terminal, Composer & Cross-Surface Polish",
+          "items": [
+            {
+              "id": "asks-and-notices-ux-v2",
+              "title": "Redesigned Asks and Notices with tabbed files, thread receipts, and inline replies",
+              "description": "Multi-question asks now open with a summary of your answers, key figures, and amounts up front and a Send button stating what it sends, while single-question asks use one clean answer bar. Attached files open one at a time in tabs — and appear side by side beside the decision when expanded — thread ask cards stay concise with spend amounts shown immediately and collapse into tidy two-line receipts once answered, every notice includes a ready-to-type inline reply line with voice dictation, compact phone headers stay on one row with Send visible right away, and returning via Back from a full-screen file on a notice lands back at your exact scroll position."
+            },
+            {
+              "id": "editable-email-and-calendar-outward-drafts",
+              "title": "Editable email and calendar invite drafts in Inbox",
+              "description": "Holds outbound emails and calendar invites from Email, Google Workspace, Fastmail, Microsoft 365, and Apple Calendar in Inbox across Personal Assistant, Home, and default project roles so you can review or edit recipients, subject, message, event details, and attachments in place. Only your own direct approval sends the exact approved draft once (refusing to send if an attached Deliverable changed after approval), while read-only roles remain strictly blocked from sending."
+            },
+            {
+              "id": "dedicated-multi-pane-terminal",
+              "title": "Dedicated multi-pane Terminal with Project launchers, Get Clipboard, and mobile Controls Deck",
+              "description": "Adds a dedicated owner-only multi-pane Terminal screen accessible from Home's menu, any Project menu (reusing your active project shell even after navigating into subfolders), any Sandbox's Settings page, or the phone More sheet. Dispatches keystrokes immediately, switches tabs without lag, adds owner-gated Get Clipboard to pull remote Machine clipboards, provides a stutter-free docked mobile Controls Deck with touch selection and scrollback glide, fixes Find and iPad Split stutter, keeps active cloud sandboxes awake against idle sleep, releases closed shell resources immediately, and reconnects smoothly across Hub restarts and updates."
+            },
+            {
+              "id": "drag-and-tag-views-in-composer",
+              "title": "Drag and @ tag Views in the composer",
+              "description": "Drag any View straight from the sidebar into a message, attach it, or cite it with @ to insert a live View chip with hover preview cards and click-to-open navigation. Pinned prompts and Turn Outline landmarks now render referenced chips cleanly by title instead of raw reference syntax."
+            },
+            {
+              "id": "composer-mobile-pwa-chat-dictation-and-accessibility-polish",
+              "title": "Mobile and PWA Model Picker, In-app chat, Whisper dictation, and High Contrast polish",
+              "description": "Keeps the Model Picker aligned cleanly with the on-screen keyboard on iOS home-screen web apps and mobile apps, opens it instantly from cached models, keeps @ mentions open after paste or dictation, preserves composer text selections and dictation across sync updates and rapid model switches, switches headers to Sending immediately, and keeps Fast lightning icons visible on collapsed model chips. Tightens In-app chat layout, stabilizes phone swipe-back lists, keeps local Whisper speech-to-text alive on a dedicated background thread, anchors Show less code folding, refreshes Access Request screens, calms new-project setup and Settings status, expands High Contrast and right-to-left polish, keeps Safari pairing focus steady, and ensures Linux never treats a local Hub as offline when the browser reports no network."
+            }
+          ]
+        },
+        {
+          "id": "vault-integrations-and-payments",
+          "title": "Vault, Integrations & Payments",
+          "items": [
+            {
+              "id": "vault-logins-anywhere-with-clear-scopes",
+              "title": "Vault logins on any secure page, desktop app, or job with clearer unlock details",
+              "description": "Once you grant access to a vaulted login, agents can fill it on any HTTPS web page (strictly honoring any allowed domains you set), type it through sealed Computer Use into desktop apps and system prompts, or pass it to a job as an environment variable without revealing the password in chat or logs. Locked Vault unlock requests now show the real item kind, display Anywhere when a login is unrestricted (with an info tooltip on Fill only on), refresh open asks and links if a secret changes while waiting, and deduplicate repeat unlock requests."
+            },
+            {
+              "id": "vault-card-save-on-file-approvals",
+              "title": "Dedicated Save card Inbox approvals for saving a Vault card on file",
+              "description": "Adds a dedicated owner-only Save card Inbox ask whenever an agent needs to save a Vault payment card on file with a merchant at $0 charged today, keeping spend asks strictly above zero. Requires your Vault password when locked via Unlock & Allow saving, always displays the fixed warning on both the ask and approval form that the merchant can charge the card later for any amount and Pill cannot stop it, and restricts filling to a single browser tab within a 4-hour checkout window with no charge amount permitted."
+            },
+            {
+              "id": "mcp-polling-triggers-across-48-integrations",
+              "title": "89 read-only polling triggers across 48 MCP integrations",
+              "description": "Unlocks 89 read-only polling triggers across 48 hosted and local MCP integrations — including Linear (updated to Linear's latest hosted tools), Jira, Slack, Sentry, Stripe, Better Stack, PagerDuty, Notion, Telegram, WHOOP, Calendly, and Canva — so Routines, Views, and live thread subscriptions can react automatically to external updates, with clearer trigger details on each integration page."
+            },
+            {
+              "id": "isolated-remote-web-browser-sessions",
+              "title": "Isolated remote Web Browser for cloud sandboxes and other Machines",
+              "description": "Lets threads running in cloud sandboxes or on other Machines browse the public web through the Web Browser integration hosted on the Machine that keeps it, inside a fresh per-session confined browser profile on Linux and macOS cut off from your personal browser and local network, cleaning itself up cleanly across restarts."
+            },
+            {
+              "id": "safer-vault-edits-sync-and-retryable-reads",
+              "title": "Safer Vault login edits, KeePassXC sync preservation, and retryable reads",
+              "description": "Updating an existing Vault login through an Inbox ask now preserves its notes and authenticator key and refuses cleanly when locked by a Vault password. Password-manager sync preserves untouched KeePassXC URLs, avoids needless label rewrites, marks unreadable synced logins as Can't be read with editing disabled and local-delete warnings, combines card spending limits and currency into one pill control, treats temporary Vault database read errors as retryable without burning unlock attempts, checks offline Machines accurately on secret leases, and sweeps disconnected password managers cleanly."
+            },
+            {
+              "id": "hosted-mcp-your-browser-plugins-and-integration-fixes",
+              "title": "Hosted MCP cooldowns, Your Browser isolation, clearer plugin asks, and integration fixes",
+              "description": "Places signed-out or unreachable hosted MCP servers on an automatic cooldown that clears immediately on reconnect, protects new sessions from stale expiry replies, retries header updates, and enforces member-only MCP confirmations. Isolates Your Browser per profile (updated to 0.7.1) with cleaner browser switching and automatic helper restarts; updates Flighty (0.3.0); protects your Machine's own Google Cloud session on sign-out; fixes macOS Telegram startup, 45-second login-code notices, and Python or uv long-path installs; allows piped AWS CLI input on remote and sandbox runs; pins setup Machines; stabilizes permission pickers; and folds Technical details on plugin asks while surfacing standalone Not sandboxed warnings, Machine access requirements, and server-redirect update blocks."
+            },
+            {
+              "id": "stripe-link-xero-bigcapital-and-openbao-hardening",
+              "title": "Uncancelled Stripe Link alerts and stricter Xero, Bigcapital, and OpenBao guards",
+              "description": "Enforces exact currency decimals, single-ask deduplication, fail-closed term checks, and strict per-thread, project, account, card, and merchant isolation on Stripe Link payments — posting an owner-only Inbox alert with an Open in Link button (auto-withdrawing once ended) if Link approves a payment after denial. Tightens Xero bank-account, draft, tax, discount, currency, and record-ID safety checks alongside full Bigcapital document reads, blocks Stripe CLI write commands, and blocks OpenBao custom auth headers and response-wrapping unwrap commands around single-secret approval."
+            }
+          ]
+        },
+        {
+          "id": "models-harnesses-sandboxes-and-vms",
+          "title": "Models, Harnesses, Cloud Sandboxes & Isolated VMs",
+          "items": [
+            {
+              "id": "multimodal-input-controls-and-by-path-chips",
+              "title": "Per-model media input controls and composer by-path badges",
+              "description": "In Settings → Models, view and manually toggle Vision, PDFs, Audio, and Video input support per model across both subscriptions and API providers, and inspect input capabilities (including Vision) directly on pill-router models. Attaching an image, PDF, audio, or video file in the composer checks what the chosen model and harness accept inline before sending and marks unsupported or oversized files with a clear by path badge so you know up front when the agent will read the file from disk."
+            },
+            {
+              "id": "antigravity-verification-auto-recovery-and-macos-stop",
+              "title": "Actionable Antigravity verification card, automatic recovery, and smoother macOS Stop",
+              "description": "When Google asks to verify your Antigravity account, a step-by-step card right above the composer lets you verify with Google, reconnect in place, and retry the failed message in one click while keeping your drafted text intact. When Antigravity loses its connection mid-turn, Pill automatically retries once on a fresh process to resume or continue seamlessly, and pressing Stop on macOS keeps the underlying harness alive so your next message picks up immediately without a cold restart."
+            },
+            {
+              "id": "simpler-harness-names-pi-adaptive-thinking-and-catalogs",
+              "title": "Simpler harness names, adaptive Claude thinking on Pi, and larger provider catalogs",
+              "description": "Renames Claude Code to Claude, Codex to ChatGPT, and Muse Code to Muse across onboarding, Settings, model pickers, mentions, agent cards, usage screens, and error messages while preserving existing history. Fixes first-turn failures on newer Claude models via Pi and Pill's gateway by translating thinking requests to adaptive effort levels without breaking prompt caches, enables read-only background system jobs on Pi, gives discovered provider catalogs 1,000-model capacity separate from 400 manually added models while protecting active models, and posts clear notices on provider waits past three minutes."
+            },
+            {
+              "id": "reliable-claude-account-switching",
+              "title": "Reliable Claude account switching and macOS Keychain resilience",
+              "description": "Reads, switches, and replaces Claude sign-ins in exact standard or custom folders and macOS Keychain entries with atomic rollback, handles unreadable, truncated, or other users' Keychain entries without blocking switches or overwriting active logins, carries over existing MCP logins cleanly, remembers up to 32 removed or replaced slot logins so accounts never cross-contaminate credentials, and finishes on your latest selection during rapid harness version switches."
+            },
+            {
+              "id": "instant-linux-vm-wake-unified-user-and-vm-safety",
+              "title": "Instant Linux Isolated VM wake, unified user permissions, and session preservation",
+              "description": "Eliminates multi-minute Linux Isolated VM sleep and wake delays, runs VM commands as your Machine's user with consistent home-folder ownership, stores tamper-resistant VM metadata outside writable VM directories, ends killed commands promptly, clears stalled guest tunnels after 30 seconds, locks shared harness files read-only, preserves harness sessions across node updates and saved states across VM runtime upgrades, captures ChatGPT generated images cleanly from VMs, and keeps helper threads strictly confined inside their parent's Isolated VM."
+            },
+            {
+              "id": "cloud-sandbox-keepalive-snapshots-and-sparse-git",
+              "title": "Automatic cloud sandbox keepalive, optional snapshots, and sparse Git submodules",
+              "description": "Automatically renews cloud sandbox lifetimes while a Terminal or agent turn is actively running, lets kept cloud sandboxes turn off background snapshots (showing Snapshots: Off and clear erase warnings in Stop dialogs), supports Git submodules with sparse checkouts and remote ignore rules when packing repositories for sandboxes, and allows exact-commit sandbox Git fetches."
+            }
+          ]
+        },
+        {
+          "id": "devices-hub-sync-and-security",
+          "title": "Devices, Hub, Sync & Security",
+          "items": [
+            {
+              "id": "linked-device-and-machine-activity",
+              "title": "Live Active now and Last active timestamps linked across Devices and Machines",
+              "description": "Displays connected devices first with live Active now indicators and relative Last active timestamps (with full date and time on hover) in Settings → Devices and Settings → Notifications. Links paired devices to the Machine they run on (automatically for Desktop and anytime from a device's Settings page) so activity reflects whichever of the app or its linked Machine was active most recently, smooths over brief reloads without flickering offline, unlinks automatically when a Machine is revoked, and refines the sign-out confirmation dialog."
+            },
+            {
+              "id": "owner-only-machine-controls-hub-edge-and-sigstore",
+              "title": "Owner-only Machine controls, Hub network hardening, and Sigstore root verification",
+              "description": "Reserves Machine management, local files, sandbox and fleet settings, custom plugins, MCP servers, harness sign-ins, and Hub moves strictly for the workspace owner. Caps unauthenticated connections and handshakes with 5-second drain timeouts and ping throttling, blocks cross-origin and cloud metadata requests, verifies Tailscale peers on Tailscale's own interface, requires PKCE for bare OAuth codes, and hardens offline SLSA provenance and Sigstore root verification across the release CLI and Hub relay."
+            },
+            {
+              "id": "direct-e2e-sync-faster-reconnects-and-clean-rollbacks",
+              "title": "Direct in-memory encrypted sync streams, faster reconnects, and reliable rollbacks",
+              "description": "Delivers end-to-end encrypted Hub and relay streams straight to the sync feed in memory without redundant framing for lower per-connection overhead, keeps interactive Hub commands responsive ahead of background queue catch-ups, reconnects Agent-Managed server tunnels immediately, recovers gateway loopback ports on demand, stops probing local ports opened by agents and terminals, isolates retried and stopped turns with turn-scoped replay guards, and improves Hub shutdowns, watchdog probation, rollback diagnostics, and clearer Git handoff error messages."
+            },
+            {
+              "id": "member-only-approvals-file-walls-and-privacy",
+              "title": "Member-only sensitive approvals, mounted-overlay file walls, and stricter privacy",
+              "description": "Restricts pull request and financial approvals, outward email and calendar drafts, hosted MCP confirmations, secret leases, and Vault unlocks strictly to your own direct approval so an agent or personal assistant can never lift those gates. Closes mounted-overlay, bind-mount, and symlink alias gaps across file walls, Places, Quick Go-To indexing, and confined Git submodule checks; hardens Claude runs against planted organization settings and Bedrock or AWS tampering; blocks Web Browser profile-copy and Chrome-attach flags; wipes local sign-in data across every Machine on profile or Git account removal; strips internal Machine identifiers from Views, routines, and asks; keeps Machine visibility scoped to sealed projects; and wipes purged chat previews on disk immediately alongside thorough transcript retention scrubbing."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.3",
       "released_at": "2026-12-28",
       "title": "Linux AppImage startup fix, Appearance & Themes, Password Manager Sync, Synced Drafts & Snippets, Calendar & Contacts, Archive Browser, and Searchable Model Picker",

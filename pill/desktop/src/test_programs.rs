@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::hub::Programs;
@@ -33,6 +34,17 @@ while :; do sleep 0.05; done
     write_program(&dir.join("pill-hub"), &text.replace("@DIR@", &dir.display().to_string()).replace("@INIT@", init_s));
     let programs = Programs::in_dir(&dir);
     (dir, programs)
+}
+
+/// Sets the `quitting` of a start on another thread once dropped, by a panic
+/// too: the scope that waits for that thread then ends at once, not after
+/// [`crate::hub::START_FOR`].
+pub struct QuitsOnDrop<'a>(pub &'a AtomicBool);
+
+impl Drop for QuitsOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 /// What `path` says once it is there.

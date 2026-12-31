@@ -7983,10 +7983,16 @@ const HISTORY_REPLAY_CHARS: usize = 80_000;
 /// One message's replayed text is cut past this, keeping its head.
 const HISTORY_MESSAGE_CHARS: usize = 8_000;
 /// The replayed text of an edit restart's own message (its whole forked
-/// prompt: the conversation before the edit, the opening, then the edited
-/// words last) is cut past this instead, keeping its tail, so the edited
-/// words always go; and it is kept whenever the replay reaches it.
+/// prompt: the host's opening, the conversation before the edit, then the
+/// edited words last) is cut past this instead, keeping its tail, so the
+/// edited words always go; and it is kept whenever the replay reaches it.
+/// The host's opening ([`HOST_OPENING_TAG`]) is neither cut nor counted.
 const HISTORY_EDIT_MESSAGE_CHARS: usize = HISTORY_REPLAY_CHARS / 2;
+/// The tag of the block a host (`pill-node`) opens a prompt with: its
+/// instructions, before the message. The host breaks the tag up wherever
+/// else it is written, so the first close is the block's own. Public for the
+/// host, which writes the block under this name.
+pub const HOST_OPENING_TAG: &str = "pill_instructions";
 /// A replayed tool call keeps only this much of its output.
 const HISTORY_TOOL_OUTPUT_CHARS: usize = 600;
 
@@ -8102,8 +8108,8 @@ fn kept_through(parts: &[MessagePart], after_tools: usize, end: usize) -> Vec<Me
 /// What a history replay hands on for `entries`, oldest first, as
 /// `(role, text, edit)`: each entry's replayed text ([`replayed_parts`]),
 /// empty ones left out, clipped once ([`HISTORY_MESSAGE_CHARS`], or the
-/// edit's own message, `edit_entry`, to its tail past
-/// [`HISTORY_EDIT_MESSAGE_CHARS`]).
+/// edit's own message, `edit_entry`, to its opening and its tail past
+/// [`HISTORY_EDIT_MESSAGE_CHARS`], [`clip_edit`]).
 ///
 /// A message run again goes in once (#33689): back-to-back user messages
 /// with the same words (a send retried after its turn died, its bare
@@ -8158,7 +8164,7 @@ fn replay_messages(
     }
     for (_, text, edit) in &mut messages {
         *text = if *edit {
-            clip_chars_tail(text, HISTORY_EDIT_MESSAGE_CHARS)
+            clip_edit(text)
         } else {
             clip_chars(text, HISTORY_MESSAGE_CHARS)
         };
@@ -8172,6 +8178,25 @@ fn clip_chars(text: &str, max: usize) -> String {
         Some((cut, _)) => format!("{}… [truncated]", &text[..cut]),
         None => text.to_owned(),
     }
+}
+
+/// An edit restart's own message as a replay hands it on: the host's
+/// opening, if it leads with one, whole (the fresh session it goes to was
+/// never told it), then the rest cut to its tail past
+/// [`HISTORY_EDIT_MESSAGE_CHARS`].
+fn clip_edit(text: &str) -> String {
+    let (opening, rest) = text.split_at(host_opening_len(text));
+    format!("{opening}{}", clip_chars_tail(rest, HISTORY_EDIT_MESSAGE_CHARS))
+}
+
+/// The length in bytes of the [`HOST_OPENING_TAG`] block `text` leads with,
+/// the blank line after it included; 0 with none, or one never closed.
+fn host_opening_len(text: &str) -> usize {
+    let close = format!("\n</{HOST_OPENING_TAG}>\n\n");
+    if !text.starts_with(&format!("<{HOST_OPENING_TAG}>\n")) {
+        return 0;
+    }
+    text.find(&close).map_or(0, |at| at + close.len())
 }
 
 /// `text` cut to its last `max` characters on a char boundary, with a
@@ -8552,9 +8577,9 @@ impl Inner {
     /// by another message than the edit's own while an edit restart's fresh
     /// start is pending (the edit's run failed to start). It gets what came
     /// after the cut, the edit's own message (and the context its prompt
-    /// carried) first. The edit's own message is clipped to its tail, past
-    /// [`HISTORY_EDIT_MESSAGE_CHARS`], and kept whenever the replay reaches
-    /// it, so its edited words always go.
+    /// carried) first. The edit's own message is clipped to the host's
+    /// opening and its tail, past [`HISTORY_EDIT_MESSAGE_CHARS`], and kept
+    /// whenever the replay reaches it, so its edited words always go.
     #[allow(clippy::too_many_arguments)]
     fn fork_history_prompt(
         &self,
@@ -17223,6 +17248,39 @@ mod tests {
                 (User, "second".to_owned(), false),
             ]
         );
+    }
+
+    /// itm_01MAKG0VJY5EHWHM9GF7QRX2V3: a long edit's replay keeps the host's
+    /// opening whole, however long, and the edited words; only what stands
+    /// between them is cut. A block that does not lead the message, or is
+    /// never closed, is no opening.
+    #[test]
+    fn a_long_edits_replay_keeps_the_hosts_opening_and_the_edited_words() {
+        use MessageRole::User;
+        let edit = |text: &str| {
+            let replay = replay_of(&[("u0", User, text)], Some("u0"), "next");
+            assert_eq!(replay.len(), 1);
+            replay[0].1.clone()
+        };
+        let long = "é".repeat(HISTORY_EDIT_MESSAGE_CHARS);
+        for rules in ["- be brief".to_owned(), "r".repeat(HISTORY_REPLAY_CHARS)] {
+            let opening = format!("<{HOST_OPENING_TAG}>\nYour role.\n\nRules:\n{rules}\n</{HOST_OPENING_TAG}>\n\n");
+            let rest = format!("EARLIER{long}\n\nThe member's edited message:\n\nEDITED");
+            assert_eq!(
+                edit(&format!("{opening}{rest}")),
+                format!("{opening}{}", clip_chars_tail(&rest, HISTORY_EDIT_MESSAGE_CHARS))
+            );
+            // Within the limit beside its opening: nothing is cut.
+            let short = format!("{opening}EDITED{}", "x".repeat(HISTORY_EDIT_MESSAGE_CHARS - 6));
+            assert_eq!(edit(&short), short);
+        }
+        for none in [
+            format!("<{HOST_OPENING_TAG}>\nnever closed {long}EDITED"),
+            format!("Look: <{HOST_OPENING_TAG}>\nx\n</{HOST_OPENING_TAG}>\n\n{long}EDITED"),
+            format!("<earlier>\nx\n</earlier>\n\n{long}EDITED"),
+        ] {
+            assert_eq!(edit(&none), clip_chars_tail(&none, HISTORY_EDIT_MESSAGE_CHARS));
+        }
     }
 
     /// #33689: a collapsed run that holds the edit's own message is the

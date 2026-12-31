@@ -21,7 +21,9 @@
 //!   from `events`, so a client that boots cold or comes back after a month
 //!   is brought up to exactly the record's rows. History a screen reads in
 //!   full ([`HISTORY_KEPT`]: messages sent on a line, banked resets spent,
-//!   dictation models asked for, a blanket approval set) is never compacted.
+//!   dictation models asked for, a blanket approval set) is never compacted,
+//!   nor is what says a registration's words were typed in its thread
+//!   (`registry::TYPED`).
 //! - **Old jobs and runs** (`r_job`, `r_run`), appended at every
 //!   `job.start` and every routine's run. Each thread keeps its newest
 //!   `reduce::job::JOBS_RETAINED` jobs and each routine its newest
@@ -303,9 +305,11 @@ fn removed_rows_events_before(
 
 /// Compacts the history of rows still in the record: of each row with more
 /// than `per_row` events, those older than `cutoff` and not among its newest
-/// `per_row` go, unless their kind is in [`HISTORY_KEPT`], their command's
-/// result is still kept, or they are at or after `current`. At most
-/// `at_most` events go. Returns how many.
+/// `per_row` go, unless their kind is in [`HISTORY_KEPT`], they say a
+/// registration took words typed in its thread (`registry::TYPED`: with that
+/// let go of, `registry::unquote_told` could not tell them from the hub's),
+/// their command's result is still kept, or they are at or after `current`.
+/// At most `at_most` events go. Returns how many.
 ///
 /// The rows are walked in the order of the `events_row` index, from `from`,
 /// where the last call stopped, reading at most [`COMPACT_SCAN`] events of
@@ -327,6 +331,7 @@ pub(crate) fn compact_history(
     let per_row = per_row.max(1) as i64;
     let kept: Vec<String> = HISTORY_KEPT.iter().map(|k| format!("'{}'", k.as_str())).collect();
     let kept = kept.join(",");
+    let (registered, typed) = (EventKind::ThreadRegistered.as_str(), crate::reduce::registry::TYPED);
     let began = from.clone();
     // The next batch: from a row on (`at`), after one (`after`), or from the
     // first.
@@ -407,6 +412,7 @@ pub(crate) fn compact_history(
                    SELECT e.seq FROM events e \
                    WHERE e.row_kind = ?1 AND e.row_id = ?2 AND e.seq < ?3 AND e.rev < ?4 \
                      AND e.kind NOT IN ({kept}) \
+                     AND NOT (e.kind = '{registered}' AND json_extract(e.detail, '$.{typed}') IS 1) \
                      AND (e.cause IS NULL OR NOT EXISTS (SELECT 1 FROM commands c WHERE c.id = e.cause)) \
                    ORDER BY e.seq LIMIT ?5)"
             );
@@ -533,6 +539,25 @@ mod tests {
             .query_row("SELECT MIN(at) FROM events WHERE row_kind = 'thread' AND row_id = 'thr-1' AND kind = 'thread.created'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(made, Some(1000));
+    }
+
+    /// What says a registration's words were typed in its thread is never
+    /// compacted; any other registration of it is, as ever.
+    #[test]
+    fn a_registration_of_typed_words_is_never_compacted() {
+        let conn = record();
+        live(&conn, RowKind::Thread, "thr-1");
+        for detail in ["{\"typed\":true}", "{\"typed\":false}", "{\"typed\":null}", "{}"] {
+            event(&conn, EventKind::ThreadRegistered.as_str(), RowKind::Thread, "thr-1");
+            conn.execute("UPDATE events SET detail = ?1 WHERE seq = (SELECT MAX(seq) FROM events)", [detail]).unwrap();
+        }
+        for _ in 0..20 {
+            event(&conn, "thread.renamed", RowKind::Thread, "thr-1");
+        }
+        let mut from: CompactFrom = None;
+        assert_eq!(compact_history(&conn, 10_000, i64::MAX, 4, 1_000, &mut from).unwrap(), 19);
+        let left: Vec<String> = conn.prepare("SELECT detail FROM events WHERE kind = 'thread.registered'").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(left, ["{\"typed\":true}"]);
     }
 
     /// The walk reads the history through the `events_row` index alone, a

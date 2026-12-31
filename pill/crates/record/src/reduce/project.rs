@@ -961,7 +961,12 @@ pub(crate) fn set_repos(ctx: &mut Ctx, a: &ProjectSetRepos) -> R<Output> {
     ctx.emit(
         EventKind::ProjectReposSet,
         ctx::row_ref(&row),
-        json!({ "repos": a.repos.iter().map(|r| &r.repo).collect::<Vec<_>>() }),
+        // Those that refuse AI attribution are always listed (none: `[]`),
+        // so turning the rule on or off is kept in the event log (`events`).
+        json!({
+            "repos": a.repos.iter().map(|r| &r.repo).collect::<Vec<_>>(),
+            "no_ai_attribution": a.repos.iter().filter(|r| r.no_ai_attribution).map(|r| &r.repo).collect::<Vec<_>>(),
+        }),
     );
     Ok(Output::Done)
 }

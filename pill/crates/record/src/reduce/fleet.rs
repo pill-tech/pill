@@ -171,6 +171,9 @@ pub(crate) fn progress(ctx: &mut Ctx, a: &FleetProgress) -> R<Output> {
     fleet.counts = a.counts;
     fleet.updated_at = now;
     ctx.put(&mut row)?;
+    // Not `FleetSet`, which is a rollout started or steered: this is said at
+    // every step of one, so screens are told of it.
+    ctx.emit(EventKind::FleetProgressed, ctx::row_ref(&row), json!({ "version": a.target_version, "state": word(state), "wave": a.wave }));
     Ok(Output::Done)
 }
 
@@ -213,8 +216,13 @@ pub(crate) fn update_checked(ctx: &mut Ctx, a: &UpdateChecked) -> R<Output> {
             });
             ctx.emit(EventKind::UpdateAvailable, ctx::row_ref(&row), detail);
         }
-        Some(_) => {}
-        None => offer_gone(ctx, &row, was.as_ref()),
+        None if was.is_some() => offer_gone(ctx, &row, was.as_ref()),
+        // No release newly offered or gone, but the row moved: screens are
+        // told, and nobody is notified of the same release again.
+        _ => {
+            let version = a.available.as_ref().map(|found| plain(&found.version));
+            ctx.emit(EventKind::UpdateChecked, ctx::row_ref(&row), json!({ "version": version, "running": row.hub_version }));
+        }
     }
     Ok(Output::Done)
 }
@@ -246,6 +254,8 @@ pub(crate) fn set_channel(ctx: &mut Ctx, a: &SetReleaseChannel) -> R<Output> {
     row.release_channel = channel.to_owned();
     let was = row.update_available.take();
     ctx.put(&mut row)?;
+    // Said with nothing on offer too, or no screen is told of the switch.
+    ctx.emit(EventKind::ReleaseChannelSet, ctx::row_ref(&row), json!({ "release_channel": row.release_channel }));
     offer_gone(ctx, &row, was.as_ref());
     Ok(Output::Done)
 }

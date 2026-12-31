@@ -568,6 +568,19 @@ fn a0s_guide_examples_read_and_check() {
     assert!(capabilities.endpoint && capabilities.fields.unwrap()["live_sandboxes"]);
     assert_eq!(serde_json::from_value::<PlaceManifest>(serde_json::to_value(&*place).unwrap()).unwrap(), *place);
 
+    // Left out, neither later capability is said, nor written back; said,
+    // both are read and kept.
+    assert!(!capabilities.bind_all_interfaces && !capabilities.endpoint_revoke);
+    assert_eq!(serde_json::to_value(&*place).unwrap()["capabilities"].get("endpoint_revoke"), None);
+    let mut later: Value = serde_json::from_str(A0_PLACE).unwrap();
+    set(&mut later, &["capabilities", "bind_all_interfaces"], json!(true));
+    set(&mut later, &["capabilities", "endpoint_revoke"], json!(true));
+    let revokes = PlaceManifest::from_value(later).unwrap();
+    assert_eq!(revokes.check(None, false), Ok(()));
+    let said = revokes.capabilities.clone().unwrap();
+    assert!(said.bind_all_interfaces && said.endpoint_revoke);
+    assert_eq!(serde_json::from_value::<PlaceManifest>(serde_json::to_value(&revokes).unwrap()).unwrap(), revokes);
+
     let PluginKindManifest::Sandbox(sandbox) = PluginKindManifest::from_json(A0_SANDBOX).unwrap() else { panic!("a sandbox") };
     assert_eq!(sandbox.check(None, false), Ok(()));
     assert_eq!(serde_json::to_value(&*sandbox).unwrap(), serde_json::from_str::<Value>(A0_SANDBOX).unwrap());

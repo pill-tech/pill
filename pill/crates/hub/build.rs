@@ -122,6 +122,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The keys a stock View's `manifest.json` holds: these, every one, and no other.
 const STOCK_MANIFEST_KEYS: [&str; 12] = ["contracts", "icon", "kit", "layout", "niche", "scope", "spec", "summary", "template_id", "template_version", "title", "workflow_id"];
+/// The kits a stock View may be made with: `pill_proto`'s
+/// `SIDEBAR_PAGE_KIT_LEAST..=SIDEBAR_PAGE_KIT_VERSION`, which a build script
+/// cannot read, held to them by `stock_views::validate_stock_views`.
+const STOCK_KITS: std::ops::RangeInclusive<u64> = 2..=3;
 /// The keys each of its contract slots holds.
 const STOCK_SLOT_KEYS: [&str; 5] = ["contract", "fallback", "mode", "optional", "slot"];
 
@@ -158,11 +162,13 @@ fn stock_package(root: &Path, niche: &str, slug: &str) -> (String, String, Strin
             _ => fail(format!("`{key}` is not a word")),
         }
     };
-    for (key, want) in [("spec", 2), ("kit", 2)] {
-        if map.get(key).and_then(|v| v.as_u64()) != Some(want) {
-            fail(format!("`{key}` is not {want}"));
-        }
+    if map.get("spec").and_then(|v| v.as_u64()) != Some(2) {
+        fail("`spec` is not 2".into());
     }
+    let kit = match map.get("kit").and_then(|v| v.as_u64()) {
+        Some(kit) if STOCK_KITS.contains(&kit) => kit,
+        _ => fail(format!("`kit` is not {} to {}", STOCK_KITS.start(), STOCK_KITS.end())),
+    };
     let template_id = text_of("template_id");
     if text_of("niche") != niche || template_id != format!("{niche}.{slug}") {
         fail(format!("its niche and template id `{template_id}` name another folder than `{niche}/{slug}` (`{niche}.{slug}`)"));
@@ -208,7 +214,7 @@ fn stock_package(root: &Path, niche: &str, slug: &str) -> (String, String, Strin
         ));
     }
     let spec = format!(
-        "    StockViewSpec {{ template_id: {template_id:?}, template_version: {:?}, title: {:?}, icon: {:?}, scope: StockViewScope::{scope}, layout: SidebarPageLayout::{layout}, contracts: &[{contracts}], html: {}, bundle_sha256: {:?}, sample_json: {} }},\n",
+        "    StockViewSpec {{ template_id: {template_id:?}, template_version: {:?}, kit: {kit}, title: {:?}, icon: {:?}, scope: StockViewScope::{scope}, layout: SidebarPageLayout::{layout}, contracts: &[{contracts}], html: {}, bundle_sha256: {:?}, sample_json: {} }},\n",
         text_of("template_version"),
         text_of("title"),
         text_of("icon"),

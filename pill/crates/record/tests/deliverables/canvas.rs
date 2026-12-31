@@ -166,7 +166,7 @@ fn a_view_event_goes_as_a_message() {
 fn the_member_runs_a_command_at_once_and_a_thread_asks_him_first() {
     let mut w = World::new();
     let t = w.thread(None, "Build");
-    let start = |command: &str| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: command.into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let start = |command: &str| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: command.into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     let applied = w.ok(w.member(), start("cargo test"));
     let Output::Created { row } = &applied.output else { panic!("{:?}", applied.output) };
     let id = row.id.clone();
@@ -191,7 +191,7 @@ fn the_member_runs_a_command_at_once_and_a_thread_asks_him_first() {
 fn the_hub_says_how_a_job_stands_and_an_ended_one_stays_ended() {
     let mut w = World::new();
     let t = w.thread(None, "Build");
-    let id: String = match w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })).output {
+    let id: String = match w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })).output {
         Output::Created { row } => row.id,
         other => panic!("{other:?}"),
     };
@@ -218,7 +218,7 @@ fn the_hub_says_how_a_job_stands_and_an_ended_one_stays_ended() {
 fn a_queued_job_stops_at_once() {
     let mut w = World::new();
     let t = w.thread(None, "Build");
-    let id = match w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "sleep 100".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })).output {
+    let id = match w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "sleep 100".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })).output {
         Output::Created { row } => row.id,
         other => panic!("{other:?}"),
     };
@@ -237,7 +237,7 @@ fn a_thread_in_an_isolated_vm_never_runs_a_job_on_its_machine() {
     w.hub(Command::HubNodeVmReported(NodeVmReported { node: mac.clone(), report })).unwrap();
     let t = w.thread(None, "Sandboxed");
     w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: t.clone(), target: Some(format!("vm:{mac}").parse().unwrap()), continue_with: None }));
-    let start = || Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let start = || Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     let before = w.store.all::<Job>().unwrap().len();
     match w.refused(w.member(), start()) {
         Rejected::NotAllowed { reason } => assert_eq!(reason, "Commands for this thread run only in its Isolated VM"),
@@ -252,7 +252,7 @@ fn a_thread_in_an_isolated_vm_never_runs_a_job_on_its_machine() {
     let p = w.project("Locked down");
     w.ok(w.member(), Command::ProjectSetTarget(ProjectSetTarget { project: p.clone(), target: Some(format!("vm:{mac}").parse().unwrap()) }));
     let d = w.discussion(&p, "In the VM");
-    assert!(matches!(w.refused(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: d, command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })), Rejected::NotAllowed { .. }));
+    assert!(matches!(w.refused(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: d, command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })), Rejected::NotAllowed { .. }));
     // On its machine again, it runs.
     w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: t.clone(), target: Some(format!("node:{mac}").parse().unwrap()), continue_with: None }));
     w.ok(w.member(), start());
@@ -267,7 +267,7 @@ fn a_threads_job_is_checked_before_the_member_is_asked() {
     let t = w.thread(None, "Build");
     let other = w.thread(None, "Someone else's");
     let asks = w.store.all::<Ask>().unwrap().len();
-    let start = |thread: &ThreadId, command: String| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command, place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let start = |thread: &ThreadId, command: String| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command, place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     assert!(matches!(w.refused(World::agent(&t), start(&t, "  ".into())), Rejected::Invalid { .. }));
     // One past the ceiling `job_start`'s schema says (`maxLength`).
     let most = pill_proto::command::JOB_COMMAND_MOST;
@@ -292,7 +292,7 @@ fn a_threads_job_is_checked_before_the_member_is_asked() {
 fn a_commands_ceiling_counts_characters_of_the_trimmed_command() {
     let mut w = World::new();
     let t = w.thread(None, "Build");
-    let start = |command: String| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command, place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let start = |command: String| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command, place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     let most = pill_proto::command::JOB_COMMAND_MOST;
     let wide = "é".repeat(most);
     assert_eq!(wide.len(), 2 * most, "more bytes than the ceiling");
@@ -310,7 +310,7 @@ fn heavy_provider(w: &mut World) -> SandboxProviderId {
 }
 
 fn in_sandbox(thread: &ThreadId, command: &str, sandbox: JobSandbox) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 /// A heavy job a thread sends to a sandbox runs on no machine of the
@@ -329,7 +329,7 @@ fn a_threads_sandbox_job_is_asked_only_as_its_approvals_ask_before_commands() {
     assert_eq!(j.sandbox, Some(JobSandbox::default()));
     assert!(matches!(j.by, Some(Actor::Thread { .. })), "kept as the thread's: {:?}", j.by);
     // On its machine, the member is still asked.
-    let plain = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let plain = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     assert!(matches!(w.ok(World::agent(&t), plain).output, Output::Raised { .. }));
     // Approvals that ask before commands: the sandbox job is asked too.
     w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
@@ -674,7 +674,7 @@ fn a_job_a_thread_may_not_stop_is_no_job_at_all() {
     let mut w = World::new();
     let mine = w.thread(None, "Mine");
     let theirs = w.thread(None, "Theirs");
-    let id: JobId = made(&w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: theirs.clone(), command: "sleep 100".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })));
+    let id: JobId = made(&w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: theirs.clone(), command: "sleep 100".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })));
     let not_mine = w.refused(World::agent(&mine), Command::JobStop(OnJob { job: id.clone() }));
     let missing = w.refused(World::agent(&mine), Command::JobStop(OnJob { job: JobId::parse("job_01JD0000000000000000000099").unwrap() }));
     assert!(matches!(not_mine, Rejected::NotFound { .. }), "{not_mine:?}");

@@ -76,6 +76,7 @@ fn job(w: &mut World, thread: &ThreadId, sandbox: bool) -> JobId {
         notify_on_end: None,
         node: None,
         folder: None,
+        if_allowed: false,
     };
     let actor = if sandbox { World::agent(thread) } else { w.member() };
     let started = w.ok(actor, Command::JobStart(start));

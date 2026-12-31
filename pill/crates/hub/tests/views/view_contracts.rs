@@ -787,6 +787,7 @@ const STOCK_SLOTS: &[pill_hub::stock_views::ViewContractSlotSpec] =
 const STOCK_TASKS: pill_hub::stock_views::StockViewSpec = pill_hub::stock_views::StockViewSpec {
     template_id: "work.tasks",
     template_version: "1.0.0",
+    kit: 2,
     title: "Tasks",
     icon: "check-square",
     scope: pill_hub::stock_views::StockViewScope::Project,

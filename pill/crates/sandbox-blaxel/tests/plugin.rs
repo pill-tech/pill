@@ -21,6 +21,9 @@ struct State {
     starts_in: u32,
     /// A create that ends `FAILED`.
     create_fails: bool,
+    /// Sandbox deletes, and a sandbox's reads, are refused with this status.
+    delete_refused: Option<u16>,
+    read_refused: Option<u16>,
     /// Processes by name: their command, working folder and stdin.
     processes: BTreeMap<String, (String, String, Vec<u8>)>,
     previews: BTreeMap<String, Value>,
@@ -130,6 +133,8 @@ fn handle(state: &Mutex<State>, req: &Seen) -> Reply {
                 Reply::json(200, json!({ "data": all, "meta": { "hasMore": false, "nextCursor": "" } }))
             }
         }
+        ("GET", ["sandboxes", _]) if s.read_refused.is_some() => Reply::json(s.read_refused.unwrap(), json!({ "error": "no" })),
+        ("DELETE", ["sandboxes", _]) if s.delete_refused.is_some() => Reply::json(s.delete_refused.unwrap(), json!({ "error": "not now" })),
         ("GET", ["sandboxes", name]) => {
             let (starts_in, fails) = (s.starts_in, s.create_fails);
             let Some(sbx) = s.sandboxes.get_mut(*name) else { return missing() };
@@ -999,4 +1004,28 @@ fn blaxel_passes_the_sdk_conformance_checks() {
     }
     conformance::answers_within_its_time(&plugin, &mock, &["resume", "--", "pill-x"], 5);
     conformance::answers_within_its_time(&plugin, &mock, &["create", "--image", "default", "--thread", "t"], 5);
+}
+
+#[test]
+fn a_failed_sandbox_that_cannot_be_deleted_is_starting() {
+    let (mock, state) = blaxel();
+    let plugin = plugin(&mock);
+    let create = ["create", "--image", "default", "--thread", "thr_f"];
+    {
+        let mut s = state.lock().unwrap();
+        (s.create_fails, s.delete_refused) = (true, Some(503));
+    }
+    let out = plugin.run(&create);
+    let id = state.lock().unwrap().sandboxes.keys().next().unwrap().clone();
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": id, "state": "starting", "image": "default" })), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+    assert!(out.stderr.contains("image pull failed"), "{}", out.stderr);
+    // One that cannot be looked at is deleted too, and kept when it cannot be.
+    state.lock().unwrap().read_refused = Some(403);
+    assert_eq!(plugin.run(&create).json["state"], "starting");
+    state.lock().unwrap().delete_refused = None;
+    mock.forget();
+    let out = plugin.run(&create);
+    assert_eq!((out.code, out.error_code()), (1, Some("unauthorized")), "{}", out.stdout);
+    assert!(mock.seen().iter().any(|r| r.method == "DELETE"), "never left behind");
 }

@@ -645,7 +645,7 @@ fn a_busy_record_ends_a_turn_ticks_and_reads_its_check_in_within_budget() {
     let jobber = w.thread_in(&project, &workhorse, "Job runner");
     let wanted = w.hub(Command::HubTurnWanted(TurnWanted { thread: jobber.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     assert_eq!(wanted.output, Output::Started, "{:?}", wanted.output);
-    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: jobber.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None });
+    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: jobber.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false });
     let job: JobId = made(&w.ok(World::agent(&jobber), start));
     assert!(matches!(w.store.find::<Job>(job.as_str()).unwrap().unwrap().state, JobState::Queued | JobState::Running), "the premise: under way");
     let its_turn = thread_row(&w, &jobber).turn;

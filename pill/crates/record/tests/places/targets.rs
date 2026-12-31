@@ -212,7 +212,7 @@ fn a_removed_provider_leaves_a_list_of_sandboxes_shorter() {
             credential: None,
             // As the hub fills them in from `describe`.
             fields: Some(SandboxFields::default()),
-            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
+            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }),
             key: None,
             setup_url: None,
             tier: None,

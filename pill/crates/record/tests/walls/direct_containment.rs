@@ -129,7 +129,7 @@ fn rig_in(mut w: World, on: On, machine: Machine, remote: bool, home: bool) -> R
             name: Some("Lab".into()),
             credential: None,
             fields: Some(SandboxFields::default()),
-            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
+            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }),
             key: None,
             setup_url: None,
             tier: None,
@@ -618,7 +618,7 @@ fn a_cloud_sandboxs_hive_starts_no_job_on_a_helpers_closed_machine() {
         let turn = r.w.store.find::<Thread>(worker.as_str()).unwrap().unwrap().turn.expect("a turn");
         r.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
         for node in [None, Some(r.mac.clone())] {
-            let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: node.clone(), folder: None });
+            let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: node.clone(), folder: None, if_allowed: false });
             let what = format!("remote {remote}, node {node:?}");
             if remote {
                 r.applies(&what, job);
@@ -1391,7 +1391,7 @@ fn a_kept_threads_word_goes_down_to_none_less_kept() {
             r.asks("a helper on the machine", command("node.set_mcp_servers", json!({ "node": closed, "servers": [{ "name": "notes", "target": "npx notes-mcp", "on": true }] })));
             // Nor does it run a command there: refused, never even asked,
             // where remote commands are off.
-            let job = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: r.talk.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: Some(closed), folder: None };
+            let job = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: r.talk.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: Some(closed), folder: None, if_allowed: false };
             let refused = r.w.refused(World::agent(&r.talk), Command::JobStart(job));
             assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("Remote commands are off")), "{refused:?}");
             assert!(r.w.store.all::<Job>().unwrap().is_empty(), "nothing ran");

@@ -1,28 +1,34 @@
 # Open Policy Agent: audit
 
-Audited 2026-12-13. Sums computed in a clean cloud sandbox.
+Audited 2026-12-13, pin moved to v1.23.3 on 2026-12-30. Sums computed in a clean cloud sandbox.
 
 | | |
 |---|---|
 | Upstream | https://github.com/open-policy-agent/opa |
 | License | `Apache-2.0` |
 | Program | `opa` (open_source_cli, runtime `cli`) |
-| Pin | `github_release` at exactly `v1.23.2`, `no_auto_update: true` |
+| Pin | `github_release` at exactly `v1.23.3`, `no_auto_update: true` |
 | Auth | `none` |
 | Category | `accounting_legal` / `compliance` |
 
 ## Provenance
 
-GitHub release `v1.23.2` (published 2026-12-09).
+GitHub release `v1.23.3` (published 2026-12-16).
 
 | File | SHA-256 |
 |---|---|
-| `opa_darwin_arm64` | `be2c309fcc165ff6a8b265ff04b5e96be8b7898c9e3f655542d3a40999479088` |
-| `opa_darwin_amd64` | `69ba51f90105339b3803f57a855d01f8db1480616cd2a35d5630c3063aac1358` |
-| `opa_linux_amd64_static` | `287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b` |
-| `opa_linux_arm64_static` | `180f52928b6463ea98c00888bcc2b099cfe2a0bbe1ba167d30c3fe9a1ea050cb` |
+| `opa_darwin_arm64` | `25bb390076004088c21f5f8ecf99ff75f3d7510a208217301d8d009bc7d384f1` |
+| `opa_darwin_amd64` | `dd9596c39197c7aed6d828c96e44dab7014897f0dc50de1cb2f9c62a7fb8198d` |
+| `opa_linux_amd64_static` | `eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c` |
+| `opa_linux_arm64_static` | `74ebcc877967025eefbf609436ae620470ddb6a504547d577b717c5610fc85c5` |
 
-Each computed in the sandbox and identical to upstream's per-file `.sha256`. The files are bare binaries, so there is no `asset_pattern`. The Linux pins use the `_static` builds.
+Each computed in the sandbox and identical to upstream's per-file `.sha256` and GitHub's asset digests. The files are bare binaries, so there is no `asset_pattern`. The Linux pins use the `_static` builds.
+
+## Advisories: why v1.23.3 (2026-12-30)
+
+v1.23.3 fixes seven advisories that cover 1.23.2: four high (`GHSA-vr2q-gvqr-8546`, `GHSA-7f3v-xhx9-r8wj`, `GHSA-9fg8-2894-vcxm`, `GHSA-23v7-jj5x-3vqm`) and three medium (`GHSA-j899-53v3-qr3r`, `GHSA-5g9p-48c5-fv9h`, `GHSA-3vxw-p2w9-mgrj`). Several are wrong answers from `eval` or `build`, so a deny rule could be skipped. A Wasm module built by an older OPA from a policy calling `json.is_valid` has to be built again. None published covers v1.23.3.
+
+The help of every command is the same in both versions, and nothing under `cmd/` changed between the two tags. `version --check`/`-c` and `bench --e2e` are still there and still blocked. Run on the pinned Linux build: `eval`, `test`, `check` and `fmt -d`, each as in the quick examples.
 
 ## Telemetry
 
@@ -66,4 +72,4 @@ The runner refuses these flags when a caller passes them, before anything starts
 - `-c` under `version`
 - `--e2e` under `bench`
 
-Verified against the pinned opa v1.23.2 binary: `opa version --help` lists `-c, --check`, so the short form is blocked under `version` only (`opa check -c` and `opa bench -c` mean other flags and still run).
+Verified against the pinned opa v1.23.3 binary: `opa version --help` lists `-c, --check`, so the short form is blocked under `version` only (`opa check -c` and `opa bench -c` mean other flags and still run).

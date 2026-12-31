@@ -36,6 +36,13 @@ struct State {
     exec_fails_once: bool,
     /// Creates are refused with this status and code.
     create_refused: Option<(u16, &'static str)>,
+    /// The state a Sprite is made in (`running` when `None`).
+    made_as: Option<&'static str>,
+    /// Deletes, and a Sprite's reads, are refused with this status.
+    delete_refused: Option<u16>,
+    read_refused: Option<u16>,
+    /// Stops and suspends get no answer, and do nothing.
+    stop_unanswered: bool,
     /// Starts answer with an error event.
     start_fails: bool,
     /// `/home/sprite/.pill-stdin` is not made yet: a write into it with no
@@ -87,7 +94,12 @@ fn handle(state: &Mutex<State>, req: &Seen) -> Reply {
             if s.sprites.contains_key(&name) {
                 return Reply::error(409, "already_exists", "taken");
             }
-            let made = sprite(&name, "running", &req.body);
+            let mut made = sprite(&name, s.made_as.unwrap_or("running"), &req.body);
+            if s.made_as.is_some() {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+                made["created_at_ms"] = json!(now);
+                made["last_running_at"] = Value::Null;
+            }
             s.sprites.insert(name, made.clone());
             Reply::json(201, made)
         }
@@ -95,6 +107,8 @@ fn handle(state: &Mutex<State>, req: &Seen) -> Reply {
             let all: Vec<Value> = s.sprites.values().cloned().collect();
             Reply::json(200, json!({ "sprites": all, "has_more": false, "next_continuation_token": null, "running": 0, "warm": 0, "cold": 0, "suspended": 0 }))
         }
+        ("GET", ["v1", "sprites", _]) if s.read_refused.is_some() => Reply::error(s.read_refused.unwrap(), "refused", "no"),
+        ("DELETE", ["v1", "sprites", _]) if s.delete_refused.is_some() => Reply::error(s.delete_refused.unwrap(), "refused", "not now"),
         ("GET", ["v1", "sprites", name]) => {
             if let Some(left) = s.deleting.get_mut(*name) {
                 if *left == 0 {
@@ -127,6 +141,7 @@ fn handle(state: &Mutex<State>, req: &Seen) -> Reply {
             s.deleting.entry((*name).to_owned()).or_insert(lingers);
             Reply::json(204, Value::Null)
         }
+        ("POST", ["v1", "sprites", _, "suspend" | "stop"]) if s.stop_unanswered => Reply::fault(Fault::Close),
         ("POST", ["v1", "sprites", name, action @ ("suspend" | "stop" | "start")]) => {
             let fails = s.start_fails;
             let Some(sp) = s.sprites.get_mut(*name) else { return Reply::error(404, "not_found", "no such sprite") };
@@ -758,4 +773,72 @@ fn a_stalled_api_is_a_json_error_for_short_calls() {
     let out = plugin.run(&["destroy", "--", "pill-x"]);
     assert!(out.code != 0 && out.error_code().is_some() && out.took < std::time::Duration::from_secs(5), "{:?} {}", out.took, out.stdout);
     mock.clear();
+}
+
+#[test]
+fn a_sprite_still_booting_is_starting_never_stopped() {
+    let (mock, state) = sprites();
+    let plugin = plugin(&mock).env("PILL_SANDBOX_SPRITES_CREATE_WAIT_MS", "1500");
+    // Sprites names no booting state: one not up yet reads `cold`.
+    state.lock().unwrap().made_as = Some("cold");
+    let out = plugin.run(&["create", "--image", "default", "--thread", "t"]);
+    assert_eq!((out.code, out.json["state"].as_str()), (0, Some("starting")), "{}", out.stdout);
+    let id = out.json["id"].as_str().unwrap().to_owned();
+    assert_eq!(plugin.run(&["status", "--", &id]).json, json!({ "id": id, "state": "starting" }));
+    assert_eq!(plugin.run(&["count"]).json["active"], 1);
+    // Once it ran, `cold` is stopped.
+    state.lock().unwrap().sprites.get_mut(&id).unwrap()["last_running_at"] = json!("2026-12-16T00:00:01Z");
+    assert_eq!(plugin.run(&["status", "--", &id]).json["state"], "stopped");
+    assert_eq!(plugin.run(&["count"]).json["active"], 0);
+}
+
+#[test]
+fn a_stop_with_no_answer_is_never_stopped_for_a_sprite_still_booting() {
+    let (mock, state) = sprites();
+    let plugin = plugin(&mock).env("PILL_SANDBOX_SPRITES_CREATE_WAIT_MS", "1500");
+    {
+        let mut s = state.lock().unwrap();
+        (s.made_as, s.stop_unanswered) = (Some("cold"), true);
+    }
+    let id = plugin.run(&["create", "--image", "default", "--thread", "t"]).json["id"].as_str().unwrap().to_owned();
+    for command in ["stop", "kill"] {
+        let out = plugin.run(&[command, "--", &id]);
+        assert_eq!((out.code, out.error_code()), (1, Some("network")), "{command}: {}", out.stdout);
+    }
+    // One that ran and reads `cold` did stop, whatever became of the answer.
+    state.lock().unwrap().sprites.get_mut(&id).unwrap()["last_running_at"] = json!("2026-12-16T00:00:01Z");
+    for command in ["stop", "kill"] {
+        assert_eq!(plugin.run(&[command, "--", &id]).json, json!({ "id": id, "state": "stopped" }), "{command}");
+    }
+}
+
+#[test]
+fn a_failed_sprite_that_cannot_be_deleted_is_starting() {
+    let (mock, state) = sprites();
+    let plugin = plugin(&mock);
+    let create = ["create", "--image", "default", "--thread", "t"];
+    state.lock().unwrap().made_as = Some("error");
+    let out = plugin.run(&create);
+    assert_eq!((out.code, out.error_code()), (1, Some("create_failed")), "{}", out.stdout);
+    assert!(state.lock().unwrap().sprites.is_empty(), "deleted");
+    state.lock().unwrap().delete_refused = Some(503);
+    let out = plugin.run(&create);
+    let id = state.lock().unwrap().sprites.keys().next().unwrap().clone();
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": id, "state": "starting", "image": "default" })), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+    // One that cannot be looked at is deleted too, and kept when it cannot be.
+    {
+        let mut s = state.lock().unwrap();
+        s.sprites.clear();
+        (s.made_as, s.read_refused) = (Some("cold"), Some(403));
+    }
+    assert_eq!(plugin.run(&create).json["state"], "starting");
+    {
+        let mut s = state.lock().unwrap();
+        s.sprites.clear();
+        s.delete_refused = None;
+    }
+    let out = plugin.run(&create);
+    assert_eq!((out.code, out.error_code()), (1, Some("unauthorized")), "{}", out.stdout);
+    assert!(state.lock().unwrap().sprites.is_empty(), "never left behind");
 }

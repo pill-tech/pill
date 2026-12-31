@@ -32,7 +32,7 @@ test("in the app: nothing until the launch is over and the sync has settled, the
   const pass = clock(t);
   const said = [];
   let settled = false;
-  const a = A.ahead({ soon: parts(["thread", "search"], said), later: () => parts(["board"], said), test: false, settled: () => settled, painted: async () => {} });
+  const a = A.ahead({ soon: () => parts(["thread", "search"], said), later: () => parts(["board"], said), test: false, settled: () => settled, painted: async () => {} });
   let soon = false, all = false;
   void a.soonIn.then(() => (soon = true));
   void a.allIn.then(() => (all = true));
@@ -50,7 +50,7 @@ test("in the app: nothing until the launch is over and the sync has settled, the
 test("a sync that never settles holds them back only so long", async (t) => {
   const pass = clock(t);
   const said = [];
-  A.ahead({ soon: parts(["thread"], said), later: () => [], test: false, settled: () => false, painted: async () => {} }).start();
+  A.ahead({ soon: () => parts(["thread"], said), later: () => [], test: false, settled: () => false, painted: async () => {} }).start();
   await pass(A.LAUNCH_MS + A.SETTLE_MOST - 200);
   assert.deepEqual(said, []);
   await pass(400);
@@ -60,7 +60,7 @@ test("a sync that never settles holds them back only so long", async (t) => {
 test("under the tests: a moment after the first paint, one after another, one that fails holding up none", async (t) => {
   const pass = clock(t);
   const said = [];
-  const a = A.ahead({ soon: parts(["thread", "search", "menu"], said, ["search"]), later: () => parts(["board"], said), test: true, settled: () => false, painted: async () => {} });
+  const a = A.ahead({ soon: () => parts(["thread", "search", "menu"], said, ["search"]), later: () => parts(["board"], said), test: true, settled: () => false, painted: async () => {} });
   let all = false;
   void a.allIn.then(() => (all = true));
   a.start();
@@ -73,7 +73,7 @@ test("under the tests: a moment after the first paint, one after another, one th
 test("while the member types the next part waits, and comes once they pause; typing on and on, only so long", async (t) => {
   const pass = clock(t);
   const said = [];
-  const a = A.ahead({ soon: parts(["thread"], said), later: () => [], test: true, settled: () => true, painted: async () => {} });
+  const a = A.ahead({ soon: () => parts(["thread"], said), later: () => [], test: true, settled: () => true, painted: async () => {} });
   a.start();
   for (let i = 0; i < 20; i++) (a.busy(), await pass(50));
   assert.deepEqual(said, []);
@@ -81,7 +81,7 @@ test("while the member types the next part waits, and comes once they pause; typ
   assert.deepEqual(said, ["thread"]);
 
   const on = [];
-  const b = A.ahead({ soon: parts(["thread"], on), later: () => [], test: true, settled: () => true, painted: async () => {} });
+  const b = A.ahead({ soon: () => parts(["thread"], on), later: () => [], test: true, settled: () => true, painted: async () => {} });
   b.start();
   for (let i = 0; i < (A.QUIET_MOST + 400) / 50; i++) (b.busy(), await pass(50));
   assert.deepEqual(on, ["thread"]);
@@ -90,7 +90,7 @@ test("while the member types the next part waits, and comes once they pause; typ
 test("rushed: at once, still one after another, whatever it was waiting on", async (t) => {
   const pass = clock(t);
   const said = [];
-  const a = A.ahead({ soon: parts(["thread", "search"], said), later: () => parts(["board"], said), test: false, settled: () => false, painted: async () => {} });
+  const a = A.ahead({ soon: () => parts(["thread", "search"], said), later: () => parts(["board"], said), test: false, settled: () => false, painted: async () => {} });
   a.start();
   await pass(100);
   a.busy();
@@ -104,7 +104,7 @@ test("one already here is not asked for again", async (t) => {
   const said = [];
   const [thread, search] = parts(["thread", "search"], said);
   await thread.preload();
-  A.ahead({ soon: [thread, search], later: () => [], test: true, settled: () => true, painted: async () => {} }).start();
+  A.ahead({ soon: () => [thread, search], later: () => [], test: true, settled: () => true, painted: async () => {} }).start();
   await pass(A.TEST_MS + 100);
   assert.deepEqual(said, ["thread", "search"]);
 });

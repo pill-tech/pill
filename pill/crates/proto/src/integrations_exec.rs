@@ -46,6 +46,7 @@
 //! [`required_tier`], [`check_argv`], [`scrub`] and [`pair_status_of`].
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -415,13 +416,14 @@ pub const UNRECORDED_PLUGIN_COMMANDS: [&str; 5] = ["integration.plugin_check", "
 /// record command: [`EXTENSION_PAIR_COMMAND`],
 /// [`UNRECORDED_SETUP_COMMANDS`], [`UNRECORDED_PLUGIN_COMMANDS`] and a
 /// metered render's approval, cancel and the member's own upsert
-/// ([`crate::media_render::MEDIA_RENDER_COMMANDS`], NI-W7).
+/// ([`crate::media_render::MEDIA_RENDER_COMMANDS`], NI-W7), and a running
+/// session's ([`crate::integration_sessions::UNRECORDED_SESSION_COMMANDS`]).
 ///
 /// Built from the lists themselves, so a command added to one is never left
 /// out here.
-pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 1 + UNRECORDED_SETUP_COMMANDS.len() + UNRECORDED_PLUGIN_COMMANDS.len() + crate::media_render::MEDIA_RENDER_COMMANDS.len()] = {
-    let mut all = [EXTENSION_PAIR_COMMAND; 1 + UNRECORDED_SETUP_COMMANDS.len() + UNRECORDED_PLUGIN_COMMANDS.len() + crate::media_render::MEDIA_RENDER_COMMANDS.len()];
-    let lists: [&[&str]; 3] = [&UNRECORDED_SETUP_COMMANDS, &UNRECORDED_PLUGIN_COMMANDS, &crate::media_render::MEDIA_RENDER_COMMANDS];
+pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 1 + UNRECORDED_SETUP_COMMANDS.len() + UNRECORDED_PLUGIN_COMMANDS.len() + crate::media_render::MEDIA_RENDER_COMMANDS.len() + crate::integration_sessions::UNRECORDED_SESSION_COMMANDS.len()] = {
+    let mut all = [EXTENSION_PAIR_COMMAND; 1 + UNRECORDED_SETUP_COMMANDS.len() + UNRECORDED_PLUGIN_COMMANDS.len() + crate::media_render::MEDIA_RENDER_COMMANDS.len() + crate::integration_sessions::UNRECORDED_SESSION_COMMANDS.len()];
+    let lists: [&[&str]; 4] = [&UNRECORDED_SETUP_COMMANDS, &UNRECORDED_PLUGIN_COMMANDS, &crate::media_render::MEDIA_RENDER_COMMANDS, &crate::integration_sessions::UNRECORDED_SESSION_COMMANDS];
     let (mut at, mut list) = (1, 0);
     while list < lists.len() {
         let mut n = 0;
@@ -1338,6 +1340,16 @@ pub fn owner_step_idle_limit_ms(idle_ms: u64, parsed: &OwnerStepParsed) -> u64 {
 /// in its place. The hub says to update that machine.
 pub const INTEGRATION_SECRET_CONFIG_FILE_FEATURE: &str = "integration_secret_config_file";
 
+/// The feature that says a node writes a run's pinned config file
+/// ([`IntegrationRunSpec::pinned_config_file`]): the manifest's own fixed
+/// text, in a `0600` file in a folder made for that run alone, its path put
+/// after the manifest's flag (`conftest --config-file <file>`). A node
+/// without it is never sent one: an older node would drop the file without
+/// a word, and the tool would read the config of whatever folder it runs in
+/// (a `conftest.toml` that fetches and runs a remote policy). The hub says
+/// to update that machine.
+pub const INTEGRATION_PINNED_CONFIG_FILE_FEATURE: &str = "integration_pinned_config_file";
+
 /// The feature that says a node points `HOME` at the profile's own folder
 /// on macOS too where a run asks for it
 /// ([`IntegrationRunSpec::isolate_home`]). A node without it is never sent
@@ -1413,6 +1425,11 @@ pub const SECRET_CONFIG_ENTRIES_MOST: usize = 32;
 pub const SECRET_CONFIG_KEY_MOST: usize = 64;
 /// The most a rendered secret config file may hold.
 pub const SECRET_CONFIG_FILE_BYTES_MOST: usize = 64 * 1024;
+
+/// The most a pinned config file may hold.
+pub const PINNED_CONFIG_FILE_BYTES_MOST: usize = 64 * 1024;
+/// The longest extension one may have.
+pub const PINNED_CONFIG_EXTENSION_MOST: usize = 16;
 
 /// The most dot paths a probe's JSON check (`auth.test_json_match`) holds.
 pub const EXPECT_JSON_MOST: usize = 8;
@@ -1682,7 +1699,7 @@ pub struct IntegrationRunSpec {
     /// reads `--allowNet` and `--allow_net` as `--allow-net`), checked
     /// again on the node on the caller's own words
     /// ([`normalized_blocked_flag`]), and on the run's secret config file
-    /// flag ([`secret_config_flag_override_normalized`]). Left out
+    /// flag ([`config_flag_override_normalized`]). Left out
     /// (`false`) by an older hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub normalize_blocked_flags: bool,
@@ -1692,7 +1709,7 @@ pub struct IntegrationRunSpec {
     /// to 3.12.2 `argparse` reads `-m=b` as `-m -b`), checked again on the
     /// node on the caller's own words ([`argparse_blocked_flag`]), and on
     /// the run's secret config file flag
-    /// ([`secret_config_flag_override_argparse`]). Left out (`false`) by
+    /// ([`config_flag_override_argparse`]). Left out (`false`) by
     /// an older hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub argparse_clusters: bool,
@@ -1834,6 +1851,14 @@ pub struct IntegrationRunSpec {
     /// Only to a node with [`INTEGRATION_SECRET_CONFIG_FILE_FEATURE`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_config_file: Option<SecretConfigFileSpec>,
+    /// A config file of the manifest's own fixed text the node writes for
+    /// this run alone (`profiles.pinned_config_file`: Conftest's
+    /// `--config-file`), so the tool never reads the config of the folder it
+    /// runs in. Nothing of the profile's, and no secret, is in it. Never
+    /// beside [`Self::secret_config_file`]. Only to a node with
+    /// [`INTEGRATION_PINNED_CONFIG_FILE_FEATURE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_config_file: Option<PinnedConfigFileSpec>,
     /// `HOME` is the profile's own folder ([`ISOLATED_HOME`]) on macOS too
     /// (`profiles.isolate_home`: Contabo's `cntb` keeps its token cache
     /// under `~/.cache` whatever `XDG_CACHE_HOME` says, and Telegram's
@@ -2038,7 +2063,7 @@ pub enum SecretConfigValue {
 pub struct SecretConfigFileSpec {
     /// The flag its path follows (`--config`, or `--config=` for an
     /// attached value): one callers may never pass
-    /// ([`secret_config_flag_override`]).
+    /// ([`config_flag_override`]).
     pub flag: String,
     #[serde(default)]
     pub format: SecretConfigFormat,
@@ -2059,14 +2084,37 @@ impl SecretConfigFileSpec {
     pub fn file_name(&self) -> String {
         format!("config.{}", self.format.extension())
     }
+}
 
-    /// The words that point the tool at `path`: `--config <path>`, or
-    /// `--config=<path>` for a flag that ends in `=`.
-    pub fn flag_words(&self, path: &str) -> Vec<String> {
-        match self.flag.strip_suffix('=') {
-            Some(_) => vec![format!("{}{path}", self.flag)],
-            None => vec![self.flag.clone(), path.to_owned()],
-        }
+/// The words that point a tool at its config file: `--config <path>`, or
+/// `--config=<path>` for a flag that ends in `=`.
+pub fn config_flag_words(flag: &str, path: &str) -> Vec<String> {
+    match flag.strip_suffix('=') {
+        Some(_) => vec![format!("{flag}{path}")],
+        None => vec![flag.to_owned(), path.to_owned()],
+    }
+}
+
+/// A run's pinned config file, as the hub planned it from the manifest's
+/// own words: none of it secret, and none of it a profile's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedConfigFileSpec {
+    /// The flag its path follows (`--config-file`, or `--config-file=` for
+    /// an attached value): one callers may never pass
+    /// ([`config_flag_override`]).
+    pub flag: String,
+    /// The file's extension, which many tools choose their reader by
+    /// (`toml`): [`pinned_config_extension_check`].
+    pub extension: String,
+    /// The file's whole text, written as it is. Left out, an empty file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content: String,
+}
+
+impl PinnedConfigFileSpec {
+    /// The file's name in the run's own folder (`config.toml`).
+    pub fn file_name(&self) -> String {
+        format!("config.{}", self.extension)
     }
 }
 
@@ -2488,6 +2536,30 @@ impl IntegrationRunSpec {
     /// may run it: a run with a secret config file.
     pub fn needs_secret_config_file_feature(&self) -> bool {
         self.secret_config_file.is_some()
+    }
+
+    /// Whether only a node with [`INTEGRATION_PINNED_CONFIG_FILE_FEATURE`]
+    /// may run it: a run with a pinned config file.
+    pub fn needs_pinned_config_file_feature(&self) -> bool {
+        self.pinned_config_file.is_some()
+    }
+
+    /// The flag the run's own config file follows, whichever kind it has.
+    pub fn config_file_flag(&self) -> Option<&str> {
+        self.secret_config_file.as_ref().map(|config| config.flag.as_str()).or_else(|| self.pinned_config_file.as_ref().map(|config| config.flag.as_str()))
+    }
+
+    /// The run's own config file as the hub plans it and the node checks it
+    /// again before it writes a byte: a secret one
+    /// ([`secret_config_spec_check`]) or a pinned one
+    /// ([`pinned_config_spec_check`]), never both.
+    pub fn config_file_check(&self) -> Result<(), String> {
+        match (&self.secret_config_file, &self.pinned_config_file) {
+            (Some(_), Some(_)) => Err("a run has a secret config file or a pinned one, never both".into()),
+            (Some(config), None) => secret_config_spec_check(config, &self.secret_envs, &self.file_secret_envs),
+            (None, Some(config)) => pinned_config_spec_check(config),
+            (None, None) => Ok(()),
+        }
     }
 
     /// Whether only a node with [`INTEGRATION_ISOLATE_HOME_FEATURE`] may run
@@ -3744,6 +3816,14 @@ impl IntegrationOp {
     /// know one.
     pub fn needs_secret_config_file_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_secret_config_file_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_PINNED_CONFIG_FILE_FEATURE`]
+    /// may be sent it: any run (an agent's call, a probe, an owner's step)
+    /// with a pinned config file, never dropped by a node that does not know
+    /// one.
+    pub fn needs_pinned_config_file_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_pinned_config_file_feature)
     }
 
     /// Whether only a node with [`INTEGRATION_ISOLATE_HOME_FEATURE`] may be
@@ -6932,29 +7012,98 @@ fn escaped_at(bytes: &[u8], at: usize) -> bool {
     !bytes[..at].iter().rev().take_while(|b| **b == b'\\').count().is_multiple_of(2)
 }
 
+/// The most parameter and intermediate bytes an ANSI CSI sequence is read
+/// through, so a scan for one stays bounded.
+const CSI_BODY_MOST: usize = 32;
+
+/// Whether a JSON-escaped ESC (`\u001b`, its hex any case) starts at `at`.
+/// Whether its backslash is itself escaped (`\\u001b`, a literal
+/// backslash) is the caller's to say.
+fn json_esc_at(bytes: &[u8], at: usize) -> bool {
+    bytes.get(at..at + 6).is_some_and(|said| said[0] == b'\\' && said[1] == b'u' && said[2..].eq_ignore_ascii_case(b"001b"))
+}
+
+/// Where an ANSI CSI sequence starting with an ESC at `at` ends, past its
+/// final byte: the ESC raw (`0x1b`) or JSON-escaped (`\u001b`), then `[`,
+/// at most [`CSI_BODY_MOST`] parameters and intermediates, then one final
+/// byte. Read forward, so a backslash at `at` is one the scan reached
+/// whole, never the second of a pair.
+fn csi_from(bytes: &[u8], at: usize) -> Option<usize> {
+    let esc = match bytes.get(at) {
+        Some(0x1b) => 1,
+        Some(b'\\') if json_esc_at(bytes, at) => 6,
+        _ => return None,
+    };
+    if bytes.get(at + esc) != Some(&b'[') {
+        return None;
+    }
+    let body = at + esc + 1;
+    let ceiling = (body + CSI_BODY_MOST).min(bytes.len());
+    let mut k = body;
+    while k < ceiling && (0x20..=0x3f).contains(&bytes[k]) {
+        k += 1;
+    }
+    bytes.get(k).filter(|b| (0x40..=0x7e).contains(*b)).map(|_| k + 1)
+}
+
 /// Whether an ANSI CSI sequence (`ESC [`, parameters and intermediates,
-/// then one final byte) ends with the byte at `last`.
+/// then one final byte) ends with the byte at `last`: its ESC raw
+/// (`0x1b`) or JSON-escaped (`\u001b`, hex any case) where that backslash
+/// is no escaped one (`\\u001b[1m` is a literal backslash, then words).
 fn csi_ends_at(bytes: &[u8], last: usize) -> bool {
     if !(0x40..=0x7e).contains(&bytes[last]) {
         return false;
     }
-    let floor = last.saturating_sub(32);
+    let floor = last.saturating_sub(CSI_BODY_MOST + 1);
     let mut j = last;
     while j > floor {
         j -= 1;
         if (0x20..=0x3f).contains(&bytes[j]) {
             continue;
         }
-        return bytes[j] == b'[' && j > 0 && bytes[j - 1] == 0x1b;
+        if bytes[j] != b'[' || j == 0 {
+            return false;
+        }
+        return bytes[j - 1] == 0x1b || (j >= 6 && json_esc_at(bytes, j - 6) && !escaped_at(bytes, j - 6));
     }
     false
 }
 
+/// Where the end of an ANSI CSI sequence that a front cut split, left at
+/// the start of `bytes`, ends, past its final letter (0: none): what may be
+/// left of its ESC (raw, nothing; JSON-escaped, any end of `u001b`, or all
+/// of it after backslashes, the cut having taken whether they were an even
+/// run) and its `[`, then at most [`CSI_BODY_MOST`] parameters and
+/// intermediates and a letter (`[1;32m`, `1b[1m`, `;32m`, `[0 q`, `!p`, `m`).
+/// Never through a `,`, nor a quote with no parameter before it: those are a
+/// list's (`[1, a]`, `["a", 1]`). A word's own first letter reads as one too
+/// (`cvc`): so this only ever says where a word may begin besides the start,
+/// and which brackets and `;` are no place to cut.
+fn cut_csi_end(bytes: &[u8]) -> usize {
+    const ESC: &[u8] = b"u001b";
+    let slashes = bytes.iter().take_while(|b| **b == b'\\').count();
+    let rest = &bytes[slashes..];
+    let least = if slashes > 0 { ESC.len() } else { 0 };
+    let bracket = (least..=ESC.len()).find(|left| rest.get(*left) == Some(&b'[') && rest[..*left].eq_ignore_ascii_case(&ESC[ESC.len() - left..]));
+    let body = match bracket {
+        Some(left) => slashes + left + 1,
+        None if slashes == 0 => 0,
+        None => return 0,
+    };
+    let said = &bytes[body..bytes.len().min(body + CSI_BODY_MOST)];
+    let params = said.iter().take_while(|b| (0x30..=0x3f).contains(*b)).count();
+    let between = |b: &u8| (0x20..=0x2f).contains(b) && *b != b',' && (params > 0 || !matches!(b, b'"' | b'\''));
+    let last = body + params + said[params..].iter().take_while(|b| between(b)).count();
+    if bytes.get(last).is_some_and(u8::is_ascii_alphabetic) { last + 1 } else { 0 }
+}
+
 /// Whether a word runs on into the byte at `i` from before it: a word byte
 /// precedes it, and is no part of a JSON escape (`\n`, `\t`, `\r`, `\b`,
-/// `\f`, `\uXXXX`) or an ANSI CSI sequence (`\x1b[1m`) ending there. So
-/// `Card:\n4242...` and `\x1b[1m4242...` start a value; `abc4242...` does
-/// not.
+/// `\f`, `\uXXXX`) or an ANSI CSI sequence (`\x1b[1m`, or JSON-escaped
+/// `\u001b[1m`) ending there. So `Card:\n4242...`, `\x1b[1m4242...` and
+/// `\u001b[1m4242...` start a value; `abc4242...` and `\\u001b[1m4242...`
+/// (a literal backslash, then the word `u001b`, `[`, the word `1m4242...`)
+/// do not.
 fn word_before(bytes: &[u8], i: usize) -> bool {
     if i == 0 || !word_byte(bytes[i - 1]) {
         return false;
@@ -6971,7 +7120,10 @@ fn word_before(bytes: &[u8], i: usize) -> bool {
 
 /// Where a JSON string is open, read forward through `bytes` once: the
 /// matches of one pass come in order, so each is answered from where the
-/// last left off.
+/// last left off. Read from where the text is kept: a front cut may split a
+/// string, and its lone closing `"` in the piece dropped would turn every
+/// string after it inside out. No string holds a raw line end, so each line
+/// starts outside one, whatever the cut left of the line before.
 struct JsonStrings<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -6980,15 +7132,18 @@ struct JsonStrings<'a> {
 }
 
 impl<'a> JsonStrings<'a> {
-    fn of(bytes: &'a [u8]) -> Self {
-        JsonStrings { bytes, at: 0, inside: false, escaped: false }
+    fn from(bytes: &'a [u8], at: usize) -> Self {
+        JsonStrings { bytes, at, inside: false, escaped: false }
     }
 
-    /// Whether a `"`-quoted string is open at `to` (escapes respected).
+    /// Whether a `"`-quoted string is open at `to` (escapes respected);
+    /// never one before where it reads from, which leaves it as it was.
     fn inside_at(&mut self, to: usize) -> bool {
         while self.at < to.min(self.bytes.len()) {
             let byte = self.bytes[self.at];
-            if self.escaped {
+            if byte == b'\n' {
+                (self.inside, self.escaped) = (false, false);
+            } else if self.escaped {
                 self.escaped = false;
             } else if byte == b'\\' {
                 self.escaped = self.inside;
@@ -7014,30 +7169,92 @@ impl<'a> JsonStrings<'a> {
     }
 }
 
-/// The most bytes between a key and its value.
+/// A text as one pass redacts it, its matches put in order, and what a cut
+/// keeps of it (`kept`, bytes of `text`) carried to where that now is: a cut
+/// is chosen on the text as it was read, so no bracket of a
+/// [`CARD_REDACTED`] put in is ever taken for a place to cut, nor does its
+/// length move the edge.
+struct Redacting<'a> {
+    text: &'a str,
+    out: String,
+    copied: usize,
+    kept: Range<usize>,
+    moved: Range<usize>,
+}
+
+impl<'a> Redacting<'a> {
+    fn of(text: &'a str, kept: Range<usize>) -> Self {
+        Redacting { text, out: String::with_capacity(text.len()), copied: 0, moved: kept.clone(), kept }
+    }
+
+    /// `said` in place of `text[from..to]`, after every match put before
+    /// it. A cut inside the match keeps `said` whole.
+    fn put(&mut self, from: usize, to: usize, said: &str) {
+        self.out.push_str(&self.text[self.copied..from]);
+        let at = self.out.len();
+        self.out.push_str(said);
+        self.copied = to;
+        let after = self.out.len();
+        if self.kept.start > from {
+            self.moved.start = if self.kept.start < to { at } else { after + self.kept.start - to };
+        }
+        if self.kept.end > from {
+            self.moved.end = after + self.kept.end.saturating_sub(to);
+        }
+    }
+
+    fn done(mut self) -> (String, Range<usize>) {
+        self.out.push_str(&self.text[self.copied..]);
+        (self.out, self.moved)
+    }
+}
+
+/// The most bytes between a key and its value, plain spaces and tabs
+/// aside ([`KEY_PAD_MOST`]).
 const KEY_GAP_MOST: usize = 24;
+
+/// The most plain spaces and tabs between a key and its value besides
+/// [`KEY_GAP_MOST`]'s bytes, so a form aligned in columns (`cvc:` then 30
+/// spaces, `123`) is read as one while the scan stays bounded. The whole
+/// gap stays under [`REDACTION_EDGE`], what a cut edge drops.
+const KEY_PAD_MOST: usize = 96;
+const _: () = assert!(KEY_GAP_MOST + KEY_PAD_MOST < REDACTION_EDGE);
 
 /// The value after a key ending at `at`, as JSON, escaped JSON, YAML,
 /// `key=value`, a Markdown table (`| cvc | 123 |`) or heading (`##
 /// card.cvc` then the value on its own line) says it: within
-/// [`KEY_GAP_MOST`] bytes of only quotes, backslash escapes (`\"`, `\\`,
-/// `\n`, `\r`, `\t`), `]`, `#`, `|`, `:`, `=`, spaces, line ends and ANSI
-/// CSI sequences, at least one of them a `:`, `=`, `|` or line end (never
-/// words, so a key in prose is no key), then `least` to `most` digits
-/// (single spaces or `-` between them where `separated`), never running on
-/// into a word. Where the digits are.
+/// [`KEY_GAP_MOST`] bytes (plain spaces and tabs not counted, up to
+/// [`KEY_PAD_MOST`] of them) of only quotes, backslash escapes (`\"`,
+/// `\\`, `\n`, `\r`, `\t`), `]`, `#`, `|`, `:`, `=`, spaces, line ends and
+/// ANSI CSI sequences (raw or JSON-escaped), at least one of them a `:`,
+/// `=`, `|` or line end (never words, so a key in prose is no key), then
+/// `least` to `most` digits (single spaces or `-` between them where
+/// `separated`), never running on into a word. Where the digits are.
 fn keyed_digits(bytes: &[u8], at: usize, least: usize, most: usize, separated: bool) -> Option<(usize, usize)> {
     let len = bytes.len();
-    let limit = (at + KEY_GAP_MOST).min(len);
     let mut j = at;
+    let (mut gap, mut pad) = (0, 0);
     let mut assigned = false;
-    while j < limit {
+    while j < len {
+        let from = j;
         match bytes[j] {
-            b'"' | b'\'' | b']' | b'#' | b' ' | b'\t' => j += 1,
+            b' ' | b'\t' => {
+                pad += 1;
+                if pad > KEY_PAD_MOST {
+                    break;
+                }
+                j += 1;
+                continue;
+            }
+            b'"' | b'\'' | b']' | b'#' => j += 1,
             b':' | b'=' | b'|' | b'\n' | b'\r' => {
                 assigned = true;
                 j += 1;
             }
+            b'\\' if json_esc_at(bytes, j) => match csi_from(bytes, j) {
+                Some(end) => j = end,
+                None => break,
+            },
             b'\\' => match bytes.get(j + 1) {
                 Some(b'n' | b'r') => {
                     assigned = true;
@@ -7046,18 +7263,15 @@ fn keyed_digits(bytes: &[u8], at: usize, least: usize, most: usize, separated: b
                 Some(b't' | b'"' | b'\'' | b'\\') => j += 2,
                 _ => break,
             },
-            0x1b if bytes.get(j + 1) == Some(&b'[') => {
-                let mut k = j + 2;
-                while k < len && (0x20..=0x3f).contains(&bytes[k]) {
-                    k += 1;
-                }
-                if k < len && (0x40..=0x7e).contains(&bytes[k]) {
-                    j = k + 1;
-                } else {
-                    break;
-                }
-            }
+            0x1b => match csi_from(bytes, j) {
+                Some(end) => j = end,
+                None => break,
+            },
             _ => break,
+        }
+        gap += j - from;
+        if gap > KEY_GAP_MOST {
+            return None;
         }
     }
     if !assigned || j >= len || !bytes[j].is_ascii_digit() {
@@ -7082,27 +7296,28 @@ fn keyed_digits(bytes: &[u8], at: usize, least: usize, most: usize, separated: b
 }
 
 /// `text` with the value under every one of `keys` that is `least` to
-/// `most` digits put as [`CARD_REDACTED`], the key kept.
-fn redact_keyed(text: &str, keys: &[&str], least: usize, most: usize, separated: bool) -> String {
+/// `most` digits put as [`CARD_REDACTED`], the key kept, and where `kept`
+/// of it now is ([`Redacting`]). Where `front` was cut, a key may also begin
+/// right after a colour code the cut split ([`cut_csi_end`]).
+fn redact_keyed(text: &str, kept: Range<usize>, front: bool, keys: &[&str], least: usize, most: usize, separated: bool) -> (String, Range<usize>) {
     let bytes = text.as_bytes();
-    let mut strings = JsonStrings::of(bytes);
-    let mut out = String::with_capacity(text.len());
-    let (mut copied, mut i) = (0, 0);
+    let mut strings = JsonStrings::from(bytes, kept.start);
+    let begins = if front { cut_csi_end(bytes) } else { 0 };
+    let mut out = Redacting::of(text, kept);
+    let mut i = 0;
     while i < bytes.len() {
-        if bytes[i].is_ascii_alphabetic() && !word_before(bytes, i) {
+        if bytes[i].is_ascii_alphabetic() && (i == begins || !word_before(bytes, i)) {
             let key = keys.iter().find(|key| bytes.get(i..i + key.len()).is_some_and(|said| said.eq_ignore_ascii_case(key.as_bytes())));
             let after_key = key.map(|key| i + key.len()).filter(|end| !bytes.get(*end).is_some_and(|b| word_byte(*b)));
             if let Some((from, to)) = after_key.and_then(|end| keyed_digits(bytes, end, least, most, separated)) {
-                out.push_str(&text[copied..from]);
-                out.push_str(strings.redacted(from, to));
-                (copied, i) = (to, to);
+                out.put(from, to, strings.redacted(from, to));
+                i = to;
                 continue;
             }
         }
         i += 1;
     }
-    out.push_str(&text[copied..]);
-    out
+    out.done()
 }
 
 /// Whether `digits` (ASCII) pass the Luhn check.
@@ -7132,15 +7347,17 @@ fn card_number(bytes: &[u8], from: usize, to: usize) -> bool {
 /// `text` with every run of 13 to 19 digits (alone, or in groups split by
 /// single spaces or `-`) that passes Luhn, and is no part of a word, put as
 /// [`CARD_REDACTED`]: every such window of a run, wherever it starts, and
-/// where windows overlap, all they cover together.
-fn redact_luhn(text: &str) -> String {
+/// where windows overlap, all they cover together. And where `kept` of it
+/// now is ([`Redacting`]). `front` as for [`redact_keyed`].
+fn redact_luhn(text: &str, kept: Range<usize>, front: bool) -> (String, Range<usize>) {
     let bytes = text.as_bytes();
     let len = bytes.len();
-    let mut strings = JsonStrings::of(bytes);
-    let mut out = String::with_capacity(len);
-    let (mut copied, mut i) = (0, 0);
+    let mut strings = JsonStrings::from(bytes, kept.start);
+    let begins = if front { cut_csi_end(bytes) } else { 0 };
+    let mut out = Redacting::of(text, kept);
+    let mut i = 0;
     while i < len {
-        if !(bytes[i].is_ascii_digit() && !word_before(bytes, i)) {
+        if !(bytes[i].is_ascii_digit() && (i == begins || !word_before(bytes, i))) {
             i += 1;
             continue;
         }
@@ -7183,43 +7400,59 @@ fn redact_luhn(text: &str) -> String {
         }
         for (first, last) in spans {
             let (from, to) = (groups[first].0, groups[last].1);
-            out.push_str(&text[copied..from]);
-            out.push_str(strings.redacted(from, to));
-            copied = to;
+            out.put(from, to, strings.redacted(from, to));
         }
         i = j.max(i + 1);
     }
-    out.push_str(&text[copied..]);
-    out
+    out.done()
 }
 
 /// `text` with every payment card's number and security code put as
 /// [`CARD_REDACTED`] (`runtime.output_redaction` `payment_card`):
 ///
-/// 1. a 3 or 4 digit value under a security code's key (`cvc`, `cvv`,
-///    `cvv2`, `cid`, `security_code`, `card_code`, any ASCII case, camel
-///    case too), the key kept;
-/// 2. a 12 to 19 digit value (single spaces or `-` between digits) under a
-///    card number's key (`number`, `card_number`, `cardNumber`, `pan`),
-///    Luhn or not;
-/// 3. anywhere, 13 to 19 digits, alone or in groups split by single spaces
+/// 1. a 12 to 19 digit value (single spaces or `-` between digits) under a
+///    card number's key (`number`, `card_number`, `cardNumber`, `pan`, any
+///    ASCII case), Luhn or not, the key kept;
+/// 2. anywhere, 13 to 19 digits, alone or in groups split by single spaces
 ///    or `-`, that pass Luhn and are no part of a word (never 13 starting
-///    with `1`: a time in milliseconds).
+///    with `1`: a time in milliseconds);
+/// 3. a 3 or 4 digit value under a security code's key (`cvc`, `cvv`,
+///    `cvv2`, `cid`, `security_code`, `card_code`, any ASCII case, camel
+///    case too), the key kept.
+///
+/// In that order: a code's key may stand right before a number (`CVC` last
+/// in a table's head, `4242 4242 4242 4242` first in its row), whose first
+/// four digits taken for the code would leave twelve that no longer read as
+/// a card's.
 ///
 /// Never touched: `last4`, an expiry, an amount, a Stripe id
 /// (`lsrq_...`), a time in milliseconds, a hex digest. A value that stood
 /// bare as a JSON value goes as the string `"[redacted]"`.
 pub fn redact_payment_cards(text: &str) -> String {
-    let coded = redact_keyed(text, CARD_CODE_KEYS, 3, 4, false);
-    let numbered = redact_keyed(&coded, CARD_NUMBER_KEYS, 12, 19, true);
-    redact_luhn(&numbered)
+    redact_cards_keeping(text, 0..text.len(), false).0
+}
+
+/// [`redact_payment_cards`], and where `kept` of `text`, cut at its `front`
+/// or not, now is.
+fn redact_cards_keeping(text: &str, kept: Range<usize>, front: bool) -> (String, Range<usize>) {
+    let (numbered, kept) = redact_keyed(text, kept, front, CARD_NUMBER_KEYS, 12, 19, true);
+    let (checked, kept) = redact_luhn(&numbered, kept, front);
+    redact_keyed(&checked, kept, front, CARD_CODE_KEYS, 3, 4, false)
 }
 
 /// `text`, cut out of something longer at its `front` or `back`, with the
 /// piece at a cut edge dropped: back to the last line, `,`, `;` or bracket
 /// within [`REDACTION_EDGE`] bytes of it (else that many bytes), so a card
-/// number or code the cut split (`"cvc": "1`) never comes back in part.
+/// number or code the cut split (`"cvc": "1`) never comes back in part. At
+/// the front, a `[` or `;` of an ANSI CSI sequence (`\x1b[1;32m`, whole, or
+/// split by the cut) is no such place: `32m4242...` left after it would read
+/// as a word. Nor is the last of those bytes, inside one: it goes whole.
 pub fn trim_cut_edges(text: &str, front: bool, back: bool) -> &str {
+    &text[within_cut_edges(text, front, back)]
+}
+
+/// What [`trim_cut_edges`] keeps of `text`, as its bytes.
+fn within_cut_edges(text: &str, front: bool, back: bool) -> Range<usize> {
     const EDGES: &[u8] = b"\n,;{}[]";
     let bytes = text.as_bytes();
     let mut end = bytes.len();
@@ -7236,53 +7469,92 @@ pub fn trim_cut_edges(text: &str, front: bool, back: bool) -> &str {
     let mut start = 0;
     if front {
         let ceiling = REDACTION_EDGE.min(end);
-        start = match bytes[..ceiling].iter().position(|b| EDGES.contains(b)) {
-            Some(at) => at + 1,
-            None => ceiling,
-        };
+        let mut i = cut_csi_end(bytes);
+        while i < ceiling {
+            // `\\u001b` is a literal backslash, then words: no sequence.
+            if let Some(past) = csi_from(bytes, i).filter(|_| bytes[i] == 0x1b || !escaped_at(bytes, i)) {
+                i = past;
+                continue;
+            }
+            i += 1;
+            if EDGES.contains(&bytes[i - 1]) {
+                break;
+            }
+        }
+        start = i.min(end);
         while start < end && !text.is_char_boundary(start) {
             start += 1;
         }
     }
-    if start >= end { "" } else { &text[start..end] }
+    if start >= end { 0..0 } else { start..end }
 }
 
-/// A run of digits, spaces and `-` holding more than four digits at a cut
-/// edge (what is left of a card number cut in two) put as [`CARD_REDACTED`].
-fn redact_cut_digits(text: &str, front: bool, back: bool) -> String {
+/// `text` with a run of digits, spaces and `-` holding more than four
+/// digits at a cut edge of `kept` (what is left of a card number cut in
+/// two) put as [`CARD_REDACTED`], its first digit to its last, and where
+/// `kept` of it now is.
+fn redact_cut_digits(text: &str, kept: Range<usize>, front: bool, back: bool) -> (String, Range<usize>) {
     let bytes = text.as_bytes();
     let edge = |b: &u8| b.is_ascii_digit() || matches!(b, b' ' | b'-');
-    let many = |run: &[u8]| run.iter().filter(|b| b.is_ascii_digit()).count() > 4;
-    let (mut start, mut end) = (0, bytes.len());
-    let (mut head, mut tail) = ("", "");
+    // The run `from..to`, from its first digit to its last: none of four
+    // digits or fewer.
+    let many = |from: usize, to: usize| {
+        let run = &bytes[from..to];
+        let (first, last) = (run.iter().position(u8::is_ascii_digit)?, run.iter().rposition(u8::is_ascii_digit)?);
+        (run.iter().filter(|b| b.is_ascii_digit()).count() > 4).then_some((from + first, from + last + 1))
+    };
+    let mut out = Redacting::of(text, kept.clone());
+    let mut start = kept.start;
     if front {
-        let run = bytes.iter().take_while(|b| edge(b)).count();
-        if many(&bytes[..run]) {
-            (start, head) = (run, CARD_REDACTED);
+        let run = bytes[kept.clone()].iter().take_while(|b| edge(b)).count();
+        if let Some((from, to)) = many(start, start + run) {
+            out.put(from, to, CARD_REDACTED);
+            start += run;
         }
     }
     if back {
-        let run = bytes[start..].iter().rev().take_while(|b| edge(b)).count();
-        if many(&bytes[end - run..]) {
-            (end, tail) = (end - run, CARD_REDACTED);
+        let run = bytes[start..kept.end].iter().rev().take_while(|b| edge(b)).count();
+        if let Some((from, to)) = many(kept.end - run, kept.end) {
+            out.put(from, to, CARD_REDACTED);
         }
     }
-    format!("{head}{}{tail}", &text[start..end])
+    out.done()
 }
 
 /// What a run gave back, scrubbed as its integration's output redaction's
-/// presets say ([`redact_payment_cards`]), its cut edges first trimmed
-/// ([`trim_cut_edges`]): `front` and `back` say where it was cut out of
-/// something longer. The manifest's own patterns are the caller's to apply
-/// after, where they are compiled.
+/// presets say ([`redact_payment_cards`]), the piece at each cut edge
+/// dropped ([`trim_cut_edges`], with no preset too): `front` and `back` say
+/// where it was cut out of something longer.
+///
+/// All of `text` is scrubbed before that piece is dropped, so a code whose
+/// key is in the piece and whose digits are past it (`cvc:` ending at
+/// [`REDACTION_EDGE`], then `1234`) is still read as one. Where to cut is
+/// chosen on `text` as it came ([`Redacting`]), and what is left of a number
+/// at that edge ([`redact_cut_digits`]) goes with it. What is kept is then
+/// scrubbed once more, as it reads by itself: a word the cut split may leave
+/// a key or a number standing alone.
+///
+/// The manifest's own patterns are the caller's to apply after, where they
+/// are compiled.
 pub fn redact_output(text: &str, presets: &[RedactionPreset], front: bool, back: bool) -> String {
-    let mut out = trim_cut_edges(text, front, back).to_owned();
+    let kept = within_cut_edges(text, front, back);
+    if kept.is_empty() {
+        return String::new();
+    }
+    let (mut out, mut kept) = (text.to_owned(), kept);
     for preset in presets {
         match preset {
-            RedactionPreset::PaymentCard => out = redact_cut_digits(&redact_payment_cards(&out), front, back),
+            RedactionPreset::PaymentCard => {
+                (out, kept) = redact_cut_digits(&out, kept, front, back);
+                (out, kept) = redact_cards_keeping(&out, kept, front);
+                if front || back {
+                    out = redact_payment_cards(&out[kept]);
+                    kept = 0..out.len();
+                }
+            }
         }
     }
-    out
+    out[kept].to_owned()
 }
 
 /// A profile's key, as a folder's name: lowercase letters, digits, `-` and
@@ -7723,7 +7995,7 @@ fn short_letter(flag: &str) -> Option<char> {
 
 /// Whether the caller's flag word `token` passes the blocked `flag`: the
 /// one exact-name rule the plugin runner (`pill_plugin::runner` delegates
-/// here), the hub, the node and [`secret_config_flag_override`] share.
+/// here), the hub, the node and [`config_flag_override`] share.
 ///
 /// A one-letter short flag (`-L`) is found, case-sensitively, in any
 /// single-dash word's part before `=` (`-L`, `-L=x`, `-Lx`, `-sL`, and
@@ -8059,7 +8331,7 @@ pub fn allowed_above_reason(why: &str, held: CapabilityTier, allowed_at: Capabil
 }
 
 /// What a flag refused after `=` in a single-dash word
-/// ([`argparse_blocked_flag`], [`secret_config_flag_override_argparse`])
+/// ([`argparse_blocked_flag`], [`config_flag_override_argparse`])
 /// is said as: [`blocked_flag_reason`], then how to pass a value the fail
 /// safe refused (`-p=build` holds `b`). Never the caller's word.
 pub fn argparse_blocked_flag_reason(rule: &BlockedFlagRule, integration: &str) -> String {
@@ -8073,7 +8345,7 @@ pub fn argparse_tail_reason(why: &str) -> String {
     format!("{why}; older Python `argparse` reads letters after `=` in a single-dash word as more flags (`-m=x` is `-m -x`): pass a short flag's value as its own word (`-c value`) or as `--long=value`")
 }
 
-// ------------------------------------------------- secret config files
+// ------------------------------------------------- a run's config file
 
 /// Whether `key` may be one of a secret config file's keys: 1 to
 /// [`SECRET_CONFIG_KEY_MOST`] ASCII letters, digits, `_` and `-`, starting
@@ -8171,38 +8443,72 @@ pub fn secret_config_spec_check(spec: &SecretConfigFileSpec, secret_envs: &[Stri
     Ok(())
 }
 
-/// The rule that refuses a caller's own pass of a secret config file's
-/// flag, wherever it is and however it is spelt (`--config x`,
-/// `--config=x`, `--CONFIG`, a short flag in a cluster, after `--`):
-/// a call never points the tool at a file of its own choosing. `Some` when
+/// Whether `extension` may be a pinned config file's: 1 to
+/// [`PINNED_CONFIG_EXTENSION_MOST`] lower-case letters and digits (`toml`),
+/// so the file's name is never a path, a second extension or hidden.
+pub fn pinned_config_extension_check(extension: &str) -> Result<(), String> {
+    if (1..=PINNED_CONFIG_EXTENSION_MOST).contains(&extension.len()) && extension.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err(format!("{extension:?} is not a config file extension (1 to {PINNED_CONFIG_EXTENSION_MOST} of a-z and 0-9)"))
+    }
+}
+
+/// Whether `content` may be a pinned config file's text: at most
+/// [`PINNED_CONFIG_FILE_BYTES_MOST`] bytes, with no control character but a
+/// tab and a line's end.
+pub fn pinned_config_content_check(content: &str) -> Result<(), String> {
+    if content.len() > PINNED_CONFIG_FILE_BYTES_MOST {
+        return Err(format!("the config file is {} bytes: at most {PINNED_CONFIG_FILE_BYTES_MOST}", content.len()));
+    }
+    if content.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) {
+        return Err("the config file holds a control character".into());
+    }
+    Ok(())
+}
+
+/// A pinned config file's own shape, as the hub plans it and the node
+/// checks it again before it writes a byte: a flag
+/// ([`secret_config_flag_token`]), an extension
+/// ([`pinned_config_extension_check`]) and a text
+/// ([`pinned_config_content_check`]).
+pub fn pinned_config_spec_check(spec: &PinnedConfigFileSpec) -> Result<(), String> {
+    secret_config_flag_token(&spec.flag)?;
+    pinned_config_extension_check(&spec.extension)?;
+    pinned_config_content_check(&spec.content)
+}
+
+/// The rule that refuses a caller's own pass of the flag a run's config
+/// file follows, secret or pinned ([`IntegrationRunSpec::config_file_flag`]),
+/// wherever it is and however it is spelt (`--config x`, `--config=x`,
+/// `--CONFIG`, a short flag in a cluster, after `--`): a call never points
+/// the tool at a file of its own choosing. `Some` when
 /// `fixed ++ manifest ++ caller` passes it ([`blocked_flag`]), whatever the
 /// manifest's `runtime.blocked_flags` say.
-pub fn secret_config_flag_override(spec: &SecretConfigFileSpec, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
-    let flag = secret_config_flag_token(&spec.flag).unwrap_or_else(|_| spec.flag.trim_end_matches('=').to_owned());
-    let rules = [BlockedFlagRule { subcommand: None, flag }];
-    blocked_flag(&rules, fixed, manifest, caller).cloned()
+pub fn config_flag_override(flag: &str, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
+    blocked_flag(&[config_flag_rule(flag)], fixed, manifest, caller).cloned()
 }
 
-/// [`secret_config_flag_override`] by another spelling, where a run
-/// normalizes its blocked flags (`runtime.normalize_blocked_flags`): `Some`
-/// when a caller's word passes the config file's flag by
-/// [`passes_normalized_flag`] (`--configFile`, `--config_file`, `--C` for
-/// `-C`).
-pub fn secret_config_flag_override_normalized(spec: &SecretConfigFileSpec, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
-    let flag = secret_config_flag_token(&spec.flag).unwrap_or_else(|_| spec.flag.trim_end_matches('=').to_owned());
-    let rules = [BlockedFlagRule { subcommand: None, flag }];
-    normalized_blocked_flag(&rules, fixed, manifest, caller).cloned()
+/// [`config_flag_override`] by another spelling, where a run normalizes its
+/// blocked flags (`runtime.normalize_blocked_flags`): `Some` when a caller's
+/// word passes the config file's flag by [`passes_normalized_flag`]
+/// (`--configFile`, `--config_file`, `--C` for `-C`).
+pub fn config_flag_override_normalized(flag: &str, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
+    normalized_blocked_flag(&[config_flag_rule(flag)], fixed, manifest, caller).cloned()
 }
 
-/// [`secret_config_flag_override`] in a single-dash word's tail after
+/// A config file's flag as a rule that holds on every subcommand.
+fn config_flag_rule(flag: &str) -> BlockedFlagRule {
+    BlockedFlagRule { subcommand: None, flag: secret_config_flag_token(flag).unwrap_or_else(|_| flag.trim_end_matches('=').to_owned()) }
+}
+
+/// [`config_flag_override`] in a single-dash word's tail after
 /// `=`, where a run reads its clusters as older `argparse` does
 /// (`runtime.argparse_clusters`): `Some` when a caller's word passes a
 /// one-letter config file flag by [`passes_argparse_cluster_flag`]
 /// (`-v=c` for `-c`).
-pub fn secret_config_flag_override_argparse(spec: &SecretConfigFileSpec, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
-    let flag = secret_config_flag_token(&spec.flag).unwrap_or_else(|_| spec.flag.trim_end_matches('=').to_owned());
-    let rules = [BlockedFlagRule { subcommand: None, flag }];
-    argparse_blocked_flag(&rules, fixed, manifest, caller).cloned()
+pub fn config_flag_override_argparse(flag: &str, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
+    argparse_blocked_flag(&[config_flag_rule(flag)], fixed, manifest, caller).cloned()
 }
 
 /// `value` as a double-quoted YAML scalar's inside: `\` and `"` escaped,
@@ -13700,9 +14006,9 @@ mod tests {
         assert_eq!(argparse_blocked_flag(&rules, &[], &v(&["process"]), &v(&["-m=o"])).map(|r| r.flag.as_str()), Some("-o"));
         // A secret config file's one-letter flag, after `=`.
         let spec = SecretConfigFileSpec { flag: "-c".into(), ..SecretConfigFileSpec::default() };
-        assert_eq!(secret_config_flag_override_argparse(&spec, &[], &[], &v(&["get", "-v=c", "mine.yaml"])).map(|r| r.flag), Some("-c".to_owned()));
-        assert!(secret_config_flag_override(&spec, &[], &[], &v(&["get", "-v=c", "mine.yaml"])).is_none(), "the exact rule reads before `=` alone");
-        assert!(secret_config_flag_override_argparse(&spec, &[], &[], &v(&["get", "--v=c"])).is_none());
+        assert_eq!(config_flag_override_argparse(&spec.flag, &[], &[], &v(&["get", "-v=c", "mine.yaml"])).map(|r| r.flag), Some("-c".to_owned()));
+        assert!(config_flag_override(&spec.flag, &[], &[], &v(&["get", "-v=c", "mine.yaml"])).is_none(), "the exact rule reads before `=` alone");
+        assert!(config_flag_override_argparse(&spec.flag, &[], &[], &v(&["get", "--v=c"])).is_none());
     }
 
     /// Step 3 P2-2 (`itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`): a refusal after `=`
@@ -13826,7 +14132,7 @@ mod tests {
         // A run's own config file flag is held by the same rule.
         let config = SecretConfigFileSpec { flag: "--config=".into(), ..SecretConfigFileSpec::default() };
         for spelt in padded("--config=/tmp/x") {
-            assert!(secret_config_flag_override(&config, &none, &none, std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
+            assert!(config_flag_override(&config.flag, &none, &none, std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
         }
     }
 
@@ -14235,14 +14541,14 @@ mod tests {
         // The config file's flag by another spelling.
         let spec = SecretConfigFileSpec { flag: "--config=".into(), ..SecretConfigFileSpec::default() };
         for argv in [v(&["get", "--con_fig", "x"]), v(&["--Con.Fig=x"]), v(&["get", "--con-\nfig=x"])] {
-            assert_eq!(secret_config_flag_override_normalized(&spec, &[], &[], &argv).map(|r| r.flag), Some("--config".to_owned()), "{argv:?}");
-            assert!(secret_config_flag_override(&spec, &[], &[], &argv).is_none(), "{argv:?}: the exact rule alone lets it by");
+            assert_eq!(config_flag_override_normalized(&spec.flag, &[], &[], &argv).map(|r| r.flag), Some("--config".to_owned()), "{argv:?}");
+            assert!(config_flag_override(&spec.flag, &[], &[], &argv).is_none(), "{argv:?}: the exact rule alone lets it by");
         }
-        assert!(secret_config_flag_override(&spec, &[], &[], &v(&["--config\u{2028}x"])).is_some(), "the exact rule cuts at a line terminator");
-        assert!(secret_config_flag_override_normalized(&spec, &[], &[], &v(&["--config-dir", "x"])).is_none());
+        assert!(config_flag_override(&spec.flag, &[], &[], &v(&["--config\u{2028}x"])).is_some(), "the exact rule cuts at a line terminator");
+        assert!(config_flag_override_normalized(&spec.flag, &[], &[], &v(&["--config-dir", "x"])).is_none());
         let short = SecretConfigFileSpec { flag: "-c".into(), ..SecretConfigFileSpec::default() };
-        assert!(secret_config_flag_override_normalized(&short, &[], &[], &v(&["--c", "x"])).is_some());
-        assert!(secret_config_flag_override_normalized(&short, &[], &[], &v(&["--C", "x"])).is_none(), "case-sensitive, as the cluster match");
+        assert!(config_flag_override_normalized(&short.flag, &[], &[], &v(&["--c", "x"])).is_some());
+        assert!(config_flag_override_normalized(&short.flag, &[], &[], &v(&["--C", "x"])).is_none(), "case-sensitive, as the cluster match");
     }
 
     #[test]
@@ -17620,6 +17926,254 @@ mod tests {
         assert!(std::str::from_utf8(redact_output(&wide, &presets, true, true).as_bytes()).is_ok());
     }
 
+    /// `itm_01MACTYAR1F7NZK7VX33T8Y0Z5`: a key in the piece a cut edge
+    /// drops still has its digits past it scrubbed, wherever the edge falls.
+    #[test]
+    fn a_key_dropped_with_a_cut_edge_still_has_its_value_scrubbed() {
+        let presets = [RedactionPreset::PaymentCard];
+        let front = |text: &str| redact_output(text, &presets, true, false);
+        assert_eq!(front(&format!("{}cvc: 1234 tail", " ".repeat(REDACTION_EDGE - 4))), " [redacted] tail");
+        // A line end between the two is a place to cut.
+        assert_eq!(front("cvc:\n1234 tail"), "[redacted] tail");
+        // The edge at every byte of the key, its gap and its value: the
+        // number under its key alone, no Luhn to find it by.
+        for keyed in ["cvc: 9876", "\"cvv\": \"987\"", "card_number: 9876 9876 9876 9875", "card_number=9876987698769875", "pan: 9876-9876-9876"] {
+            for pad in 0..=REDACTION_EDGE + 4 {
+                let out = front(&format!("{}{keyed} tail", "x ".repeat(pad / 2) + &" ".repeat(pad % 2)));
+                assert!(!out.contains(|c: char| c.is_ascii_digit()) && (out.ends_with(" tail") || " tail".ends_with(&out)), "{keyed:?} after {pad} bytes -> {out:?}");
+            }
+        }
+        // No preset: trimmed all the same, and nothing scrubbed.
+        assert_eq!(redact_output("ab\ncvc: 1234 tail", &[], true, false), "cvc: 1234 tail");
+        assert_eq!(redact_output("cvc: 1234, tail", &[], false, true), "cvc: 1234,");
+    }
+
+    /// What is put in place of a card is no place to cut: its brackets would
+    /// keep digits beside it that go with the edge.
+    #[test]
+    fn a_redaction_at_a_cut_edge_is_no_place_to_cut() {
+        let presets = [RedactionPreset::PaymentCard];
+        // A longer number cut in two, a part of what is left reading as one.
+        for (text, front, back) in [("4000000000006 123456 tail", true, false), ("said 123456 4000000000006", false, true), ("123456 4000000000006 123456", true, true)] {
+            assert_eq!(redact_output(text, &presets, front, back), "", "{text:?}");
+        }
+        // The same, the edge inside it.
+        let straddles = format!("{}4000000000006 123456 tail", " ".repeat(REDACTION_EDGE - 6));
+        assert_eq!(redact_output(&straddles, &presets, true, false), "[redacted] tail");
+        let straddles = format!("said 123456 4000000000006{}", " ".repeat(REDACTION_EDGE - 6));
+        assert_eq!(redact_output(&straddles, &presets, false, true), "said [redacted]");
+        // The place to cut is the text's own, and what is past it is kept.
+        assert_eq!(redact_output("4242, \"cvc\": \"123\", \"ok\": true}", &presets, true, false), " \"cvc\": \"[redacted]\", \"ok\": true}");
+        assert_eq!(redact_output("{\"cvc\": 123, \"number\": \"4242", &presets, false, true), "{\"cvc\": \"[redacted]\",");
+        // A `[redacted]` the program itself printed is its text, cut as before.
+        assert_eq!(redact_output("key [redacted]", &presets, false, true), "key [redacted]");
+        // A word cut in two that leaves a key standing alone.
+        let split = format!("{}xcvc: 123 tail", "x".repeat(REDACTION_EDGE - 1));
+        assert_eq!(redact_output(&split, &presets, true, false), "cvc: [redacted] tail");
+    }
+
+    /// Wherever a stream is cut, at its front, its back or both, no more than
+    /// four digits of a number come back, nor any of a code whose key is
+    /// there whole.
+    #[test]
+    fn a_stream_cut_anywhere_never_gives_a_card_back() {
+        let presets = [RedactionPreset::PaymentCard];
+        // The longest run of digits, single separators passed over.
+        let longest = |text: &str| text.split(|c: char| !(c.is_ascii_digit() || matches!(c, ' ' | '-'))).map(|run| run.chars().filter(char::is_ascii_digit).count()).max().unwrap_or(0);
+        let words = "word ".repeat(30);
+        // Each with how far apart its second cuts are tried.
+        let mut streams = vec![
+            (format!("{words}number: 4242 4242 4242 4242 cvc: 787 {words}"), 7),
+            (format!("{words}{{\"number\": 4242424242424242, \"cvc\": 787}} {words}"), 7),
+            (format!("{words}\"cvc\": \"787\", \"number\": \"4242424242424242\" {words}"), 7),
+            (format!("{words}card 4000-0566-5566-5556\ncvc:{}787 {words}", " ".repeat(30)), 7),
+        ];
+        // The same in colour, its codes raw and JSON-escaped, the code on the
+        // key's line and on the next (no `7` in any colour).
+        for on in ["\x1b[1m", "\x1b[1;32m", "\x1b[38;5;196m", "\x1b[m", r"\u001b[1m", r"\u001b[1;32m", r"\u001B[38;5;196m", r"\u001b[m", r"\\\u001b[1;32m", "\x1b[0 q", "\x1b[!p", r"\u001b[0 q"] {
+            let off = if on.starts_with('\x1b') { "\x1b[0m" } else { r"\u001b[0m" };
+            streams.push((format!("some words {on}4242 4242 4242 4242{off} {on}cvc: 787{off} {words}"), 23));
+            streams.push((format!("some words {on}4000-0566-5566-5556{off}, {on}cvc{off}: 787{off}, {words}"), 23));
+            streams.push((format!("some words {on}cvc:\n787{off}\n{on}4242424242424242{off}\n{words}"), 23));
+        }
+        for (said, step) in streams {
+            let (key, code) = (said.find("cvc").unwrap(), said.find("787").unwrap());
+            for cut in 0..=said.len() {
+                let (ended, begun) = (redact_output(&said[..cut], &presets, false, true), redact_output(&said[cut..], &presets, true, false));
+                for (out, piece) in [(&ended, &said[..cut]), (&begun, &said[cut..])] {
+                    assert!(longest(out) <= 4, "cut at {cut}: {piece:?} -> {out:?}");
+                }
+                assert!(cut < code + 3 || !ended.contains('7'), "cut at {cut}: {ended:?}");
+                assert!(cut > key || !begun.contains('7'), "cut at {cut}: {begun:?}");
+                for end in (cut..=said.len()).step_by(step) {
+                    let out = redact_output(&said[cut..end], &presets, true, true);
+                    assert!(longest(&out) <= 4, "{cut}..{end} -> {out:?}");
+                    assert!(cut > key || end < code + 3 || !out.contains('7'), "{cut}..{end} -> {out:?}");
+                }
+            }
+        }
+    }
+
+    /// `itm_01MB56HTDW56PJ6DV6909YK58J` R1, m1: a security code's key right
+    /// before a card's number never takes the number's first digits for the
+    /// code and leaves the rest.
+    #[test]
+    fn a_code_key_right_before_a_card_number_never_leaves_part_of_it() {
+        let card = |text: &str| redact_payment_cards(text);
+        for (text, want) in [
+            ("cvc:\n4242 4242 4242 4242", "cvc:\n\"[redacted]\""),
+            ("cvc: 4242-4242-4242-4242", "cvc: \"[redacted]\""),
+            ("| cvc | 4242 4242 4242 4242 |", "| cvc | [redacted] |"),
+            ("Number  Exp  CVC\n4242 4242 4242 4242  12/28  123", "Number  Exp  CVC\n[redacted]  12/28  123"),
+            // A code, then a number: both go.
+            ("cvc: 123 4242 4242 4242 4242", "cvc: [redacted] [redacted]"),
+            ("cvc: 1234 4242424242424242", "cvc: [redacted] [redacted]"),
+            // A code, then other digits that are no card's: the code alone.
+            ("cvc: 123 12/2028", "cvc: [redacted] 12/2028"),
+            ("cvc: 123 2028", "cvc: [redacted] 2028"),
+        ] {
+            assert_eq!(card(text), want, "{text:?}");
+        }
+        // Cut at the front, the digits left there gone before the key is read.
+        let out = redact_output("a, 12345cvc: 4000-0566-5566-5556 tail", &[RedactionPreset::PaymentCard], true, false);
+        assert_eq!(out, " [redacted]cvc: [redacted] tail");
+    }
+
+    /// `itm_01MB56HTDW56PJ6DV6909YK58J` R2: a front cut inside a colour code
+    /// leaves no `[` or `;` of it as the place to cut, nor a key after it
+    /// read as a word's end.
+    #[test]
+    fn a_colour_code_split_by_a_cut_is_no_place_to_cut() {
+        let front = |text: &str| redact_output(text, &[RedactionPreset::PaymentCard], true, false);
+        for cut in [
+            "[1m", "[1;32m", "[38;5;196m", "[m", "1;32m", ";32m", ";5;196m", "32m", "m", // raw, or past the JSON-escaped ESC
+            "b[1m", "1b[1;32m", "01B[1m", "001b[m", "u001b[1;32m", r"\u001b[1;32m", r"\\u001b[1;32m", // inside the JSON-escaped ESC
+            "\x1b[1;32m", "ok \x1b[1;32m", r"ok \u001b[1;32m", // whole
+        ] {
+            for number in ["4242 4242 4242 4242", "4242424242424242", "4000-0566-5566-5556", "cvc: 787", "pan: 4242 4242 4242 4241"] {
+                assert_eq!(front(&format!("{cut}{number}\nnext")), "next", "{cut:?} before {number:?}");
+                assert_eq!(front(&format!("{cut}{number}\x1b[0m, next")), " next", "{cut:?} before {number:?}");
+            }
+            // The key goes with the edge, its value past it is still scrubbed.
+            assert_eq!(front(&format!("{cut}cvc:\n787 next")), "[redacted] next", "{cut:?}");
+            assert_eq!(front(&format!("{cut}pan:\n4242 4242 4242 4241 next")), "[redacted] next", "{cut:?}");
+        }
+        // A key whole at the edge is one, its first letter no colour code's.
+        assert_eq!(front("cvc:\n787 next"), "[redacted] next");
+        // JSON's own brackets are places to cut, as before.
+        for (text, want) in [
+            (r#"[{"cvc": 123}]"#, r#"{"cvc": "[redacted]"}]"#),
+            ("[[1, 2]]", "[1, 2]]"),
+            ("[1, 2]", "1, 2]"),
+            (r#"["a", 1]"#, r#""a", 1]"#),
+            ("[ 1]", " 1]"),
+            ("1;[2]", "[2]"),
+            (r#"4242, "cvc": "123", "ok": true}"#, r#" "cvc": "[redacted]", "ok": true}"#),
+            // A literal backslash is no ESC.
+            (r"ok \\u001b[1;32m", r"1;32m"),
+        ] {
+            assert_eq!(front(text), want, "{text:?}");
+        }
+        // The back edge still cuts at a colour code's own bracket.
+        assert_eq!(trim_cut_edges("a, \x1b[1;32m4242", false, true), "a, \x1b[1;");
+        assert_eq!(trim_cut_edges("a, \x1b[1m4242", false, true), "a, \x1b[");
+    }
+
+    /// `itm_01MB5CZCGM4D8874P1HBQ4E4GY` m2: nor does a front cut inside a
+    /// sequence with an intermediate byte (a cursor's style, a soft reset).
+    #[test]
+    fn a_sequence_with_an_intermediate_split_by_a_cut_is_no_place_to_cut() {
+        let front = |text: &str| redact_output(text, &[RedactionPreset::PaymentCard], true, false);
+        for cut in ["[0 q", "[!p", "[0\"q", "[ q", "[?1$p", "0 q", "!p", " q", "1b[0 q", r"\u001b[!p"] {
+            for number in ["4242 4242 4242 4242", "4242424242424242", "4000-0566-5566-5556", "cvc: 787", "pan: 4242 4242 4242 4241"] {
+                assert_eq!(front(&format!("{cut}{number} tail\nnext")), "next", "{cut:?} before {number:?}");
+                assert_eq!(front(&format!("{cut}{number} tail, next")), " next", "{cut:?} before {number:?}");
+            }
+            assert_eq!(front(&format!("{cut}cvc:\n787 next")), "[redacted] next", "{cut:?}");
+            assert_eq!(front(&format!("{cut}pan:\n4242 4242 4242 4241 next")), "[redacted] next", "{cut:?}");
+        }
+        // A list's own bracket, quotes and `,` are no sequence's.
+        for (text, want) in [
+            (r#"["a", 1]"#, r#""a", 1]"#),
+            ("['a', 1]", "'a', 1]"),
+            (r#"[ "a", 1]"#, r#" "a", 1]"#),
+            ("[1, a]", "1, a]"),
+            ("[1 ,a]", "1 ,a]"),
+            ("[-1, 2]", "-1, 2]"),
+            ("4, a, b", " a, b"),
+            (r#"["cvc: 787", 1]"#, r#""cvc: [redacted]", 1]"#),
+        ] {
+            assert_eq!(front(text), want, "{text:?}");
+        }
+        // Parameters and intermediates are bounded together.
+        let ones = "1".repeat(CSI_BODY_MOST - 1);
+        assert_eq!(trim_cut_edges(&format!("[{ones} q42\nnext"), true, false), "next");
+        assert_eq!(trim_cut_edges(&format!("[{ones}1 q42\nnext"), true, false), format!("{ones}1 q42\nnext"));
+    }
+
+    /// `itm_01MB5CZCGM4D8874P1HBQ4E4GY` M1: with no place to cut, a sequence
+    /// that runs past the edge goes whole, none of its end left.
+    #[test]
+    fn a_colour_code_across_the_edge_goes_whole() {
+        let presets = [RedactionPreset::PaymentCard];
+        for on in ["\x1b[1;32m", r"\u001b[1;32m", "\x1b[0 q"] {
+            // From ending right at the edge to starting on its last byte.
+            for pad in REDACTION_EDGE - on.len()..REDACTION_EDGE {
+                let cut = format!("{}{on}", "x".repeat(pad));
+                assert_eq!(trim_cut_edges(&format!("{cut}plain tail"), true, false), "plain tail", "{on:?} after {pad}");
+                for (said, want) in [
+                    ("plain, tail", "plain, tail"),
+                    ("4242 4242 4242 4242 cvc: 787 tail", "[redacted] cvc: [redacted] tail"),
+                    ("cvc: 787 or 4000-0566-5566-5556", "cvc: [redacted] or [redacted]"),
+                ] {
+                    assert_eq!(redact_output(&format!("{cut}{said}"), &presets, true, false), want, "{on:?} after {pad}");
+                }
+            }
+        }
+        // One the front cut split, past the edge by its backslashes alone.
+        let split = format!(r"{}u001b[1;32m", r"\".repeat(REDACTION_EDGE - 3));
+        assert_eq!(redact_output(&format!("{split}cvc: 787 tail"), &presets, true, false), "cvc: [redacted] tail");
+        // Cut at the back inside it too: nothing is left.
+        assert_eq!(trim_cut_edges(&format!("{}\x1b[1;32m", "x".repeat(REDACTION_EDGE - 2)), true, true), "");
+    }
+
+    /// `itm_01MB5CZCGM4D8874P1HBQ4E4GY` m1: a front cut whose first `,` is
+    /// inside a string turns no line after it inside out.
+    #[test]
+    fn a_cut_inside_a_string_ends_with_its_line() {
+        let front = |text: &str| redact_output(text, &[RedactionPreset::PaymentCard], true, false);
+        let line = r#"{"note": "card: 4242424242424242, thanks", "cvc": 123}"#;
+        let want = r#"{"note": "card: [redacted], thanks", "cvc": "[redacted]"}"#;
+        assert!(serde_json::from_str::<Value>(want).is_ok());
+        // The second leaves a backslash last on its line.
+        for first in [r#""note": "a, b", "cvc": 123}"#, r#""note": "a, b" \"#] {
+            let out = front(&format!("{first}\n{line}\n{line}\n"));
+            assert_eq!(out.split_once('\n').unwrap().1, format!("{want}\n{want}\n"), "{first:?}");
+        }
+        // Not cut: a line's stray `"` is that line's alone.
+        assert_eq!(redact_payment_cards(&format!("a 5\" pipe\n{line}")), format!("a 5\" pipe\n{want}"));
+    }
+
+    /// `itm_01MB56HTDW56PJ6DV6909YK58J` M1: a string the front cut split
+    /// never turns the strings after it inside out.
+    #[test]
+    fn a_string_split_by_a_front_cut_keeps_the_json_after_it() {
+        let front = |text: &str| redact_output(text, &[RedactionPreset::PaymentCard], true, false);
+        let out = front("partial\"}\n{\"note\": \"card: 4242424242424242, thanks\"}\n{\"card\": {\"cvc\": 123}}\n");
+        assert_eq!(out, "\n{\"note\": \"card: [redacted], thanks\"}\n{\"card\": {\"cvc\": \"[redacted]\"}}\n");
+        for line in out.lines().filter(|line| !line.is_empty()) {
+            assert!(serde_json::from_str::<Value>(line).is_ok(), "{line}");
+        }
+        assert_eq!(front(r#"4242", "cvc": 123, "ok": true}"#), r#" "cvc": "[redacted]", "ok": true}"#);
+        // A match in the piece dropped does not move what is read after it.
+        assert_eq!(front(r#"4242424242424242", "number": 4242424242424242}"#), r#" "number": "[redacted]"}"#);
+        // Not cut at the front: read from the start, as before.
+        let whole = r#"{"note": "card: 4242424242424242, thanks", "cvc": 123}"#;
+        let want = r#"{"note": "card: [redacted], thanks", "cvc": "[redacted]"}"#;
+        assert_eq!(redact_payment_cards(whole), want);
+        assert_eq!(redact_output(whole, &[RedactionPreset::PaymentCard], false, true), want);
+    }
+
     /// #20157 m4b: `npm_package` is on the wire only when named; an older
     /// hub's step (none) and a newer hub's extra fields read cleanly.
     #[test]
@@ -17922,9 +18476,68 @@ mod tests {
         assert_eq!(bare.format, SecretConfigFormat::Yaml, "yaml when left out");
         assert_eq!([SecretConfigFormat::Yaml, SecretConfigFormat::Json, SecretConfigFormat::Toml].map(SecretConfigFormat::extension), ["yaml", "json", "toml"]);
         assert_eq!(filed.secret_config_file.as_ref().unwrap().file_name(), "config.yaml");
-        assert_eq!(contabo().flag_words("/r/config.yaml"), v(&["--config", "/r/config.yaml"]));
-        assert_eq!(SecretConfigFileSpec { flag: "--config=".into(), ..contabo() }.flag_words("/r/config.yaml"), v(&["--config=/r/config.yaml"]));
+        assert_eq!(config_flag_words(&contabo().flag, "/r/config.yaml"), v(&["--config", "/r/config.yaml"]));
+        assert_eq!(config_flag_words("--config=", "/r/config.yaml"), v(&["--config=/r/config.yaml"]));
         assert_eq!(contabo().secret_envs().collect::<Vec<_>>(), vec!["CNTB_OAUTH2_CLIENT_SECRET", "CNTB_OAUTH2_PASSWORD"]);
+    }
+
+    fn conftest() -> PinnedConfigFileSpec {
+        PinnedConfigFileSpec { flag: "--config-file".into(), extension: "toml".into(), content: String::new() }
+    }
+
+    /// `itm_01MA5TKEHPPHYTZ38Y4XRV0RAG`: a run with a pinned config file goes
+    /// only to a node that says `integration_pinned_config_file`, an agent's
+    /// call, a probe and an owner's step alike; a node that writes secret
+    /// ones alone is never sent it.
+    #[test]
+    fn a_pinned_config_file_needs_its_own_feature() {
+        assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_PINNED_CONFIG_FILE_FEATURE));
+        let plain = IntegrationRunSpec { integration_id: "conftest".into(), profile: "default".into(), program: "conftest".into(), ..IntegrationRunSpec::default() };
+        let pinned = IntegrationRunSpec { pinned_config_file: Some(conftest()), ..plain.clone() };
+        assert!(!plain.needs_pinned_config_file_feature() && pinned.needs_pinned_config_file_feature());
+        assert!(!pinned.needs_secret_config_file_feature() && !pinned.needs_runtime_v3_feature() && !pinned.needs_profiles_v2_feature(), "its own feature, never another's");
+        for op in [
+            IntegrationOp::Exec { run: pinned.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
+            IntegrationOp::OwnerStep { run: pinned.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
+            IntegrationOp::Probe { run: pinned.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() },
+        ] {
+            assert!(op.needs_pinned_config_file_feature() && !op.needs_secret_config_file_feature(), "{op:?}");
+        }
+        let wire = serde_json::to_value(&pinned).unwrap();
+        assert_eq!(wire["pinned_config_file"], json!({ "flag": "--config-file", "extension": "toml" }), "an empty text is left out");
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), pinned);
+        assert!(serde_json::to_value(&plain).unwrap().get("pinned_config_file").is_none(), "left out when there is none");
+        assert_eq!(conftest().file_name(), "config.toml");
+        assert_eq!((plain.config_file_flag(), pinned.config_file_flag()), (None, Some("--config-file")));
+        assert_eq!(IntegrationRunSpec { secret_config_file: Some(contabo()), ..plain }.config_file_flag(), Some("--config"));
+    }
+
+    #[test]
+    fn a_pinned_config_files_flag_extension_and_text_are_held() {
+        assert_eq!(pinned_config_spec_check(&conftest()), Ok(()));
+        for good in ["toml", "yaml", "json", "ini", "rc", "json5", &"a".repeat(PINNED_CONFIG_EXTENSION_MOST)] {
+            assert!(pinned_config_extension_check(good).is_ok(), "{good:?}");
+        }
+        for bad in ["", ".toml", "TOML", "to ml", "to/ml", "to\\ml", "tar.gz", "..", "toml\n", "t\0", "é", &"a".repeat(PINNED_CONFIG_EXTENSION_MOST + 1)] {
+            assert!(pinned_config_extension_check(bad).is_err(), "{bad:?}");
+        }
+        for good in ["", "a = 1\n", "[a]\r\n\tb = \"é\"\n", &"x".repeat(PINNED_CONFIG_FILE_BYTES_MOST)] {
+            assert!(pinned_config_content_check(good).is_ok());
+        }
+        assert!(pinned_config_content_check(&"x".repeat(PINNED_CONFIG_FILE_BYTES_MOST + 1)).unwrap_err().contains("at most"));
+        for bad in ["a\0b", "a\u{1b}[31m", "a\u{85}b"] {
+            assert!(pinned_config_content_check(bad).unwrap_err().contains("control character"), "{bad:?}");
+        }
+        assert!(pinned_config_spec_check(&PinnedConfigFileSpec { flag: "--config-file /etc".into(), ..conftest() }).unwrap_err().contains("not a config file flag"));
+        assert!(pinned_config_spec_check(&PinnedConfigFileSpec { extension: "../x".into(), ..conftest() }).is_err());
+        assert!(pinned_config_spec_check(&PinnedConfigFileSpec { content: "\0".into(), ..conftest() }).is_err());
+        // A run is held to whichever it has, and never has both.
+        let run = IntegrationRunSpec { pinned_config_file: Some(conftest()), ..IntegrationRunSpec::default() };
+        assert_eq!((run.config_file_check(), IntegrationRunSpec::default().config_file_check()), (Ok(()), Ok(())));
+        let both = IntegrationRunSpec { secret_envs: v(&["CNTB_OAUTH2_CLIENT_SECRET", "CNTB_OAUTH2_PASSWORD"]), secret_config_file: Some(contabo()), ..run };
+        assert!(both.config_file_check().unwrap_err().contains("never both"));
+        assert!(IntegrationRunSpec { pinned_config_file: None, ..both.clone() }.config_file_check().is_ok());
+        assert!(IntegrationRunSpec { pinned_config_file: None, secret_envs: Vec::new(), ..both }.config_file_check().unwrap_err().contains("none of this profile's secrets"));
     }
 
     #[test]
@@ -17996,7 +18609,7 @@ mod tests {
     #[test]
     fn a_caller_never_passes_a_secret_config_files_flag() {
         let spec = contabo();
-        let refused = |caller: &[&str]| secret_config_flag_override(&spec, &[], &[], &v(caller)).is_some();
+        let refused = |caller: &[&str]| config_flag_override(&spec.flag, &[], &[], &v(caller)).is_some();
         for caller in [&["--config", "x"][..], &["--config=x"], &["--CONFIG=x"], &["--Config", "x"], &["get", "instances", "--config", "/tmp/x"], &["--", "--config", "x"], &["get", "--", "--config=x"]] {
             assert!(refused(caller), "{caller:?}");
         }
@@ -18004,15 +18617,15 @@ mod tests {
             assert!(!refused(caller), "{caller:?}");
         }
         // The profile's own words and the manifest's are never the caller's.
-        assert!(secret_config_flag_override(&spec, &v(&["--config", "/p"]), &v(&["--config=/m"]), &v(&["get"])).is_none());
-        let rule = secret_config_flag_override(&spec, &[], &[], &v(&["--config=x"])).unwrap();
+        assert!(config_flag_override(&spec.flag, &v(&["--config", "/p"]), &v(&["--config=/m"]), &v(&["get"])).is_none());
+        let rule = config_flag_override(&spec.flag, &[], &[], &v(&["--config=x"])).unwrap();
         assert_eq!(blocked_flag_reason(&rule, "Contabo"), "the flag `--config` is blocked for Contabo");
         let short = SecretConfigFileSpec { flag: "-c".into(), ..contabo() };
         for caller in [&["-c", "x"][..], &["-xc"], &["-cx"], &["-c=x"], &["--", "-c"]] {
-            assert!(secret_config_flag_override(&short, &[], &[], &v(caller)).is_some(), "{caller:?}");
+            assert!(config_flag_override(&short.flag, &[], &[], &v(caller)).is_some(), "{caller:?}");
         }
-        assert!(secret_config_flag_override(&short, &[], &[], &v(&["-C", "--config"])).is_none(), "a short flag's case is its own");
-        assert!(secret_config_flag_override(&SecretConfigFileSpec { flag: "--config=".into(), ..contabo() }, &[], &[], &v(&["--config", "x"])).is_some());
+        assert!(config_flag_override(&short.flag, &[], &[], &v(&["-C", "--config"])).is_none(), "a short flag's case is its own");
+        assert!(config_flag_override("--config=", &[], &[], &v(&["--config", "x"])).is_some());
     }
 
     /// Tricky values each format must write so a reader reads them back as
@@ -19422,5 +20035,73 @@ mod tests {
         ] {
             assert_eq!((op.copies_from(), op.profile_scope()), (None, own), "{op:?}");
         }
+    }
+
+    #[test]
+    fn a_key_aligned_with_spaces_or_tabs_still_has_its_value_scrubbed() {
+        let card = |text: &str| redact_payment_cards(text);
+        // Columns padded past KEY_GAP_MOST with plain spaces and tabs (Review 2 residual).
+        let spaces30 = " ".repeat(30);
+        let spaces25 = " ".repeat(25);
+        let tabs26 = "\t".repeat(26);
+        for (text, gone) in [
+            (format!("cvc:{spaces30}123\n"), "123"),
+            (format!("\"cvc\":{spaces25}\"123\""), "123"),
+            (format!("CVV ={tabs26}4567"), "4567"),
+            (format!("card_number:{spaces30}4242 4242 4242 4241"), "4241"),
+            (format!("| cvc{spaces30}| 123{spaces30}|"), "123"),
+            (format!("cvc{}:{} 321", "\t \t".repeat(10), " \t".repeat(20)), "321"),
+        ] {
+            let out = card(&text);
+            assert!(!out.contains(gone) && out.contains(CARD_REDACTED), "{text:?} -> {out:?}");
+        }
+        assert_eq!(card(&format!("cvc ={spaces30}123")), format!("cvc ={spaces30}[redacted]"));
+        assert_eq!(card(&format!("cvc:{spaces30}123")), format!("cvc:{spaces30}\"[redacted]\""), "a bare value after `:` reads as JSON's, as unpadded");
+        assert_eq!(card("cvc: 123"), "cvc: \"[redacted]\"");
+        let padded = format!("{{\"cvc\":{spaces25}\"123\", \"cvv\":{spaces30}987}}");
+        let out = card(&padded);
+        let read: Value = serde_json::from_str(&out).expect("still JSON");
+        assert_eq!((read["cvc"].as_str(), read["cvv"].as_str()), (Some(CARD_REDACTED), Some(CARD_REDACTED)), "{out}");
+
+        // Prose still keeps its digits, padded or not: no `:`, `=`, `|` or line end.
+        for kept in [format!("cvc{spaces30}123"), "cvc 123".to_owned(), "the cvc field is 3 digits: see 123".to_owned(), format!("the cvc{spaces30}field: 123")] {
+            assert_eq!(card(&kept), kept, "{kept:?} is kept");
+        }
+        // Spaces don't count toward KEY_GAP_MOST, but other bytes still do,
+        // and padding past KEY_PAD_MOST is no gap.
+        let quotes = format!("cvc:{}123", "'".repeat(KEY_GAP_MOST));
+        assert_eq!(card(&quotes), quotes, "more than KEY_GAP_MOST quotes is no gap");
+        let at_most = format!("cvc{}{}123", ":".repeat(KEY_GAP_MOST), " ".repeat(KEY_PAD_MOST));
+        assert!(!card(&at_most).contains("123"), "KEY_GAP_MOST bytes and KEY_PAD_MOST spaces is still a gap");
+        let too_far = format!("cvc:{}123", " ".repeat(KEY_PAD_MOST + 1));
+        assert_eq!(card(&too_far), too_far, "more than KEY_PAD_MOST spaces is no gap");
+    }
+
+    #[test]
+    fn a_json_escaped_ansi_sequence_ends_a_word() {
+        let card = |text: &str| redact_payment_cards(text);
+        for (text, want) in [
+            (r#"{"msg":"\u001b[1m4242424242424242"}"#, r#"{"msg":"\u001b[1m[redacted]"}"#),
+            (r#"{"msg":"\u001B[31;1m4242424242424242\u001b[0m"}"#, r#"{"msg":"\u001B[31;1m[redacted]\u001b[0m"}"#),
+            (r#"{"msg":"\u001b[1;32m4000 0566 5566 5556\u001b[0m done"}"#, r#"{"msg":"\u001b[1;32m[redacted]\u001b[0m done"}"#),
+            (r#"{"msg":"CVC: \u001b[1m123\u001b[0m"}"#, r#"{"msg":"CVC: \u001b[1m[redacted]\u001b[0m"}"#),
+            (r#"{"msg":"\u001b[1mcvc: 123"}"#, r#"{"msg":"\u001b[1mcvc: [redacted]"}"#),
+            (r#"{"msg":"\\\u001b[1m4242424242424242"}"#, r#"{"msg":"\\\u001b[1m[redacted]"}"#),
+        ] {
+            let out = card(text);
+            assert_eq!(out, want, "{text}");
+            assert!(serde_json::from_str::<Value>(&out).is_ok(), "{text} -> {out}: JSON is not corrupted");
+        }
+        // A literal backslash (`\\u001b`) is no escape: `1m4242...` is a word.
+        for kept in [r#"{"msg":"\\u001b[1m4242424242424242"}"#, r#"{"msg":"\\u001B[31;1m4242424242424242"}"#, r#"{"msg":"\\\\u001b[1m4242424242424242"}"#, r#"\u001b4242424242424242x"#] {
+            assert_eq!(card(kept), kept, "{kept:?} is kept");
+        }
+        // Still bounded: a sequence past CSI_BODY_MOST parameters is none.
+        let long = format!(r#"\u001b[{}m4242424242424242"#, "1".repeat(CSI_BODY_MOST + 1));
+        assert_eq!(card(&long), long);
+        let at_most = format!(r#"\u001b[{}m4242424242424242"#, ";".repeat(CSI_BODY_MOST));
+        assert!(card(&at_most).ends_with(CARD_REDACTED), "{at_most:?}");
+        let raw_long = format!("cvc: \x1b[{}m123", "1".repeat(CSI_BODY_MOST + 1));
+        assert_eq!(card(&raw_long), raw_long, "a raw sequence past CSI_BODY_MOST stops the gap");
     }
 }

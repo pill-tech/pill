@@ -1364,6 +1364,13 @@ mod tests {
                 assert!(why.contains("runtime.remote_browser is only for audited built-in packages Pill ships"), "{tier} {built_in}: {why}");
             }
         }
+        // Nor is a pinned config file, whose text approving it never shows.
+        let mut pinned = good.clone();
+        pinned["profiles"] = json!({ "multi_profile": false, "isolation": "xdg_env", "pinned_config_file": { "flag": "--config", "extension": "toml", "content": "x = 1" } });
+        for leniency in [Leniency::New, Leniency::Kept] {
+            let why = custom_entry_as(&pinned.to_string(), &built_ins, leniency).unwrap_err();
+            assert!(why.contains(pill_plugin::integration::PINNED_CONFIG_FILE_BUILT_IN_ONLY), "{why}");
+        }
         // A release's own caps are an audited built-in's alone: a plugin of
         // the owner's keeps a machine's defaults, however modest its ask.
         for (field, bytes) in [("max_download_bytes", 768u64 * 1024 * 1024), ("max_unpacked_bytes", 2048 * 1024 * 1024)] {

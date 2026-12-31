@@ -47,7 +47,7 @@ mod warm;
 
 pub use codec::Packing;
 pub use conn::{TERMINAL_BYTES_MOST, TERMINAL_FRAMES_MOST};
-pub use feed::{Config, DirectLine, DirectMessage, Feed, FromFeed, Held, LineEnded, LinePush, Stats, ToFeed, WeakFeed, BOARD_FRAME_MOST, DELIVERABLES_PLACES_MOST, SECRET_INTAKE_FRAME_MOST, SECRET_INTAKE_IDLE, SECRET_INTAKE_LINES};
+pub use feed::{Config, DirectHear, DirectLine, DirectMessage, DirectSay, Feed, FromFeed, Held, LineEnded, LinePush, Stats, ToFeed, WeakFeed, BOARD_FRAME_MOST, DELIVERABLES_PLACES_MOST, SECRET_INTAKE_FRAME_MOST, SECRET_INTAKE_IDLE, SECRET_INTAKE_LINES};
 pub use mirror::notice_listed;
 pub use needs::{BoardChangedRead, Commands, DeviceNotice, Devices, Fut, Listening, Needs, PageText, PairWaits, PictureData, Pieces, Read, Rewrites, Rows, Since, Who, Whole};
 pub use warm::Warmth;

@@ -56,8 +56,8 @@ export const panels = english("panels", {
   // Home's first steps.
   "steps.title": "Set up Pill",
   "steps.guide": "Setup guide",
-  "steps.connect": "Connect a harness",
-  "steps.setUp": "Set up a harness",
+  "steps.connect": "Choose an AI",
+  "steps.setUp": "Connect AI",
   "steps.ready": "Ready",
   "steps.notAdded": "Couldn't add {name}",
   // The kit's parts that come later: the context menu, a sealed field, a stepper.

@@ -345,9 +345,9 @@ async fn turns_fetching_at_once_ask_the_hub_a_few_pieces_at_once_in_all() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A line to the hub that stands.
-fn up() -> bool {
-    true
+/// A line to the hub that stands, and brings bytes all the while.
+fn up() -> Option<Instant> {
+    Some(Instant::now())
 }
 
 /// A hub that is never to be asked for a bundle whole.
@@ -647,10 +647,10 @@ async fn an_archive_cut_off_is_not_waited_for_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Once the hub welcomes the node anew, an archive cut off with the line, or
-/// refused, is asked for again; one the line was too slow for is not,
-/// however often it comes back.
-#[tokio::test]
+/// Once the hub welcomes the node anew, an archive cut off with the line,
+/// refused, or given up before it had its time is asked for again; one the
+/// line was too slow for is not, however often it comes back.
+#[tokio::test(start_paused = true)]
 async fn only_an_archive_the_line_was_too_slow_for_is_not_asked_for_on_the_next() {
     let dir = scratch("packed-redialled");
     let blobs = Blobs::default();
@@ -664,38 +664,66 @@ async fn only_an_archive_the_line_was_too_slow_for_is_not_asked_for_on_the_next(
     let packed = Packed::new(archive(&said(&notes, &blobs)));
     // No file to be had by itself, so that the bundle is not here after.
     let none = Blobs::default();
-    let line = AtomicBool::new(true);
-    let up = || line.load(Ordering::SeqCst);
-    let given_up = Duration::from_millis(100);
+    // How the line does from when the archive is asked for: whether it is
+    // known to stand, and when it goes silent, if it does.
+    let (line, silent) = (AtomicBool::new(true), Mutex::new(None::<Instant>));
+    let heard = || line.load(Ordering::SeqCst).then(|| silent.lock().unwrap().map_or_else(Instant::now, |at| at.min(Instant::now())));
+    let cut_in = |after: Duration| {
+        silent.lock().unwrap().get_or_insert(Instant::now() + after);
+    };
     type Asked = std::pin::Pin<Box<dyn Future<Output = Result<SkillBundlePiece, String>>>>;
     type Hub<'a> = Box<dyn Fn(&Cache, ReadSkillBundle) -> Asked + 'a>;
     let quiet = || -> Asked { Box::pin(std::future::pending()) };
     let says = |said: Result<SkillBundlePiece, String>| -> Asked { Box::pin(std::future::ready(said)) };
-    // How the hub answers, what becomes of the line meanwhile, and whether
-    // the archive is asked for again on the next one.
-    let ways: Vec<(&str, Hub, bool)> = vec![
-        ("given up with its turn, the line standing", Box::new(|_, _| quiet()), false),
-        ("not answered in time, the line standing", Box::new(|_, _| says(Err("the hub did not answer within 20 s".into()))), false),
-        ("its first piece alone in time", Box::new(|_, req| if req.offset == 0 { says(packed.answer(req)) } else { quiet() }), false),
+    // As [`ask`] ends a read not answered.
+    let late = || -> Asked {
+        Box::pin(async {
+            tokio::time::sleep(PIECE_WITHIN).await;
+            Err("the hub did not answer within 20 s".into())
+        })
+    };
+    let (turn, soon) = (LAY_OUT_WITHIN, Duration::from_millis(900));
+    // How the hub answers and what becomes of the line meanwhile, how long
+    // the turn waits, and whether the archive is asked for again on the next
+    // line.
+    let ways: Vec<(&str, Hub, Duration, bool)> = vec![
+        ("given up with its turn, the line standing", Box::new(|_, _| quiet()), turn, false),
+        ("not answered in time, the line standing", Box::new(|_, _| late()), turn, false),
+        ("its first piece alone in time", Box::new(|_, req| if req.offset == 0 { says(packed.answer(req)) } else { late() }), turn, false),
+        ("not answered in time, the hub last heard some way in", Box::new(|_, _| {
+            cut_in(Duration::from_secs(15));
+            late()
+        }), turn, false),
+        ("not answered, the line silent since it was asked", Box::new(|_, _| {
+            cut_in(Duration::ZERO);
+            late()
+        }), turn, true),
+        ("given up with its turn, the line silent since its first piece", Box::new(|_, req| if req.offset == 0 { says(packed.answer(req)) } else {
+            cut_in(Duration::from_secs(1));
+            quiet()
+        }), turn, true),
+        ("its turn stopped soon after", Box::new(|_, _| quiet()), soon, true),
+        ("its turn stopped just short of its time", Box::new(|_, _| quiet()), PIECE_WITHIN - Duration::from_millis(100), true),
         ("given up, the line gone", Box::new(|_, _| {
             line.store(false, Ordering::SeqCst);
             quiet()
-        }), true),
+        }), turn, true),
         ("not answered, the line gone", Box::new(|_, _| {
             line.store(false, Ordering::SeqCst);
-            says(Err("the hub is not connected".into()))
-        }), true),
+            late()
+        }), turn, true),
         ("given up, the line gone and back meanwhile", Box::new(|cache, _| {
             cache.hub_packs(true);
             quiet()
-        }), true),
-        ("refused", Box::new(|_, req| says(Ok(SkillBundlePiece { id: req.id, bundle_hash: req.bundle_hash, error: Some("not kept whole".into()), ..SkillBundlePiece::default() }))), true),
+        }), turn, true),
+        ("refused", Box::new(|_, req| says(Ok(SkillBundlePiece { id: req.id, bundle_hash: req.bundle_hash, error: Some("not kept whole".into()), ..SkillBundlePiece::default() }))), turn, true),
     ];
-    for (n, (what, hub, again)) in ways.iter().enumerate() {
+    for (n, (what, hub, within, again)) in ways.iter().enumerate() {
         let cache = Cache::new(dir.join(n.to_string()));
         cache.hub_packs(true);
         line.store(true, Ordering::SeqCst);
-        let cut = tokio::time::timeout(given_up, cache.ensure_fetched(&notes, |req| std::future::ready(none.answer(req)), |req| hub(&cache, req), up)).await;
+        *silent.lock().unwrap() = None;
+        let cut = tokio::time::timeout(*within, cache.ensure_fetched(&notes, |req| std::future::ready(none.answer(req)), |req| hub(&cache, req), heard)).await;
         assert!(!matches!(cut, Ok(Ok(_))), "{what}");
         line.store(true, Ordering::SeqCst);
         // Welcomed anew, before every turn.
@@ -707,6 +735,37 @@ async fn only_an_archive_the_line_was_too_slow_for_is_not_asked_for_on_the_next(
         cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), |req| std::future::ready(packed.answer(req)), up).await.unwrap();
         assert_eq!((packed.asked.load(Ordering::SeqCst) > packs, blobs.asked.load(Ordering::SeqCst) == files), (*again, *again), "{what}");
         assert!(cache.unpacked().asked.is_empty(), "{what}: forgotten once it is here");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An archive's time runs from when it is first asked for: one that waited
+/// long for its turn to ask, other fetches' pieces ahead of it, and was given
+/// up soon after (or never asked for at all) is not taken for too slow.
+#[tokio::test(start_paused = true)]
+async fn an_archive_waiting_for_its_turn_to_ask_is_not_taken_for_slow() {
+    let dir = scratch("packed-waiting");
+    let blobs = Blobs::default();
+    let (notes, _) = bundle(&blobs);
+    let name = skill_cache_name(&notes.bundle_hash).unwrap();
+    for (n, (what, held_for, asks)) in [("asked for late", LAY_OUT_WITHIN - Duration::from_secs(1), 1), ("never asked for", LAY_OUT_WITHIN * 2, 0)].into_iter().enumerate() {
+        let cache = Cache::new(dir.join(n.to_string()));
+        cache.hub_packs(true);
+        let asked = AtomicUsize::new(0);
+        let quiet = |_: ReadSkillBundle| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<Result<SkillBundlePiece, String>>()
+        };
+        let others = async {
+            let held = cache.pieces.acquire_many(PIECES_AT_ONCE as u32).await.unwrap();
+            tokio::time::sleep(held_for).await;
+            drop(held);
+        };
+        let turn = tokio::time::timeout(LAY_OUT_WITHIN, cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), quiet, up));
+        let ((), cut) = tokio::join!(others, turn);
+        assert!(cut.is_err(), "{what}");
+        assert_eq!(asked.load(Ordering::SeqCst), asks, "{what}");
+        assert_eq!(cache.unpacked().asked.get(&name), Some(&false), "{what}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

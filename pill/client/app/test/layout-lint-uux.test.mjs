@@ -827,7 +827,7 @@ test("New project's ring check fires when capsules are on and the ring is missin
   const p = await page(1440, 900);
   try {
     const walk = async (ring, capsules = true) => {
-      const sheet = `${ring}<input class="np-name"><button class="np-tile">Icon</button><div class="np-role" data-role="hive"><button class="u-mp-chip">Model</button></div><div class="np-role"></div><button class="u-sheet-x">Close</button>`;
+      const sheet = `${ring}<input class="np-name"><button class="np-tile">Icon</button><div class="np-fold"><button class="u-fold-t" aria-expanded="false">Team</button></div><button class="u-sheet-x">Close</button>`;
       await p.run(`(() => {
         location.hash = '#/';
         document.documentElement.dataset.mode = 'ink';
@@ -838,7 +838,12 @@ test("New project's ring check fires when capsules are on and the ring is missin
         document.querySelector('.npr').onclick = () => {
           const s = add('u-sheet np-sh', ${JSON.stringify(sheet)});
           s.querySelector('.np-tile').onclick = () => add('np-ik top', '<button class="ikc">a</button><button class="ikc">b</button><button class="ikc">c</button>');
-          s.querySelector('.u-mp-chip').onclick = () => add('u-mp top', '<input class="u-mp-in">');
+          // Its roles are there only once its team is opened, as the sheet's own are.
+          s.querySelector('.u-fold-t').onclick = (e) => {
+            e.currentTarget.setAttribute('aria-expanded', 'true');
+            e.currentTarget.insertAdjacentHTML('afterend', '<div class="np-role" data-role="hive"><button class="u-mp-chip">Model</button></div><div class="np-role"></div>');
+            s.querySelector('.u-mp-chip').onclick = () => add('u-mp top', '<input class="u-mp-in">');
+          };
           s.querySelector('.u-sheet-x').onclick = () => s.remove();
         };
         return true;
@@ -857,10 +862,10 @@ test("New project's ring check fires when capsules are on and the ring is missin
         shot: async () => {},
       };
       const findings = [];
-      assert.equal(await newProjectViews(app, "1440x900", findings, null), 4, "all four views audited");
+      assert.equal(await newProjectViews(app, "1440x900", findings, null), 5, "all five views audited");
       return findings.filter((f) => f.rule === "missing-view");
     };
-    const said = ["just opened", "named", "its icon picker", "Hive's model picker"].map((what) => ({ view: `New project, ${what} [1440x900 ink]`, rule: "missing-view", detail: "capsules are on, and the sheet has no ring" }));
+    const said = ["just opened", "its team open", "named", "its icon picker", "Hive's model picker"].map((what) => ({ view: `New project, ${what} [1440x900 ink]`, rule: "missing-view", detail: "capsules are on, and the sheet has no ring" }));
     assert.deepEqual(await walk('<div class="cft-ring" style="height:272px"></div>'), [], "a whole ring");
     assert.deepEqual(await walk(""), said, "no ring");
     assert.deepEqual(await walk('<div class="cft-ring" style="height:0"></div>'), said, "a ring 0px tall");
@@ -1892,9 +1897,9 @@ test("M2-M3: updateOfflineViews says a landing that failed and skips it, and say
 
 test("every walk clears its mode's earlier shots as the mode starts, so no skip leaves one behind", () => {
   const text = readFileSync(LINT, "utf8");
-  // Wherever a walk starts a mode, it clears that mode's shots first: the main walk all of them, the mobile app's update, Wave B, the setup guide's two, low-bandwidth mode and the Terminal's their own.
+  // Wherever a walk starts a mode, it clears that mode's shots first: the main walk all of them, the mobile app's update, a project's Overview, Wave B, the setup guide's two, low-bandwidth mode and the Terminal's their own.
   const starts = [...text.matchAll(/\n(\s*)MODE = mode;\n\s*([^\n]*)/g)].map((m) => m[2]);
-  assert.deepEqual(starts, ["clearModeShots(mode, \"09o-mobile-ota-\");", "clearModeShots(mode, \"10b-int-\");", "clearModeShots(mode, \"10d-perm-\");", "clearModeShots(mode, \"10f-low-\");", "clearModeShots(mode, \"10e-past-\");", "clearModeShots(mode, \"10c-term-\");", "clearModeShots(mode);"]);
+  assert.deepEqual(starts, ["clearModeShots(mode, \"09o-mobile-ota-\");", "clearModeShots(mode, \"10g-overview-\");", "clearModeShots(mode, \"10b-int-\");", "clearModeShots(mode, \"10d-perm-\");", "clearModeShots(mode, \"10f-low-\");", "clearModeShots(mode, \"10e-past-\");", "clearModeShots(mode, \"10c-term-\");", "clearModeShots(mode);"]);
   // The mobile app's update's are all `09o-mobile-ota-`, at the two widths it is drawn at, as the main walk takes them:
   // never `09o-` alone, which the setup guide's are too.
   const slugs = (body) => [...body.matchAll(/"(09o-mobile-ota-[^"]*)"\]/g)].map((m) => m[1]);

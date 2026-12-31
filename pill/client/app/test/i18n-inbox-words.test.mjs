@@ -46,6 +46,17 @@ test("what acts on a refusal by its words does so in every language", () => {
     "BANK 已有 32 个网站，达到单个登录项的上限。请将网站留空，或在设置的保险库中移除一个。",
     "BANK 已有 32 個網站，達到單一登入資訊的上限。請將網站留空，或在設定的保險庫中移除一個。",
   ]);
+  const past = (reason) => each(() => Refusal.secretRefusal(reason, null, { name: "BANK", who: "Hive", exists: true }).words);
+  assert.deepEqual(past("a custom secret has at most 16 fields, and with those kept already this one has more: keep it under a new name"), [
+    "With what BANK already holds, this is over 16 fields. Hive has to ask for another name.",
+    "加上 BANK 已有的内容，超出 16 个字段的上限。Hive 需要换一个名称。",
+    "加上 BANK 已有的內容，超出 16 個欄位的上限。Hive 需要換一個名稱。",
+  ]);
+  assert.deepEqual(past("a secret is at most 64 KiB, and with what is kept already this one is more"), [
+    "With what BANK already holds, this is over 64 KB. Use a shorter value.",
+    "加上 BANK 已有的内容，超出 64 KB 上限。请使用更短的值。",
+    "加上 BANK 已有的內容，超出 64 KB 上限。請使用較短的值。",
+  ]);
 });
 
 test("a toast names what was answered, its quotes the region's, a verb the title opens with said once", () => {

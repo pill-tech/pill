@@ -606,12 +606,17 @@ function Overview(props: { go: GoTo }): JSX.Element {
 // ------------------------------------------------------------ the area
 
 export function IsolatedVmsArea(props: AreaProps): JSX.Element {
-  const alone = () => vms().machines().length === 1;
+  /** The only machine there is. While they are not all in, the one it last was: never the first of those that are. */
+  const only = createMemo<string>((was) => (vms().loaded() ? (vms().machines().length === 1 ? str(vms().machines()[0]!.id) : "") : (was ?? "")));
   /** The machine whose settings are drawn: the address's, else the only one. */
-  const at = createMemo(() => props.path[0] ?? (alone() ? str(vms().machines()[0]!.id) : ""));
+  const at = createMemo(() => props.path[0] ?? only());
+  // Drawn once, it stays while what it draws is here: the machine, or any for the overview. They are not all in for a
+  // moment whenever one is added (its key comes before its row), a cloud sandbox's too, and through a reconnect's
+  // catch-up: a page put away then and drawn again would lose what is open on it, such as the exact limits.
+  const ready = createMemo<boolean>((was) => vms().loaded() || (was === true && vms().machines().some((n) => !at() || str(n.id) === at())));
   return (
     <div class="ivm">
-      <Show when={vms().loaded()} fallback={<Skeleton lines={6} />}>
+      <Show when={ready()} fallback={<Skeleton lines={6} />}>
         <Show
           when={at()}
           keyed
@@ -628,7 +633,7 @@ export function IsolatedVmsArea(props: AreaProps): JSX.Element {
             </Show>
           }
         >
-          {(id) => <MachineVms id={id} alone={alone()} />}
+          {(id) => <MachineVms id={id} alone={!!only()} />}
         </Show>
       </Show>
     </div>

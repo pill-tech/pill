@@ -23,3 +23,7 @@ memchr = "2"
 pill-workspace-hack = { path = "../workspace-hack" }
 # The hostile repository a pack is checked against (`sandbox_jobs`).
 pill-git-confine = { path = "../git-confine", features = ["testing"] }
+
+# A test's own CPU time (`sealed_args`), never the wall clock of a busy machine.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

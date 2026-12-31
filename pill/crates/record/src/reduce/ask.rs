@@ -8037,7 +8037,7 @@ mod member_ask_routing_tests {
         let theirs = desk.item(&b);
         let job = PartSpec::Change {
             of: Some(ChangeOf::Setting {
-                command: Box::new(Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(Default::default()), notify_on_end: None, node: None, folder: None })),
+                command: Box::new(Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(Default::default()), notify_on_end: None, node: None, folder: None, if_allowed: false })),
             }),
             before: String::new(),
             after: "Run `cargo test --locked` in a new sandbox, destroyed once it ends.".into(),

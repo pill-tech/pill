@@ -13,11 +13,13 @@ replay or forge a byte, and it cannot pose as the hub.
 This document is the full specification. `web/test/vectors.json` pins every
 byte of version 1: the Rust crates and the TypeScript client are both tested
 against it. `web/test/vectors-v2.json` pins version 2's handshake and frames
-the same way, for the Rust crates and a client that speaks version 2.
+the same way, for the Rust crates and a client that speaks version 2, and
+`web/test/vectors-v3.json` version 3's.
 
 - [Identity](#identity)
 - [Hub connection](#hub-connection-v1hubconnecthub_id)
 - [Device tunnel](#device-tunnel-v1tunnelhub_id)
+- [Regions](#regions)
 - [End-to-end encryption](#end-to-end-encryption)
 - [Cards](#cards-chub_idtoken)
 - [Pairing links](#pairing-links)
@@ -78,6 +80,11 @@ hub → relay   {"t":"auth","v":1,"origin":"https://pill.link","hub_key":"…","
 relay → hub   {"t":"welcome","v":1,"hub_id":"…","replaced":false,
                "limits":{"max_frame":17408,"window":65536,"max_streams":256,"ping_interval_ms":20000,"idle_timeout_ms":300000}}
 ```
+
+A relay that places hubs in [regions](#regions) adds the one this hub is
+in to `welcome`, as `"region":"weur"`. A relay without regions (the Rust
+relay) leaves the field out. A hub must take a `welcome` with or without
+it, and never refuse a relay over its value.
 
 `origin` is the **canonical origin of the relay the hub dialed**, never one
 the relay names: `scheme://host[:port]`, with the scheme `https` (for
@@ -258,6 +265,41 @@ the hub is connected and under its limits, the relay opens a stream to it
 - a text message from the device closes the tunnel with 1003, and an empty
   binary message with 4000.
 
+### The hello in the upgrade
+
+A device can send its [end-to-end hello](#end-to-end-encryption) with the
+WebSocket upgrade, so that the hub has it a round trip sooner:
+
+```text
+device → relay   Sec-WebSocket-Protocol: pill-link, plk2.<base64url of the hello>
+relay → device   Sec-WebSocket-Protocol: pill-link
+```
+
+The relay sends the hub `Open` and then the hello as the stream's first `Data`
+frame, charged as any other, and the hub cannot tell it from a hello that came
+as a message: no hub needs to know of this. The hub's reply is the device's
+first message, and the device must not send its hello again.
+
+- The name before the dot is `plk2` or `plk3`, the hello's own first four
+  bytes in lower case. A version 1 hello is never carried. A hello is at most
+  4,153 bytes.
+- `pill-link` in the answer means the hello was passed on, or that the tunnel
+  is being refused and closed, as with 4004. With no subprotocol in the
+  answer it was not: the device sends it as its first message.
+- An offer that names `pill-link` and is not exactly this is refused with HTTP
+  400. One that does not name it is ignored.
+
+**Only offer it to a relay that takes it.** Some browsers (Chromium) fail a
+WebSocket whose offered subprotocols go unanswered, so a relay from before this
+would be out of reach. A relay that takes hellos says `X-Pill-Relay-Hello: 1`
+on the upgrade's answer and on `GET /v1/hub/<hub_id>/status`, where a browser
+can read it. A device should give up on it again when dials that offer it keep
+failing, as the relay may have been rolled back.
+
+The relay learns nothing more this way: the hello is the same bytes it would
+have carried a moment later. It is in a header, never in the URL, because
+URLs end up in logs.
+
 **Hubs must time out unauthenticated tunnels.** Anyone who knows a
 `hub_id` can open streams to it, within the per-address and per-hub limits.
 A hub should close a stream whose device has not finished the end-to-end
@@ -278,6 +320,70 @@ that; faster closes the stream with 4029). So a healthy device whose Pill
 feed is quiet keeps its stream for as long as it likes; only a device that
 has gone silent altogether, or a hub that grants no credit for a whole
 idle timeout, loses it.
+
+## Regions
+
+The Cloudflare relay keeps each hub's connection in a place near the hub,
+its **region**: one of `wnam`, `enam`, `sam`, `weur`, `eeur`, `apac`, `oc`,
+`afr` and `me` (Cloudflare's location hints). Everything here is optional
+for a peer: one that knows nothing of regions reaches every hub, and the
+Rust relay, which has none, ignores `?r=` and names no region.
+
+**Where a hub is placed.** In the region it dials from, or the one it names
+with `?r=<region>` on `/v1/hub/connect/<hub_id>`. It is told in `welcome`
+(`region`) and in the `X-Pill-Relay-Region` header of the upgrade's answer.
+Devices are sent there only once the hub has proved its key: dialing a
+`hub_id` moves nothing. A hub that connects from another region moves, and
+its older connection is replaced as in any [takeover](#takeover) (4013, its
+streams 4012), so a hub is served from one region.
+
+**How a caller learns it.** The relay names the hub's region in
+`X-Pill-Relay-Region`, only when the hub is connected and has a region, on:
+
+- the 101 answer to `/v1/tunnel/<hub_id>`;
+- the answer to `GET /v1/hub/<hub_id>/status`, with
+  `Access-Control-Expose-Headers: X-Pill-Relay-Region`. A browser cannot
+  read the headers of a WebSocket upgrade, so a web client learns it here.
+
+The header is the relay's to send: one in a request counts for nothing.
+
+**The fast path: `?r=<region>`.** A caller that knows the region names it
+(`/v1/tunnel/<hub_id>?r=weur`), and the relay goes straight there with no
+lookup. The status, cards, downloads, MCP and push requests take it too.
+Without it the relay goes where the hub's directory last said it was. Each
+Worker isolate remembers that for 60 s from when it asked, and then asks
+again: no request makes the memory last longer, with `?r=` or without, and
+finding the hub by `?r=` adds nothing to it. Only when the directory cannot
+answer does the relay go by what the directory last said, however old, for
+that request alone: the next one asks the directory again.
+
+**A stale region still works.** `?r=` is a hint, never an instruction. When
+the hub is not in that region, the relay looks where it remembers the hub,
+then asks the hub's directory, and answers from where the hub is: a wrong
+hint costs extra hops, not the connection. The answer names the right
+region, which the caller then uses. A tunnel or status whose hinted region
+fails to answer is passed on the same way; a card, download or MCP request
+is not, as the hub may have acted on it already. A value that is not
+exactly one of the nine codes is treated as absent, never an error. A hub
+that is connected nowhere is offline as ever (4004, `{"online":false}`),
+and no region is named.
+
+A caller should replace the region it keeps when an answer names another.
+Leaving `?r=` out has the region looked up again within 60 s, under steady
+traffic too: an isolate goes by what the directory told it for no longer than
+that, except for a request the directory cannot answer (above). A caller that
+keeps naming a region is sent there for as long as a connection of the hub is
+found there.
+
+**What it tells, and to whom.** A region is a coarse, non-secret code for a
+part of the world, not an address or a city, and no key, token or content
+goes with it. Anyone who knows a `hub_id` can ask for its status, and so
+learn its region. That includes anyone handed a card, download or MCP link,
+which contains the id. Those answers do not carry the header themselves. A
+region weakens nothing the relay cannot see: the relay knows where a hub
+dials from anyway, the region is not part of any signature or key, and a
+relay that lies about it can at most delay or refuse a connection. What the
+relay stores of it is in the [threat model](#threat-model).
 
 ## End-to-end encryption
 
@@ -367,12 +473,105 @@ handshake. A relay can therefore force version 1 without closing anything:
 it rewrites the `PLK2` hello to a `PLK1` one with the same `e_c`, and the
 hub's signed version 1 reply is taken (or it closes the stream as a
 version 1 hub would). It can never force anything weaker than version 1. Through a relay, a `fragment` past 16 KiB also tells the device the
-relay announced frames that large: pill.link's, which holds 4 MiB a stream.
+relay announced frames that large: pill.link's, which holds 8 MiB a stream.
+
+### Version 3 (`PLK3`): early data
+
+Version 3 is version 2 with the device's first messages inside its hello, so
+that the hub's answer to them comes with its reply. They are sealed to a
+short-lived key the hub handed the device on an earlier stream:
+
+```text
+device → hub   HELLO = HEAD ‖ early
+               HEAD  = "PLK3" ‖ 0x01 ‖ e_c ‖ max_fragment (u32) ‖ ts (u64) ‖ id    (57 bytes)
+hub → device   REPLY = "PLK3" ‖ 0x02 ‖ e_h ‖ fragment (u32) ‖ taken (u8) ‖ sig     (106 bytes)
+```
+
+- `K` is the hub's **early key**, an X25519 public key, and `id` its name, 8
+  random bytes (["Early keys"](#early-keys), below).
+- `es = X25519(e_c, K)`, and `ee = X25519(e_c, e_h)`. An all-zero result of
+  either is refused.
+- `k = HKDF(salt = SHA-256("pill-link/v3/e2e-early" ‖ hub_key ‖ K ‖ HEAD),
+  ikm = es, info = "pill-link/v3 early", 32 bytes)`.
+- `early = AES-256-GCM(k, nonce = 0, aad = HEAD, messages)`, at most 4,096
+  bytes, where `messages` is 1 to 16 of `len (u32) ‖ message`. The zero nonce
+  is safe because `HEAD` holds a fresh `e_c`: a device never seals two hellos
+  with one ephemeral key.
+- `ts` is the device's clock, in milliseconds since 1970.
+- `taken` is 1 when the hub read the early messages, else 0. The device then
+  sends the same messages again, first, as ordinary frames.
+- `th = SHA-256("pill-link/v3/e2e-transcript" ‖ hub_key ‖ SHA-256(HELLO) ‖ e_h ‖ fragment ‖ taken)`
+  and `sig` as before, with `pill-link/v3/e2e-signature`: the hub proves its
+  long-term key as in every version.
+- `c2h`, `h2c` and `session_id` come from `salt = th` and `ikm = ee ‖ es` when
+  `taken` is 1, or `ikm = ee` when it is 0, with `pill-link/v3 …` labels. Frames
+  are version 2's, their associated data (`"PLK2"`) included.
+
+**A hub never refuses a device over its early data's key.** When it does not
+have the key `id` names, it cannot open `early`, answers `taken = 0`, and the
+handshake is done without it. When it does have the key, `early` must open:
+one that does not was changed on its way, and is refused as malformed.
+
+To a version 3 hello only a version 3 reply is an answer. A hub that does not
+know it refuses it as malformed (4000, "handshake failed"), and the device
+opens another stream with a `PLK2` hello. A device that has no key of the hub's
+says `PLK2` to begin with.
+
+#### Early keys
+
+A hub that takes early data makes a key as its process starts and a new one
+every 12 hours. It keeps the one before for 12 hours more, so it reads what was
+sealed to a key for 24 hours from when it made it, and then wipes the secret. By
+either of the machine's clocks: one that is set back, or that stands still while
+the machine sleeps, keeps no key longer.
+
+- **The secrets are only ever in the memory of that process.** They are written
+  nowhere and handed to nobody. A hub that starts again has new ones.
+- **The public half goes to a device inside a stream**, with its `id` and how
+  much longer the hub will read what is sealed to it. How is the hub's and the
+  device's own affair: Pill's hub says it in its `welcome` (`relay_early_key`).
+  A device must take it only from a stream on which this hub proved its
+  long-term key, and use it only for that hub. It should let it go when its time
+  is up by the device's own clock.
+- **A key that turns ends no stream.** No open stream depends on one, and none
+  is told of the next. A device whose key is gone spends one more round trip on
+  its next dial and learns the new one there.
+
+#### What early data is good for
+
+It is weaker than what follows the handshake, in two ways.
+
+- *It can be played again*, by the relay or anyone who recorded it, while the
+  key lives. So a hub reads early data only when `ts` is within 60 s of its
+  clock, which for this never goes back, and it has not read a hello with this
+  `e_c` and `ts` before. It remembers each one it read until `ts` is more than
+  60 s old, and reads none rather than forget one while its memory is full.
+  Otherwise it answers `taken = 0`.
+
+  Each hello is read once at most, by the one process that made its key. A hub
+  that started again does not have the key, whatever its clock says now, and nor
+  do two processes that hold one hub key for a moment (an upgrade) have each
+  other's. Only a copy of a running hub's memory (a snapshot of its machine,
+  started twice) could read one again. **A hub must still act on nothing in early
+  data that may not happen twice**: Pill's hub takes a hello and reads there,
+  never a command, and closes the stream on anything else. Whoever plays a hello
+  again learns nothing from the answer, which is sealed to a key only the device
+  holds.
+- *Its forward secrecy comes a day late.* Until the hub wipes `K`'s secret,
+  someone who takes it out of the running hub's memory can read early data
+  sealed to it, a device's token included. After that nobody can. **The hub's
+  long-term key opens none of it**, then or later, and neither key opens what
+  follows the handshake, which also needs `ee`.
+
+A device whose early data is refused again and again under one key should stop
+sending any until the hub hands it another: its clock is most likely wrong.
 
 ### What the relay sees
 
 The two ephemeral public keys, the signature, the `hub_id`, the fragment
-size a version 2 stream agreed, and the sizes and timing of frames. Nothing
+size a version 2 or 3 stream agreed, in a version 3 hello the device's clock and
+the `id` of the early key it was given (one for all of a hub's devices at a
+time), whether early data was read, and the sizes and timing of frames. Nothing
 else.
 
 ## Cards (`/c/{hub_id}/{token}`)
@@ -913,10 +1112,10 @@ https://<relay>/pair/<hub_id>#k=<hub_key>&t=<token>
 
 | Endpoint | Answer |
 | --- | --- |
-| `WS /v1/hub/connect/{hub_id}` | the hub's connection (legacy `/v1/hub/connect` on the Rust relay only) |
-| `WS /v1/tunnel/{hub_id}` | a device's tunnel |
+| `WS /v1/hub/connect/{hub_id}[?r=<region>]` | the hub's connection (legacy `/v1/hub/connect` on the Rust relay only); `X-Pill-Relay-Region` on relays with [regions](#regions) |
+| `WS /v1/tunnel/{hub_id}[?r=<region>]` | a device's tunnel, its hello [in the upgrade](#the-hello-in-the-upgrade) or not; `X-Pill-Relay-Region` as above, and `X-Pill-Relay-Hello: 1` |
 | `GET /healthz` | `{"hubs":N,"ok":true,"protocol":1,"tunnels":M,"version":"0.1.0"}`: counts only, never an id |
-| `GET /v1/hub/{hub_id}/status` | `{"online":true\|false}`, rate-limited per address, `Access-Control-Allow-Origin: *`, `no-store` |
+| `GET /v1/hub/{hub_id}/status[?r=<region>]` | `{"online":true\|false}`, rate-limited per address, `Access-Control-Allow-Origin: *`, `no-store`; `X-Pill-Relay-Region` and `X-Pill-Relay-Hello` as above, exposed to browsers |
 | `GET /pair/{hub_id}` | redirect or page, as above |
 | `GET /secret/{hub_id}` | redirect or script-free page, as above; `no-store`, `Content-Security-Policy: default-src 'none'; …`, rate-limited per address |
 | `GET`/`HEAD`/`POST /c/{hub_id}/{token}[/…]` | a card, answered by the hub ([above](#cards-chub_idtoken)); rate-limited per address |
@@ -992,9 +1191,10 @@ instances behind one name would each see only their own hubs.
 
 `cf/` is the same protocol on Cloudflare Workers: a stateless Worker
 answers plain HTTP and hands each hub connection, tunnel and status lookup
-to a Durable Object per `hub_id` (`idFromName(hub_id)`), which holds the
-hub's WebSocket and every tunnel to it on the **WebSocket Hibernation
-API**. What it changes for peers:
+to one Durable Object, which holds the hub's WebSocket and every tunnel to
+it on the **WebSocket Hibernation API**. The object is the hub's own in its
+[region](#regions) (named `<region>:<hub_id>`); the one named by the
+`hub_id` alone keeps which region that is. What it changes for peers:
 
 - **The hub must dial `/v1/hub/connect/<hub_id>`**: the object is picked
   by the path. The legacy path answers HTTP 400.
@@ -1002,7 +1202,8 @@ API**. What it changes for peers:
   timer.** An idle hub with idle tunnels lets its object hibernate: no
   wakes, no duration billed. The hub's RFC 6455 pings are answered by the
   edge without waking it (above). Alarms are one-shot: a hub's 10 s auth
-  timeout, a liveness probe, and the expiry of the hub's takeover bucket.
+  timeout, a liveness probe, the expiry of the hub's takeover bucket, and
+  another try at news of a hub's move that did not arrive.
 - **A quiet hub is probed when someone needs it.** The edge answering
   the heartbeat means the object cannot tell a live quiet hub from one
   that vanished without closing. When a tunnel opens or the hub's status
@@ -1020,14 +1221,17 @@ API**. What it changes for peers:
 - **Flow control is the same on the wire, and so is backpressure.**
   Credit for hub → device data comes back only as the bytes leave the
   device socket's send buffer (`bufferedAmount`), coalesced into one
-  `Window` per half window, so a device that stops reading holds at most
+  `Window` per quarter window, so a device that stops reading holds at most
   one window, and loses its stream (4008, "the device is not reading")
   when nothing drains for the write timeout (45 s). Device frames that
-  arrive without credit, or while the hub socket has 1 MiB unsent, wait
+  arrive without credit, or while the hub socket has 8 MiB unsent, wait
   in the object's memory instead of being held back over TCP, which a
-  Worker cannot do: at most 1 MiB per stream, and 4 MiB for everything
-  held for one hub in both directions (past that, 4029). A hub that
-  grants nothing for the idle timeout loses the stream (4008, "the hub
+  Worker cannot do: at most 8 MiB per stream and 12 MiB per hub, and
+  apart from those 28 MiB per hub of what has yet to drain to devices
+  (past any of them, 4029). `welcome` announces an 8 MiB `window` (device →
+  hub); `Open` gives the hub 4 MiB toward the device, or down to 2 MiB when
+  its other streams hold the rest, and later grants raise it to 8 MiB. A
+  hub that grants nothing for the idle timeout loses the stream (4008, "the hub
   is not reading"); a hub socket that drains nothing for the write
   timeout is dropped (4014, "the hub is not reading") and its tunnels
   get 4012. A `bufferedAmount` the relay cannot read (not a finite
@@ -1062,13 +1266,17 @@ network):**
   encrypted under keys from an X25519 exchange the relay is not party to.
 - *Integrity and order*: frames are authenticated with implicit counters,
   so tampering, truncation without `CLOSE`, replay, reordering and
-  reflection all fail.
+  reflection all fail. A version 3 hello played again is answered, and what it
+  says early is not read again.
 - *Hub authenticity*: the device verifies the hub's Ed25519 signature over
   the transcript against the key from its pairing link. A relay that swaps
   either ephemeral key, or routes the device to a different hub, fails the
   handshake.
 - *Forward secrecy*: ephemeral keys per stream. Stealing the hub's long-term
-  key later does not open recorded streams. It does let the thief pose as
+  key later does not open recorded streams, what a
+  [version 3](#version-3-plk3-early-data) hello says early included. That part
+  alone is open, for the day its [early key](#early-keys) lives, to someone who
+  takes that key out of the running hub's memory. It does let the thief pose as
   the hub from then on, so keep it like any server key.
 - *Hub registration*: only the holder of a hub's private key can register
   as that `hub_id`; challenges are single-use and time-bounded, and the
@@ -1083,10 +1291,16 @@ network):**
   connect to them, from which addresses, and how much they send. The Rust
   relay logs only short id prefixes and stores nothing on disk. The
   Cloudflare relay writes no logs of its own and has Workers Logs turned
-  off, but it does keep, per `hub_id`, a Durable Object (named by the
-  id) whose storage holds the hub's takeover rate-limit bucket (a count
-  and a time) until it is full again, about 30 s after the hub's last
-  connection, plus pending one-shot alarms. Cloudflare itself sees every
+  off, but it does keep, per `hub_id`, Durable Objects (named by the id,
+  or by a region and the id). The one with the connection stores the hub's
+  takeover rate-limit bucket (a count and a time) until it is full again,
+  about 30 s after the hub's last connection, plus pending one-shot alarms
+  and, after a move, the regions the hub left until they have been told.
+  The one named by the id alone keeps the hub's last
+  [region](#regions), how many times it moved and when it last connected,
+  and, after a move, the regions it left until the object it moved to has
+  them (or they have been told).
+  Cloudflare itself sees every
   request (full hub ids in URLs) and may keep platform logs and analytics
   outside the relay's control.
 - *Device authentication*: the handshake authenticates the hub only. The hub

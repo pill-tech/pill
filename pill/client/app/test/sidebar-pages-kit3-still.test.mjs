@@ -1,7 +1,7 @@
 // Sidebar Pages, kit 3 (wiki `architecture/sidebar-pages/kit-3-workbench/rollout-and-lint` §9): what it adds to kit.css
-// moves nothing already made. Every stock Built-In View is drawn twice in real Chromium, over the sample it
+// moves nothing already made. Every stock Built-In View made for kit 2 is drawn twice in real Chromium, over the sample it
 // carries, by the shipped assembler: with the kit's sheet cut where kit 3 begins, and with all of it. Desktop (a mouse) and phone (a
-// finger), Dark and Light: 224 pairs, each held to 3 levels of 255 a channel. That much is the browser's own noise: a View
+// finger), Dark and Light: four pairs a View, each held to 3 levels of 255 a channel. That much is the browser's own noise: a View
 // drawn twice with one sheet differs by up to 2, and which one does changes from run to run. One has two pictures of its
 // own, whichever sheet it has: `video_production.delivery_matrix` on a desk in Dark, nine pixels of a line's end by 14
 // (15 of 100 pairs with one sheet on both sides). So a pair further apart is drawn again, and stands only if the View has a
@@ -27,7 +27,9 @@ const AT = ALL.indexOf("/* ── Kit 3: the workbench.");
 const MOST = 3;
 const N = "0123456789abcdef0123456789abcdef";
 const T = "fedcba9876543210fedcba9876543210";
-const VIEWS = packages();
+const STOCK = packages();
+/** Those made for kit 2. One made for kit 3 is drawn by its rules, and is not the same without them. */
+const VIEWS = STOCK.filter((v) => v.manifest.kit === 2);
 /** How many more times a pair further apart than that is drawn, to tell the browser's own two pictures from a change. */
 const AGAIN = 4;
 /** More Views than this over it are no accident: none is drawn again. */
@@ -90,13 +92,14 @@ function apart(a, b) {
 const nearest = (these, those) => these.flatMap((a) => those.map((b) => apart(a, b))).reduce((x, y) => (y.most < x.most ? y : x));
 
 test("the sheet is cut where kit 3 begins, and what is left is the kit as it was", () => {
-  assert.equal(VIEWS.length, 56);
+  assert.ok(STOCK.length >= 56, `${STOCK.length} stock Views`);
+  assert.ok(STOCK.every((v) => [2, 3].includes(v.manifest.kit)));
   assert.ok(AT > 50_000 && !ALL.slice(0, AT).includes("data-kit") && ALL.slice(AT).includes(".u-wb"));
 });
 
 for (const [frame, pointer, width, height] of [["desk", "fine", 1180, 856], ["phone", "coarse", 390, 740]])
   for (const mode of ["dark", "light"])
-    test(`the 56 stock Views are drawn the same with kit 3's rules as without: ${frame}, ${mode}`, async () => {
+    test(`the ${VIEWS.length} stock Views of kit 2 are drawn the same with kit 3's rules as without: ${frame}, ${mode}`, async () => {
       const context = await browser.newContext({ viewport: { width, height }, hasTouch: pointer === "coarse", reducedMotion: "reduce" });
       // One hour for every View, so a time it says is the same in both pictures.
       await context.clock.setFixedTime(new Date("2026-12-28T15:00:00Z"));
@@ -134,7 +137,7 @@ for (const [frame, pointer, width, height] of [["desk", "fine", 1180, 856], ["ph
       }
       const off = said.filter((s) => s.most > 0).sort((a, b) => b.most - a.most);
       console.log(`  ${frame} ${mode}: ${said.length} pairs, ${said.length - off.length} the same to the byte, the rest by ${off[0]?.most ?? 0} of 255 at most${off.length ? ` (${off.map((s) => `${s.view} ${s.most}/${s.pixels}px`).join(", ")})` : ""}`);
-      assert.equal(said.length, 56);
+      assert.equal(said.length, VIEWS.length);
       assert.deepEqual(errors, []);
       assert.ok(Math.min(...said.map((s) => s.words)) > 40, "each drew its words");
       assert.deepEqual(said.filter((s) => s.most > MOST).map(({ view, most, pixels }) => ({ view, most, pixels })), []);

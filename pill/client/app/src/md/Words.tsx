@@ -23,6 +23,7 @@ import type { PictureMode } from "./imageRef";
 import { markLists } from "./lists";
 import { caretIn, cellHook, todoHook } from "./ownWay";
 import { hubWikiReader, imageCacheState, inlineImages, resetImageCache, setAttachmentReader, setWikiAssetReader } from "./LocalImage";
+import { webHref } from "./webLinks";
 import { hashRefLinks, markEntities, refreshChip, resayChips } from "../attach/entityMarks";
 import { entityLeft } from "../attach/entities";
 import { the } from "../sync";
@@ -273,6 +274,9 @@ const WIKI: HtmlOptions = {
   urlTransform: urlTransform(false, "wiki"),
   components: { img: imgHook, ...HOOKS },
 };
+
+/** Words of a page on the web (`base`, its address, read on each paint): its links lead to pages alone, never to a file or into the app (`webLinks.ts`). */
+const webWords = (base: () => string): HtmlOptions => ({ ...BASE, urlTransform: (url: string, key: "href" | "src") => (key === "src" ? null : webHref(url, base())) });
 
 /** A code block's language, as its fence said it; none for a bare fence, which the renderer names "text". */
 export const langOf = (block: HTMLElement): string => {
@@ -558,6 +562,11 @@ export function Words(props: {
   project?: string;
   stillImages?: boolean;
   /**
+   * The words are a page's on the web: its address, "" where that is not known. Its relative and `#` links are read from
+   * it, and none is a file's or the app's own (`webLinks.ts`). Left out, links are as they always were.
+   */
+  web?: string;
+  /**
    * Where notes on a picture opened from these words go (`LocalImage` `noteTo`): an ask's answer, a page's own notes, a
    * Markdown deliverable's notes, or a thread's draft; null, only shown. Left out, as the words' kind always said.
    */
@@ -715,8 +724,10 @@ export function Words(props: {
       root.classList.remove("plain");
       const thread = props.thread;
       const wiki = props.wiki;
+      const web = props.web !== undefined;
       let hub: HtmlOptions | null = null;
-      if (wiki) pictures = inlineImages(() => "", () => false, owner, () => props.wiki ?? wiki);
+      if (web) pictures = undefined;
+      else if (wiki) pictures = inlineImages(() => "", () => false, owner, () => props.wiki ?? wiki);
       else if (thread && inThread(root)) pictures = inlineImages(() => props.thread ?? thread, () => props.messageable !== false, owner, undefined, { noteTo: () => props.noteTo });
       else if (props.hubImages) {
         const project = () => props.project ?? "";
@@ -733,12 +744,12 @@ export function Words(props: {
         });
       }
       const options: HtmlOptions = {
-        ...(wiki ? WIKI : (hub ?? (pictures ? PICTURES : BASE))),
+        ...(web ? webWords(() => props.web ?? "") : wiki ? WIKI : (hub ?? (pictures ? PICTURES : BASE))),
         ...(props.id ? { idPrefix: `${props.id}-` } : {}),
       };
       // How these words are read, for what is kept of them (`wordsCache.ts`): the options above by name, and whether a
       // project's wiki pictures may be drawn, as that is asked on each paint.
-      const kind = () => (wiki ? "wiki" : hub ? `hub${props.project ? "+" : ""}` : pictures ? "thread" : "words");
+      const kind = () => (web ? `web ${props.web ?? ""}` : wiki ? "wiki" : hub ? `hub${props.project ? "+" : ""}` : pictures ? "thread" : "words");
       const given = { ...options, ...(plugins ? { plugins } : {}) };
       r = m.dom(root, given, keptFormatter(kind, given, m.html));
       r.connect();
@@ -784,7 +795,7 @@ export function Words(props: {
       return;
     }
     // An entity the hub linked is drawn from its in-app form: the renderer keeps no `pill-ref://` address.
-    const text = hashRefLinks(props.text);
+    const text = props.web === undefined ? hashRefLinks(props.text) : props.text;
     const streaming = !!props.live;
     if (hasCode(text)) highlighter();
     // Once, as the reply ends, and before its last words are drawn: the thread is still where the reader has it.
@@ -843,13 +854,13 @@ export function Words(props: {
 // outside; and how attachments are read.
 if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) {
   (globalThis as { __pillWords?: unknown }).__pillWords = {
-    mount(el: HTMLElement, first: { text: string; live?: boolean; thread?: string; messageable?: boolean; class?: string; hubImages?: boolean; project?: string; wiki?: string; stillImages?: boolean; noteTo?: PictureNotesTo }) {
+    mount(el: HTMLElement, first: { text: string; live?: boolean; thread?: string; messageable?: boolean; class?: string; hubImages?: boolean; project?: string; wiki?: string; stillImages?: boolean; web?: string; noteTo?: PictureNotesTo }) {
       let set: ((p: typeof first) => void) | null = null;
       let cur = first;
       const stop = render(() => {
         const [p, setP] = createSignal(first, { ownedWrite: true });
         set = setP;
-        return <Words text={p().text} live={p().live} thread={p().thread} messageable={p().messageable} class={first.class} hubImages={first.hubImages} project={p().project} wiki={first.wiki} stillImages={first.stillImages} noteTo={p().noteTo} />;
+        return <Words text={p().text} live={p().live} thread={p().thread} messageable={p().messageable} class={first.class} hubImages={first.hubImages} project={p().project} wiki={first.wiki} stillImages={first.stillImages} web={p().web} noteTo={p().noteTo} />;
       }, el);
       return {
         set: (next: Partial<typeof first>) => {

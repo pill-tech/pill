@@ -209,10 +209,17 @@ export interface ModelPickerProps {
   disabled?: boolean;
   /** Where it opens: under the control unless it sits low on the screen, as a composer's chip does ("top"). */
   side?: "top" | "bottom";
-  /** `away`: its chip had stepped out and nothing else took the focus, so the focus has no chip to go back to. */
-  onClose?: (away: boolean) => void;
-  /** Handed the picker's own open, for a caller that opens it without a press on its chip (the composer's `/model`). */
-  opener?: (open: () => boolean) => void;
+  /**
+   * `away`: its chip had stepped out and nothing else took the focus, so the focus has no chip to go back to. `left`: the
+   * address changed under it: nobody closed it, so the focus is not to be moved for it.
+   */
+  onClose?: (away: boolean, left?: boolean) => void;
+  /**
+   * Handed the picker's own open, for a caller that opens it without a press on its chip (the composer's `/model`).
+   * `mine`: the caller moves the focus itself once it closes (`onClose`), so ui-sdk, which would give it back to what had
+   * it before (the words, and a phone's keyboard with them), moves none.
+   */
+  opener?: (open: (mine?: boolean) => boolean) => void;
   /** What it stands on while its chip is not drawn (`useStand`). */
   stand?: () => HTMLElement | null | undefined;
   class?: string;
@@ -258,10 +265,12 @@ const drawn = (el: HTMLElement | null | undefined) => !!el?.getClientRects().len
  * What an open popover stands on when its chip is not drawn, as a narrow composer's is not while there is something to
  * send: `other()`, the composer itself. Undefined while the chip is drawn (it stands on that), and for a phone's sheet,
  * which stands on nothing. A chip that steps out under an open popover hands it over; it then stays there until it
- * closes, so it never moves back under the pointer.
+ * closes, so it never moves back under the pointer. Only where what it stands on goes itself (the last queued message
+ * sent, its strip with it) is `other()` asked again.
  */
 export function useStand(open: () => boolean, chip: () => HTMLElement | null | undefined, other: () => HTMLElement | null | undefined): () => HTMLElement | undefined {
   const [gone, setGone] = createSignal<boolean | null>(null, { ownedWrite: true });
+  const [lost, setLost] = createSignal(0, { ownedWrite: true });
   createEffect(open, (o) => {
     const el = o ? chip() : null;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -275,10 +284,19 @@ export function useStand(open: () => boolean, chip: () => HTMLElement | null | u
     return () => (seen.disconnect(), setGone(null));
   });
   // Kept while it goes: it leaves from where it stood.
-  return createMemo((was?: HTMLElement): HTMLElement | undefined => {
+  const stand = createMemo((was?: HTMLElement): HTMLElement | undefined => {
     if (!open()) return was;
+    lost();
     return !phone() && (gone() ?? !drawn(chip())) ? (untrack(other) ?? undefined) : undefined;
   });
+  createEffect(() => (open() ? stand() : undefined), (el) => {
+    if (!el || typeof ResizeObserver === "undefined") return;
+    // With nothing else to stand on it keeps what it had: the popover goes with its row (`useUnseen`).
+    const seen = new ResizeObserver(() => void (!drawn(el) && untrack(other) && setLost((n) => n + 1)));
+    seen.observe(el);
+    return () => seen.disconnect();
+  });
+  return stand;
 }
 
 /**
@@ -339,6 +357,8 @@ export function staysUp(o: boolean, why: { reason: string; cancel?: () => void }
 export function ModelPicker(props: ModelPickerProps): JSX.Element {
   const favs = props.favs ?? useMemberFavs();
   const [open, setOpen] = createSignal(false);
+  // Said as it opens, not as it closes: a popover that goes with its chip is read for it no more.
+  const [mine, setMine] = createSignal(false, { ownedWrite: true });
   const sources = () => props.allowSource === true;
   const rowsNow = () => {
     const all = (typeof props.rows === "function" ? props.rows() : props.rows) ?? [];
@@ -419,11 +439,12 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     });
     seen.observe(el);
   };
-  const shut = (o: boolean, why?: { reason: string; cancel?: () => void }) => {
+  const shut = (o: boolean, why?: { reason: string; cancel?: () => void }, left = false) => {
     if (staysUp(o, why, () => props.stand?.())) return;
     const change = openChange(untrack(open), o);
     if (!change) return;
     if (change === "open") {
+      setMine(false);
       at = null;
       docked = null;
       found = null;
@@ -436,12 +457,13 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
       take();
     }
     setOpen(o);
-    if (change === "close") props.onClose?.(stoodAway(stand, why));
+    if (change === "close") props.onClose?.(!left && stoodAway(stand, why), left);
   };
   // Opened by its caller (`/model`): as a press on its chip would, never while it is turned off.
-  untrack(() => props.opener)?.(() => {
+  untrack(() => props.opener)?.((own = false) => {
     if (props.disabled) return false;
     shut(true);
+    setMine(own);
     return true;
   });
   // Sized to the rows it opened on, whenever they are set while it is open: the box may be made (`ref`) before the
@@ -454,8 +476,8 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
       if (was && !was.length && rs.length) placeWhole();
     },
   );
-  // K18: it closes when the address changes under it.
-  onAddressChange(() => untrack(open) && shut(false));
+  // K18: it closes when the address changes under it. Said as such: nobody closed it (thread/Picker.tsx `shutPlaces`).
+  onAddressChange(() => untrack(open) && shut(false, undefined, true));
   useUnseen(open, panel, () => untrack(open) && shut(false));
   // Beside its chip, it is seen going back toward it (its rows go as it closes, so its picture does). The phone's sheet
   // is the library's, with its own way out.
@@ -504,6 +526,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
         anchor={stand()}
         style={standWidth()}
         initialFocus={phone() ? "content" : ".u-mp-q"}
+        finalFocus={mine() ? "none" : "trigger"}
         aria-label={boxLabel()}
         ref={(el: HTMLElement) => {
           box = el;

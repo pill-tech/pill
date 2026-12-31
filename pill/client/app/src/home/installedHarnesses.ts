@@ -25,8 +25,9 @@ export const known =
 
 /**
  * Each installed harness once, signed in when any machine says so; none the workspace has, never the test one, never
- * a tool read for its usage alone (Memory's, not setup's), and only those `allowed` says Pill supports (by default
- * the harnesses it ships). An older machine also names harnesses Pill does not ship (Devin, Hermes, Cursor): never
+ * a tool read for its usage alone (Memory's, not setup's), never one whose version Pill rules out (`error` beside a
+ * `version`), which its first use installs anew (one that said no version still runs: the node's `runs_on_machine`),
+ * and only those `allowed` says Pill supports (by default the harnesses it ships). An older machine also names harnesses Pill does not ship (Devin, Hermes, Cursor): never
  * offered.
  */
 export function installedHarnesses(
@@ -39,7 +40,7 @@ export function installedHarnesses(
     for (const h of (machine.harnesses as Array<Record<string, unknown>> | undefined) ?? []) {
       const harness = text(h.harness);
       const key = squash(harness);
-      if (!h.installed || h.usage_only === true || !key || key === TEST_HARNESS || !allowed(harness) || has(harness)) continue;
+      if (!h.installed || (h.error && h.version) || h.usage_only === true || !key || key === TEST_HARNESS || !allowed(harness) || has(harness)) continue;
       out.set(key, { harness, signedIn: !!h.signed_in || !!out.get(key)?.signedIn });
     }
   }

@@ -1037,4 +1037,14 @@ fn an_opencode_config_the_gateway_cannot_run_on_is_refused_as_it_is_saved() {
         assert_eq!(saved["result"]["replayed"] == json!(true), replayed, "{saved}");
         assert_eq!(settings_of(&mut client, "opencode")[OPENCODE_CONFIG], json!("{\"theme\":\"dark\"}"));
     }
+    // Its `opencode.jsonc` too, which may have comments.
+    const JSONC: &str = "file.{home}/xdg/config/opencode/opencode.jsonc";
+    let set = |id: &str, body: &str| json!({ "do": "command", "name": "harness.set", "id": id, "args": { "harness": "opencode", "settings": { JSONC: body } } });
+    let refused = client.ask(set("oc-4", "{\"theme\": "));
+    assert_ne!(refused["ok"], json!(true), "{refused}");
+    assert!(refused.to_string().contains("opencode.jsonc"), "{refused}");
+    assert!(settings_of(&mut client, "opencode").get(JSONC).is_none());
+    let saved = client.ask(set("oc-5", "// mine\n{\"theme\":\"dark\",}"));
+    assert_eq!(saved["ok"], json!(true), "{saved}");
+    assert_eq!(settings_of(&mut client, "opencode")[JSONC], json!("// mine\n{\"theme\":\"dark\",}"));
 }

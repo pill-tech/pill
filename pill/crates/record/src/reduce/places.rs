@@ -181,8 +181,9 @@ pub(crate) fn turn_off_hub(ctx: &mut Ctx) -> R<Output> {
 }
 
 /// What an earlier hub left in the record, put right each time the hub
-/// starts: how many rows changed. It reads whole tables and the jobs'
-/// events, so it is a start's alone, never a refresh's on a hub at work.
+/// starts: how many rows changed. It reads whole tables (of the jobs and
+/// their events, only what is new since the last start), so it is a start's
+/// alone, never a refresh's on a hub at work.
 fn put_right_at_start(ctx: &mut Ctx) -> R<usize> {
     // A project made before every project had its fixed rules page is given
     // one.

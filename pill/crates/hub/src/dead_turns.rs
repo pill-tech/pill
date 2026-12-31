@@ -291,7 +291,7 @@ mod tests {
     }
 
     fn action(seq: u64) -> EntryFrame {
-        piece(seq, seq, Some(EntryBody::Action { label: "board_read".into(), state: pill_proto::transcript::ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }), None)
+        piece(seq, seq, Some(EntryBody::Action { label: "board_read".into(), state: pill_proto::transcript::ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }), None)
     }
 
     fn failed(error: &str) -> Option<(DeadEnd, String)> {

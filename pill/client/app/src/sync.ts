@@ -1505,3 +1505,11 @@ export async function readIntegrationSessionFrames(session_id: string, limit?: n
 export function stopIntegrationSession(session_id: string) {
   return send("integration.session_stop", { session_id });
 }
+
+/**
+ * A cloud sandbox's screen taken over by the member (`human`), or handed back to its agent: sent from memory only, never
+ * kept. Who drives it then is the session's row's to say, not the answer's.
+ */
+export function takeOverIntegrationSession(session_id: string, mode: "human" | "agent") {
+  return send("integration_session.takeover", { session_id, mode });
+}

@@ -137,12 +137,10 @@ code{font:var(--t-code)}
 /* buttons: quiet by default (a tone step). The filled one is the main button of an ask, and of nothing else */
 .btn{display:inline-grid;place-items:center;flex:none;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--step);color:var(--text);font:var(--t-ui);white-space:nowrap}
 .scr .btn.pri{background:var(--button);color:var(--on-button)}
-.btn:hover,.chip:hover{opacity:.84}
 .btn:active,.chip:active,.ib:active{transform:translateY(1px)}
 .ib{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2)}
 .ib:hover{background:var(--step);color:var(--text)}
 .scr .ib.tn{background:var(--step);color:var(--text)}
-.scr .ib.tn:hover{opacity:.84}
 .ic.sq{fill:currentColor;stroke:none}
 /* the chip: as .ic above, 9c's later fixes win where both boards reach */
 .chip{display:inline-flex;align-items:center;gap:6px;flex:none;max-width:calc(100% + 8px);height:32px;margin:0 -4px;padding:0 4px 0 8px;border:4px solid transparent;border-radius:999px;background:var(--step) padding-box;color:var(--text);font:var(--t-ui);white-space:nowrap}
@@ -303,7 +301,6 @@ pre.out{padding:16px;border-radius:12px;background:var(--panel);color:var(--text
 
 /* helpers: one block while it runs, one line each when done */
 .hp{display:grid;gap:4px;justify-items:start}
-button.hb:hover{opacity:.84}
 .hb-n{padding:0 0 2px 18px}
 .hand b{font-weight:600;color:var(--text)}
 .hand{display:grid;padding:0 0 0 18px;color:var(--text-2)}
@@ -343,7 +340,7 @@ button.hb:hover{opacity:.84}
 .chips{display:none;gap:4px;min-width:0}
 .sendc{display:inline-flex;align-items:center;gap:4px;margin-left:auto}
 /* Send is the one filled button of the composer, and only when there is something to send */
-.scr .comp:has(textarea:not(:placeholder-shown)) .snd{background:var(--button);color:var(--on-button)}
+.scr .comp:has(textarea:not(:placeholder-shown)) .snd{background:var(--button);color:var(--on-button);--u-wash:var(--u-wash-pri)}
 @container (min-width:640px){.tools{display:inline-flex}.chips{display:flex}}
 
 /* ---------- queued messages: a strip joined to the top of the composer and of the composer's own surface. Its header

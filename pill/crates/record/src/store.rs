@@ -781,6 +781,24 @@ const STALE_WAKE_CAUSES: &[&str] = &["stale-wake:", "turn-end-stale-wake:"];
 /// events [`SqliteStore::stale_woken_threads`] walks.
 const STALE_WOKEN_EVENTS_MOST: i64 = 64;
 
+/// Of `asks`, the ids of those the thread `reader` does not see
+/// (`reduce::sight::Viewer::sees_ask`), its sight worked out once for them
+/// all, and not at all for none.
+fn asks_unseen<'a>(ctx: &Ctx, reader: &Thread, asks: impl IntoIterator<Item = &'a Ask>) -> R<std::collections::HashSet<AskId>> {
+    let mut unseen = std::collections::HashSet::new();
+    let mut viewer = None;
+    for ask in asks {
+        let viewer = match &mut viewer {
+            Some(viewer) => viewer,
+            none => none.insert(reduce::sight::Viewer::thread(ctx, reader)?),
+        };
+        if !viewer.sees_ask(ctx, ask)? {
+            unseen.insert(ask.id.clone());
+        }
+    }
+    Ok(unseen)
+}
+
 fn fnv1a(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.as_bytes() {
@@ -1221,6 +1239,7 @@ impl SqliteStore {
         schema::create_timed(&conn, &mut laps, check)?;
         schema::verify(&conn)?;
         crate::reduce::remote::keep_said_off(&conn)?;
+        crate::reduce::registry::unquote_told(&conn)?;
         laps.lap("verify");
         let (rev, seq) = last(&conn)?;
         laps.lap("last");
@@ -3029,6 +3048,13 @@ impl SqliteStore {
         Ok(ctx::list::<pill_proto::Job>(&self.conn, crate::reduce::job::KEPT_SANDBOX, &[Sql::Text(sandbox.to_owned())])?)
     }
 
+    /// The jobs that made a sandbox for a screen of the hub's own accord
+    /// (`Job::for_screen`), not said destroyed yet: whose the hub destroys
+    /// once no screen has it.
+    pub fn sandboxes_kept_for_screens(&self) -> Result<Vec<pill_proto::Job>, StoreError> {
+        Ok(ctx::list::<pill_proto::Job>(&self.conn, crate::reduce::job::KEPT_FOR_SCREENS, &[])?)
+    }
+
     /// The milliseconds left, at `now`, of the sandbox `sandbox` jobs kept
     /// on `provider` for a bounded time, as `job`, taken already, is held to
     /// it: by the keepers `job.start` weighs for who asked for it
@@ -4013,6 +4039,12 @@ impl SqliteStore {
         refusable(done)
     }
 
+    /// How Memory's curated tier is: in use, or out of use for damage, and
+    /// what damage left in the record. Never an error.
+    pub fn curated_health(&self) -> crate::curated::CuratedHealth {
+        crate::curated::health(&self.conn)
+    }
+
     /// [`Self::curated`] of what a search or a read by ids found: the
     /// documents whose words are there, the next open told where one's are
     /// not.
@@ -4038,6 +4070,19 @@ impl SqliteStore {
         self.curated_found(crate::curated::search(&self.conn, reach, &terms, kinds, after, before, limit))
     }
 
+    /// One page of [`Self::curated_search`], for a caller that leaves out
+    /// more than `reach` does and reads on for others in their places
+    /// ([`crate::curated_filled`]): at most `most`, past the best `past`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn curated_search_page(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], after: Option<Millis>, before: Option<Millis>, past: u32, most: u32) -> Result<crate::curated::CuratedPage<crate::curated::CuratedHit>, StoreError> {
+        let terms = recall_terms(words);
+        let (page, damage) = self.curated(crate::curated::search_page(&self.conn, reach, &terms, kinds, after, before, past, most))?;
+        if let Some(err) = &damage {
+            crate::curated::note_damage(&self.conn, self.reader, err);
+        }
+        Ok(page)
+    }
+
     /// The documents named by `ids` (`<kind>:<row id>`, three at most) of
     /// `kinds`, said within `[after, before)`, each only where `reach` lets
     /// it in, held in SQL as [`Self::curated_search`] holds what it finds:
@@ -4056,6 +4101,16 @@ impl SqliteStore {
         self.curated(crate::curated::catalogue(&self.conn, reach, &terms, kinds, newest, matched))
     }
 
+    /// One page of the documents a [`Self::curated_catalogue`] is made of,
+    /// in the order `of` says: those of the `most` past the first `past`
+    /// that `reach` lets in, as [`Self::curated_search_page`] gives a
+    /// search's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn curated_catalogue_page(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], of: crate::curated::CatalogueOf, past: u32, most: u32) -> Result<crate::curated::CuratedPage<crate::curated::CatalogueEntry>, StoreError> {
+        let terms = recall_terms(words);
+        self.curated(crate::curated::catalogue_page(&self.conn, reach, &terms, kinds, of, past, most))
+    }
+
     /// Every superseded document of `kinds` `reach` lets in whose newer
     /// document it lets in too, at most `limit`, newest first.
     pub fn curated_superseded(&self, reach: &crate::curated::CuratedReach, kinds: &[&str], limit: u32) -> Result<Vec<crate::curated::Superseded>, StoreError> {
@@ -4067,7 +4122,36 @@ impl SqliteStore {
     /// along its chain that `reach` lets in (every hop held to it in SQL,
     /// cycle-safe and bounded): only those named are read.
     pub fn curated_superseded_for(&self, reach: &crate::curated::CuratedReach, doc_ids: &[String], pages: &[(ProjectId, String)]) -> Result<Vec<crate::curated::Superseded>, StoreError> {
-        self.curated(crate::curated::superseded_for(&self.conn, reach, doc_ids, pages))
+        self.curated_superseded_seen(reach, doc_ids, pages, &mut |_| Ok(true))
+    }
+
+    /// [`Self::curated_superseded_for`], each chain stopped before the first
+    /// newer document `sees` says its reader does not see (asked by its id,
+    /// `<kind>:<row id>`): what `reach` cannot say of it, as of an ask that
+    /// names more than its own project and thread.
+    pub fn curated_superseded_seen(
+        &self,
+        reach: &crate::curated::CuratedReach,
+        doc_ids: &[String],
+        pages: &[(ProjectId, String)],
+        sees: &mut dyn FnMut(&str) -> Result<bool, StoreError>,
+    ) -> Result<Vec<crate::curated::Superseded>, StoreError> {
+        // What `sees` failed with, kept whole past the walk it ends.
+        let mut failed = None;
+        let found = crate::curated::superseded_for(&self.conn, reach, doc_ids, pages, &mut |id| {
+            // Nothing it finds from here on is given: it is asked no more.
+            if failed.is_some() {
+                return Ok(false);
+            }
+            Ok(sees(id).unwrap_or_else(|err| {
+                failed.get_or_insert(err);
+                false
+            }))
+        });
+        match failed {
+            Some(err) => Err(err),
+            None => self.curated(found),
+        }
     }
 
     /// What an enrichment of one curated document is made from: none for
@@ -4834,18 +4918,19 @@ impl SqliteStore {
                     naming.push(ask);
                 }
             }
-            let mut kept = std::collections::HashSet::new();
-            if naming.is_empty() {
-                return Ok(kept);
-            }
-            let viewer = reduce::sight::Viewer::thread(ctx, reader)?;
-            for ask in naming {
-                if !viewer.sees_ask(ctx, ask)? {
-                    kept.insert(ask.id.clone());
-                }
-            }
-            Ok(kept)
+            asks_unseen(ctx, reader, naming)
         })
+    }
+
+    /// Of `asks`, the ids of those the thread `reader` does not see, by the
+    /// whole of `Viewer::sees_ask`, the rule its commands go by: for a read
+    /// that weighs nothing of an ask by a sight of its own (Memory's curated
+    /// tier, whose document of an ask names its project and thread alone).
+    /// A removed thread an ask of a project names is judged by its row as it
+    /// was kept, so what an open one left there is still seen. One an ask in
+    /// no project names fails closed: no thread sees that ask any more.
+    pub fn asks_unseen_by<'a>(&self, reader: &Thread, asks: impl IntoIterator<Item = &'a Ask>) -> Result<std::collections::HashSet<AskId>, StoreError> {
+        self.reading_as(&Actor::Hub, |ctx| asks_unseen(ctx, reader, asks))
     }
 
     /// The owner's assistant's work: its thread's (none: work outside
@@ -5035,6 +5120,57 @@ impl SqliteStore {
         })
     }
 
+    /// A project's check-in ledger alone, as its digest tells it
+    /// (`project.check_in_state` with `section` `ledger`): the holds on
+    /// items and the asks waited on that the project's work sees and, for a
+    /// caller, those it sees too (`sees`: none for the member), an expired
+    /// hold at 0 check-ins left, a `release_item` not seen left out, the
+    /// commitments and efficiency marks whole. Reads by key alone.
+    pub fn check_in_ledger_filtered(&self, project: &ProjectId, now: Millis, sees: Option<&dyn Fn(&ThreadId) -> bool>) -> Result<CheckInLedger, StoreError> {
+        self.reading(now, |ctx| crate::check_in::ledger_alone(ctx, &ctx.need(project.as_str())?, sees))
+    }
+
+    /// A project's items needing recovery alone, as its digest names them
+    /// (`section` `needs_recovery`), and how many there are in all: the
+    /// same sight, holds, asks and placing threads weighed, nothing else of
+    /// the digest read.
+    pub fn check_in_needs_recovery_filtered(&self, project: &ProjectId, now: Millis, sees: Option<&dyn Fn(&ThreadId) -> bool>) -> Result<(Vec<crate::check_in::RecoveryItem>, usize), StoreError> {
+        self.reading(now, |ctx| crate::check_in::needs_recovery_alone(ctx, &ctx.need(project.as_str())?, sees))
+    }
+
+    /// A project's stalled claims and stuck items alone, as its digest
+    /// names them (`section` `stalled`), why a claim's thread failed said
+    /// as the caller is told it (`why`: none for the member).
+    pub fn check_in_stalled_filtered(
+        &self,
+        project: &ProjectId,
+        now: Millis,
+        sees: Option<&dyn Fn(&ThreadId) -> bool>,
+        why: Option<crate::check_in::WhyTold<'_>>,
+    ) -> Result<crate::check_in::StalledSection, StoreError> {
+        self.reading(now, |ctx| crate::check_in::stalled_alone(ctx, &ctx.need(project.as_str())?, sees, why))
+    }
+
+    /// A project's role rooms, free slots and lanes alone, as its digest
+    /// says them (`section` `roles`).
+    pub fn check_in_roles_filtered(&self, project: &ProjectId, now: Millis, sees: Option<&dyn Fn(&ThreadId) -> bool>) -> Result<crate::check_in::RolesSection, StoreError> {
+        self.reading(now, |ctx| crate::check_in::roles_alone(ctx, &ctx.need(project.as_str())?, sees))
+    }
+
+    /// A page of a project's ready items alone, as its digest pages them by
+    /// `asked` (`section` `ready`; `check_in::ReadyFilter`): the first 24
+    /// when `asked` sets no paging field.
+    pub fn check_in_ready_filtered(
+        &self,
+        project: &ProjectId,
+        now: Millis,
+        sees: Option<&dyn Fn(&ThreadId) -> bool>,
+        asked: &pill_proto::reads::CheckInStateArgs,
+    ) -> Result<crate::check_in::ReadySection, StoreError> {
+        let filter = crate::check_in::ReadyFilter::from(asked);
+        self.reading(now, |ctx| crate::check_in::ready_alone(ctx, &ctx.need(project.as_str())?, sees, &filter))
+    }
+
     /// Tests only: a project's check-in digest as it stands now, its
     /// delta since `since` (none: no delta), as
     /// [`SqliteStore::check_in_digest`] reads it for its last periodic
@@ -5163,6 +5299,13 @@ impl SqliteStore {
     /// the page's icon.
     pub fn sidebar_page_icon_target(&self, actor: &Actor, command: &Command) -> Result<(), StoreError> {
         self.reading_as(actor, |ctx| reduce::sidebar_page::icon_target(ctx, command))
+    }
+
+    /// The project (none: Home's) of the page `actor` would put a dataset on
+    /// (`reduce::sidebar_page::dataset_target`): refused in the record's own
+    /// words, before the hub reads the file or the attachment it comes from.
+    pub fn sidebar_page_dataset_target(&self, actor: &Actor, page: &SidebarPageId) -> Result<Option<ProjectId>, StoreError> {
+        self.reading_as(actor, |ctx| reduce::sidebar_page::dataset_target(ctx, page))
     }
 
     /// Every blob a sidebar page or one of its datasets names: what the
@@ -5852,18 +5995,36 @@ fn recall_reader(conn: &Connection, actor: &Actor, filter: &RecallFilter) -> Res
 /// part's alone, so that part must be long enough. A word of nothing the
 /// index keeps (`Ⓐ`) is left out: wanted, it would match nothing.
 ///
+/// A web address is split at its scheme's `:` alone, so its host keeps the
+/// slashes (`https://boat.dev/health`: `https`, `//boat.dev/health`). A
+/// word that reads as a host (`boat.dev`, `localhost`) is asked for with
+/// them too. A file or a version reads as one as well, which only asks for
+/// a word no message says.
+///
 /// A place in a file (`store.rs:3237`) is no phrase but both its words,
 /// wherever the message says them (`store.rs:3200,3237`, `store.rs line
 /// 3237`): the line whole, or as the start of a range (`3237-3286`), never
-/// of a longer number. A line that reads as a year (`2026`) starts a range
-/// only right after its file, or any date in the message would do.
+/// of a longer number. A line of one or two digits, or one that reads as a
+/// year (`2026`), starts a range only right after its file, or any
+/// `3-way`, `32-bit` or date in the message would do. A host's port reads
+/// as a line, and is found with a path after it (`boat.dev:8080/health`)
+/// only right after its host.
 fn board_prefix_query(words: &str) -> Option<String> {
     let splits = |c: char| !(crate::wiki::in_word(c) || matches!(c, '_' | '-' | '.' | '/' | '='));
     let starts = |word: &str| {
         let last = word.rsplit(splits).next().unwrap_or(word);
         crate::wiki::long_enough(last) && !word.chars().all(|c| c.is_ascii_digit())
     };
-    let term = |w: &str| if starts(w) { format!("\"{w}\"*") } else { format!("(\"{w}\" OR \"{w}.\")") };
+    let host = |w: &str| {
+        let name = w.split(['/', ':']).next().unwrap_or(w);
+        name == "localhost" || name.trim_matches('.').contains('.')
+    };
+    let term = |w: &str| match (starts(w), host(w)) {
+        (true, true) => format!("(\"{w}\"* OR \"//{w}\"*)"),
+        (true, false) => format!("\"{w}\"*"),
+        (false, true) => format!("(\"{w}\" OR \"{w}.\" OR \"//{w}\" OR \"//{w}.\")"),
+        (false, false) => format!("(\"{w}\" OR \"{w}.\")"),
+    };
     let number = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit());
     let terms: Vec<String> = words
         .split_whitespace()
@@ -5871,9 +6032,14 @@ fn board_prefix_query(words: &str) -> Option<String> {
         .filter(|w| w.chars().any(crate::wiki::in_word))
         .map(|w| match w.rsplit_once(':') {
             Some((file, line)) if number(line) => {
-                let year = line.len() == 4 && line.starts_with("20");
-                let range = if year { w.as_str() } else { line };
-                format!("{} AND (\"{line}\" OR \"{line}.\" OR \"{range}-\"*)", term(file))
+                let tight = line.len() < 3 || (line.len() == 4 && line.starts_with("20"));
+                let range = if tight { w.as_str() } else { line };
+                let path = match (host(file), file.contains("//")) {
+                    (true, _) => format!(" OR \"{w}/\"* OR \"//{w}/\"*"),
+                    (false, true) => format!(" OR \"{w}/\"*"),
+                    (false, false) => String::new(),
+                };
+                format!("{} AND (\"{line}\" OR \"{line}.\" OR \"{range}-\"*{path})", term(file))
             }
             Some((file, lines)) if lines.split('-').all(number) => format!("{} AND {}", term(file), term(lines)),
             _ => term(&w),
@@ -6260,9 +6426,14 @@ mod recall_scale_tests {
             let lower = whole.to_lowercase();
             assert_eq!(query(whole), Some(format!("(\"{lower}\" OR \"{lower}.\")")));
         }
-        for start in ["queued", "api", "edge-api", "check-in", "boat.dev", "v1.2", "1.0.3", "2026-12-28", "crp-13927", "部署", "배포"] {
+        for start in ["queued", "api", "edge-api", "check-in", "crates/record", "2026-12-28", "crp-13927", "部署", "배포"] {
             assert_eq!(query(start), Some(format!("\"{start}\"*")));
         }
+        // What reads as a host, in a web address too.
+        for host in ["boat.dev", "boat.dev/health", "localhost", "v1.2", "1.0.3"] {
+            assert_eq!(query(host), Some(format!("(\"{host}\"* OR \"//{host}\"*)")));
+        }
+        assert_eq!(query("https://boat.dev"), Some("\"https://boat.dev\"*".into()));
         // A mark the index drops never lengthens a word, or parts it from
         // its full stop; nor does a phrase end in the start of a short one.
         assert_eq!(query("(a)"), query("a"));
@@ -6270,12 +6441,20 @@ mod recall_scale_tests {
         assert_eq!(query("`Queued`,"), query("queued"));
         assert_eq!(query("a,b"), Some("(\"a,b\" OR \"a,b.\")".into()));
         // A place in a file is its file and its line, whole or a range's
-        // start; a year's range only right after the file.
-        for line in ["3", "32", "202", "3237"] {
-            assert_eq!(query(&format!("store.rs:{line}")), Some(format!("\"store.rs\"* AND (\"{line}\" OR \"{line}.\" OR \"{line}-\"*)")));
+        // start; a short line's range, or a year's, only right after the
+        // file. It reads as a host's port too, with a path after it.
+        let place = |file: &str, line: &str, range: &str| {
+            Some(format!("(\"{file}\"* OR \"//{file}\"*) AND (\"{line}\" OR \"{line}.\" OR \"{range}-\"* OR \"{file}:{line}/\"* OR \"//{file}:{line}/\"*)"))
+        };
+        for line in ["202", "3237", "8080"] {
+            assert_eq!(query(&format!("store.rs:{line}")), place("store.rs", line, line));
         }
-        assert_eq!(query("store.rs:2026"), Some("\"store.rs\"* AND (\"2026\" OR \"2026.\" OR \"store.rs:2026-\"*)".into()));
-        assert_eq!(query("(store.rs:3237-3286),"), Some("\"store.rs\"* AND \"3237-3286\"*".into()));
+        for line in ["3", "32", "2026"] {
+            assert_eq!(query(&format!("store.rs:{line}")), place("store.rs", line, &format!("store.rs:{line}")));
+        }
+        assert_eq!(query("src/store:323"), Some("\"src/store\"* AND (\"323\" OR \"323.\" OR \"323-\"*)".into()), "no host");
+        assert_eq!(query("https://boat.dev:8080"), Some("\"https://boat.dev\"* AND (\"8080\" OR \"8080.\" OR \"8080-\"* OR \"https://boat.dev:8080/\"*)".into()));
+        assert_eq!(query("(store.rs:3237-3286),"), Some("(\"store.rs\"* OR \"//store.rs\"*) AND \"3237-3286\"*".into()));
         assert_eq!(query(NUMBERED).unwrap(), "(\"1\" OR \"1.\") AND \"check-in\"* AND \"left\"* AND \"edge-api\"*");
         // A symbol Rust counts as a letter and the index drops.
         assert_eq!(query("11Ⓐ"), query("11"));
@@ -6331,6 +6510,68 @@ mod recall_scale_tests {
             ("store.rs:202", vec![]),
         ] {
             assert_eq!(found(words), seqs, "{words}");
+        }
+        // A short line is no number that starts another word.
+        say("store.rs needs a 3-way merge"); // 17
+        say("store.rs on a 32-bit build"); // 18
+        say("store.rs, changed 12-28"); // 19
+        say("store.rs:3-10 holds it"); // 20
+        say("store.rs line 32."); // 21
+        for (words, seqs) in [("store.rs:3", vec![20]), ("store.rs:3-10", vec![20]), ("store.rs:32", vec![21, 14]), ("store.rs:12", vec![])] {
+            assert_eq!(found(words), seqs, "{words}");
+        }
+    }
+
+    /// The index parts `https://boat.dev:8080/health` at its `:` alone:
+    /// `https`, `//boat.dev`, `8080/health`.
+    #[test]
+    fn a_board_search_finds_a_web_address_by_its_host_its_port_and_its_path() {
+        let store = busy(1, 1);
+        let conn = store.test_conn();
+        let mut at = 1i64;
+        let mut say = |body: &str| {
+            at += 1;
+            conn.execute("INSERT INTO r_board_post (id, rev, created_rev, gone, body, project, seq) SELECT ?1, 1, 1, 0, json_set(body, '$.id', ?1, '$.seq', ?2, '$.body', ?3), project, ?2 FROM r_board_post WHERE seq = 1", params![format!("bpo_01MA{at:022}"), at, body]).unwrap();
+            conn.execute("INSERT INTO board_fts (fts, post, project, path, seq) VALUES (?1, ?2, ?3, 'waves/active', ?1)", params![at, format!("bpo_01MA{at:022}"), project(0).to_string()]).unwrap();
+            conn.execute("INSERT INTO board_post_fts (rowid, body, labels) VALUES (?1, ?2, '')", params![at, body]).unwrap();
+        };
+        say("It runs on boat.dev"); // 2
+        say("Up: https://boat.dev:8080/health"); // 3
+        say("See https://boat.dev/health"); // 4
+        say("Open https://boat.dev:8080."); // 5
+        say("Metrics on boat.dev:8080/metrics"); // 6
+        say("boat.dev, then 80801/health and 8080/tcp"); // 7
+        say("Calls http://example.com:3000/api"); // 8
+        say("Try http://localhost:5173/inbox"); // 9
+        let search = |words: &str| store.board_search_prefix(&project(0), words, &BoardScope::All, None, 20);
+        let found = |words: &str| -> Vec<u64> { search(words).unwrap().0.iter().map(|p| p.seq).filter(|seq| *seq > 1).collect() };
+        for (words, seqs) in [
+            ("boat.dev", vec![7, 6, 5, 4, 3, 2]),
+            ("https://boat.dev", vec![5, 4, 3]),
+            ("https://boat.dev:8080", vec![5, 3]),
+            ("boat.dev:8080", vec![6, 5, 3]),
+            ("boat.dev:808", vec![]),
+            ("https://boat.dev/health", vec![4]),
+            ("boat.dev/health", vec![4]),
+            ("https://boat.dev:8080/health", vec![3]),
+            ("boat.dev:8080/health", vec![3]),
+            ("(HTTPS://Boat.dev:8080/health),", vec![3]),
+            ("example.com", vec![8]),
+            ("http://example.com:3000", vec![8]),
+            ("http://example.com:3000/api", vec![8]),
+            ("localhost", vec![9]),
+            ("localhost:5173", vec![9]),
+            // As Memory's search gives them, parted at the scheme's `:`.
+            ("https boat.dev", vec![5, 4, 3]),
+            ("https boat.dev:8080", vec![5, 3]),
+            ("https boat.dev 8080/health", vec![3]),
+            ("http example.com 3000/api", vec![8]),
+        ] {
+            assert_eq!(found(words), seqs, "{words}");
+        }
+        // Nothing half typed is a query the index refuses.
+        for broken in ["https://", "://", "//", "http://:8080", ":8080", "boat.dev:", "boat.dev::8080", "foo:bar:baz", "foo:bar:3", "https://boat.dev:8080:", "\"https://boat.dev:\"8080", ".:3", "-:3-"] {
+            assert!(search(broken).is_ok(), "{broken}: {:?}", search(broken).err());
         }
     }
 

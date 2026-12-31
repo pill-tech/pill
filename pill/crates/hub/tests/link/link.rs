@@ -689,11 +689,14 @@ async fn a_node_is_sent_each_harnesses_settings_from_the_record() {
         } }),
     );
 
+    // The hub has taken the harness in before the node dials. A node that
+    // dials in the moment one is added may be sent the settings from before
+    // it, or the same ones twice, and each frame below is to be a change's.
+    client.get("settle", json!({}));
+
     // Welcomed: the settings as the record has them, with the hub's address.
-    // A node that dials in the moment a harness is added may be sent the
-    // settings from before it first, and is then sent them again.
     let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
-    let first = node.until("the settings", |frame| settings_of(frame).filter(|settings| !settings.harnesses.is_empty())).await;
+    let first = node.until("the settings", settings_of).await;
     node.applied(&first.id).await;
     assert_eq!(first.address.as_deref(), Some("http://models.example:9"));
     assert_eq!(first.helper_wait_ms, Some(45_000));
@@ -756,6 +759,9 @@ async fn a_harness_a_node_knows_and_has_not_installed_is_ordered_installed() {
     let (id, key) = hub.pair("the machine");
     client.done("harness.add", json!({ "name": "a-harness", "version": "1" }));
     client.done("harness.add", json!({ "name": "here-already", "version": "1" }));
+    // The hub has taken both in before the node dials: each harness added
+    // has it order again what a connected node has not installed yet.
+    client.get("settle", json!({}));
     let state = |name: &str, installed: bool| HarnessState { name: name.into(), installed, version: None };
     let carries = |harnesses: Vec<HarnessState>| NodeFrame::Carries(Carries { harnesses, ..Carries::default() });
 
@@ -2019,7 +2025,7 @@ async fn a_reply_to_a_nudge_alone_is_not_the_turn_moving() {
         _ => None,
     };
     let action = |seq: u64, block: u64| EntryFrame {
-        entry: Some(EntryBody::Action { label: "Ran the tests".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Ran the tests".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, seq, block, false, "")
     };
 
@@ -2093,7 +2099,7 @@ async fn a_turn_with_an_action_running(scratch: &Scratch, title: &str) -> (HubPr
     piece(&mut node, mark_piece(&tid, 1, started())).await;
     piece(&mut node, text_piece(&tid, 2, 1, false, "Running it.\n")).await;
     let running = EntryFrame {
-        entry: Some(EntryBody::Action { label: "Ran a command".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Ran a command".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, 3, 2, true, "")
     };
     piece(&mut node, running).await;
@@ -2253,7 +2259,7 @@ async fn a_slow_turn_is_never_stopped_for_silence_alone_and_progress_starts_the_
     // then: the count starts again, so the next quiet time held is the
     // first, not the second.
     let another = EntryFrame {
-        entry: Some(EntryBody::Action { label: "Ran another command".into(), state: pill_proto::transcript::ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Ran another command".into(), state: pill_proto::transcript::ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, 4, 3, true, "")
     };
     piece(&mut node, another).await;

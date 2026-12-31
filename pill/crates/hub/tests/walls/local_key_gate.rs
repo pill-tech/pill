@@ -1285,6 +1285,8 @@ async fn the_local_key_says_yes_by_none_of_the_hubs_own_commands() {
         ("media_render.upsert", render(3, "running")),
         ("integration.pr_action", json!({ "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FAV", "action": "merge" })),
         ("integration.web_deploy_rollback", json!({ "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FAV" })),
+        // A cloud sandbox's screen taken from its agent.
+        ("integration_session.takeover", json!({ "session_id": "ise_01ARZ3NDEKTSV4RRFFQ69G5FAV", "mode": "human" })),
         ("integration.secret_lease_unlock", json!({ "ask": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "part": "p1", "verified_via": "passkey" })),
         ("integration.plugin_approve", json!({ "plugin": "me.weatherdesk" })),
         ("integration.plugin_update", json!({ "plugin": "me.weatherdesk", "manifest_sha256": "a".repeat(64) })),
@@ -1306,6 +1308,10 @@ async fn the_local_key_says_yes_by_none_of_the_hubs_own_commands() {
         }
     }
     assert_eq!(renders(&mut client), was, "nothing of it was done");
+    // Nor is it given a ticket to a cloud sandbox screen's VNC, a read.
+    let ticket = json!({ "session_id": "ise_01ARZ3NDEKTSV4RRFFQ69G5FAV" });
+    let why = read_as(&mut client, "integration_session.vnc_ticket", ticket).await.unwrap_err();
+    assert!(why.contains(PAIRED), "{why}");
     // What only ends one, or looks again, is not held.
     client.done("media_render.cancel", on(1));
 

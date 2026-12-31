@@ -355,7 +355,7 @@ const MEASURE = (expectPills, finger) => `(() => {
     liveFrames: [...document.querySelectorAll('.lsp-frame')].filter(shown).length,
     liveModes: [...document.querySelectorAll('.lsp-frame')].filter(shown).map((f) => { try { return f.contentDocument?.documentElement?.dataset.mode ?? ''; } catch { return 'cross-origin'; } }),
     watchInert: [...document.querySelectorAll('.lsp-frame')].filter(shown).every((f) => f.closest('[data-takeover]') ? !f.closest('[inert]') : !!f.closest('[inert]')),
-    takeover: !!document.querySelector('.lsp-takeover[aria-pressed="true"]'),
+    takeover: !!document.querySelector('.lsp-takeover[data-taken]'),
     // A simulator's stream (#49843): its sound pill's state, the device's way up, the viewer's own params, its drawing.
     sound: document.querySelector('.lsp-big .lsp-audio')?.getAttribute('aria-pressed') ?? null,
     orientation: document.querySelector('.lsp-big .cua-pic[data-orientation]')?.dataset.orientation ?? null,
@@ -633,7 +633,7 @@ for (const mode of MODES) {
       // Closed, then opened again: watched, never left taken over.
       await app.run(`(document.querySelector('.lsp-big .cua-big-x')?.click(), true)`);
       await settle();
-      const left = await app.run(`!!document.querySelector('.lsp-big') || !!document.querySelector('.lsp-takeover[aria-pressed="true"]')`);
+      const left = await app.run(`!!document.querySelector('.lsp-big') || !!document.querySelector('.lsp-takeover[data-taken]')`);
       if (left) audit.issues.push(`${f.name}-${mode}: Take over outlived its enlarged view`);
     } else audit.issues.push(`${f.name}-${mode}: no Take over in the enlarged view`);
     // Run Cloud's live stream (#49843): the stand-in's device page on this origin (`/__demo/live-device`) for Run Cloud's

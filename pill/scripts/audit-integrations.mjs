@@ -71,6 +71,7 @@
 
 import { readFileSync, readdirSync, existsSync, statSync, writeFileSync, appendFileSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { X509Certificate } from 'node:crypto';
+import { isIPv6 } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -566,7 +567,7 @@ const APPDROP_DEVELOPER_WORDS = ['testflight', 'play console', 'technical'];
 const APPDROP_BUILD_WORDS = ['build', 'builds', 'version', 'update', 'updates', 'distribution', 'devices'];
 APPDROP_DEVELOPER_WORDS.push(...APPDROP_BUILD_WORDS);
 
-// `crates/hub/src/integrations.rs` `stem`, step for step: suffixes
+// `crates/hub/src/integrations/suggest.rs` `stem`, step for step: suffixes
 // (`STEM_SUFFIXES`, longest first) stripped while a stem keeps three
 // letters, a doubled last letter undone (never `ll`, `ss`, `zz`), a last
 // `y` of a word with a vowel an `i`, a last `ll` of a longer word one `l`.
@@ -615,7 +616,7 @@ function saysByStem(text, phrase) {
   return null;
 }
 // The clauses of a recommend-when note as `fits_when` / `not_for` split them
-// (crates/hub/src/integrations.rs): at ". " and "; ", a clause starting
+// (crates/hub/src/integrations/catalog.rs): at ". " and "; ", a clause starting
 // "Not " or "Never " being what it is not for.
 function noteClauses(note) {
   return String(note ?? '').split('. ').flatMap((s) => s.split('; '));
@@ -1055,6 +1056,9 @@ const POLICIES = {
     if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--next-token' && !f.subcommand)) err('Azure must block --next-token at Read-only: the token holds any address of ARM\'s');
     // Listed at Read-only only while each value az leaves as typed is held.
     const listed = m.runtime?.tier_subcommands?.read_only ?? [];
+    const network = m.permissions?.network ?? [];
+    if (has(listed, ['containerapp', 'logs', 'show']) && !hostCovered(network, 'eastus.azurecontainerapps.dev')) err('Azure lists containerapp logs show, so it must reach *.azurecontainerapps.dev: az reads the logs from there');
+    for (const host of ['app.eastus.azurecontainerapps.io', 'app.azurewebsites.net']) if (hostCovered(network, host)) err(`Azure reaches no host where anyone can have an app: ${host}`);
     for (const [words, flags] of AZURE_TYPED_VALUES) {
       if (!has(listed, words)) continue;
       for (const flag of flags) {
@@ -1768,7 +1772,7 @@ const POLICIES = {
       }
     }
     // A one-word alias or display name weighs as a tag too
-    // (`integrations.rs` `Entry::words`).
+    // (`integrations/catalog.rs` `Entry::words`).
     const oneWord = [
       ['tags', m.tags ?? []],
       ['agent_hints.capability_tags', m.agent_hints?.capability_tags ?? []],
@@ -2006,19 +2010,23 @@ function checkAgentGuidance(m, err) {
 // included); starts `~` (nothing expands it: it is a folder named `~`); ends
 // in `/`; or is the folder or file base a path flag (EXAMPLE_OUTPUT_FLAGS:
 // outputs, -chdir, --root and the like) takes. A trailing `:` or `,` (prose
-// after the path) is not part of it, and an apostrophe inside a word
-// (`member's`) is a letter, not a quote. Absolute paths, `<placeholders>`,
-// `$VARS`, URLs, `integration_*` hub tools, output formats and sort orders
-// after a path flag (`-o none`, `--dir desc`), domain names (a host after
-// DOMAIN_FLAGS or `domain(s)`, or one of three or more labels such as
-// `get.helm.sh`) and the words a manifest lists in NOT_PATHS (an API path
-// such as `secret/`) are not.
+// after the path) is not part of it, and an apostrophe inside a word that
+// starts with a letter (`member's`) is a letter, not a quote. Absolute paths,
+// `<placeholders>`, `$VARS`, URLs, `integration_*` hub tools, output formats
+// and sort orders after a path flag (`-o none`, `--dir desc`), domain names
+// after a word that says so (DOMAIN_FLAGS, DOMAIN_WORDS, or DOMAIN_WORDS then
+// a DOMAIN_VERBS verb; never after a path flag) and the words a manifest lists
+// in NOT_PATHS (an API path such as `secret/`) are not. Dots alone never make a domain: `reads.fq.gz` is
+// a file, so an example says a bare host as a URL (`https://get.helm.sh`).
 const EXAMPLE_PATH_EXTENSIONS = new Set(('json jsonl ndjson yaml yml toml md markdown txt csv tsv xml html htm pdf doc docx xls xlsx ppt pptx odt epub ipynb py qmd rmd typ tex bib lean rego sql sh tape otio ' +
   'mp3 mp4 m4a wav flac mov mkv webm avi png jpg jpeg gif webp svg tif tiff heic step stp stl glb gltf 3mf obj dxf scad kicad_pcb kicad_sch kicad_pro zip tar gz tgz ' +
   'fa fasta fq fastq bam sam cram vcf bed sarif spdx journal ledger beancount excalidraw mmd tf tfplan yar yara bin gguf ics db sqlite log ts js mjs tsx jsx rs go sol mdx srt vtt ocio exr usd usda usdz pub bundle exe dll apk ipa dmg whl jar iso img parquet duckdb wasm so dylib').split(' '));
 const EXAMPLE_OUTPUT_FLAGS = new Set(['-o', '-of', '--out', '--output', '--out-dir', '--outdir', '--output-dir', '--output-path', '--output-file', '--outfile', '--filename', '--dest', '--dst-path', '--output-diff', '--sidecar', '-chdir', '--chdir', '--cwd', '--dir', '--root', '--workdir', '--config']);
 const DOMAIN_FLAGS = new Set(['--domain', '--domains', '--host', '--hostname', '--site', '--zone', '--alias']);
 const DOMAIN_WORDS = new Set(['domain', 'domains', 'dns', 'zone', 'zones', 'alias', 'aliases']);
+// What follows a domain word and takes a domain itself. `import` and `export`
+// take a zone file.
+const DOMAIN_VERBS = new Set(['add', 'buy', 'check', 'create', 'delete', 'get', 'info', 'inspect', 'list', 'ls', 'records', 'remove', 'rm', 'search', 'set', 'show', 'transfer', 'update', 'verify']);
 const NOT_A_PATH_AFTER_FLAG = /^(json|jsonl|yaml|yml|wide|table|text|tsv|csv|ndjson|sarif|html|xml|name|tree|raw|none|md|markdown|plain|pretty|junit|github|asc|desc|-)$/i;
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}$/;
 const NOT_PATHS = {
@@ -2034,7 +2042,7 @@ function exampleWords(example) {
     if (quote) {
       if (ch === quote) quote = null;
       else word += ch;
-    } else if (ch === "'" && word && /[\p{L}\p{N}]$/u.test(word) && /\p{L}/u.test(chars[i + 1] ?? '')) {
+    } else if (ch === "'" && word && /^\p{L}/u.test(word) && /[\p{L}\p{N}]$/u.test(word) && /\p{L}/u.test(chars[i + 1] ?? '')) {
       word += ch;
     } else if (ch === "'" || ch === '"') {
       quote = ch;
@@ -2056,7 +2064,7 @@ function relativeExamplePaths(example, notPaths = []) {
     if (value === '~' || value.startsWith('~/')) return true;
     if (value === '.' || value === '..' || /^\.{1,2}\//.test(value) || /^\.\w[\w.-]*\//.test(value)) return true;
     if (/^[\w.-]+(\/[\w.-]*)*\/$/.test(value)) return true;
-    if (DOMAIN.test(value) && (afterDomainWord || value.split('.').length >= 3)) return false;
+    if (afterDomainWord && !afterOutputFlag && DOMAIN.test(value)) return false;
     const file = value.match(/^[\w{*][\w.{}*-]*(?:\/[\w*.{}-]+)*\.([A-Za-z][\w]*)$/);
     if (file && EXAMPLE_PATH_EXTENSIONS.has(file[1].toLowerCase())) return true;
     return afterOutputFlag && /^[\w][\w.-]*(\/[\w.-]+)*$/.test(value) && !NOT_A_PATH_AFTER_FLAG.test(value);
@@ -2066,7 +2074,7 @@ function relativeExamplePaths(example, notPaths = []) {
     const eq = word.match(/^(-{1,2}[\w-]+)=(.*)$/);
     const values = eq
       ? [[eq[2], EXAMPLE_OUTPUT_FLAGS.has(eq[1]), DOMAIN_FLAGS.has(eq[1])]]
-      : [[word, EXAMPLE_OUTPUT_FLAGS.has(prev), DOMAIN_FLAGS.has(prev) || DOMAIN_WORDS.has(prev) || (i > 1 && DOMAIN_WORDS.has(words[i - 2]) && /^[a-z]+$/.test(prev))]];
+      : [[word, EXAMPLE_OUTPUT_FLAGS.has(prev), DOMAIN_FLAGS.has(prev) || DOMAIN_WORDS.has(prev) || (i > 1 && DOMAIN_WORDS.has(words[i - 2]) && DOMAIN_VERBS.has(prev))]];
     for (const [value, afterOutputFlag, afterDomainWord] of values) {
       for (const raw of value.split(';')) {
         const part = raw.replace(/[:,]+$/, '');
@@ -3380,10 +3388,16 @@ function retryAnonymously(ask) {
 const request = retryAnonymously(send);
 
 // Why an HTTP answer is an error, with what the server said: a 403 alone
-// does not tell a rate limit from a refusal. The reports are public, so
-// nothing in it is markup, a mention or the runner's address.
+// does not tell a rate limit from a refusal. The reports are public, so the
+// runner's address and the ids GitHub gives a request, an installation or a
+// user are left out, as are the characters that make markup or a mention; the
+// report's cells show what is left as code (codeCell).
 function httpProblem(res) {
-  const said = String(res.json?.message ?? '').replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, 'this address').replace(/[`|\\<>@[\]\s]+/g, ' ').trim().slice(0, 200);
+  const said = String(res.json?.message ?? '')
+    .replace(/(?<![\w:])[\da-f:]*:[\da-f:.]*[\da-f:](?!\w)/gi, (x) => (isIPv6(x) || isIPv6(x.replace(/:$/, '')) ? 'this address' : x))
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, 'this address')
+    .replace(/\b(request|installation|user|app) ID:?\s+(?=[\w:-]*\d)[\w:-]+/gi, '$1 ID')
+    .replace(/[`|\\<>@[\]\s]+/g, ' ').trim().slice(0, 200);
   return `HTTP ${res.status}${res.anonymous ? " without the token, which the owner's IP allow list refuses" : ''}${said ? ` (${said})` : ''}`;
 }
 
@@ -4263,8 +4277,14 @@ function provenanceMissing(e) {
 
 // Upstream's own words in a table cell of a public issue: code, so nothing
 // in them is a link, a mention or a new column.
-function codeCell(text) {
-  return `\`${String(text).replace(/[`|\\<>\s]+/g, ' ').trim().slice(0, 160)}\``;
+function codeCell(text, most = 160) {
+  return `\`${String(text).replace(/[`|\\<>\s]+/g, ' ').trim().slice(0, most)}\``;
+}
+
+// Why a lookup failed, in the same cells: an address and what the server
+// said (httpProblem) both fit.
+function errorCell(text) {
+  return codeCell(text, 400);
 }
 
 // A failed lookup in a few words: an address says nothing the row does not,
@@ -4279,7 +4299,7 @@ function provenanceCell(e, offline) {
   if (p.status === 'not_applicable') return `n/a (${p.summary})`;
   const who = p.publishers ? p.publishers.map((x) => [x.kind, x.repository, x.workflow, x.environment].filter(Boolean).join(' ')) : p.workflows ?? [];
   const lines = [`${p.status === 'unknown' ? '**unknown**' : p.status.replaceAll('_', ' ')}: ${p.summary}`];
-  const list = (values) => `${values.slice(0, 3).map(codeCell).join(', ')}${values.length > 3 ? ` and ${values.length - 3} more` : ''}`;
+  const list = (values) => `${values.slice(0, 3).map((x) => codeCell(x)).join(', ')}${values.length > 3 ? ` and ${values.length - 3} more` : ''}`;
   if (p.predicate_types?.length) lines.push(list(p.predicate_types));
   if (who.length) lines.push(`by ${list(who)}`);
   if (p.sidecars?.length) lines.push(`on the release: ${list(p.sidecars)}`);
@@ -4295,8 +4315,15 @@ function summarize(entries) {
     invalid: entries.filter((e) => e.errors.length).length,
     vulnerable: entries.filter((e) => e.advisory?.hits.length).length,
     lookupFailed: entries.filter((e) => e.advisory?.errors.length).length,
+    osvOnly: entries.filter((e) => e.advisory?.notRead).length,
     updates: entries.filter((e) => e.update).length,
   };
+}
+
+// What a run with no failed lookup may say of them: GitHub's advisories for a
+// repository that is not public (PRIVATE_UPSTREAMS) were not read.
+function answeredLine(s) {
+  return `every advisory lookup answered${s.osvOnly ? `, except GitHub's for ${s.osvOnly} whose repository is not public (OSV alone answered)` : ''}`;
 }
 
 function exitCode(s, { offline, failOnAdvisory, requireProvenance = false }, entries = []) {
@@ -4325,7 +4352,7 @@ function advisoryCell(e, offline) {
   }
   const hits = a.hits.map((h) => `[${h.id}](${h.url})${h.cves.length ? ` (${h.cves.join(', ')})` : ''}${h.note ? ` (${h.note})` : ''}`);
   const cleared = (a.notAffected ?? []).map((h) => `not affected: [${h.id}](${h.url}) (${h.note})`);
-  if (a.errors.length) return `**unknown**: ${a.errors.join('; ')}${hits.length ? `<br>${hits.join('<br>')}` : ''}`;
+  if (a.errors.length) return `**unknown**: ${a.errors.map(errorCell).join('; ')}${hits.length ? `<br>${hits.join('<br>')}` : ''}`;
   const notRead = a.notRead ? [`GitHub's not read: ${a.notRead}`] : [];
   return [...(hits.length ? hits : [`none (${a.sources.join(' + ')})`]), ...cleared, ...notRead].join('<br>');
 }
@@ -4335,7 +4362,7 @@ function markdown(entries, offline, { provenanceColumn = true } = {}) {
   const lines = ['# Integrations audit', ''];
   lines.push(`${entries.length} integrations checked offline against the schema and packaging rules: ${s.invalid ? `**${s.invalid} invalid**` : 'all valid'}.`);
   if (!offline) {
-    lines.push(`${s.updates} with a newer upstream release; ${s.vulnerable} with an advisory against the audited version; ${s.lookupFailed ? `**${s.lookupFailed} whose advisory lookup failed (result unknown)**` : 'every advisory lookup answered'}.`);
+    lines.push(`${s.updates} with a newer upstream release; ${s.vulnerable} with an advisory against the audited version; ${s.lookupFailed ? `**${s.lookupFailed} whose advisory lookup failed (result unknown)**` : answeredLine(s)}.`);
     if (opts.overrides.size) lines.push('', `Test run: advisories checked against overridden versions (${[...opts.overrides].map(([f, v]) => `${f}=${v}`).join(', ')}).`);
     lines.push('', 'Nothing here changes a manifest: re-pin a version and its SHA-256 sums in a reviewed pull request.');
   }
@@ -4346,7 +4373,7 @@ function markdown(entries, offline, { provenanceColumn = true } = {}) {
   for (const e of entries) {
     const override = opts.overrides.get(e.folder);
     const pinned = (e.manifest.install?.version ?? (e.manifest.runtime?.mode === 'remote_mcp' ? 'hosted' : 'node’s own')) + (override ? ` (audited as ${override})` : '');
-    const upstream = offline ? '–' : e.upstreamError ? `unknown (${e.upstreamError})` : e.latest ? (e.update ? `**${e.latest}** ([release](${e.source}))` : `${e.latest} (current)`) : '–';
+    const upstream = offline ? '–' : e.upstreamError ? `unknown (${errorCell(e.upstreamError)})` : e.latest ? (e.update ? `**${e.latest}** ([release](${e.source}))` : `${e.latest} (current)`) : '–';
     const manifest = e.errors.length ? `${e.errors.length} problem(s)` : e.warnings.length ? `ok, ${e.warnings.length} warning(s)` : 'ok';
     lines.push(`| ${e.manifest.name ?? e.folder} | ${pinned} | ${upstream} | ${advisoryCell(e, offline)} |${column(provenanceCell(e, offline))} ${manifest} |`);
   }
@@ -4396,7 +4423,7 @@ async function reportIssue(entries, s, http = request) {
   const existing = (open ?? []).find((i) => i.title === title);
   const action = issueAction(s, existing);
   if (action === 'close') {
-    await call(`https://api.github.com/repos/${repo}/issues/${existing.number}/comments`, { method: 'POST', headers: h, body: JSON.stringify({ body: 'Every advisory lookup answered, every pinned integration is current and none has a known advisory. Closing.' }) });
+    await call(`https://api.github.com/repos/${repo}/issues/${existing.number}/comments`, { method: 'POST', headers: h, body: JSON.stringify({ body: `${answeredLine(s).replace('every', 'Every')}. Every pinned integration is current and none has a known advisory. Closing.` }) });
     await call(`https://api.github.com/repos/${repo}/issues/${existing.number}`, { method: 'PATCH', headers: h, body: JSON.stringify({ state: 'closed' }) });
   } else if (action === 'update') {
     await call(`https://api.github.com/repos/${repo}/issues/${existing.number}`, { method: 'PATCH', headers: h, body: JSON.stringify({ body }) });
@@ -5377,6 +5404,22 @@ async function selfTest() {
   ok(es[0].advisory.errors.some((x) => x.includes('(rate limited)')), 'a GitHub error says what GitHub said');
   ok(httpProblem({ status: 403, json: { message: 'API rate limit exceeded for 192.0.2.7. | <b>@o `x`' } }) === 'HTTP 403 (API rate limit exceeded for this address. b o x)', 'an error carries no markup, mention or address into the public issue');
   ok(httpProblem({ status: 500, json: null }) === 'HTTP 500', 'an error with no message is its status');
+  for (const [said, want] of [
+    ['API rate limit exceeded for 2001:db8::7.', 'API rate limit exceeded for this address.'],
+    ['2001:db8:0:1:2:3:4:7: refused, ::ffff:192.0.2.7 too', 'this address refused, this address too'],
+    ['API rate limit exceeded for installation ID 81234567. If you reach out to GitHub Support for help, please include the request ID 0400:1A2B:3C4D5E:6F7A8B:6B363BAC and timestamp 2026-12-31 11:25:33 UTC.', 'API rate limit exceeded for installation ID. If you reach out to GitHub Support for help, please include the request ID and timestamp 2026-12-31 11:25:33 UTC.'],
+    ['The user ID is missing for std::io', 'The user ID is missing for std::io'],
+  ]) ok(httpProblem({ status: 403, json: { message: said } }) === `HTTP 403 (${want})`, `an error leaves out addresses and ids, and nothing else (${httpProblem({ status: 403, json: { message: said } })})`);
+  {
+    // Whatever is left is code in both cells of the public issue.
+    const said = 'see https://x.test #7 o/r#12 **b** &#64;name';
+    const cells = [entry('c', { name: 'C' })];
+    cells[0].upstreamError = `https://api.github.com/x: ${httpProblem({ status: 403, json: { message: said } })}`;
+    await advisories(cells, async (url) => (url.includes('osv.dev') ? { ok: true, status: 200, json: { results: [{}] } } : { ok: false, status: 403, json: { message: said } }));
+    const line = markdown(cells, false).split('\n').find((l) => l.startsWith('| C |'));
+    const bare = line.replace(/`[^`]*`/g, '');
+    ok(line.split(said).length === 3 && !/https?:|#|&|\*\*b/.test(bare) && bare.split('|').length === 8, `an error is code in the upstream and advisory cells (${line})`);
+  }
   // An IP allow list refuses the token, not the request: only that refusal
   // is asked again without it, and then so is the rest of that owner.
   {
@@ -5413,12 +5456,31 @@ async function selfTest() {
     await ask(`${gh}/Listed/a/issues`, { headers: { accept: 'x' } });
     await ask('https://example.com/repos/Listed/a', { headers });
     ok(asked.length === 3, 'a write, a request without a token and another host are asked once');
+    // An owner already read without the token is still written with it.
+    asked = [];
+    ask = github(asked, listed);
+    await ask(`${gh}/Listed/a/releases`, { headers });
+    for (const method of ['POST', 'PATCH', 'PUT', 'DELETE']) res = await ask(`${gh}/Listed/a/issues`, { method, headers });
+    ok(res === refusal && asked.slice(2).join() === Array(4).fill('token repos/Listed/a/issues').join(), `a write to an owner read without the token keeps it, and is asked once (${asked.join()})`);
     // Refused both ways is unknown, and says why.
     const osv = (http) => async (url, init) => (url.includes('osv.dev') ? { ok: true, status: 200, json: { results: [{}] } } : http(url, { ...init, headers }));
     const spent = { ok: false, status: 403, remaining: 0, json: { message: 'API rate limit exceeded for 192.0.2.7.' } };
     const locked = entry('a', { upstream_repo: 'https://github.com/Listed/a' });
     await advisories([locked], osv(github([], (url, token) => (token ? refusal : spent))));
     ok(exitCode(summarize([locked]), { offline: false, failOnAdvisory: true }) === 4 && /HTTP 403 without the token.*rate limit exceeded/.test(locked.advisory.errors.join()), `refused with and without the token fails closed (${locked.advisory.errors.join()})`);
+    // So is a read without the token that never connects, on the first try
+    // and once the owner is known to refuse it.
+    asked = [];
+    const cut = github(asked, (url, token) => {
+      if (token) return refusal;
+      throw new Error('connect ECONNREFUSED');
+    });
+    for (const which of ['first', 'next']) {
+      const unread = entry('a', { upstream_repo: 'https://github.com/Listed/a' });
+      await advisories([unread], osv(cut));
+      ok(exitCode(summarize([unread]), { offline: false, failOnAdvisory: true }) === 4 && unread.advisory.errors.join() === 'GitHub advisories for Listed/a: connect ECONNREFUSED', `the ${which} read without the token that does not connect fails closed (${unread.advisory.errors.join()})`);
+    }
+    ok(asked.map((x) => x.split(' ')[0]).join() === 'token,anonymous,anonymous', `the token is not tried again after such a read (${asked.join()})`);
     // An advisory only the anonymous answer holds still counts.
     const found = entry('a', { upstream_repo: 'https://github.com/Listed/a' });
     await advisories([found], osv(github([], (url, token) => (token ? refusal : fine([{ ghsa_id: 'GHSA-1', state: 'published', vulnerabilities: [{ package: { name: 'a' }, vulnerable_version_range: '< 2.0.0' }] }])))));
@@ -5438,6 +5500,28 @@ async function selfTest() {
     };
     let r = await look(answers(404));
     ok(r.code === 0 && r.a.sources.join() === 'OSV' && r.cell === "none (OSV)<br>GitHub's not read: o/a is not public", `a private upstream is answered by OSV alone, and says so (${r.cell})`);
+    {
+      // So do the summary and the comment that closes the tracking issue.
+      const [shut, open] = [entry('a'), entry('b')];
+      await look(answers(404), shut);
+      await look(answers(200, { json: [] }), open);
+      const except = "very advisory lookup answered, except GitHub's for 1 whose repository is not public (OSV alone answered).";
+      ok(markdown([shut, open], false).includes(`e${except}`) && markdown([open], false).includes('every advisory lookup answered.'), 'the summary says whose GitHub advisories were not read, and only then');
+      const kept = Object.fromEntries(['GITHUB_REPOSITORY', 'GITHUB_TOKEN'].map((k) => [k, process.env[k]]));
+      Object.assign(process.env, { GITHUB_REPOSITORY: 'o/r', GITHUB_TOKEN: 't' });
+      try {
+        for (const [rows, want] of [[[shut, open], `E${except}`], [[open], 'Every advisory lookup answered.']]) {
+          let said = null;
+          const action = await reportIssue(rows, summarize(rows), async (url, init) => {
+            if (init.method === 'POST') said = JSON.parse(init.body).body;
+            return { ok: true, status: 200, json: init.method ? {} : [{ number: 2, title: 'Integrations: upstream releases and advisories' }] };
+          });
+          ok(action === 'close' && said === `${want} Every pinned integration is current and none has a known advisory. Closing.`, `the closing comment says it too (${said})`);
+        }
+      } finally {
+        for (const [k, v] of Object.entries(kept)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
     r = await look(answers(404, { vulns: [{ id: 'OSV-1' }] }));
     ok(r.code === 2 && r.cell.includes('OSV-1') && r.cell.includes('not public'), 'an OSV advisory on a private upstream still counts');
     ok((await look(answers(404), entry('a'), {})).code === 4 && (await look(answers(404), entry('b'))).code === 4, 'any other 404 is a failed lookup');
@@ -5650,6 +5734,8 @@ async function selfTest() {
       for (const c of refused) ok(policy((m) => { const e = at(m.runtime.blocked_flag_value_substrings, words, flag); e.substrings = e.substrings.filter((s) => s !== c); }).length > 0, `Azure refuses ${c} in ${words.join(' ')} ${flag}`);
     }
     ok(policy((m) => { at(m.runtime.flag_value_hosts, ['batch'], '--account-endpoint').hosts.push('*.azurewebsites.net'); }).length > 0, 'Azure adds no host where anyone can have a site');
+    ok(policy((m) => { m.permissions.network = m.permissions.network.filter((h) => h !== '*.azurecontainerapps.dev'); }).length === 1, 'Azure reaches the host containerapp logs show reads from');
+    for (const host of ['*.azurecontainerapps.io', '*.azurewebsites.net']) ok(policy((m) => { m.permissions.network.push(host); }).length === 1, `Azure does not reach ${host}`);
     ok(policy((m) => { m.runtime.blocked_flag_value_substrings = m.runtime.blocked_flag_value_substrings.filter((e) => e.flag); }).length === 1, 'Azure refuses a registry given as an address');
     ok(policy((m) => { delete m.runtime.tier_blocked_arg_prefixes; }).length === 1, 'Azure refuses @<file> words at Read-only');
     ok(policy((m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--next-token'); }).length === 1, 'Azure blocks --next-token at Read-only');
@@ -5757,17 +5843,24 @@ async function selfTest() {
   for (const [relative, word] of [['magick mogrify -path /absolute/path/thumbs ~/photos/a.jpg', '~/photos/a.jpg'], ['bw export --output ~/vault.json', '~/vault.json'], ['tar -C ~ -xf /absolute/path/a.tar', '~'],
     ['magick mogrify -thumbnail 256x256 *.jpg', '*.jpg'], ["magick mogrify -thumbnail 256x256 '*.jpg'", '*.jpg'], ['squawk src/**/*.sql', 'src/**/*.sql'],
     ['comfyui run --workflow wan_video_api.json: submit without --wait', 'wan_video_api.json'], ['pandoc a.md, b.md -o /absolute/path/out.docx', 'a.md'],
-    ["the member's notes.md -o /absolute/path/out.docx", 'notes.md'], ['install.sh --domain example.sh', 'install.sh'], ['bash setup.py', 'setup.py'], ['sh scripts/deploy.sh', 'scripts/deploy.sh'], ['-o out', 'out']]) {
+    ["the member's notes.md -o /absolute/path/out.docx", 'notes.md'], ['install.sh --domain example.sh', 'install.sh'], ['bash setup.py', 'setup.py'], ['sh scripts/deploy.sh', 'scripts/deploy.sh'], ['-o out', 'out'],
+    // A file name of many dots is not a domain, nor is one an import reads.
+    ['cosign verify-blob --bundle file.sigstore.json /absolute/path/a', 'file.sigstore.json'], ['samtools index sample.sorted.bam', 'sample.sorted.bam'], ['samtools sort -o sample.sorted.bam /absolute/path/a.bam', 'sample.sorted.bam'],
+    ['seqkit stats reads.fq.gz', 'reads.fq.gz'], ['syft /absolute/path/app -o sbom.spdx.json', 'sbom.spdx.json'], ['tool scan -o results.sarif.json', 'results.sarif.json'], ['tool scan --output=results.sarif.json', 'results.sarif.json'],
+    ['tar -czf backup.tar.gz /absolute/path/a', 'backup.tar.gz'], ['pg_restore -d app dump.sql.gz', 'dump.sql.gz'], ['playwright test -c playwright.config.ts', 'playwright.config.ts'], ['docker compose -f docker-compose.prod.yml up', 'docker-compose.prod.yml'],
+    ['hostinger dns import zone.txt', 'zone.txt'], ['tool dns export zone.example.json', 'zone.example.json'], ['tool domains -o example.sh', 'example.sh'],
+    // An apostrophe glued to a flag opens a quote.
+    ["grep -e'foo bar' notes.txt", 'notes.txt']]) {
     const said = pathsSaid([relative]);
     ok(said.some((w) => w.includes(`relative path ${JSON.stringify(word)}`)), `a relative path in a CLI's quick example is refused: ${relative} (${word})`);
   }
   for (const fine of ["comfyui download <prompt_id> --out-dir /absolute/path/renders: save a finished job's images", "rg 'TODO' /absolute/path/to/repo: the member's open notes", "pandoc /absolute/path/a.md -o /absolute/path/b.docx: it's quick",
-    '/absolute/path/a.md, /absolute/path/b.md', "magick mogrify -path /absolute/path/thumbs '/absolute/path/photos/*.jpg'", 'trivy image -o none alpine:3.20', 'tool report -o md', 'gh issue list --dir desc', 'tool ls --dir asc', 'tool ls --output=none',
-    'hostinger domains add example.sh', 'hostinger domains check example.so', 'netlify sites:create --domain example.md', 'tool --host=api.example.rs', 'tool dns records example.py', 'curl get.helm.sh', 'fetch docs.example.rs/x', 'open www.example.so']) {
+    '/absolute/path/a.md, /absolute/path/b.md', "magick mogrify -path /absolute/path/thumbs '/absolute/path/photos/*.jpg'", 'az group delete --name old -o none', 'tool report -o md', 'gh issue list --dir desc', 'tool ls --dir asc', 'tool ls --output=none',
+    'hostinger domains add example.sh', 'hostinger domains check example.so', 'netlify sites:create --domain example.md', 'tool --host=api.example.rs', 'tool dns records example.py', 'curl https://get.helm.sh', 'fetch docs.example.rs/x', 'open https://www.example.so']) {
     const said = pathsSaid([fine]);
     ok(said.length === 0, `an absolute, non-path or placeholder word passes: ${fine}${said.length ? ` (${said.join('; ')})` : ''}`);
   }
-  ok(exampleWords("the member's 'a b'").join('|') === "the|member's|a b", "an apostrophe inside a word is a letter; a quote at a word's start opens a string");
+  ok(exampleWords("the member's 'a b' -e'c d'").join('|') === "the|member's|a b|-ec d", "an apostrophe inside a word that starts with a letter is a letter; one at a word's start, or glued to a flag, opens a string");
   ok(pathsSaid(['pandoc notes.md -o notes.docx'], 'dev.pill.x', { mode: 'remote_mcp' }).length === 0, 'an MCP integration\'s examples (tool calls, not a command line) are not held to it');
   for (const run_folder of ['thread', 'thread_or_profile']) {
     ok(pathsSaid(['pandoc notes.md -o notes.docx'], 'dev.pill.x', { mode: 'cli', run_folder }).length === 0, `a CLI started in the thread's own folder (run_folder ${run_folder}) may name a file relative to it`);
@@ -6058,7 +6151,7 @@ async function selfTest() {
     displayBuild.display_name = 'AppDrop Builds';
     ok(dropSays(displayBuild).some((w) => w.includes('"builds"') && w.includes('display_name')), 'AppDrop display name saying builds is caught');
     // #34223 M6: matched by stem, as `Entry::words` is. Each pair is what
-    // `integrations.rs` `stem` gives (checked against it, word for word).
+    // `integrations/suggest.rs` `stem` gives (checked against it, word for word).
     for (const [word, want] of [
       ['build', 'build'], ['builds', 'build'], ['building', 'build'], ['buildings', 'build'], ['builder', 'build'], ['built', 'built'], ['rebuild', 'rebuild'],
       ['version', 'version'], ['versions', 'version'], ['versioning', 'version'], ['update', 'updat'], ['updated', 'updat'], ['updating', 'updat'], ['updater', 'updat'],
@@ -7326,7 +7419,7 @@ for (const e of entries) {
 if (!opts.offline) console.log(`\n${provenanceLine(entries)}`);
 const s = summarize(entries);
 console.log(`\n${triggerCoverageLine(triggerCoverage(entries))}`);
-console.log(`${entries.length} integrations, ${s.invalid} invalid${opts.offline ? ' (offline)' : `, ${s.updates} with updates, ${s.vulnerable} with advisories, ${s.lookupFailed} with failed advisory lookups`}`);
+console.log(`${entries.length} integrations, ${s.invalid} invalid${opts.offline ? ' (offline)' : `, ${s.updates} with updates, ${s.vulnerable} with advisories, ${s.lookupFailed} with failed advisory lookups, ${s.osvOnly} answered by OSV alone`}`);
 
 if (opts.json) writeFileSync(opts.json, jsonReport(entries));
 if (opts.markdown) writeFileSync(opts.markdown, report);

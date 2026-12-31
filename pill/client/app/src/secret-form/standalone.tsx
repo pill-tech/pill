@@ -15,6 +15,7 @@ import { say } from "./say";
 import sprite from "../design/sprite.svg?raw";
 import "./standalone.css";
 import "../design/unified.css";
+import "../design/hover-fill.css";
 import "../design/vault.css";
 import "../design/vault-password.css";
 import "../design/card-share.css";

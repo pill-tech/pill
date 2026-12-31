@@ -182,7 +182,7 @@ fn on_a_routines_question(w: &mut World, routine_thread: &ThreadId, maker: &Rout
 // ----------------------------------------------------------------- jobs
 
 fn sandbox_job(thread: &ThreadId) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 fn raised(applied: &Applied) -> Ask {

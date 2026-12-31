@@ -160,13 +160,42 @@ pub const ANSWER_BYTES_MOST: usize = 32 * 1024;
 /// ([`crate::tools::MAX_TOOL_RESULT_FRAME_BYTES`]) for the rest of the
 /// answer. A larger one is told of without its bytes (`image_omitted`).
 pub const INLINE_IMAGE_BYTES_MOST: usize = (crate::tools::MAX_TOOL_RESULT_FRAME_BYTES - 256 * 1024) / 4 * 3;
+/// The most bytes of files commits hold in the hub's memory at once
+/// ([`CommitBudget`]): what each reads from its `file_path`, a second copy
+/// where one is made, and the file it lands on where that is read whole
+/// beside it ([`existing_read_most`]), from before it is read until the
+/// commit is done. Apart from saves' own permits
+/// ([`crate::file_save::WHOLE_SAVES_MOST`]) and from OOXML work's
+/// ([`HEAVY_MOST`]): none ever waits on another's.
+pub const COMMIT_HELD_MOST: u64 = 256 << 20;
+/// How much of [`COMMIT_HELD_MOST`] is kept for commits that hold at most
+/// one piece ([`COMMIT_UNIT`]), and for any commit's first piece, so a small
+/// file never waits for large ones to be read.
+pub const COMMIT_HELD_SMALL: u64 = 16 << 20;
+/// What a commit's share of [`COMMIT_HELD_MOST`] is counted in: the most
+/// one piece of a file holds.
+const COMMIT_UNIT: u64 = pill_proto::wire::ATTACHMENT_PIECE_MOST;
+/// How long a commit a tool call makes waits for its share of
+/// [`COMMIT_HELD_MOST`] in all, then is told to try again: well inside the
+/// 600 s a node waits for a call that reads a file (its
+/// `tools::UPLOAD_FROM_FOLDER_WAIT`), the rest of it left for the read.
+pub(crate) const COMMIT_HELD_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// As [`COMMIT_HELD_WAIT`], for a commit the hub makes itself (the output of
+/// a render it ran): no node waits for it and nothing retries it by itself,
+/// so it waits its turn as long as a first revision's read may go on
+/// ([`INITIAL_READ_MOST`]), and no longer.
+pub(crate) const COMMIT_HUB_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+const _: () = assert!(3 * BYTES_MOST <= COMMIT_HELD_MOST - COMMIT_HELD_SMALL, "the most one commit holds (its file, a copy, and the file it lands on) must fit, or it would wait for ever");
 /// The field of an answer a picture's bytes go in, as every picture tool's
 /// (`crate::tools::IMAGE_RESULT_TOOLS`): held to no text's or answer's size.
 const PICTURE_FIELD: &str = "bytes_b64";
 /// The most bytes one `deliverable_commit` reads from its `file_path`,
 /// read in pieces where the thread runs (its machine, or its cloud
-/// sandbox over its link).
-pub const COMMIT_BYTES_MOST: usize = 16 << 20;
+/// sandbox over its link): as much as any deliverable's bytes read or
+/// written here ([`BYTES_MOST`]). Its bytes never cross a link in one
+/// frame, so no frame's size bounds it, as one does [`COMMIT_SENT_MOST`].
+pub const COMMIT_BYTES_MOST: usize = 64 << 20;
+const _: () = assert!(COMMIT_BYTES_MOST as u64 <= BYTES_MOST, "a file committed must be one a deliverable's bytes may be read back from");
 /// The most bytes of a commit's inline `text` or `bytes_base64` as sent
 /// (as JSON writes the string, [`sent_len`]), checked before anything is
 /// decoded: a call reaches the hub as one frame over its node's link, which
@@ -607,7 +636,26 @@ async fn node_file_on(way: &WayIn, actor: &Actor, node: &pill_proto::NodeId, pat
 /// [`ByteSourceError::TooLarge`] once its first piece says its size,
 /// never read whole.
 async fn node_file_most(way: &WayIn, actor: &Actor, node: &pill_proto::NodeId, path: &str, most: u64) -> Result<Vec<u8>, ByteSourceError> {
-    let most = most.min(BYTES_MOST);
+    read_pieces(&node_file_reach(way, actor, node, path).await?, most.min(BYTES_MOST)).await
+}
+
+/// A file a reader was let read, where it is, and what the read is held to
+/// there: whoever made it has checked the path and the reader already.
+struct FileReach {
+    files: Arc<crate::files::Files>,
+    /// A machine, or a thread's sandbox over its link.
+    on: pill_proto::NodeId,
+    path: String,
+    within: Vec<String>,
+    thread: Option<pill_proto::ThreadId>,
+    /// The threads whose own folders it may reach, for a read under
+    /// fine-grained folder access ([`crate::files::Files::held_to`]).
+    walls: Option<Vec<String>>,
+}
+
+/// Where `actor` reads the file at `path` on `node`, or why it may not
+/// ([`node_file_on`]): nothing is asked of the machine.
+async fn node_file_reach(way: &WayIn, actor: &Actor, node: &pill_proto::NodeId, path: &str) -> Result<FileReach, ByteSourceError> {
     let files = way.files.get().cloned().ok_or_else(|| ByteSourceError::Unavailable("this hub reads no files yet".into()))?;
     let thread = match actor {
         Actor::Member { .. } | Actor::Hub => None,
@@ -642,15 +690,14 @@ async fn node_file_most(way: &WayIn, actor: &Actor, node: &pill_proto::NodeId, p
         }
         None => (within, None),
     };
-    read_pieces(&files, node, path, within, thread, walls, most).await
+    Ok(FileReach { files, on: node.clone(), path: path.trim().to_owned(), within, thread, walls })
 }
 
-/// The file at `path` on `on` (a machine, or a thread's sandbox over its
-/// link), read piece by piece ([`pill_proto::wire::ATTACHMENT_PIECE_MOST`]
-/// at a time) as `thread`, never `unrestricted`, only inside `within`, and
-/// held to `most` bytes: a file larger is [`ByteSourceError::TooLarge`]
-/// once its first piece says its size, never read whole. Whoever calls it
-/// has checked the path and the reader already.
+/// The file `from` reaches, read piece by piece
+/// ([`pill_proto::wire::ATTACHMENT_PIECE_MOST`] at a time) as its `thread`,
+/// never `unrestricted`, only inside its `within`, and held to `most` bytes:
+/// a file larger is [`ByteSourceError::TooLarge`] once its first piece says
+/// its size, never read whole.
 ///
 /// What answers is not trusted: each piece must be the one asked for (its
 /// `offset`), hold the bytes it says (`length`), never more than asked
@@ -663,78 +710,97 @@ async fn node_file_most(way: &WayIn, actor: &Actor, node: &pill_proto::NodeId, p
 /// empty piece before that size is reached, or bytes past it, is a file
 /// that changed while it was read. Any of these fails the read at once
 /// ([`ByteSourceError::Unavailable`]), never loops, and keeps nothing.
-/// `walls`: the threads whose own folders it may reach, for a read under
-/// fine-grained folder access ([`crate::files::Files::held_to`]).
-async fn read_pieces(files: &crate::files::Files, on: &pill_proto::NodeId, path: &str, within: Vec<String>, thread: Option<pill_proto::ThreadId>, walls: Option<Vec<String>>, most: u64) -> Result<Vec<u8>, ByteSourceError> {
-    const ASKED: u64 = pill_proto::wire::ATTACHMENT_PIECE_MOST;
-    let mut out: Vec<u8> = Vec::new();
-    let mut offset: u64 = 0;
-    let mut expected_size: Option<u64> = None;
-    let mut pieces: u64 = 0;
-    loop {
-        let id = files.order_id("files");
-        let order = pill_proto::wire::HubFrame::ReadFile(pill_proto::wire::ReadFile {
-            id: id.clone(),
-            path: path.trim().to_owned(),
-            within: within.clone(),
-            offset,
-            length: Some(ASKED),
-            thread: thread.clone(),
-            unrestricted: false,
-            allowed_threads: walls.clone(),
-            ..pill_proto::wire::ReadFile::default()
-        });
-        let piece = match files.ask(on, id, order).await {
-            Ok(pill_proto::wire::NodeFrame::FilePiece(piece)) => piece,
-            Ok(_) => return Err(ByteSourceError::Unavailable(ANSWERED_ELSE.into())),
-            Err(why) => return Err(ByteSourceError::Unavailable(why)),
-        };
-        pieces += 1;
-        let at = piece.offset;
-        let (bytes, length, size) = piece_bytes(piece)?;
-        // Not the piece asked for, not the bytes it says it holds, or more
-        // than was asked.
-        if at != offset || bytes.len() as u64 != length || length > ASKED {
-            return Err(ByteSourceError::Unavailable(ANSWERED_ELSE.into()));
-        }
-        if size > most {
-            return Err(ByteSourceError::TooLarge(most));
-        }
-        if *expected_size.get_or_insert(size) != size {
-            return Err(changed_while_read());
-        }
-        if bytes.is_empty() {
-            // Short of its size: never kept cut short. At it (an empty
-            // file's first piece): read whole.
-            if offset < size {
-                return Err(changed_while_read());
-            }
-            break;
-        }
-        // Bytes past its size: never kept.
-        let left = size.saturating_sub(offset);
-        if length > left {
-            return Err(changed_while_read());
-        }
-        // Short of its size, and less than a whole piece: a file that
-        // shrank while it was read (or a node that lies, a byte a piece),
-        // never asked again and again.
-        if length < left && length < ASKED.min(left).saturating_sub(PIECE_TRIM_MOST) {
-            return Err(changed_while_read());
-        }
-        offset += length;
-        out.extend(bytes);
-        if out.len() as u64 > most {
-            return Err(ByteSourceError::TooLarge(most));
-        }
-        if offset >= size {
-            break;
-        }
-        if pieces >= pieces_most(size) {
-            return Err(ByteSourceError::Unavailable(ANSWERED_ELSE.into()));
-        }
+async fn read_pieces(from: &FileReach, most: u64) -> Result<Vec<u8>, ByteSourceError> {
+    let mut read = PartRead::default();
+    read_piece(from, most, &mut read).await?;
+    read_rest(from, most, read).await
+}
+
+/// A file read as far as its pieces so far ([`read_pieces`]).
+#[derive(Default)]
+struct PartRead {
+    /// Its bytes from the start: the next piece begins where they end.
+    bytes: Vec<u8>,
+    /// Its size, as its first piece said it.
+    size: Option<u64>,
+    pieces: u64,
+    done: bool,
+}
+
+/// The pieces of `read` still to come, and the whole file.
+async fn read_rest(from: &FileReach, most: u64, mut read: PartRead) -> Result<Vec<u8>, ByteSourceError> {
+    // Room for all of it at once, never twice as much while it grows: its
+    // size was held to `most` as it was said.
+    if !read.done {
+        read.bytes.reserve_exact((read.size.unwrap_or_default() as usize).saturating_sub(read.bytes.len()));
     }
-    Ok(out)
+    while !read.done {
+        read_piece(from, most, &mut read).await?;
+    }
+    Ok(read.bytes)
+}
+
+/// The next piece of `read`, held to what [`read_pieces`] says.
+async fn read_piece(from: &FileReach, most: u64, read: &mut PartRead) -> Result<(), ByteSourceError> {
+    const ASKED: u64 = pill_proto::wire::ATTACHMENT_PIECE_MOST;
+    let offset = read.bytes.len() as u64;
+    let id = from.files.order_id("files");
+    let order = pill_proto::wire::HubFrame::ReadFile(pill_proto::wire::ReadFile {
+        id: id.clone(),
+        path: from.path.clone(),
+        within: from.within.clone(),
+        offset,
+        length: Some(ASKED),
+        thread: from.thread.clone(),
+        unrestricted: false,
+        allowed_threads: from.walls.clone(),
+        ..pill_proto::wire::ReadFile::default()
+    });
+    let piece = match from.files.ask(&from.on, id, order).await {
+        Ok(pill_proto::wire::NodeFrame::FilePiece(piece)) => piece,
+        Ok(_) => return Err(ByteSourceError::Unavailable(ANSWERED_ELSE.into())),
+        Err(why) => return Err(ByteSourceError::Unavailable(why)),
+    };
+    read.pieces += 1;
+    let at = piece.offset;
+    let (bytes, length, size) = piece_bytes(piece)?;
+    // Not the piece asked for, not the bytes it says it holds, or more
+    // than was asked.
+    if at != offset || bytes.len() as u64 != length || length > ASKED {
+        return Err(ByteSourceError::Unavailable(ANSWERED_ELSE.into()));
+    }
+    if size > most {
+        return Err(ByteSourceError::TooLarge(most));
+    }
+    if *read.size.get_or_insert(size) != size {
+        return Err(changed_while_read());
+    }
+    if bytes.is_empty() {
+        // Short of its size: never kept cut short. At it (an empty
+        // file's first piece): read whole.
+        if offset < size {
+            return Err(changed_while_read());
+        }
+        read.done = true;
+        return Ok(());
+    }
+    // Bytes past its size: never kept.
+    let left = size.saturating_sub(offset);
+    if length > left {
+        return Err(changed_while_read());
+    }
+    // Short of its size, and less than a whole piece: a file that
+    // shrank while it was read (or a node that lies, a byte a piece),
+    // never asked again and again.
+    if length < left && length < ASKED.min(left).saturating_sub(PIECE_TRIM_MOST) {
+        return Err(changed_while_read());
+    }
+    read.bytes.extend(bytes);
+    read.done = read.bytes.len() as u64 >= size;
+    if !read.done && read.pieces >= pieces_most(size) {
+        return Err(ByteSourceError::Unavailable(ANSWERED_ELSE.into()));
+    }
+    Ok(())
 }
 
 /// The most bytes a node leaves off a piece for the next, so as never to
@@ -747,7 +813,7 @@ const PIECE_TRIM_MOST: u64 = 3;
 /// asked for at a time ([`pill_proto::wire::ATTACHMENT_PIECE_MOST`], 1
 /// MiB, each at most [`PIECE_TRIM_MOST`] bytes short) is never stopped,
 /// while a node that sends less (a byte a piece) is stopped long before
-/// a 16 MiB file's millions of round trips.
+/// a 64 MiB file's millions of round trips.
 fn pieces_most(size: u64) -> u64 {
     (size / (64 << 10)).saturating_add(2)
 }
@@ -1259,14 +1325,20 @@ fn card_place_taken(args: &Value) -> Option<ToolError> {
     })
 }
 
-/// New bytes kept by their content, in pieces (never one command's worth
-/// of memory twice): the new attachment's id, its own even when the same
+/// [`keep_new_owned`] of a copy of `bytes`, for a caller that still needs
+/// its own.
+pub(crate) async fn keep_new(way: &WayIn, bytes: &[u8], name: &str, media_type: &str, project: Option<&pill_proto::ProjectId>) -> Result<pill_proto::AttachmentId, ByteSourceError> {
+    keep_new_owned(way, bytes.to_vec(), name, media_type, project).await
+}
+
+/// New bytes kept by their content, in pieces, and let go of once kept
+/// (a commit's may be [`COMMIT_BYTES_MOST`], never held twice): the new attachment's id, its own even when the same
 /// bytes are kept under another (so letting it go lets go of it alone).
 /// Kept as the owner's, carried into the deliverable's `project`, so the
 /// project's threads read it again ([`thread_may_read_kept`]).
-pub(crate) async fn keep_new(way: &WayIn, bytes: &[u8], name: &str, media_type: &str, project: Option<&pill_proto::ProjectId>) -> Result<pill_proto::AttachmentId, ByteSourceError> {
+async fn keep_new_owned(way: &WayIn, bytes: Vec<u8>, name: &str, media_type: &str, project: Option<&pill_proto::ProjectId>) -> Result<pill_proto::AttachmentId, ByteSourceError> {
     let stores = stores_of(way);
-    let (bytes, name, media_type, project) = (bytes.to_vec(), name.to_owned(), media_type.to_owned(), project.cloned());
+    let (name, media_type, project) = (name.to_owned(), media_type.to_owned(), project.cloned());
     let upload = format!("deliverable-{}", crate::keys::random_hex(8).map_err(ByteSourceError::Unavailable)?);
     let now = crate::now_ms();
     tokio::task::spawn_blocking(move || -> Result<pill_proto::AttachmentId, String> {
@@ -2098,7 +2170,11 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: COMMIT.to_owned(),
-            description: "Commit a deliverable's next revision from its bytes, any type: exactly one of `text`, `bytes_base64` (<=6 MiB) or a `file_path` where you run (<=16 MiB). Without `deliverable`, registers a new one. To keep a file live on a machine's disk: `deliverable_register`, then `deliverable_commit_revision`. Then a `notice_post` (yours or your Hive's) or ask brings it in `deliverables`.".to_owned(),
+            description: format!(
+                "Commit a deliverable's next revision from its bytes, any type: exactly one of `text`, `bytes_base64` (<={} MiB) or a `file_path` where you run (<={} MiB). Without `deliverable`, registers a new one. To keep a file live on a machine's disk: `deliverable_register`, then `deliverable_commit_revision`. Then a `notice_post` (yours or your Hive's) or ask brings it in `deliverables`.",
+                COMMIT_BASE64_BYTES_MOST >> 20,
+                COMMIT_BYTES_MOST >> 20
+            ),
             input: compact(json!({
                 "type": "object",
                 "properties": {
@@ -2684,7 +2760,8 @@ pub fn line_diff(before: &str, after: &str, most: usize) -> Value {
 /// ([`tokio::task::spawn_blocking`]), at most [`HEAVY_MOST`] at once, so a
 /// large package never holds up the runtime the record and nodes answer on;
 /// and the permits for saves that hold a file whole
-/// ([`crate::file_save::WholeSaves`]).
+/// ([`crate::file_save::WholeSaves`]), with a budget of their own for
+/// commits that do ([`CommitBudget`]).
 pub struct Deliverables {
     bytes: RwLock<Arc<dyn DeliverableByteSource>>,
     leases: RwLock<Arc<dyn ActiveEditLeaseLookup>>,
@@ -2695,6 +2772,9 @@ pub struct Deliverables {
     /// [`crate::file_save::WHOLE_SAVES_MOST`] at once, each up to
     /// [`BYTES_MOST`].
     whole_saves: crate::file_save::WholeSaves,
+    /// What `deliverable_commit`s (and renders' outputs) hold of the files
+    /// they read whole: at most [`COMMIT_HELD_MOST`] at once.
+    commit_held: CommitBudget,
     /// Deliverables given a committed revision, checked against the wiki's
     /// watched paths ([`crate::stale_work::WatchPathTrigger`]); shared with
     /// the hub's file saves (`Files::share_watch_paths`).
@@ -2772,6 +2852,7 @@ impl Deliverables {
             leases: RwLock::new(leases),
             heavy: Arc::new(tokio::sync::Semaphore::new(HEAVY_MOST)),
             whole_saves: crate::file_save::WholeSaves::new(crate::file_save::WHOLE_SAVES_MOST),
+            commit_held: CommitBudget::new(),
             watch_paths: crate::stale_work::WatchPathTrigger::new(),
         })
     }
@@ -2835,7 +2916,7 @@ impl Deliverables {
                 Err(err) => Err(err),
             },
             COMMIT => match parse::<CommitArgs>(tool, args) {
-                Ok(asked) => Box::pin(self.commit(way, thread, call, asked)).await,
+                Ok(asked) => Box::pin(self.commit(way, thread, call, false, COMMIT_HELD_WAIT, asked)).await,
                 Err(err) => Err(err),
             },
             SAVE => match parse::<SaveArgs>(tool, args) {
@@ -2856,9 +2937,18 @@ impl Deliverables {
     /// A media render's output committed as a new deliverable of `thread`
     /// (NI-W7), as `deliverable_commit` with `args` would: held to what the
     /// thread may register, read and write. The answer, or why not.
-    pub async fn commit_render_output(&self, way: &WayIn, thread: &ThreadId, call: &str, args: Value) -> Result<Value, String> {
+    ///
+    /// `call` names the render, told again with each try: a try is the same
+    /// one only with the same bytes. Another file, told after a first one
+    /// was registered and its revision refused, is a deliverable of its own,
+    /// never the first's file under the second's hash.
+    ///
+    /// It waits at most `wait` for its share of what commits hold:
+    /// [`COMMIT_HELD_WAIT`] where a tool call waits for it,
+    /// [`COMMIT_HUB_WAIT`] where none does.
+    pub async fn commit_render_output(&self, way: &WayIn, thread: &ThreadId, call: &str, wait: std::time::Duration, args: Value) -> Result<Value, String> {
         let asked = parse::<CommitArgs>(COMMIT, args).map_err(|err| err.to_json().to_string())?;
-        Box::pin(self.commit(way, thread, call, asked)).await.map_err(|err| err.to_json().to_string())
+        Box::pin(self.commit(way, thread, call, true, wait, asked)).await.map_err(|err| err.to_json().to_string())
     }
 
     /// The deliverable, read as the thread: one it may not see is not
@@ -3766,7 +3856,7 @@ fn file_at(store: &pill_record::SqliteStore, row: &Thread, helps_in_sandbox: boo
 /// [`works_in_line`]: its row's, a helper's in its starter's `<W>/tree`),
 /// and its own folder in Pill's state there
 /// (`~/.pill/node/threads/<own>`, named only when `path` lies in it, as
-/// [`node_file_most`] names it for a machine). Refused as
+/// [`node_file_reach`] names it for a machine). Refused as
 /// [`thread_read_refused`] refuses: `..`, a path not named in full, one
 /// that holds secrets, another thread's folder in Pill's state, and
 /// anything else of the sandbox (`/etc`, `/proc`, its home). Said without
@@ -3781,17 +3871,92 @@ fn sandbox_reach_of(path: &str, workspace: &str, works_in: Option<String>, own: 
     ThreadReach { within, threads_dir: None }.within_for(path, own)
 }
 
-/// The bytes of the file at `path` where `thread` runs ([`file_at`]), read
-/// as the thread and held to [`COMMIT_BYTES_MOST`]. On the machine it runs
+/// The memory commits hold files in ([`COMMIT_HELD_MOST`]), shared out by
+/// size: `small` for what fits one [`COMMIT_UNIT`], `large` for the rest,
+/// each its own, so together they never hold more.
+///
+/// Never a wait in a circle: a commit takes all it will ever hold of one of
+/// them at once, holds nothing of either while it waits, waits for no longer
+/// than it was told ([`COMMIT_HELD_WAIT`], or [`COMMIT_HUB_WAIT`]), and
+/// whoever holds some never waits for more.
+/// Each is first come, first served, so a large commit's turn comes too.
+struct CommitBudget {
+    small: Arc<tokio::sync::Semaphore>,
+    large: Arc<tokio::sync::Semaphore>,
+}
+
+/// A commit's share of [`CommitBudget`], given back when dropped.
+struct CommitShare {
+    _held: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl CommitBudget {
+    fn new() -> CommitBudget {
+        let units = |bytes: u64| Arc::new(tokio::sync::Semaphore::new((bytes / COMMIT_UNIT) as usize));
+        CommitBudget { small: units(COMMIT_HELD_SMALL), large: units(COMMIT_HELD_MOST - COMMIT_HELD_SMALL) }
+    }
+
+    /// Room for one piece, if it is free now and nobody waits for it.
+    fn piece_now(&self) -> Option<CommitShare> {
+        self.small.clone().try_acquire_owned().ok().map(|held| CommitShare { _held: held })
+    }
+
+    /// Room for one piece, by `until`.
+    async fn piece(&self, until: tokio::time::Instant) -> Result<CommitShare, ToolError> {
+        Self::share(&self.small, 1, until).await
+    }
+
+    /// Room for `bytes`, if it is free now and nobody waits for it.
+    fn large_now(&self, bytes: u64) -> Option<CommitShare> {
+        self.large.clone().try_acquire_many_owned(Self::units(bytes)).ok().map(|held| CommitShare { _held: held })
+    }
+
+    /// Room for `bytes`, by `until`: asked for with nothing held.
+    async fn large(&self, bytes: u64, until: tokio::time::Instant) -> Result<CommitShare, ToolError> {
+        Self::share(&self.large, Self::units(bytes), until).await
+    }
+
+    fn units(bytes: u64) -> u32 {
+        u32::try_from(bytes.div_ceil(COMMIT_UNIT).max(1)).unwrap_or(u32::MAX)
+    }
+
+    async fn share(of: &Arc<tokio::sync::Semaphore>, units: u32, until: tokio::time::Instant) -> Result<CommitShare, ToolError> {
+        match tokio::time::timeout_at(until, of.clone().acquire_many_owned(units)).await {
+            Ok(Ok(held)) => Ok(CommitShare { _held: held }),
+            Ok(Err(_)) => Err(ToolError::new("unavailable", "the hub is stopping")),
+            Err(_) => Err(ToolError::new("unavailable", "the hub is busy with other commits' files: nothing was kept. Try again in a minute").with("retryable", true)),
+        }
+    }
+}
+
+/// The most bytes a commit over `deliverable` reads of what is there
+/// already, held beside its own ([`Deliverables::commit_to`]): a machine's
+/// file with no head yet, read as it is now, and what a source that is put
+/// back from its earlier bytes ([`DeliverableByteSource::needs_undo_bytes`])
+/// is put back from. Not known before it is read, so counted as the most
+/// one may be ([`BYTES_MOST`]).
+fn existing_read_most(source: &dyn DeliverableByteSource, deliverable: &Deliverable, state: RevisionState) -> u64 {
+    let reads = match (&deliverable.source, &deliverable.head_revision) {
+        // Proposed: kept on the hub, the file never read.
+        (DeliverableSource::Node { .. }, _) if state != RevisionState::Committed => false,
+        (DeliverableSource::Node { .. }, None) => true,
+        (_, head) => head.is_some() && source.needs_undo_bytes(),
+    };
+    if reads { BYTES_MOST } else { 0 }
+}
+
+/// Where the file at `path` is read where `thread` runs ([`file_at`]), read
+/// as the thread, or why it may not be: nothing is asked of the machine or
+/// sandbox, so one refused is told at once. On the machine it runs
 /// on: only inside the folders it may read there, never a file that holds
-/// secrets ([`node_file_most`]). In a cloud sandbox (its own, or the one
+/// secrets ([`node_file_reach`]). In a cloud sandbox (its own, or the one
 /// it helps in, [`crate::sandbox_links::SandboxLinks::helps_in_sandbox`]):
 /// in that sandbox alone, over its link, inside the sandbox's `workspace`,
 /// the folder its row names (as [`works_in_line`] checks it) and its own
-/// folder in Pill's state there ([`sandbox_file_most`]), never on the
+/// folder in Pill's state there ([`sandbox_file_reach`]), never on the
 /// machine or place its row still names. One in an isolated VM, or on no
 /// machine, reads none.
-async fn commit_file(way: &WayIn, thread: &ThreadId, path: &str) -> Result<Vec<u8>, ToolError> {
+async fn commit_file_reach(way: &WayIn, thread: &ThreadId, path: &str) -> Result<FileReach, ToolError> {
     let links = way.places.sandbox_links().map_err(|gone| ToolError::new("read_refused", String::from(gone)))?;
     let helps_in_sandbox = links.as_ref().is_some_and(|links| links.helps_in_sandbox(thread));
     let id = thread.clone();
@@ -3803,11 +3968,6 @@ async fn commit_file(way: &WayIn, thread: &ThreadId, path: &str) -> Result<Vec<u
         })
         .await
         .map_err(|err| ToolError::new("record_unread", err.to_string()))?;
-    let refused = |err: ByteSourceError| match err {
-        ByteSourceError::TooLarge(_) => too_large_to_commit(),
-        ByteSourceError::Refused(why) => ToolError::new("read_refused", format!("this thread may not read that file: {why}")),
-        other => read_error(other),
-    };
     match at {
         None => Err(ToolError::new("not_found", format!("thread {thread} is not there"))),
         Some(FileAt::Nowhere) => Err(ToolError::new("read_refused", NO_MACHINE_FILE)),
@@ -3815,9 +3975,18 @@ async fn commit_file(way: &WayIn, thread: &ThreadId, path: &str) -> Result<Vec<u
             let Some((link, workspace)) = links.and_then(|links| links.reading_link(thread)) else {
                 return Err(ToolError::new("read_refused", NO_SANDBOX_FILE));
             };
-            sandbox_file_most(way, thread, &link, &workspace, path, COMMIT_BYTES_MOST as u64).await.map_err(refused)
+            sandbox_file_reach(way, thread, &link, &workspace, path).await.map_err(commit_read_error)
         }
-        Some(FileAt::Machine(node)) => node_file_most(way, &Actor::Thread { thread: thread.clone() }, &node, path, COMMIT_BYTES_MOST as u64).await.map_err(refused),
+        Some(FileAt::Machine(node)) => node_file_reach(way, &Actor::Thread { thread: thread.clone() }, &node, path).await.map_err(commit_read_error),
+    }
+}
+
+/// Why a commit's `file_path` was not read, as a commit says it.
+fn commit_read_error(err: ByteSourceError) -> ToolError {
+    match err {
+        ByteSourceError::TooLarge(_) => too_large_to_commit(),
+        ByteSourceError::Refused(why) => ToolError::new("read_refused", format!("this thread may not read that file: {why}")),
+        other => read_error(other),
     }
 }
 
@@ -3875,13 +4044,13 @@ pub(crate) async fn thread_reach_for(way: &WayIn, thread: &ThreadId, path: &str)
     }
 }
 
-/// The file at `path` in `thread`'s cloud sandbox, over its `link`, read
-/// as the thread inside the folders it reads there alone
+/// Where the file at `path` in `thread`'s cloud sandbox is read, over its
+/// `link`, as the thread inside the folders it reads there alone
 /// ([`sandbox_reach_of`]: its `workspace`, the folder it works in, its own
-/// folder in Pill's state) and held to `most` bytes: checked here first,
-/// so a path refused is never asked of the sandbox, and held to those
-/// folders on the sandbox too. A contact's conversation reads none.
-async fn sandbox_file_most(way: &WayIn, thread: &ThreadId, link: &pill_proto::NodeId, workspace: &str, path: &str, most: u64) -> Result<Vec<u8>, ByteSourceError> {
+/// folder in Pill's state): checked here first, so a path refused is never
+/// asked of the sandbox, and held to those folders on the sandbox too. A
+/// contact's conversation reads none.
+async fn sandbox_file_reach(way: &WayIn, thread: &ThreadId, link: &pill_proto::NodeId, workspace: &str, path: &str) -> Result<FileReach, ByteSourceError> {
     let files = way.files.get().cloned().ok_or_else(|| ByteSourceError::Unavailable("this hub reads no files yet".into()))?;
     if let crate::attachments::Sender::Contact(_) = way.sender_of(&Actor::Thread { thread: thread.clone() }).await {
         return Err(ByteSourceError::Refused("this conversation reads no files".into()));
@@ -3898,7 +4067,7 @@ async fn sandbox_file_most(way: &WayIn, thread: &ThreadId, link: &pill_proto::No
         .map_err(|err| ByteSourceError::Unavailable(err.to_string()))?
         .ok_or_else(|| ByteSourceError::Refused(format!("thread {thread} is not there")))?;
     let within = sandbox_reach_of(path, workspace, works_in, thread.as_str()).map_err(ByteSourceError::Refused)?;
-    read_pieces(&files, link, path, within, Some(thread.clone()), None, most.min(BYTES_MOST)).await
+    Ok(FileReach { files, on: link.clone(), path: path.trim().to_owned(), within, thread: Some(thread.clone()), walls: None })
 }
 
 /// Why a write-back a commit made was refused, as a commit says it: the
@@ -3924,10 +4093,57 @@ pub fn proposed_next(revision: &DeliverableRevisionId) -> String {
 }
 
 impl Deliverables {
+    /// The bytes of the file at `path` where `thread` runs
+    /// ([`commit_file_reach`]), at most [`COMMIT_BYTES_MOST`], and the
+    /// commit's share of [`CommitBudget`]: room for them, for a second copy
+    /// where `copied`, and for `existing` bytes more.
+    ///
+    /// Where it may be read is checked before anything is waited for. Its
+    /// first piece says its size: a file that fits it is read in the room
+    /// kept for small ones, whatever large ones hold. A larger one takes room
+    /// for all of it at once; where there is none now, it lets go of that
+    /// piece and its room before it waits, and once let in is looked at
+    /// again and read from the start. However often it waits, it waits
+    /// `wait` in all.
+    async fn commit_file(&self, way: &WayIn, thread: &ThreadId, path: &str, copied: bool, existing: u64, wait: std::time::Duration) -> Result<(Vec<u8>, CommitShare), ToolError> {
+        const MOST: u64 = COMMIT_BYTES_MOST as u64;
+        let until = tokio::time::Instant::now() + wait;
+        let mut from = commit_file_reach(way, thread, path).await?;
+        let piece = match self.commit_held.piece_now() {
+            Some(piece) => piece,
+            None => {
+                let piece = self.commit_held.piece(until).await?;
+                // What it may read may have changed while it waited.
+                from = commit_file_reach(way, thread, path).await?;
+                piece
+            }
+        };
+        let mut read = PartRead::default();
+        read_piece(&from, MOST, &mut read).await.map_err(commit_read_error)?;
+        let size = read.size.unwrap_or_default();
+        let holds = size * if copied { 2 } else { 1 } + existing;
+        if holds <= COMMIT_UNIT {
+            return Ok((read_rest(&from, MOST, read).await.map_err(commit_read_error)?, piece));
+        }
+        if let Some(held) = self.commit_held.large_now(holds) {
+            drop(piece);
+            return Ok((read_rest(&from, MOST, read).await.map_err(commit_read_error)?, held));
+        }
+        // Its size kept: a file of another by then changed while it waited.
+        read = PartRead { size: read.size, ..PartRead::default() };
+        drop(piece);
+        let held = self.commit_held.large(holds, until).await?;
+        from = commit_file_reach(way, thread, path).await?;
+        Ok((read_rest(&from, MOST, read).await.map_err(commit_read_error)?, held))
+    }
+
     /// `deliverable_commit`: a revision committed (or proposed) from the
     /// bytes the thread sends or names, to a deliverable it may see and
     /// write, or to a new one it registers as a kept file of its project.
-    async fn commit(&self, way: &WayIn, thread: &ThreadId, call: &str, mut asked: CommitArgs) -> Result<Value, ToolError> {
+    /// `by_content`: a new one's `call` is told again with other bytes
+    /// ([`Self::commit_render_output`]), so its commands' ids say which.
+    /// `wait`: how long it waits for its share of [`CommitBudget`] in all.
+    async fn commit(&self, way: &WayIn, thread: &ThreadId, call: &str, by_content: bool, wait: std::time::Duration, mut asked: CommitArgs) -> Result<Value, ToolError> {
         let record = &way.record;
         // A thread that only reads commits nothing, nor does a contact's.
         if thread_only_reads(record, thread).await? {
@@ -4017,17 +4233,40 @@ impl Deliverables {
                 CommitTarget::Existing { deliverable: Box::new(deliverable), parents }
             }
         };
-        let bytes = match content {
-            CommitContent::Text(text) => commit_text(text)?,
-            CommitContent::Base64(base64) => commit_base64(&base64)?,
-            CommitContent::File(path) => commit_file(way, thread, &path).await?,
+        // What it holds in memory besides one copy of its own bytes: what it
+        // reads of the file it lands on, and a kept file's next revision's
+        // second copy as it is written (`write_back`).
+        let (existing, copied) = match &target {
+            CommitTarget::New { .. } => (0, false),
+            CommitTarget::Existing { deliverable, .. } => (existing_read_most(self.bytes().as_ref(), deliverable, state), matches!(deliverable.source, DeliverableSource::Artifact { .. })),
+        };
+        // Its share is held until the commit is done, however it ends.
+        let (bytes, _held) = match content {
+            CommitContent::File(path) => {
+                let (bytes, held) = self.commit_file(way, thread, &path, copied, existing, wait).await?;
+                (bytes, Some(held))
+            }
+            // Sent with the call, so here already: only what it reads beside
+            // them waits.
+            inline => {
+                let bytes = match inline {
+                    CommitContent::Text(text) => commit_text(text)?,
+                    CommitContent::Base64(base64) => commit_base64(&base64)?,
+                    CommitContent::File(_) => unreachable!("read above"),
+                };
+                let held = match existing {
+                    0 => None,
+                    existing => Some(self.commit_held.large(bytes.len() as u64 + existing, tokio::time::Instant::now() + wait).await?),
+                };
+                (bytes, held)
+            }
         };
         // A revision holds at least one byte, whatever it lands on.
         if bytes.is_empty() {
             return Err(ToolError::new("invalid_arguments", "the content is empty: a revision holds at least one byte"));
         }
         match target {
-            CommitTarget::New { name, media_type, project, outcome, role } => Box::pin(self.commit_new(way, thread, call, name, media_type, project, outcome, role, state, summary, bytes)).await,
+            CommitTarget::New { name, media_type, project, outcome, role } => Box::pin(self.commit_new(way, thread, call, by_content, name, media_type, project, outcome, role, state, summary, bytes)).await,
             CommitTarget::Existing { deliverable, parents } => Box::pin(self.commit_to(way, thread, call, *deliverable, state, parents, summary, bytes)).await,
         }
     }
@@ -4040,11 +4279,13 @@ impl Deliverables {
     /// the kept bytes go; a first revision refused leaves the deliverable
     /// registered, with none yet, and says so.
     #[allow(clippy::too_many_arguments)]
-    async fn commit_new(&self, way: &WayIn, thread: &ThreadId, call: &str, name: String, media_type: String, project: Option<pill_proto::ProjectId>, outcome: Option<pill_proto::OutcomeId>, role: NewRole, state: RevisionState, summary: String, bytes: Vec<u8>) -> Result<Value, ToolError> {
+    async fn commit_new(&self, way: &WayIn, thread: &ThreadId, call: &str, by_content: bool, name: String, media_type: String, project: Option<pill_proto::ProjectId>, outcome: Option<pill_proto::OutcomeId>, role: NewRole, state: RevisionState, summary: String, bytes: Vec<u8>) -> Result<Value, ToolError> {
         let actor = Actor::Thread { thread: thread.clone() };
         // Kept in no project yet: carried into the one the record places
         // it in, never one the thread only named.
-        let kept = keep_new(way, &bytes, &name, &media_type, None).await.map_err(bytes_error)?;
+        let (sha256, byte_size) = (pill_proto::sha256_hex(&bytes), bytes.len());
+        let call: Cow<'_, str> = if by_content { format!("{call}-{sha256}").into() } else { call.into() };
+        let kept = keep_new_owned(way, bytes, &name, &media_type, None).await.map_err(bytes_error)?;
         let mut args = json!({ "name": name, "media_type": media_type, "source": { "kind": "artifact", "attachment": kept } });
         if let Some(project) = &project {
             args["project"] = json!(project);
@@ -4061,7 +4302,7 @@ impl Deliverables {
         if let Some(render) = &role.render_job_id {
             args["render_job_id"] = json!(render);
         }
-        let register_id = command_id(thread, call, "register");
+        let register_id = command_id(thread, &call, "register");
         let registered = match Box::pin(way.send(actor.clone(), Some(register_id.clone()), "deliverable.register", args, Vec::new())).await {
             Ok(applied) => applied.output,
             // The call sent again: the deliverable it registered the first
@@ -4101,12 +4342,12 @@ impl Deliverables {
             "deliverable": deliverable.id,
             "state": state,
             "content_ref": { "kind": "attachment", "attachment": own },
-            "sha256": pill_proto::sha256_hex(&bytes),
-            "byte_size": bytes.len(),
+            "sha256": sha256,
+            "byte_size": byte_size,
             "summary": summary,
-            "external_version": pill_proto::sha256_hex(&bytes),
+            "external_version": sha256,
         });
-        let commit_id = command_id(thread, call, "commit");
+        let commit_id = command_id(thread, &call, "commit");
         let output = match Box::pin(way.send(actor, Some(commit_id.clone()), "deliverable.commit_revision", args, Vec::new())).await {
             Ok(applied) => applied.output,
             Err(refused) => match replayed(&way.record, &refused, &commit_id).await {
@@ -4308,14 +4549,15 @@ impl Deliverables {
     /// bytes are let go of. `reason` says why it was proposed.
     #[allow(clippy::too_many_arguments)]
     async fn propose_kept(&self, way: &WayIn, thread: &ThreadId, call: &str, deliverable: &Deliverable, parents: Vec<DeliverableRevisionId>, summary: String, bytes: Vec<u8>, reason: &'static str, lease: Option<ActiveHumanLease>) -> Result<Value, ToolError> {
-        let kept = keep_new(way, &bytes, &deliverable.name, &deliverable.media_type, deliverable.project.as_ref()).await.map_err(bytes_error)?;
+        let (sha256, byte_size) = (pill_proto::sha256_hex(&bytes), bytes.len());
+        let kept = keep_new_owned(way, bytes, &deliverable.name, &deliverable.media_type, deliverable.project.as_ref()).await.map_err(bytes_error)?;
         let args = json!({
             "deliverable": deliverable.id,
             "state": RevisionState::Proposed,
             "parents": parents,
             "content_ref": { "kind": "attachment", "attachment": kept },
-            "sha256": pill_proto::sha256_hex(&bytes),
-            "byte_size": bytes.len(),
+            "sha256": sha256,
+            "byte_size": byte_size,
             "summary": summary,
         });
         let propose_id = command_id(thread, call, "propose");
@@ -6145,6 +6387,8 @@ mod tests {
         for field in ["deliverable", "name", "media_type", "project", "text", "bytes_base64", "file_path", "state", "parents", "summary"] {
             assert!(commit.input["properties"].get(field).is_some(), "{field}");
         }
+        // Its caps are the ones it is held to.
+        assert!(commit.description.contains("`bytes_base64` (<=6 MiB)") && commit.description.contains("`file_path` where you run (<=64 MiB)"), "{}", commit.description);
     }
 
     #[test]
@@ -6638,6 +6882,89 @@ mod tests {
         }
     }
 
+    /// What commits hold is shared out by size: large ones never more than
+    /// their part, one that does not fit waiting its turn; a small one let in
+    /// beside them; and neither they nor saves ever wait on the other's.
+    #[tokio::test]
+    async fn commits_share_a_budget_of_their_own_by_size() {
+        use futures_util::FutureExt;
+        const MIB: u64 = 1 << 20;
+        let engine = Deliverables::new(MemoryByteSource::new(), MemoryLeases::new());
+        let (budget, until) = (&engine.commit_held, tokio::time::Instant::now() + COMMIT_HELD_WAIT);
+        assert_eq!((budget.small.available_permits() + budget.large.available_permits()) as u64 * COMMIT_UNIT, COMMIT_HELD_MOST);
+
+        let mut large: Vec<_> = [64, 64, 64, 40].map(|mib| budget.large_now(mib * MIB).unwrap_or_else(|| panic!("{mib} MiB waits"))).into();
+        let mut next = Box::pin(budget.large(8 * MIB + 1, until));
+        assert!((&mut next).now_or_never().is_none(), "a byte too many is let in");
+        assert!(budget.large_now(MIB).is_none(), "nor does one that would fit pass one that waits");
+        let small: Vec<_> = (0..COMMIT_HELD_SMALL / COMMIT_UNIT).map(|n| budget.piece(until).now_or_never().unwrap_or_else(|| panic!("small commit {n} waits on large ones")).ok().unwrap()).collect();
+        assert!(budget.piece(until).now_or_never().is_none(), "small ones have a most too");
+        let mut saves = Vec::new();
+        for n in 0..crate::file_save::WHOLE_SAVES_MOST {
+            saves.push(engine.whole_save().now_or_never().unwrap_or_else(|| panic!("save {n} waits on commits")).unwrap());
+        }
+        large.pop();
+        let next = next.now_or_never().expect("let in once there is room, every save's held").ok().unwrap();
+        assert_eq!(budget.large.available_permits(), 240 - 3 * 64 - 9, "what it holds, in whole MiB");
+        drop((large, small, next));
+        assert_eq!((budget.small.available_permits(), budget.large.available_permits()), (16, 240), "all given back");
+    }
+
+    /// A commit waits for its share so long and no longer, is told to try
+    /// again, and leaves nothing held or waiting.
+    #[tokio::test(start_paused = true)]
+    async fn a_commit_waits_for_its_share_only_so_long() {
+        let budget = CommitBudget::new();
+        let began = tokio::time::Instant::now();
+        let all = budget.large_now(COMMIT_HELD_MOST - COMMIT_HELD_SMALL).unwrap();
+        let late = budget.large(2 << 20, began + COMMIT_HELD_WAIT).await.err().expect("let in past the most");
+        assert_eq!((late.code, &late.extra["retryable"], began.elapsed()), ("unavailable", &json!(true), COMMIT_HELD_WAIT), "{late:?}");
+        assert!(late.message.contains("Try again") && late.message.chars().count() <= 160, "whole on a render's card: {}", late.message);
+        drop(all);
+        assert_eq!(budget.large.available_permits(), 240);
+        budget.large_now(COMMIT_HELD_MOST - COMMIT_HELD_SMALL).expect("nothing of the one given up on is left");
+    }
+
+    /// A commit's share covers the file it lands on where that is read whole
+    /// beside its own bytes, and only there.
+    #[test]
+    fn a_commits_share_covers_the_file_it_lands_on() {
+        struct PutsBackItself;
+        impl DeliverableByteSource for PutsBackItself {
+            fn read_source<'a>(&'a self, _: &'a Actor, _: &'a Deliverable) -> BoxFut<'a, Result<Vec<u8>, ByteSourceError>> {
+                unreachable!()
+            }
+            fn read_content<'a>(&'a self, _: &'a Actor, _: &'a Deliverable, _: &'a RevisionContentRef) -> BoxFut<'a, Result<Vec<u8>, ByteSourceError>> {
+                unreachable!()
+            }
+            fn can_write(&self, _: &Deliverable) -> bool {
+                true
+            }
+            fn write_back<'a>(&'a self, _: &'a Actor, _: &'a Deliverable, _: &'a [u8], _: &'a str, _: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+                unreachable!()
+            }
+            fn needs_undo_bytes(&self) -> bool {
+                false
+            }
+        }
+        let node = DeliverableSource::Node { node: "nod_00000000000000000000000001".parse().unwrap(), place: None, path: "/w/book.xlsx".into() };
+        let kept = DeliverableSource::Artifact { attachment: "att_00000000000000000000000001".parse().unwrap() };
+        let head: DeliverableRevisionId = "rev_00000000000000000000000001".parse().unwrap();
+        let memory = MemoryByteSource::new();
+        for (source, head, state, hubs, undone) in [
+            (&node, None, RevisionState::Committed, BYTES_MOST, BYTES_MOST),
+            (&node, Some(&head), RevisionState::Committed, 0, BYTES_MOST),
+            (&node, None, RevisionState::Proposed, 0, 0),
+            (&node, Some(&head), RevisionState::Proposed, 0, 0),
+            (&kept, None, RevisionState::Committed, 0, 0),
+            (&kept, Some(&head), RevisionState::Committed, 0, BYTES_MOST),
+        ] {
+            let deliverable = Deliverable { source: source.clone(), head_revision: head.cloned(), ..deliverable_row("rev_00000000000000000000000001") };
+            let most = (existing_read_most(&PutsBackItself, &deliverable, state), existing_read_most(memory.as_ref(), &deliverable, state));
+            assert_eq!(most, (hubs, undone), "{source:?} {head:?} {state:?}");
+        }
+    }
+
     #[test]
     fn a_change_set_keeps_only_selectors_the_record_takes() {
         use pill_office::OfficeChange as C;
@@ -6879,16 +7206,16 @@ mod tests {
     }
 
     /// A read takes no more pieces than its size needs: every whole piece
-    /// (1 MiB, each at most 3 bytes short) of a file up to 16 MiB, never a
+    /// (1 MiB, each at most 3 bytes short) of a file up to 64 MiB, never a
     /// byte a piece.
     #[test]
     fn a_read_takes_no_more_pieces_than_its_size_needs() {
         let asked = pill_proto::wire::ATTACHMENT_PIECE_MOST;
-        for size in [0, 1, 3, 64 << 10, (64 << 10) + 1, asked - 1, asked, asked + 1, 7 * asked + 123, 16 * asked] {
+        for size in [0, 1, 3, 64 << 10, (64 << 10) + 1, asked - 1, asked, asked + 1, 7 * asked + 123, 16 * asked, COMMIT_BYTES_MOST as u64] {
             let honest = size.div_ceil(asked - PIECE_TRIM_MOST).max(1);
             assert!(honest <= pieces_most(size), "{size}: {honest} > {}", pieces_most(size));
         }
-        assert_eq!(pieces_most(16 << 20), 258, "a 16 MiB file: at most 258 pieces, never millions");
+        assert_eq!(pieces_most(COMMIT_BYTES_MOST as u64), 1_026, "a 64 MiB file: at most 1,026 pieces, never millions");
         assert_eq!(pieces_most(u64::MAX), u64::MAX / (64 << 10) + 2);
     }
 
@@ -7706,5 +8033,355 @@ mod named_files {
         }
         let none = parse::<PatchArgs>(PATCH, Value::Null).err().unwrap();
         assert!(none.message.starts_with(&format!("the arguments of `{PATCH}`: missing field `")), "{}", none.message);
+    }
+}
+
+#[cfg(test)]
+mod commit_waits {
+    //! A commit of a file where its thread runs, while the room for it
+    //! ([`CommitBudget`]) is all taken: what it looks at again once let in,
+    //! and how long it waits. On a clock that moves only when told to.
+    use super::*;
+    use base64::Engine as _;
+    use pill_proto::wire::{FilePiece, HubFrame, NodeFrame};
+    use std::time::Duration;
+
+    const MOMENT: Duration = Duration::from_millis(1);
+    const SMALL: &str = "/shared/small.mp4";
+    const LARGE: &str = "/shared/large.mp4";
+    /// What [`LARGE`] holds: more than one piece.
+    const LARGE_BYTES: u64 = 2 * COMMIT_UNIT;
+
+    /// A hub, and a thread that works in `/w` on a machine which reads out
+    /// any file asked of it, and reads `/shared` too as its project's folder.
+    struct World {
+        hub: crate::Hub,
+        dir: std::path::PathBuf,
+        me: Actor,
+        project: String,
+        thread: ThreadId,
+        /// Each piece the machine was asked for: its path, and where it begins.
+        asked: Arc<Mutex<Vec<(String, u64)>>>,
+        /// The clock stands still until this is let go of: tokio never moves
+        /// a paused one on by itself while a blocking task runs.
+        _still: std::sync::mpsc::Sender<()>,
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A few real milliseconds, in which tasks and the record's threads run.
+    async fn real_moment() {
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5))).await.unwrap();
+    }
+
+    /// Waits, in real time, until `so`.
+    async fn until(what: &str, so: impl Fn() -> bool) {
+        for _ in 0..6_000 {
+            if so() {
+                return;
+            }
+            real_moment().await;
+        }
+        panic!("never: {what}");
+    }
+
+    async fn ended<T>(what: &str, task: tokio::task::JoinHandle<T>) -> T {
+        until(what, || task.is_finished()).await;
+        task.await.unwrap()
+    }
+
+    impl World {
+        async fn new(name: &str) -> World {
+            let dir = std::env::temp_dir().join(format!("pill-hub-commit-waits-{name}-{}-{}", std::process::id(), crate::now_ms()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let (still, held) = std::sync::mpsc::channel::<()>();
+            let mut w = World { hub, dir, me: Actor::Member { member: owner }, project: String::new(), thread: pill_proto::IdGen::new().id(1), asked: Arc::default(), _still: still };
+
+            w.send("harness.add", json!({ "name": "a-harness", "version": "1" })).await;
+            w.project = w.created("project.create", json!({ "name": "Studio" })).await;
+            w.shares(&["/shared"]).await;
+            let node: pill_proto::NodeId = pill_proto::IdGen::new().id(2);
+            w.send("node.pair", json!({ "id": node, "name": "the suite", "public_key": crate::keys::digest("the-key-of-the-suite") })).await;
+            w.machine(&node);
+            let places = w.hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap();
+            let place = places.into_iter().find(|place| place.node.as_ref() == Some(&node)).expect("the suite's place").id;
+            let thread = w.created("thread.create", json!({ "project": w.project, "title": "Cut the clips", "folder": "/w", "place": place })).await;
+            w.thread = ThreadId::parse(&thread).unwrap();
+
+            // From here on the clock is this test's own.
+            drop(tokio::task::spawn_blocking(move || held.recv()));
+            tokio::time::pause();
+            w
+        }
+
+        async fn send(&self, name: &str, args: Value) -> Output {
+            Box::pin(self.hub.way.send(self.me.clone(), None, name, args.clone(), Vec::new())).await.unwrap_or_else(|why| panic!("`{name}` {args} was refused: {why:?}")).output
+        }
+
+        async fn created(&self, name: &str, args: Value) -> String {
+            match self.send(name, args).await {
+                Output::Created { row } => row.id,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// The folders the project's threads read besides their own.
+        async fn shares(&self, folders: &[&str]) {
+            self.send("project.set_sent", json!({ "project": self.project, "sent": { "folders": folders } })).await;
+        }
+
+        /// A connected machine that answers every piece asked of it.
+        fn machine(&self, node: &pill_proto::NodeId) {
+            let (line, mut sent) = self.hub.way.outbox.line();
+            // As its welcome notes it: a machine, before its line is up.
+            self.hub.way.files.get().unwrap().note_agent_managed(node, None);
+            self.hub.way.outbox.put(node, 1, line);
+            let (files, node, asked) = (self.hub.way.files.get().unwrap().clone(), node.clone(), self.asked.clone());
+            tokio::spawn(async move {
+                while let Some(out) = sent.recv().await {
+                    let crate::outbox::Out::Frame(text) = out else { continue };
+                    let Ok(HubFrame::ReadFile(order)) = serde_json::from_str(&text) else { continue };
+                    asked.lock().unwrap().push((order.path.clone(), order.offset));
+                    let size = if order.path == LARGE { LARGE_BYTES } else { 1_000 };
+                    let bytes = vec![7; (size - order.offset).min(COMMIT_UNIT) as usize];
+                    let piece = FilePiece { id: order.id, path: order.path, offset: order.offset, size, length: bytes.len() as u64, base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)), ..FilePiece::default() };
+                    files.answered(&node, NodeFrame::FilePiece(piece));
+                }
+            });
+        }
+
+        fn engine(&self) -> Arc<Deliverables> {
+            self.hub.way.deliverables.get().unwrap().clone()
+        }
+
+        /// All there is of the room for small files, or for large ones.
+        fn all_of(&self, small: bool) -> CommitShare {
+            let (engine, most) = (self.engine(), if small { COMMIT_HELD_SMALL } else { COMMIT_HELD_MOST - COMMIT_HELD_SMALL });
+            let room = if small { &engine.commit_held.small } else { &engine.commit_held.large };
+            CommitShare { _held: room.clone().try_acquire_many_owned((most / COMMIT_UNIT) as u32).expect("all of it free") }
+        }
+
+        /// How many hold some of that room or wait for it: each has the
+        /// semaphore for as long, and so has the budget itself.
+        fn at(&self, small: bool) -> usize {
+            let engine = self.engine();
+            Arc::strong_count(if small { &engine.commit_held.small } else { &engine.commit_held.large }) - 1
+        }
+
+        /// A commit waits for that room, which one share has all of.
+        async fn waits(&self, small: bool) {
+            until("it waits for room", || self.at(small) == 2).await;
+        }
+
+        /// A commit still waits there, given a while to do otherwise.
+        async fn still_waits(&self, small: bool) {
+            for _ in 0..10 {
+                real_moment().await;
+            }
+            assert_eq!(self.at(small), 2, "it waits for room yet");
+        }
+
+        fn nothing_held(&self) {
+            let engine = self.engine();
+            let free = (engine.commit_held.small.available_permits(), engine.commit_held.large.available_permits());
+            assert_eq!((free, self.at(true), self.at(false)), ((16, 240), 0, 0), "all given back, and nobody waits");
+        }
+
+        fn asked(&self) -> Vec<(String, u64)> {
+            self.asked.lock().unwrap().clone()
+        }
+
+        async fn deliverables(&self) -> Vec<Deliverable> {
+            self.hub.record.read(|store| store.all::<Deliverable>()).await.unwrap()
+        }
+
+        /// The file at `path` read for a commit that may wait for `wait`:
+        /// how many bytes it holds, or why not.
+        fn commit_file(&self, path: &'static str, wait: Duration) -> tokio::task::JoinHandle<Result<usize, ToolError>> {
+            let (engine, way, thread) = (self.engine(), self.hub.way.clone(), self.thread.clone());
+            tokio::spawn(async move { engine.commit_file(&way, &thread, path, false, 0, wait).await.map(|(bytes, _held)| bytes.len()) })
+        }
+
+        /// A tool call of the thread's: its answer, or its refusal.
+        fn call(&self, call: &'static str, tool: &'static str, args: Value) -> tokio::task::JoinHandle<Result<Value, Value>> {
+            let (tools, thread) = (self.hub.tools.clone(), self.thread.clone());
+            tokio::spawn(async move {
+                let said = |text: String| serde_json::from_str(&text).unwrap_or(Value::String(text));
+                match Box::pin(tools.call_as_thread(&thread, call, tool, args)).await {
+                    (answer, None) => Ok(said(answer)),
+                    (_, Some(refused)) => Err(said(refused)),
+                }
+            })
+        }
+
+        /// The render `id` as its card has it.
+        fn render(&self, id: &str) -> Value {
+            json!(self.hub.way.media_renders.get(id).unwrap().expect("the render").0)
+        }
+    }
+
+    /// The thread may no longer read the file by the time there is room for
+    /// it: refused as any file it may not read, neither read nor committed,
+    /// and its room given back. Whichever room it waited for: a small
+    /// file's, before anything of it is read, or a large one's, after the
+    /// piece that says its size.
+    #[tokio::test]
+    async fn a_file_no_longer_the_threads_to_read_once_there_is_room_is_refused_unread() {
+        let w = World::new("reach").await;
+        for (small, path, read) in [(true, SMALL, vec![]), (false, LARGE, vec![(LARGE.to_owned(), 0)])] {
+            w.asked.lock().unwrap().clear();
+            let all = w.all_of(small);
+            let args = json!({ "name": "Clip.mp4", "media_type": "video/mp4", "file_path": path, "summary": "A clip" });
+            let commit = w.call(if small { "small" } else { "large" }, COMMIT, args);
+            // It waits, so what it may read was looked at once and allowed.
+            w.waits(small).await;
+            assert_eq!(w.asked(), read, "{path}: no more of it is read before there is room");
+            assert_eq!(w.at(!small), 0, "{path}: nothing of the other room is held as it waits");
+
+            w.shares(&[]).await;
+            w.still_waits(small).await;
+            drop(all);
+            let refused = ended("the commit ends", commit).await.expect_err("committed a file it may not read");
+            assert_eq!(refused["code"], "read_refused", "{path}: {refused}");
+            assert!(refused["message"].as_str().is_some_and(|why| why.contains("outside the folders")), "{path}: {refused}");
+            assert_eq!(w.asked(), read, "{path}: nothing of it is read once it may not be");
+            assert_eq!(w.deliverables().await, vec![], "{path}: nothing committed");
+            w.nothing_held();
+            w.shares(&["/shared"]).await;
+        }
+    }
+
+    /// Through `commit_file` itself, whichever room it waits for: it waits
+    /// as long as it was told and no longer, is told to try again, and
+    /// leaves nothing held or waiting.
+    #[tokio::test]
+    async fn a_commits_file_waits_as_long_as_it_was_told_and_no_longer() {
+        let w = World::new("late").await;
+        assert_eq!((COMMIT_HELD_WAIT.as_secs(), COMMIT_HUB_WAIT.as_secs()), (120, 600));
+        for wait in [COMMIT_HELD_WAIT, COMMIT_HUB_WAIT] {
+            for (small, path) in [(true, SMALL), (false, LARGE)] {
+                let all = w.all_of(small);
+                let file = w.commit_file(path, wait);
+                w.waits(small).await;
+                tokio::time::advance(wait - MOMENT).await;
+                w.still_waits(small).await;
+                tokio::time::advance(MOMENT * 2).await;
+                let late = ended("it gives up", file).await.expect_err("let in with no room");
+                assert_eq!((late.code, &late.extra["retryable"]), ("unavailable", &json!(true)), "{path} {wait:?}: {late:?}");
+                assert_eq!(w.at(small), 1, "{path} {wait:?}: it waits no more");
+                drop(all);
+                w.nothing_held();
+            }
+
+            // Kept waiting twice, for its first piece and then for the
+            // whole: one wait in all.
+            let (pieces, whole) = (w.all_of(true), w.all_of(false));
+            let file = w.commit_file(LARGE, wait);
+            w.waits(true).await;
+            tokio::time::advance(wait / 2).await;
+            w.still_waits(true).await;
+            drop(pieces);
+            w.waits(false).await;
+            assert_eq!(w.at(true), 0, "nothing held as it waits again");
+            tokio::time::advance(wait / 2 - MOMENT).await;
+            w.still_waits(false).await;
+            tokio::time::advance(MOMENT * 2).await;
+            let late = ended("it gives up", file).await.expect_err("a second wait of its own");
+            assert_eq!((late.code, &late.extra["retryable"]), ("unavailable", &json!(true)), "{wait:?}: {late:?}");
+            drop(whole);
+            w.nothing_held();
+        }
+
+        // Told to wait for longer, it is let in where another gave up.
+        for (small, path, size) in [(true, SMALL, 1_000), (false, LARGE, LARGE_BYTES as usize)] {
+            let all = w.all_of(small);
+            let file = w.commit_file(path, COMMIT_HUB_WAIT);
+            w.waits(small).await;
+            tokio::time::advance(Duration::from_secs(150)).await;
+            w.still_waits(small).await;
+            drop(all);
+            assert_eq!(ended("it is read", file).await.unwrap(), size, "{path}: whole");
+            w.nothing_held();
+        }
+    }
+
+    /// The tool a thread commits with waits as long as a call may, never as
+    /// long as the hub's own commits do, then is told to try again: nothing
+    /// committed, and nothing left held or waiting.
+    #[tokio::test]
+    async fn a_threads_commit_waits_as_long_as_a_call_may_and_no_longer() {
+        let w = World::new("call").await;
+        for (small, path) in [(true, SMALL), (false, LARGE)] {
+            let all = w.all_of(small);
+            let args = json!({ "name": "Clip.mp4", "media_type": "video/mp4", "file_path": path, "summary": "A clip" });
+            let commit = w.call(if small { "small" } else { "large" }, COMMIT, args);
+            w.waits(small).await;
+            tokio::time::advance(COMMIT_HELD_WAIT - MOMENT).await;
+            w.still_waits(small).await;
+            tokio::time::advance(MOMENT * 2).await;
+            let late = ended("the call gives up", commit).await.expect_err("committed with no room");
+            assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{path}: {late}");
+            assert_eq!(w.at(small), 1, "{path}: it waits no more");
+            assert_eq!(w.deliverables().await, vec![], "{path}: nothing committed");
+            drop(all);
+            w.nothing_held();
+        }
+    }
+
+    /// The output of a render the hub ran waits its turn past where a tool
+    /// call gives up, and is registered once there is room; the same file
+    /// told by the thread's own call is given up on, for it to try again.
+    #[tokio::test]
+    async fn a_render_the_hub_ran_waits_for_room_longer_than_a_call_does() {
+        let w = World::new("render").await;
+        crate::integrations::media_render::set_exec_for_tests(&w.hub.way, Arc::new(|_thread, _args, plan_only| Box::pin(async move { Ok(if plan_only { json!({ "proxied": false }) } else { json!({ "exit_code": 0, "stdout": "", "stderr": "", "duration_ms": 5 }) }) })));
+        let start = |command: Option<Value>| {
+            let mut args = json!({ "provider": "replicate", "operation": "predict", "model": "black-forest-labs/flux-schnell", "label": "Poster", "media_type": "image/png" });
+            if let Some(command) = command {
+                (args["command"], args["output_file_path"]) = (command, json!(LARGE));
+            }
+            args
+        };
+        let id_of = |started: Value| started["render"]["id"].as_str().unwrap_or_else(|| panic!("started: {started}")).to_owned();
+        let own = id_of(ended("it starts", w.call("start-own", "media_render_start", start(None))).await.unwrap());
+
+        let all = w.all_of(false);
+        let ran = id_of(ended("it starts", w.call("start-ran", "media_render_start", start(Some(json!(["run", "black-forest-labs/flux-schnell"]))))).await.unwrap());
+        w.waits(false).await;
+        assert_eq!(w.render(&ran)["state"], "succeeded", "the run itself is over");
+        let told = w.call("told", "media_render_update", json!({ "render": own, "state": "succeeded", "output_file_path": LARGE }));
+        until("both wait for room", || w.at(false) == 3).await;
+
+        tokio::time::advance(COMMIT_HELD_WAIT + MOMENT).await;
+        let told = ended("the call gives up", told).await.unwrap();
+        assert!(told["render"]["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · the hub is busy")), "{told}");
+        tokio::time::advance(Duration::from_secs(150) - COMMIT_HELD_WAIT).await;
+        w.still_waits(false).await;
+        let waiting = w.render(&ran);
+        assert!(waiting.get("error").is_none() && waiting.get("deliverable_id").is_none(), "{waiting}");
+
+        drop(all);
+        until("its output is registered", || w.render(&ran)["deliverable_id"].is_string()).await;
+        assert!(w.render(&ran).get("error").is_none(), "{}", w.render(&ran));
+        until("its room is given back", || w.at(false) == 0).await;
+        w.nothing_held();
+
+        // Room that never comes: given up on in the end, and said so.
+        let all = w.all_of(false);
+        let ran = id_of(ended("it starts", w.call("start-late", "media_render_start", start(Some(json!(["run", "black-forest-labs/flux-schnell"]))))).await.unwrap());
+        w.waits(false).await;
+        tokio::time::advance(COMMIT_HUB_WAIT + MOMENT).await;
+        until("it is given up on", || w.render(&ran)["error"].is_string()).await;
+        assert!(w.render(&ran)["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · the hub is busy")), "{}", w.render(&ran));
+        drop(all);
+        w.nothing_held();
     }
 }

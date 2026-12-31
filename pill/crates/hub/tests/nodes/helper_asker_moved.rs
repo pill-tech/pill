@@ -6,6 +6,8 @@
 //! thread moved to is. A thread between machines is run by none, a restarted
 //! hub included, and one the hub knows no machine of is asked for as ever.
 //! No piece of its transcript a machine sends makes such a thread its own.
+//! Nor is the old machine told yes for a run in one it holds the token of,
+//! which needs no leave (`itm_01MAZMEX3WDN3EEVVMPP63CD32`).
 //!
 //! Run with `cargo test -p pill-hub --test nodes helper_asker_moved::`.
 
@@ -17,7 +19,7 @@ use std::time::Duration;
 use common::*;
 use pill_hub::transcripts::{Host, Meta};
 use pill_hub::{Config, Hub, ManualClock};
-use pill_proto::wire::{HelperFrame, HubFrame, NodeFrame, TurnOutcome};
+use pill_proto::wire::{AskerCheck, HelperFrame, HubFrame, NodeFrame, TurnOutcome};
 use pill_proto::{IdGen, MemberId, NodeId, Thread, ThreadId};
 use serde_json::{json, Value};
 
@@ -68,6 +70,19 @@ async fn asks(node: &mut StandIn, parent: &ThreadId, helper: &ThreadId, at: i64)
     told(node, helper).await
 }
 
+/// `node`, holding the token of `helper`, asks whether `parent` still runs on
+/// it: why not, if so.
+/// Its `at` is no run's: what the hub wrote under one of those the record
+/// would take for that run's own again, and drop.
+async fn checks(node: &mut StandIn, parent: &ThreadId, helper: &ThreadId, id: &str) -> Result<(), String> {
+    node.send(&NodeFrame::AskerCheck(AskerCheck { id: id.to_owned(), thread: helper.clone(), parent: parent.clone(), at: 90, in_vm: Some(false) })).await;
+    node.until("whether it may ask", |frame| match frame {
+        HubFrame::AskerChecked(said) if said.id == id => Some(if said.ok { Ok(()) } else { Err(said.reason.clone()) }),
+        _ => None,
+    })
+    .await
+}
+
 async fn told(node: &mut StandIn, helper: &ThreadId) -> Told {
     node.until("what it is told of the run", |frame| match frame {
         HubFrame::HelperGranted(given) if &given.helper == helper => Some(Told::Leave),
@@ -115,6 +130,17 @@ impl World {
         self.hub.settle().await;
         let id = thread.clone();
         self.hub.record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap()
+    }
+
+    /// How the record has each of `threads`, but for how far its transcript is:
+    /// the hub brings a running turn's row up to that on a timer of its own.
+    async fn stand(&self, threads: &[&ThreadId]) -> Vec<Thread> {
+        let mut rows = Vec::new();
+        for thread in threads {
+            let row = self.row(thread).await.unwrap();
+            rows.push(Thread { last_seq: 0, last_line: String::new(), last_at: None, context: None, rev: row.created_rev, ..row });
+        }
+        rows
     }
 
     /// `with` laid over the record's `row` of `table`, behind the hub's back.
@@ -225,6 +251,65 @@ async fn a_machine_its_thread_left_starts_no_helper_and_gives_none_a_task() {
     assert_eq!(asks(&mut w.mac.1, &parent, &helper, 6).await, no_leave(), "after a restart");
     let again = w.thread("Asked for after a restart", json!({ "parent": { "thread": parent, "as": "helper" } }));
     assert_eq!(asks(&mut w.studio.1, &parent, &again, 7).await, Told::Leave);
+    w.hub.stop().await;
+}
+
+/// The Mac holds the token of a helper at work, or just at rest, and asks for a
+/// run in it with no leave of its own: told yes while the thread that asks runs
+/// there, and no once it runs on the studio, a restarted hub included. Nothing
+/// is written of the helper, queued or stopped, whatever is said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_its_thread_left_is_told_no_for_a_helper_it_holds_the_token_of() {
+    let mut w = World::start("asker-moved-warm").await;
+    let parent = w.thread("Leads", json!({}));
+    w.begins(&parent, false).await;
+    let resting = w.helped_on_mac(&parent).await;
+    let running = w.thread("At work", json!({ "parent": { "thread": parent, "as": "helper" } }));
+    assert_eq!(asks(&mut w.mac.1, &parent, &running, 1).await, Told::Leave);
+    w.mac.1.send(&NodeFrame::Entry(mark_piece(&running, 1, started()))).await;
+    w.mac.1.until("its start, acknowledged", |frame| acked(frame, &running, 1)).await;
+    // One the thread that asks does not help, asked by any at the Mac.
+    let beside = w.thread("Beside it", json!({}));
+    w.begins(&beside, false).await;
+
+    let all = [&resting, &running, &beside];
+    let before = w.stand(&all).await;
+    for helper in all {
+        assert_eq!(checks(&mut w.mac.1, &parent, helper, &format!("stays:{helper}")).await, Ok(()));
+    }
+    assert_eq!(w.stand(&all).await, before, "nothing is written of a yes");
+    // One the record has not is no thread a token could be held of.
+    let unknown = w.new_id();
+    assert_eq!(checks(&mut w.mac.1, &parent, &unknown, "unknown").await, Err("that thread is not one the hub knows".to_owned()));
+    assert_eq!((w.row(&unknown).await, w.lives_on(&unknown)), (None, None), "nothing is made of it");
+    // The studio runs neither.
+    assert_eq!(checks(&mut w.studio.1, &parent, &running, "elsewhere").await, Err(NOT_HERE.to_owned()));
+
+    w.ends_on_mac(&parent).await;
+    w.begins(&parent, true).await;
+    let before = w.stand(&all).await;
+    for helper in all {
+        assert_eq!(checks(&mut w.mac.1, &parent, helper, &format!("moved:{helper}")).await, Err(NOT_HERE.to_owned()));
+    }
+    // Asked for by a thread the Mac does run, each may go on as before.
+    assert_eq!(checks(&mut w.mac.1, &beside, &running, "beside").await, Ok(()));
+    // Where the thread runs now, what the Mac holds is not the studio's.
+    assert_eq!(checks(&mut w.studio.1, &parent, &running, "from the studio").await, Err(LIVES_ELSEWHERE.to_owned()));
+    assert_eq!(w.stand(&all).await, before, "nor of a no");
+
+    let mut w = w.restart().await;
+    assert_eq!(checks(&mut w.mac.1, &parent, &running, "restarted").await, Err(NOT_HERE.to_owned()));
+    // Between machines, none runs it.
+    w.hub.transcripts.set(&parent, Meta::NoNode);
+    assert_eq!(checks(&mut w.mac.1, &parent, &running, "nowhere").await, Err(NOT_HERE.to_owned()));
+    assert_eq!(checks(&mut w.studio.1, &parent, &running, "nowhere").await, Err(NOT_HERE.to_owned()));
+
+    // Nor is a yes said for one whose row cannot be read.
+    assert_eq!(checks(&mut w.mac.1, &beside, &resting, "read").await, Ok(()), "the premise");
+    w.patch("r_thread", resting.as_str(), &json!({ "title": 7 })).await;
+    let unread = checks(&mut w.mac.1, &beside, &resting, "unread").await.expect_err("it could not be read");
+    // Said as the thread is looked for, before leave is weighed, which reads it too.
+    assert!(unread.starts_with("the thread asked for could not be read: "), "{unread}");
     w.hub.stop().await;
 }
 

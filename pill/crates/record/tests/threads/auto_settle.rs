@@ -678,7 +678,7 @@ fn guard_b_background_work_a_wait_and_jobs_keep_it() {
     for (name, running) in [("job-queued", false), ("job-running", true)] {
         let mut r = Rec::on(name, HOUR);
         let t = r.home("Building");
-        let job = created_id(&r.w.ok(r.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })));
+        let job = created_id(&r.w.ok(r.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })));
         let jid = JobId::parse(&job).unwrap();
         if running {
             r.w.hub(Command::HubJobState(JobStateSet { job: jid.clone(), state: JobState::Running, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();
@@ -693,7 +693,7 @@ fn guard_b_background_work_a_wait_and_jobs_keep_it() {
     let mut r = Rec::on("job-wakes-it", HOUR);
     let t = r.home("Waiting on a build");
     let other = r.home("Building elsewhere");
-    let job = created_id(&r.w.ok(r.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: other.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })));
+    let job = created_id(&r.w.ok(r.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: other.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })));
     r.sql("UPDATE r_job SET body = json_set(body, '$.notify_on_end', json('true'), '$.notify_thread', ?1) WHERE id = ?2", rusqlite::params![t.as_str(), job.as_str()]);
     r.guarded(&t, "a job whose end wakes it", |r| r.gone("r_job", &job));
 }
@@ -1876,7 +1876,7 @@ fn waiting_on_background_work_reads_auto_settles_guards() {
     let mut r = Rec::new("waiting-notify-job");
     let t = r.home("Waiting on a build");
     let other = r.home("Building elsewhere");
-    let job = created_id(&r.w.ok(r.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: other.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })));
+    let job = created_id(&r.w.ok(r.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: other.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })));
     assert!(!waits(&r, &t), "another thread's job, waking nobody here");
     r.sql("UPDATE r_job SET body = json_set(body, '$.notify_on_end', json('true'), '$.notify_thread', ?1) WHERE id = ?2", rusqlite::params![t.as_str(), job.as_str()]);
     assert!(waits(&r, &t), "a job whose end wakes it");

@@ -22,8 +22,9 @@ pill="$(cd "$here/../.." && pwd)"
 cd "$pill"
 
 # The Rust an earlier step put in ~/.cargo, which is on no shell's PATH by
-# itself. Alone in unit and install, which fetch none: without cargo,
-# install.test.mjs skips the cases that run the real pill.
+# itself. Alone in unit, which fetches none, and in install, which fetches it
+# only when pill-release is not built yet: without cargo, install.test.mjs
+# skips the cases that run the real pill.
 cargo_env() {
   if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env"; fi
 }

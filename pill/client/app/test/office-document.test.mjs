@@ -120,7 +120,7 @@ test("splits and new paragraphs: never inside a surrogate pair; plain text after
 
 test("the view stages typed operations only and keeps RTL text's direction", () => {
   const src = code("DocumentEditor.tsx");
-  for (const used of ["paragraphTextOps(", "runFormatOps(", "paragraphStyleOps(", "alignmentOps(", "insertParagraphOps(", "deleteParagraphOps(", "tableCellOps(", "anchorFromText(", "alignBlocks("]) assert.ok(src.includes(used), used);
+  for (const used of ["paragraphTextOps(", "runFormatOps(", "paragraphStyleOps(", "alignmentOps(", "insertParagraphOps(", "deleteParagraphOps(", "cellEditOps(", "anchorFromText(", "alignBlocks("]) assert.ok(src.includes(used), used);
   assert.match(src, /props\.api\.stage\(/);
   assert.match(src, /dir="auto"/);
   assert.match(src, /class="dlv-paper dlv-doc dlv-office-doc"/);
@@ -435,6 +435,128 @@ test("symbols among links, tracked changes and a cell's words: each where it sta
   assert.deepEqual([M.cellSymbols(table, 0, 2, 3, "plain"), M.cellSymbols(null, 0, 0, 1, "")], [[], []]);
 });
 
+test("the real engines: words typed in a cell that holds a symbol are written round it, line by line, and the symbol stays", async () => {
+  const [O] = await loadMany(["deliverables/office/officeOps"]);
+  const { Engine } = await import("@p10node/office-engine/core");
+  const { docxOf, para: p, section, symbol, words } = await import("./docx-fixture.mjs");
+  const { zipEntries } = await import("./zip.mjs");
+  const glue = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm")) });
+  const TICK = symbol("Wingdings", "F0FC");
+  const STAR = symbol("Wingdings", "F0AB");
+  const BR = "<w:r><w:br/></w:r>";
+  const tc = (inner, props = "") => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>${props}</w:tcPr>${inner}</w:tc>`;
+  const tr = (...cells) => `<w:tr>${cells.join("")}</w:tr>`;
+  const file = docxOf(
+    `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid>${[
+      tr(tc(p(words("Yes ") + TICK + words(" No"))), tc(p(TICK)), tc(p(TICK + words(" Done")))),
+      tr(tc(p(words("One ") + TICK) + p(words("two") + BR + words("three ") + STAR + words(" four"))), tc(p(words("plain"))), tc(p(words("a") + TICK + words("b") + STAR + words("c")))),
+      tr(tc(p(words("Wide ") + TICK), '<w:gridSpan w:val="2"/>'), tc(p(words("end")))),
+      tr(tc(p(words("top")), '<w:vMerge w:val="restart"/>'), tc(p(words("Up ") + TICK)), tc(p(words("x")))),
+      tr(tc(p(""), "<w:vMerge/>"), tc(p(words("Low ") + TICK)), tc(p(words("y")))),
+    ].join("")}</w:tbl>${p(words("After"))}${section(11906, 16838)}`,
+    Buffer.alloc(0),
+  );
+  const draw = async (bytes) => {
+    const drawn = [];
+    const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
+    try {
+      await engine.open(bytes.slice().buffer, { name: "cells.docx" });
+      await engine.call("docx.start");
+    } finally {
+      engine.dispose();
+    }
+    return drawn.find((b) => b.t === "tbl");
+  };
+  const tableOf = (bytes) => glue.inspect_document(bytes).document.tables[0];
+  const cellsOf = (bytes) => M.tableCells(tableOf(bytes));
+  const xml = (bytes) => zipEntries(bytes).find((e) => e.name === "word/document.xml").data.toString("utf8");
+  /** A cell as the file has it: its words, `*` for each symbol, `|` a line break, `/` between paragraphs. */
+  const reads = (bytes, r, c) => {
+    const cell = xml(bytes).split("<w:tr>")[r + 1].split("<w:tc>")[c + 1];
+    return cell.split("</w:p>").slice(0, -1).map((q) => [...q.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>|<w:sym |<w:br\/>/g)].map((m) => m[1] ?? (m[0] === "<w:br/>" ? "|" : "*")).join("")).join("/");
+  };
+  const table = await draw(file);
+  /** `after` left in a cell's box, over the drawing `drawn`: what is staged, and the file then. */
+  const type = (bytes, r, c, after, drawn = table) => {
+    const cells = cellsOf(bytes);
+    const spans = M.cellSpans(drawn, r, c, cells[r].length, cells[r][c]);
+    assert.ok(spans, `${r}:${c} is written in place`);
+    const ops = O.cellSpanOps(0, r, c, spans, after);
+    return ops.length ? glue.apply_operations(bytes, JSON.stringify(ops)) : bytes;
+  };
+
+  // Why it is: the engine writes no whole cell that holds one, nor a range across it.
+  const refused = (ops) => assert.throws(() => glue.apply_operations(file, JSON.stringify(ops)), (e) => e.code === "unsupported");
+  assert.equal(cellsOf(file)[0][0], "Yes  No");
+  refused(O.tableCellOps(0, 0, 0, "Yes  No", "Yes  Now"));
+  refused(O.tableCellRangeOps(0, 0, 0, 0, "Yes  No", 0, 7, "Maybe"));
+
+  for (const [r, c, after, want] of [
+    [0, 0, "Yes  Now", "Yes * Now"],
+    [0, 0, "Yes, it  No", "Yes, it * No"],
+    [0, 0, "Maybe", "Maybe*"],
+    [0, 0, "Maybe so", "Maybe so*"],
+    // Put right on both sides of it before the box saved itself: it stays between the same words.
+    [0, 0, "Yes!  No way", "Yes! * No way"],
+    [0, 0, "Yess  Go", "Yess * Go"],
+    [0, 0, "", "*"],
+    [0, 1, "Passed", "*Passed"],
+    [0, 2, "It is Done", "*It is Done"],
+    [1, 0, "One twothree  fours", "One */two|three * fours"],
+    [1, 0, "One 2three  four", "One */2|three * four"],
+    [1, 0, "New", "New*/|*"],
+    [1, 0, "Ones two!three  4", "Ones */two!|three * 4"],
+    [1, 2, "", "**"],
+    [1, 2, "aXc", "a*X*c"],
+    [2, 0, "Wide open", "Wide open*"],
+    [3, 1, "Up on", "Up on*"],
+    [4, 1, "Low on", "Low on*"],
+  ])
+    assert.equal(reads(type(file, r, c, after), r, c), want, `${r}:${c} ${JSON.stringify(after)}`);
+
+  // The box holds no line breaks, so a cell of more than one line that nobody typed in, or one already saved, is no edit.
+  const lines = cellsOf(file)[1][0];
+  assert.deepEqual(O.cellSpanOps(0, 1, 0, M.cellSpans(table, 1, 0, 3, lines), lines.replaceAll("\n", "")), []);
+  // A cell without one is written whole, as ever; so is one the drawing says nothing of.
+  assert.equal(M.cellSpans(table, 1, 1, 3, "plain"), null);
+  assert.deepEqual([M.cellSpans(null, 0, 0, 3, "Yes  No"), M.cellSpans(undefined, 0, 0, 3, "Yes  No"), M.cellSpans(table, 9, 0, 3, "")], [null, null, null]);
+
+  // Typed on while the page still draws what was there before (the box saves itself at each pause).
+  let bytes = file;
+  for (const [after, want] of [["Yes!  No", "Yes! * No"], ["Yes!!  No", "Yes!! * No"], ["Yes!!  No way", "Yes!! * No way"], ["Gone", "Gone*"], ["Gone home", "Gone home*"]]) {
+    bytes = type(bytes, 0, 0, after);
+    assert.equal(reads(bytes, 0, 0), want, "over the first drawing");
+  }
+  for (const [r, c, first, then, want] of [[0, 1, "Pas", "Passed", "*Passed"], [0, 2, "It is Done", "It is all Done", "*It is all Done"], [1, 0, "One twothree  fours", "One and twothree  fours", "One and */two|three * fours"], [1, 2, "aXc", "aXYc", "a*XY*c"]])
+    assert.equal(reads(type(type(file, r, c, first), r, c, then), r, c), want, `${r}:${c} typed on`);
+
+  // While changes are tracked a cell of one line is written whole (docs-redline-ui.test.mjs types on in one); one of more
+  // lines is written in place there too, the engine tracking no whole cell of them.
+  assert.deepEqual(M.cellEditOps({ block: 0, row: 0, col: 0 }, table, 3, "Yes  No", "Maybe", true), O.tableCellOps(0, 0, 0, "Yes  No", "Maybe"));
+  assert.deepEqual(M.cellEditOps({ block: 0, row: 0, col: 0 }, table, 3, "Yes  No", "Maybe", false), O.cellSpanOps(0, 0, 0, M.cellSpans(table, 0, 0, 3, "Yes  No"), "Maybe"));
+  assert.deepEqual([true, false].map((t) => M.cellEditOps({ block: 0, row: 0, col: 0 }, table, 3, "Yes  No", "Yes  No", t)), [[], []]);
+  const who = { author: "Me", date: "2026-12-30T00:00:00Z" };
+  const doc = { ...glue.inspect_document(file).document, tables: [tableOf(file)], tracked_changes: { track_revisions_enabled: true, revisions: [] } };
+  const tracked = RL.redlineOps(M.cellEditOps({ block: 0, row: 1, col: 0 }, table, 3, lines, "Ones two!three  4", true), doc, who);
+  assert.ok(tracked.length > 1 && tracked.every((o) => o.track_changes));
+  const redlined = glue.apply_operations(file, JSON.stringify(tracked));
+  assert.equal(cellsOf(redlined)[1][0].replaceAll("\n", ""), "Ones two!three  4");
+  assert.equal(xml(redlined).split("<w:sym ").length, xml(file).split("<w:sym ").length);
+  assert.match(xml(redlined), /<w:del /);
+});
+
+test("a cell's box: its commit, its pause, its draft flag and Undo all go by what would be written over the cell", () => {
+  const src = code("DocumentEditor.tsx");
+  assert.match(src, /const ops = writeCell\(e, before, after\);/);
+  assert.match(src, /return before === null \? \[\] : writeCell\(e, before, words\);/);
+  assert.match(src, /before !== null && writeCell\(c, before, cellDraftNow\)\.length > 0/);
+  assert.match(src, /held === null \|\| !writeCell\(c, held, cellDraftNow\)\.length/);
+  // Written as `OfficeView` stages it: tracked only where the hub offers the review and the file tracks.
+  assert.match(src, /const tracking = untrack\(\(\) => props\.api\.redline\?\.\(\) === true\) && liveDoc\(\)\?\.tracked_changes\?\.track_revisions_enabled === true;\s*return cellEditOps\(at, [^\n]+, before, after, tracking\);/);
+  assert.match(code("OfficeView.tsx"), /const who = untrack\(redline\) \? stamp\(\) : null;/);
+});
+
 test("a symbol as drawn: its font on the glyph alone, an unknown one said to be so, and symbols alone still seen in the open box", () => {
   const src = code("DocumentEditor.tsx");
   assert.match(src, /placeholder=\{keptSymbols\(runs\(\)\)\}\s*value=\{draft\(\)\}/);
@@ -479,15 +601,203 @@ test("the real engines: a symbol is marked as put in only where its own run was,
   }
   const doc = glue.inspect_document(bytes).document;
   const aligned = M.alignBlocks(doc.blocks, drawn);
-  const marks = RL.redlineMarks(doc, RL.changeCards(doc.tracked_changes), [], new Map());
+  const marks = RL.redlineMarks(doc, RL.changeCards(doc.tracked_changes), [], new Map(), (k) => aligned[k]);
   const said = (pieces) => pieces.map((x) => (x.added ? `[${x.sym?.char ?? x.text}]` : x.sym?.char ?? x.text)).join("");
   const at = (k) => said(RL.redlinePieces(M.shownRuns(aligned[k]), doc.blocks[k].text, marks.paragraphs.get(k)?.marks ?? []));
   assert.deepEqual([0, 1, 2, 3].map(at), ["Done [\u2713][ yes]", "Done [yes ][\u2713] end", "Done [a ]\u2713[ yes]", "Done [a ][\u2713][ yes]"]);
-  // Put in alone it has no words to mark: the change bar beside its paragraph is its sign.
-  assert.equal(at(4), "Done \u2713");
+  // Put in alone it is marked as words are: no change bar has to say it.
+  assert.equal(at(4), "Done [\u2713]");
   assert.equal(marks.paragraphs.get(4).cards.length, 1);
-  assert.equal(marks.paragraphs.get(4).wordless, true);
+  assert.equal(marks.paragraphs.get(4).wordless, false);
   assert.equal(said(RL.redlinePieces(M.cellSymbols(aligned[5], 0, 0, 1, " yes"), " yes", marks.tables.get(5).cells.get("0:0").marks)), "[\u2713][ yes]");
+});
+
+test("the real engines: a symbol is its own author's change beside anyone's words, and one struck is drawn struck where it stood", async () => {
+  const { Engine } = await import("@p10node/office-engine/core");
+  const { docxOf, para: p, section, symbol, words } = await import("./docx-fixture.mjs");
+  const glue = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm")) });
+  const TICK = symbol("Wingdings", "F0FC", '<w:color w:val="1F7A3D"/><w:sz w:val="36"/>');
+  const LARGE = symbol("Wingdings", "F0FC", '<w:sz w:val="52"/>');
+  const CROSS = symbol("Wingdings", "F0FB");
+  let id = 0;
+  const change = (tag) => (who, inner, own = ++id) => `<w:${tag} w:id="${own}"${who ? ` w:author="${who}"` : ""} w:date="2026-12-14T10:00:00Z">${inner}</w:${tag}>`;
+  const [ins, del, from, to] = ["ins", "del", "moveFrom", "moveTo"].map(change);
+  const gone = (t) => `<w:r><w:delText xml:space="preserve">${t}</w:delText></w:r>`;
+  const calibri = (t) => `<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><w:delText xml:space="preserve">${t}</w:delText></w:r>`;
+  const A = "Ann Lee";
+  const B = "Bob Roy";
+  const cell = (...paras) => `<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${paras.map((x) => p(x)).join("")}</w:tc></w:tr></w:tbl>`;
+  // Each paragraph, and what All markup draws: `A+[…]` put in by Ann, `B-[…]` struck by Bob, `>` moved.
+  const cases = [
+    [ins(A, words("a ")) + ins(B, TICK + words(" yes")), "A+[a ]B+[\u2713]B+[ yes]"],
+    [ins(A, words("a ")) + ins(B, TICK) + ins(A, words(" yes")), "A+[a ]B+[\u2713]A+[ yes]"],
+    [words("Done ") + del(A, TICK + gone(" yes")) + words(" end"), "Done A-[\u2713 yes] end"],
+    [words("Done ") + del(A, gone("a ") + TICK + gone(" b ") + CROSS), "Done A-[a \u2713 b \u{1F5F6}]"],
+    [words("Done ") + del(A, TICK) + words(" end"), "Done A-[\u2713] end"],
+    [del(A, TICK), "A-[\u2713]"],
+    // One written over another: the old one first, as the file has them, and never in the middle of the new words.
+    [words("Done ") + del(A, TICK + gone(" yes")) + ins(B, CROSS + words(" no")), "Done A-[\u2713 yes]B+[\u{1F5F6}]B+[ no]"],
+    [TICK + del(A, gone("old")) + CROSS + words("new"), "\u2713A-[old]\u{1F5F6}new"],
+    [words("x") + del(B, TICK) + del(A, gone("yes")), "xB-[\u2713]A-[yes]"],
+    [words("q") + ins(A, words("k") + del(B, TICK)), "qA+[k]B-[\u2713]"],
+    [words("q") + from(A, TICK + words("mv")) + words("r"), "qA->[\u2713mv]r"],
+    [words("q") + to(A, TICK + words("mv")) + words("r"), "qA+>[\u2713]A+>[mv]r"],
+    // An id the file gives twice, and a change that names nobody.
+    [del(A, gone("a") + TICK, 900) + words("m") + del(A, CROSS + gone("b"), 900), "A-[a\u2713]mA-[\u{1F5F6}b]"],
+    [words("q") + del("", TICK + gone("z")), "q?-[\u2713z]"],
+    // One deletion that came as two is one strike, with no gap in a word; a symbol kept between parts it.
+    [words("q") + del(A, gone("wo") + TICK + gone("n")) + del(A, gone("rd")), "qA-[wo\u2713nrd]"],
+    [words("q") + del(A, gone("a") + CROSS) + TICK + del(A, gone("b")), "qA-[a\u{1F5F6}]\u2713A-[b]"],
+    // No symbol in it: drawn as it always was.
+    [words("q") + del(A, gone("old")) + ins(B, words("new")), "qA-[old]B+[new]"],
+    // A line of its own size, struck whole.
+    [del(A, LARGE + `<w:r><w:rPr><w:sz w:val="52"/></w:rPr><w:delText xml:space="preserve"> Pilot</w:delText></w:r>`), "A-[\u2713 Pilot]"],
+    // Its words in a font of their own, with no others in the line.
+    [del(A, LARGE + calibri("a") + TICK + CROSS), "A-[\u2713a\u2713\u{1F5F6}]"],
+  ];
+  const cells = cell(words("one"), words("Done ") + del(B, TICK + gone(" yes")) + ins(A, CROSS), del(B, LARGE));
+  const bytes = docxOf(cases.map(([x]) => p(x)).join("") + cells + section(11906, 16838), Buffer.alloc(0));
+  const drawn = [];
+  const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
+  try {
+    await engine.open(bytes.slice().buffer, { name: "authors.docx" });
+    await engine.call("docx.start");
+  } finally {
+    engine.dispose();
+  }
+  const doc = glue.inspect_document(bytes).document;
+  const aligned = M.alignBlocks(doc.blocks, drawn);
+  const cards = RL.changeCards(doc.tracked_changes);
+  const colours = new Map([[A, 1], [B, 2]]);
+  const marksOf = (d) => RL.redlineMarks(d, cards, [], colours, (k) => aligned[k]);
+  const marks = marksOf(doc);
+  const drawnOf = (x) => x.sym?.char ?? x.text;
+  const who = (m) => {
+    const card = cards.find((c) => c.key === m.key);
+    assert.equal(m.colour, colours.get(card.author) ?? 0, "its author's colour, and their card");
+    return card.by ? card.by[0] : "?";
+  };
+  const said = (pieces) =>
+    pieces.map((x) => (x.struck ? `${who(x.struck)}-${x.struck.what === "del" ? "" : ">"}[${x.struck.parts?.map(drawnOf).join("") ?? x.struck.text}]` : x.added ? `${who(x.added)}+${x.added.what === "ins" ? "" : ">"}[${drawnOf(x)}]` : drawnOf(x))).join("");
+  const pieces = (k) => RL.redlinePieces(M.shownRuns(aligned[k]), doc.blocks[k].text, marks.paragraphs.get(k)?.marks ?? []);
+  assert.deepEqual(cases.map((_, k) => said(pieces(k))), cases.map(([, want]) => want));
+  // What is struck is no part of the text, nor of what the paragraph holds; it has its size, never its colour.
+  assert.deepEqual(cases.map((_, k) => pieces(k).map((x) => x.text).join("")), cases.map((_, k) => doc.blocks[k].text));
+  assert.deepEqual(M.shownRuns(aligned[2]).filter((r) => r.sym), []);
+  assert.deepEqual(marks.paragraphs.get(2).marks[0].parts.map((x) => x.css), ["font-size:18pt", ""]);
+  // Words struck beside a symbol have theirs too, or the one line through both would step from one to the other.
+  assert.deepEqual(marks.paragraphs.get(17).marks[0].parts.map((x) => x.css), ["font-size:26pt", "font-size:26pt"]);
+  // And a symbol has the font of the words by it, which its line is set by: a font of another height would set it higher or lower.
+  const [family] = marks.paragraphs.get(18).marks[0].parts[1].css.split(";").filter((d) => d.startsWith("font-family:"));
+  assert.match(family, /Calibri/);
+  assert.deepEqual(marks.paragraphs.get(18).marks[0].parts.map((x) => x.css), [`font-size:26pt;${family}`, family, `font-size:18pt;${family}`, family]);
+  assert.deepEqual(marks.paragraphs.get(16).marks.map((m) => [m.parts, m.after]), [[undefined, undefined], [undefined, undefined]]);
+  // Marked in the words, a change of symbols alone needs no bar beside it.
+  assert.deepEqual([1, 4, 5].map((k) => marks.paragraphs.get(k).wordless), [false, false, false]);
+  // A cell's second paragraph: its own runs, at its own place in the cell's words.
+  const at = cases.length;
+  const inCell = marks.tables.get(at).cells.get("0:0").marks;
+  assert.equal(said(RL.redlinePieces(M.cellSymbols(aligned[at], 0, 0, 1, "one\nDone \n"), "one\nDone \n", inCell)), "one\nDone B-[\u2713 yes]A+[\u{1F5F6}]\nB-[\u2713]");
+  // A cell's words are all of the table's size, so a symbol struck among them is; one struck alone has its own.
+  assert.deepEqual(inCell.filter((m) => m.parts).map((m) => m.parts.map((x) => x.css)), [["", ""], ["font-size:26pt"]]);
+  // An edit ahead of the engine: the words struck alone, as the file's list has them, and no symbol guessed at.
+  const ahead = marksOf({ ...doc, blocks: doc.blocks.map((b, k) => (k === 2 ? { ...b, text: "Done  end." } : b)) }).paragraphs.get(2);
+  assert.deepEqual(ahead.marks.map((m) => [m.what, m.text, m.parts]), [["del", " yes", undefined]]);
+});
+
+test("the real engines: every paragraph of a cell, and a cell beside a merge from above, has its own symbols marked", async () => {
+  const { Engine } = await import("@p10node/office-engine/core");
+  const { docxOf, para: p, section, symbol, words } = await import("./docx-fixture.mjs");
+  const glue = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm")) });
+  const TICK = symbol("Wingdings", "F0FC");
+  const CROSS = symbol("Wingdings", "F0FB");
+  let id = 0;
+  const change = (tag) => (who, inner) => `<w:${tag} w:id="${++id}" w:author="${who}" w:date="2026-12-14T10:00:00Z">${inner}</w:${tag}>`;
+  const [ins, del] = ["ins", "del"].map(change);
+  const gone = (t) => `<w:r><w:delText xml:space="preserve">${t}</w:delText></w:r>`;
+  const A = "Ann Lee";
+  const B = "Bob Roy";
+  const FROM = '<w:vMerge w:val="restart"/>';
+  const ON = "<w:vMerge/>";
+  const tc = (inner, merge = "") => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>${merge}</w:tcPr>${[inner].flat().map((x) => p(x)).join("")}</w:tc>`;
+  const table = (cols, ...rows) => `<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(cols)}</w:tblGrid>${rows.map((r) => `<w:tr>${r.join("")}</w:tr>`).join("")}</w:tbl>`;
+  const own = (cell) => `<w:sdt><w:sdtContent>${cell}</w:sdtContent></w:sdt>`;
+  const tables = [
+    // Each paragraph of the cell reads by its own runs, not the first one's.
+    table(1, [tc([ins(A, words("x")), words("Done ") + del(B, TICK + gone(" yes")), words("Also ") + ins(A, CROSS), words("Was ") + del(A, TICK)])]),
+    // A merge that goes on at its right, then at its left: the engine leaves that cell out, `crates/office` counts it.
+    table(3, [tc(words("a")), tc(words("b")), tc(words("m"), FROM)], [tc(words("c")), tc(ins(A, TICK)), tc("", ON)]),
+    table(3, [tc(words("m"), FROM), tc(words("a")), tc(words("b"))], [tc("", ON), tc(ins(A, TICK)), tc(del(B, CROSS))]),
+    // A cell in a content control, which `crates/office` does not count: which is which is not guessed.
+    table(2, [tc(ins(A, TICK)), own(tc(words("z")))]),
+    // Beside one, words are marked in every paragraph all the same.
+    table(2, [tc([words("Scope"), words("Done ") + del(B, gone("old")) + ins(A, words("new")), words("Was ") + del(B, TICK + gone(" yes")), ins(A, CROSS)]), own(tc(words("z")))]),
+  ];
+  const bytes = docxOf(tables.join(p(words("-"))) + p("") + section(11906, 16838), Buffer.alloc(0));
+  const drawn = [];
+  const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
+  try {
+    await engine.open(bytes.slice().buffer, { name: "cells.docx" });
+    await engine.call("docx.start");
+  } finally {
+    engine.dispose();
+  }
+  const doc = glue.inspect_document(bytes).document;
+  const aligned = M.alignBlocks(doc.blocks, drawn);
+  const note = RL.commentThreads([{ id: "7", author: B, text: "Which?", anchor: { block_index: doc.tables[4].block_index, row: 0, col: 0, para_index: 1, start: 0, end: 4 } }]);
+  const marks = RL.redlineMarks(doc, RL.changeCards(doc.tracked_changes), note, new Map([[A, 1], [B, 2]]), (k) => aligned[k]);
+  const char = (x) => x.sym?.char ?? x.text;
+  const who = (m) => "?AB"[m.colour];
+  /** What the page draws of a cell in All, and whether a change bar has to say it. */
+  const cell = (k, row, col) => {
+    const { cells } = doc.tables[k];
+    const at = marks.tables.get(doc.tables[k].block_index)?.cells.get(`${row}:${col}`);
+    const symbols = M.cellSymbols(aligned[doc.tables[k].block_index], row, col, cells[row].length, cells[row][col]);
+    const said = RL.redlinePieces(symbols, cells[row][col], at?.marks ?? []).map((x) => (x.struck ? `${who(x.struck)}-[${x.struck.parts?.map(char).join("") ?? x.struck.text}]` : x.added ? `${who(x.added)}+[${char(x)}]` : char(x)));
+    return [said.join(""), at?.wordless ?? null];
+  };
+  assert.deepEqual(cell(0, 0, 0), ["A+[x]\nDone B-[\u2713 yes]\nAlso A+[\u{1F5F6}]\nWas A-[\u2713]", false]);
+  assert.deepEqual([doc.tables[1].cells[1].length, aligned[doc.tables[1].block_index].rows[1].cells.length], [3, 2], "the two count the merged row's cells otherwise");
+  assert.deepEqual([0, 1, 2].map((c) => cell(1, 1, c)), [["c", null], ["A+[\u2713]", false], ["", null]]);
+  assert.deepEqual([0, 1, 2].map((c) => cell(2, 1, c)), [["", null], ["A+[\u2713]", false], ["B-[\u{1F5F6}]", false]]);
+  assert.deepEqual([doc.tables[3].cells[0].length, aligned[doc.tables[3].block_index].rows[0].cells.length], [1, 2]);
+  assert.deepEqual(cell(3, 0, 0), ["", true], "a change the words cannot show has its change bar");
+  assert.deepEqual([doc.tables[4].cells[0].length, aligned[doc.tables[4].block_index].rows[0].cells.length], [1, 2]);
+  assert.deepEqual(cell(4, 0, 0), ["Scope\nDone B-[old]A+[new]\nWas B-[ yes]\n", true], "its words are marked, and no symbol is guessed at");
+  const [noted] = marks.tables.get(doc.tables[4].block_index).cells.get("0:0").marks.filter((m) => m.what === "comment");
+  assert.equal(doc.tables[4].cells[0][0].slice(noted?.from, noted?.to), "Done", "a comment's words are lit there too");
+});
+
+test("a struck symbol is drawn inside its strike, and holds no text of the page", () => {
+  const src = readFileSync(resolve(OFFICE, "DocumentEditor.tsx"), "utf8");
+  assert.match(src, /<For each=\{r\.struck\.parts\}>\{\(p\) => \(p\.sym \? symbol\(p\.sym, p\.css\) : <span style=\{p\.css \|\| undefined\} data-words=\{p\.text\} \/>\)\}<\/For><\/del>/);
+  assert.match(src, /"is-rule": isRule\(b, engine\(\)\) && !inline\(\)/, "no rule is drawn through what is shown struck");
+  const css = readFileSync(resolve(OFFICE, "css/redline.css"), "utf8");
+  assert.match(css, /\.dlv-rl-del>\[data-words\]::before,\.dlv-rl-del::before\{content:attr\(data-words\)/);
+  // In pieces, each has its own line: the change's, drawn for them all, would stand by the change's size and not theirs.
+  assert.match(css, /\.dlv-rl-del:not\(\[data-words\]\)\{text-decoration-line:none\}/);
+  assert.match(css, /\.dlv-rl-del>\[data-words\]\{text-decoration:inherit;text-decoration-line:line-through\}/);
+  // The browser would set a line through a symbol by the symbol font, off the words' own: it has one of its own at theirs.
+  assert.match(css, /:is\(\.dlv-rl-del \.dlv-doc-sym,\.dlv-rl-ins \.dlv-doc-sym\.is-unknown\)\{[^}]*display:inline-block;white-space:nowrap\}/);
+  // The browser's own, as the words' is, on spaces of their font: a line drawn otherwise stands off theirs by the font and the screen.
+  const shared = css.match(/:is\(\.dlv-rl-del \.dlv-doc-sym,\.dlv-rl-ins \.dlv-doc-sym\.is-unknown\)::after\{([^}]*)\}/);
+  assert.ok(shared);
+  assert.match(shared[1], /^content:"(?:\\a0){16}";/, "spaces, not tracking, which is none in Chinese");
+  assert.match(shared[1], /inline-size:0;min-inline-size:100%;margin-inline-start:-100%;overflow-x:clip/, "laid over the symbol, and never wider");
+  assert.doesNotMatch(css, /\.dlv-doc-sym[^{]*::after\{[^}]*(?:background|border|font|letter-spacing|vertical-align)/);
+  assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::after\{text-decoration:line-through solid var\(--rl-ink\) 1\.5px\}/);
+  assert.match(css, /\.dlv-rl-ins \.dlv-doc-sym\.is-unknown::after\{text-decoration:underline solid var\(--rl-ink\) 1\.5px;text-underline-offset:2px\}/);
+  // It outranks both, or a move's double line would be a single one, struck or put in.
+  assert.match(css, /:is\(\.dlv-rl-del,\.dlv-rl-ins\)\.is-move \.dlv-doc-sym\.dlv-doc-sym::after\{text-decoration-style:double;text-decoration-thickness:1px\}/);
+  // Lighter than its line, which a solid symbol would hide; never cut by paper, which shows on a chosen change's tint.
+  assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::before\{opacity:\.65\}/);
+  // `opacity` lifts the symbol over all that is not placed: the line is, or it would run under the symbol.
+  assert.match(shared[1], /position:relative/);
+  assert.doesNotMatch(css, /\.dlv-doc-sym[^{]*\{[^}]*--dlv-paper/);
+  const forced = css.match(/@media \(forced-colors:active\)\{(\.dlv-office-doc \.dlv-rl-del \.dlv-doc-sym::before\{opacity:\.5\}.*)\}\n/);
+  assert.match(forced?.[1] ?? "", /::after\{forced-color-adjust:none;text-decoration-color:CanvasText\}/, "no ground is laid over the symbol there");
 });
 
 test("an edit draws again only what it changed: every block that reads as it did is the same object, in both engines' answers", async () => {

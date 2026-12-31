@@ -393,6 +393,10 @@ async fn a_routines_log_names_its_machine_only_to_readers_told_of_it() {
         for claim in state["digest"]["stalled"].as_array().into_iter().flatten() {
             assert_eq!(claim["failure_reason"], withheld, "{at}: {claim}");
         }
+        // Its stalled claims read alone: each, and why it failed withheld.
+        let alone = read_off(client, "project.check_in_state", json!({ "project": office, "section": "stalled" })).expect("the stalled section");
+        assert!(!alone.to_string().contains("SECRET Office") && !alone.to_string().contains(FULL), "{at}: {alone}");
+        assert_eq!(alone["stalled"].as_array().unwrap().iter().map(|claim| claim["failure_reason"].as_str()).collect::<Vec<_>>(), [Some(withheld); 2], "{at}: {alone}");
         let text = state["digest_markdown"].as_str().unwrap();
         assert!(text.contains("which this thread is not told of") && text.contains(withheld), "{at}: {text}");
     };
@@ -403,6 +407,8 @@ async fn a_routines_log_names_its_machine_only_to_readers_told_of_it() {
             assert!(!whole || state["digest"].to_string().contains(why), "{why}: {state}");
             assert!(state["digest_markdown"].as_str().unwrap().contains(why), "{why}: {state}");
         }
+        let alone = read_off(client, "project.check_in_state", json!({ "project": office, "section": "stalled" })).expect("the stalled section");
+        assert!([named.as_str(), FULL].iter().all(|why| alone.to_string().contains(why)), "{alone}");
     }
     unnamed(&mut outside, "waiting");
 

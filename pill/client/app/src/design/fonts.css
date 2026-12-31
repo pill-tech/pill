@@ -5,6 +5,12 @@
    would be picked over the other. */
 @font-face{font-family:"Instrument Sans";src:url(/fonts/InstrumentSans-companion.woff2) format("woff2");font-weight:400 700;font-stretch:75% 100%;font-display:swap;unicode-range:U+B1-B3,U+B5,U+B9,U+BC-BE,U+E3F,U+2032-2033,U+2070,U+2074-2079,U+207B,U+20A6,U+20A9-20AB,U+20B1,U+20B4,U+20B9-20BA,U+20BD,U+2153-2154,U+215B-215E,U+2248,U+2260,U+2264-2265}
 @font-face{font-family:"JetBrains Mono";src:url(/fonts/JetBrainsMono-latin.woff2) format("woff2");font-weight:100 800;font-display:swap}
+/* Their arrows, → ← ↔ ↗: each typeface's own, which the Latin files leave out though they keep ↑ and ↓. The files are the
+   ones a View has its typed signs from (src/views/fonts.ts, tools/fonts/instrument-view-signs.py); the range here is the
+   arrows alone, as the app draws icons where a View types the rest. In code each is one character wide. Fetched, as the
+   companion is, once a page has one, and with the weights and widths of the face it stands in. */
+@font-face{font-family:"Instrument Sans";src:url(/fonts/InstrumentSans-view-signs.woff2) format("woff2");font-weight:400 700;font-stretch:75% 100%;font-display:swap;unicode-range:U+2190,U+2192,U+2194,U+2197}
+@font-face{font-family:"JetBrains Mono";src:url(/fonts/JetBrainsMono-view-signs.woff2) format("woff2");font-weight:100 800;font-display:swap;unicode-range:U+2190,U+2192,U+2194,U+2197}
 /* The faces the Appearance choices offer (wiki design/appearance-and-theming/ui-and-palettes/type-and-scale): in the
    app, never fetched from anywhere else, and not at all until words are drawn in one. `size-adjust` gives each the
    height of Instrument Sans's lowercase, so another typeface does not change how large the page looks; the mono faces

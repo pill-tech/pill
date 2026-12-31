@@ -850,7 +850,7 @@ fn result_of(frame: &HubFrame) -> Option<ToolResult> {
 
 fn action(thread: &ThreadId, seq: u64, label: &str, detail: ActionDetail) -> EntryFrame {
     EntryFrame {
-        entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         detail: Some(detail),
         ..text_piece(thread, seq, seq, false, "")
     }

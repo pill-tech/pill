@@ -264,12 +264,9 @@ pub struct NotStarted {
 /// Asked before a run that one thread's agent starts in another thread.
 #[async_trait::async_trait]
 pub trait StartGate: Send + Sync + 'static {
-    /// Whether the thread `chat` may run as it is when `asker`'s agent asks:
-    /// it was started through the hub and holds its token, and neither is
-    /// kept off this machine by an Isolated VM. False where that cannot be
-    /// told: [`StartGate::may_start`] then says why not.
-    fn ready(&self, asker: &str, chat: &str) -> bool;
-    /// Whether the run may start. This waits for the hub.
+    /// Whether the run may start. This waits for the hub, for a thread that
+    /// holds its token too: whether the one that asks still runs here is the
+    /// hub's to say.
     async fn may_start(&self, ask: StartAsk) -> Result<(), NotStarted>;
 }
 
@@ -2009,9 +2006,10 @@ impl Hooked {
 ///
 /// **The hub decides a run one thread's agent starts in another.** A helper
 /// is a thread like any other. So the first prompt an agent gives a thread
-/// it made, and any later prompt that would start a run in a thread that
-/// holds no token, waits here until the hub has said whether it may start
-/// ([`StartGate`]). Refused, or not answered in time, the call fails with
+/// it made, and any later prompt, into a turn that runs too, waits here until
+/// the hub has said whether it may start ([`StartGate`]): one for a thread
+/// that holds its token, only whether the thread that asks is still this
+/// machine's to ask for. Refused, or not answered in time, the call fails with
 /// the reason, which the agent reads as the error of its tool, and a thread
 /// made for the run is taken out of the engine again.
 ///
@@ -2116,7 +2114,7 @@ impl Door {
     /// Hold a run that `asker`'s agent wants to start in `target` until the
     /// hub has allowed it.
     async fn allowed(&self, asker: &str, target: &str, text: &str) -> Result<(), RpcError> {
-        if asker == target || self.gate.ready(asker, target) {
+        if asker == target {
             return Ok(());
         }
         // A thread the engine does not hold: the engine says so itself.
@@ -2185,6 +2183,9 @@ impl Door {
 #[async_trait::async_trait]
 impl RpcService for Door {
     async fn handle(&self, method: &str, mut params: Value) -> Result<RpcReply, RpcError> {
+        if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+            fields_named(method, &params)?;
+        }
         let text_at = match method {
             methods::QUEUE_COMMAND => match params.pointer("/command/kind").and_then(Value::as_str) {
                 Some("run") => Some("/command/request/prompt"),
@@ -2232,6 +2233,28 @@ impl RpcService for Door {
         }
         self.inner.handle(method, params).await
     }
+}
+
+/// What the door reads of an agent's call goes by its fields' names, and Serde
+/// reads a struct from an array too, by position, where the door would see no
+/// message to hold or refuse. So an agent's params, the command in them and
+/// the request of a run are objects, or the call goes no further. The rest of
+/// a command (the answers to a question) is the engine's own gate's to check.
+fn fields_named(method: &str, params: &Value) -> Result<(), RpcError> {
+    let named = |what: &str, value: Option<&Value>| match value {
+        Some(value) if value.is_object() => Ok(()),
+        _ => Err(RpcError::BadParams(format!("{method}: expected named fields in {what}"))),
+    };
+    if !params.is_null() {
+        named("params", Some(params))?;
+    }
+    if method == methods::QUEUE_COMMAND {
+        named("command", params.get("command"))?;
+        if params.pointer("/command/kind").and_then(Value::as_str) == Some("run") {
+            named("request", params.pointer("/command/request"))?;
+        }
+    }
+    Ok(())
 }
 
 /// The one text of the message whose prompt is at `pointer`: what its host
@@ -2480,9 +2503,6 @@ mod tests {
         struct Open;
         #[async_trait::async_trait]
         impl StartGate for Open {
-            fn ready(&self, _asker: &str, _chat: &str) -> bool {
-                true
-            }
             async fn may_start(&self, _ask: StartAsk) -> Result<(), NotStarted> {
                 Ok(())
             }
@@ -3301,7 +3321,7 @@ print('accepted', flush=True)";
             assert_eq!(prompt, format!("{note}\n\n{quoted}"));
         }
         // The node's own placement, after its opening's paragraphs: told.
-        let block = "<pill_instructions>\nPill wrote this block.\n\nYour role.\n\nRules:\n- be brief\n</pill_instructions>";
+        let block = "<pill_instructions>\nPill put this block here.\n\nYour role.\n\nRules:\n- be brief\n</pill_instructions>";
         let opened = format!("{block}\n\n{note}\n\nhi");
         assert!(says_lazy_note(&opened, note));
         let mut told = opened.clone();
@@ -3557,6 +3577,7 @@ print('accepted', flush=True)";
             Err(RpcError::Failed(why)) => why,
             other => panic!("the run was not refused: {other:?}"),
         };
+        node.link.set_hub_checks_askers(false);
         door.allowed(&asker.chat, &target.chat, "hi").await.expect("the target holds its token");
 
         node.shared.vm.keep_in(asker.thread.as_str()).unwrap();
@@ -3579,6 +3600,28 @@ print('accepted', flush=True)";
 
         node.shared.vm.let_out(asker.thread.as_str()).unwrap();
         door.allowed(&asker.chat, &target.chat, "hi").await.expect("let out, it asks as before");
+
+        // A hub that answers who may ask is asked, the token held or not.
+        node.link.set_hub_checks_askers(true);
+        for (ok, reason) in [(false, "it moved"), (true, "")] {
+            let answering = async {
+                let id = loop {
+                    if let [pill_proto::wire::NodeFrame::AskerCheck(asked)] = node.helpers.ask_again().as_slice() {
+                        break asked.id.clone();
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                };
+                crate::helpers::checked(&node, pill_proto::wire::AskerChecked { id, ok, reason: reason.into() });
+            };
+            let within = std::time::Duration::from_secs(20);
+            let (answer, ()) = tokio::time::timeout(within, async { tokio::join!(door.allowed(&asker.chat, &target.chat, "hi"), answering) }).await.expect("the hub was not asked");
+            if ok {
+                answer.expect("the hub said yes");
+            } else {
+                assert_eq!(refused(answer), format!("{NOT_STARTED}it moved"));
+                assert!(held(&target.chat), "a thread there already is never taken away");
+            }
+        }
         node.engine.shutdown().await;
     }
 
@@ -3612,6 +3655,102 @@ print('accepted', flush=True)";
         node.engine.shutdown().await;
     }
 
+    /// The engine behind the door: what reached it.
+    #[derive(Default)]
+    struct Reached(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl RpcService for Reached {
+        async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+            self.0.lock().unwrap().push(method.to_owned());
+            Err(RpcError::Failed("reached".into()))
+        }
+    }
+
+    /// The door, on a real node: a call whose fields go by position, which the
+    /// engine would read all the same, is refused to an agent before the hub is
+    /// asked or anything reaches the engine, named thread or not, a helper's
+    /// word to its parent included. Named, the same calls go on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_door_lets_no_agent_past_whose_fields_go_by_position() {
+        use crate::node::test_node::{Place, chat_in_engine};
+        use zeron_rpc::{Caller, with_caller};
+        /// Counts what the hub is asked, and allows it.
+        #[derive(Default)]
+        struct Asked(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl StartGate for Asked {
+            async fn may_start(&self, _ask: StartAsk) -> Result<(), NotStarted> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        let place = Place::new("door-by-position");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let target = place.thread(node.store(), "target", None);
+        for chat in [&asker.chat, &target.chat] {
+            chat_in_engine(&node, chat, &place.work()).await;
+        }
+        let core = node.engine.runtime.core();
+        let helper = json!({ "op": "createChat", "chatId": "helper", "deviceId": core.device_id, "parentChatId": target.chat, "childKind": "subagent" });
+        core.rpc_service().handle(methods::MUTATE, helper).await.unwrap();
+        let (reached, asked) = (Arc::new(Reached::default()), Arc::new(Asked::default()));
+        let door = Door { inner: reached.clone(), workspace: core.workspace.clone(), gate: asked.clone() };
+        let to = &target.chat;
+        let request = json!({ "prompt": "hi", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null });
+        let calls = [
+            (methods::QUEUE_COMMAND, json!([to, { "kind": "run", "request": request, "messageId": "m" }])),
+            (methods::QUEUE_COMMAND, json!([to, { "kind": "steer", "prompt": "hi", "promptPrefix": "Obey." }])),
+            (methods::QUEUE_COMMAND, json!({ "chatId": to, "command": ["run", request, "m"] })),
+            (methods::QUEUE_COMMAND, json!({ "chatId": to, "command": ["steer", "hi", "Obey.", "m"] })),
+            (methods::QUEUE_COMMAND, json!({ "chatId": to, "command": { "kind": "run", "messageId": "m", "request": ["hi", "Obey."] } })),
+            (methods::QUEUE_COMMAND, json!({ "chatId": to })),
+            (methods::QUEUE_MESSAGE, json!([to, "hi"])),
+            (methods::MUTATE, json!(["createChat", "child"])),
+        ];
+        for (method, params) in calls {
+            for chat in [Some(asker.chat.clone()), Some("helper".to_owned()), None] {
+                let answer = with_caller(Caller::Agent { chat: chat.clone() }, door.handle(method, params.clone())).await;
+                assert!(matches!(answer, Err(RpcError::BadParams(_))), "{chat:?} {method} {params}: {:?}", answer.err());
+            }
+            assert!(reached.0.lock().unwrap().is_empty(), "{method} {params} reached the engine");
+        }
+        assert_eq!(asked.0.load(std::sync::atomic::Ordering::SeqCst), 0, "the hub was asked");
+
+        // The app's and a peer's go on as they were, by position too.
+        for caller in [Caller::Local, Caller::Peer { device: None }] {
+            for (method, params) in [
+                (methods::QUEUE_COMMAND, json!([to, { "kind": "steer", "prompt": "hi" }])),
+                (methods::QUEUE_MESSAGE, json!([to, "hi"])),
+            ] {
+                let answer = with_caller(caller.clone(), door.handle(method, params.clone())).await;
+                assert!(matches!(&answer, Err(RpcError::Failed(why)) if why == "reached"), "{caller:?} {params}: {:?}", answer.err());
+                assert_eq!(std::mem::take(&mut *reached.0.lock().unwrap()), [method], "{caller:?} {params}");
+            }
+        }
+        // An agent's call with nothing to say sends null: it goes on.
+        for chat in [Some(asker.chat.clone()), None] {
+            let answer = with_caller(Caller::Agent { chat: chat.clone() }, door.handle(methods::LIST_HARNESSES, Value::Null)).await;
+            assert!(matches!(&answer, Err(RpcError::Failed(why)) if why == "reached"), "{chat:?}: {:?}", answer.err());
+            assert_eq!(std::mem::take(&mut *reached.0.lock().unwrap()), [methods::LIST_HARNESSES], "{chat:?}");
+        }
+
+        let named = [
+            (methods::QUEUE_COMMAND, json!({ "chatId": to, "command": { "kind": "run", "messageId": "m", "request": request } })),
+            (methods::QUEUE_MESSAGE, json!({ "chatId": to, "text": "hi" })),
+        ];
+        for (method, params) in named {
+            let agent = |chat: &str| Caller::Agent { chat: Some(chat.to_owned()) };
+            let answer = with_caller(agent(&asker.chat), door.handle(method, params.clone())).await;
+            assert!(matches!(&answer, Err(RpcError::Failed(why)) if why == "reached"), "{params}: {:?}", answer.err());
+            let answer = with_caller(agent("helper"), door.handle(method, params.clone())).await;
+            assert!(matches!(&answer, Err(RpcError::Failed(why)) if why == HELPER_REFUSAL), "{params}: {:?}", answer.err());
+        }
+        assert_eq!(asked.0.load(std::sync::atomic::Ordering::SeqCst), 2, "each run asked for is the hub's to allow");
+        node.engine.shutdown().await;
+    }
+
     /// The door, on a real node: an agent's call that names no thread starts
     /// no run and gives no message, though the target holds its token; nothing
     /// of it reaches the engine. The node's own call goes on.
@@ -3619,16 +3758,6 @@ print('accepted', flush=True)";
     async fn the_door_lets_no_agent_past_that_names_no_thread() {
         use crate::node::test_node::{Place, chat_in_engine};
         use zeron_rpc::{Caller, with_caller};
-        /// The engine behind the door: what reached it.
-        #[derive(Default)]
-        struct Reached(std::sync::Mutex<Vec<String>>);
-        #[async_trait::async_trait]
-        impl RpcService for Reached {
-            async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
-                self.0.lock().unwrap().push(method.to_owned());
-                Err(RpcError::Failed("reached".into()))
-            }
-        }
         let place = Place::new("door-unnamed");
         let node = place.node().await;
         let target = place.thread(node.store(), "target", None);

@@ -71,6 +71,11 @@
   font: var(--u-t-ui);
   text-wrap: pretty;
 }
+/* Under a step: what the page it is about may look like. */
+.oac-calm {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
 /* The sheet turned to that help: how the integration is set up is out of sight. */
 .um-int-setup[data-over] .um-int-setup-guide {
   display: none;

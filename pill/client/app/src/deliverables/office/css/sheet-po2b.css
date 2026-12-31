@@ -86,7 +86,7 @@
   /* A 44px target whose face is a 32px pill inside it (deliverables.css): the clear border holds the press in, and the
      first one's words stay on the edge past it. */
   .dlv-filter-bulk{gap:0}
-  .dlv-filter-bulk>.dlv-link{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+  .dlv-filter-bulk>.dlv-link{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
   .dlv-filter-bulk>.dlv-link:first-child{margin-inline-start:-14px}
   .dlv-filter-item{min-block-size:44px;gap:12px}
   .dlv-filter-item input{inline-size:20px;block-size:20px}

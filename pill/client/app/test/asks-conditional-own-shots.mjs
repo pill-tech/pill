@@ -1,19 +1,20 @@
 #!/usr/bin/env node
 // The contact sheet of a part asked only under an earlier answer (UI Quality Gate, layer 3), on the real app and a real
 // hub: a secret before anything is sent (the choice with a comment, the secret filled), after one press of Save secret,
-// and with the choice answered first; the card in its thread; and, on an answered ask, an email draft (as written, and
-// with edits that can no longer be saved) and a lease with its vault locked (and its words open). Desktop (1440x900,
-// mouse), Tablet (834x1194, finger) and Phone (390x844, finger), in Dark (ink) and Light (paper). Each frame has a hub
-// of its own, so its names are plain ones and several run side by side (`--only phone-dark`). Each picture is measured:
-// no sideways scroll, every control of the part at least 44px tall under a finger, no thread shown as failed; and on
-// the phone, the saved receipt clear of a 34px home indicator.
+// and with the choice answered first; the card in its thread; on an answered ask, an email draft (as written, and with
+// edits that can no longer be saved) and a lease with its vault locked (and its words open); and a press that was not
+// sent, another question changed by the asker while it waited. Desktop (1440x900, mouse), Tablet (834x1194, finger) and
+// Phone (390x844, finger), in Dark (ink) and Light (paper). Each frame has a hub of its own, so its names are plain ones
+// and several run side by side (`--only phone-dark`). Each picture is measured: no sideways scroll, every control of the
+// part at least 44px tall under a finger, no thread shown as failed; and on the phone, the saved receipt clear of a 34px
+// home indicator.
 //
 //   CHROME=/path/to/chrome node test/asks-conditional-own-shots.mjs --out /tmp/conditional-own [--only tablet-light]
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOVER_FLAGS, openApp } from "./browser.mjs";
-import { J, WHEN, askRow, barSend, cmd, field, fillSecret, fromList, open, part, press, raise, rows, save, secretPart, sent, sleep, typeIn, view, waitFor, writeComment } from "./conditional-own-world.mjs";
+import { J, WHEN, askRow, barSend, cmd, errOf, field, fillSecret, fromList, hang, lag, open, part, press, raise, rows, save, secretPart, sent, sleep, typeIn, view, waitFor, writeComment } from "./conditional-own-world.mjs";
 
 const argv = process.argv.slice(2);
 const arg = (name, or) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : or);
@@ -178,6 +179,31 @@ for (const f of FRAMES) {
     await press(app, barSend(edited));
     await app.until(`${view(edited)}?.dataset.state === 'answered' && (${part(edited, "p2")}?.textContent ?? '').includes("can't be saved now")`, 20_000);
     await shot("h-late-draft-unsaved-edits", view(edited), part(edited, "p2"));
+
+    // Another question changed by the asker while a press waits on the hub's record: nothing goes, and the part says so.
+    const EXTRA = { id: "extra", kind: "text", question: "Anything else to know?", required: false };
+    const does = (name, args) => {
+      const out = cmd(app.hub, name, args);
+      if (out.ok === false) throw new Error(J(out).slice(0, 400));
+    };
+    const moved = raise(app.hub, thread, TITLE, [secretPart(NAME, { required: true, when: undefined }), EXTRA]);
+    const extra = `${part(moved, "extra")}?.querySelector('textarea')`;
+    await app.run(lag);
+    await open(app, moved, `!!${part(moved, "p2")} && !!${extra}`);
+    await typeIn(app, extra, "Use the team's phone number");
+    await fillSecret(app, part(moved, "p2"));
+    await app.run(`window.__held = __pill.the().row('ask', ${J(moved)}); true`);
+    does("ask.answer", { ask: moved, part: "p1", value: { kind: "chosen", options: ["app"] } });
+    does("ask.update", { ask: moved, replace_parts: [{ ...EXTRA, question: "Anything the team should know?" }], reason: "Asked more plainly." });
+    await app.run(hang(moved));
+    await press(app, save(part(moved, "p2")));
+    await app.until("window.__hung", 10_000);
+    await app.run("window.__hear()");
+    await app.until(`${errOf(part(moved, "p2"))} !== ''`, 10_000);
+    const line = `${part(moved, "p2")}.querySelector('.um-secret-err')`;
+    await shot("i-updated-not-sent", view(moved), line, "center", `(() => { const e = ${line}, r = e.getBoundingClientRect(); const over = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { said: e.textContent.trim(), whole: e.scrollWidth <= e.clientWidth && r.left >= 0 && r.right <= innerWidth && e.contains(over) }; })()`);
+    if (!audit.at(-1).more.whole) audit.at(-1).covered = true;
+    does("ask.withdraw", { ask: moved, note: "Shown." });
 
     // One press, last: it keeps the name the others only propose.
     const one = raise(app.hub, thread, TITLE, [secret]);

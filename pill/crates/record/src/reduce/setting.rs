@@ -898,6 +898,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::SidebarPageStoreSet(_)
         | Command::SidebarPageDatasetPut(_)
         | Command::SidebarPageSetBadge(_)
+        | Command::SidebarPageCustomize(_)
         | Command::SidebarPageActionApprove(_)
         | Command::HubSidebarPageRefresh(_)
         | Command::HubSidebarPageCalled(_) => false,
@@ -967,6 +968,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::ItemHold(_)
         | Command::ItemWait(_)
         | Command::ItemStuck(_)
+        | Command::ItemUpdate(_)
         | Command::ItemRank(_)
         | Command::ItemPark(_)
         | Command::ItemResume(_)
@@ -1150,6 +1152,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::WikiReviewStart(_)
         | Command::WikiReviewScheduleSet(_)
         | Command::WikiCheckWatchPaths(_)
+        | Command::WikiClearReview(_)
         | Command::WikiMove(_)
         | Command::WikiSplit(_)
         | Command::WikiAssetUpload(_)
@@ -2700,6 +2703,7 @@ fn items_and_placement_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()>
         // from a ghost.
         C::ItemDecideOverlap(a) => vec![&a.item, &a.other],
         C::ItemStuck(a) => vec![&a.item],
+        C::ItemUpdate(a) => vec![&a.item],
         C::ItemRank(a) => vec![&a.item],
         C::ItemPark(a) => vec![&a.item],
         C::ItemResume(a) => vec![&a.item],
@@ -6026,6 +6030,14 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
             } else if uncovered {
                 BEYOND
             } else {
+                // Its own blind retry of a job it just started, still
+                // queued or running, is given that job back before the
+                // approval's limits, which that very job may have used up,
+                // are weighed: no second use, no ask, no refusal.
+                let from_routine = super::routine::routine_mark(ctx, &ctx.actor.clone())?;
+                if let Some(job) = super::job::blind_retry_match(ctx, a, &target, Some(&node.id), None, from_routine.as_ref(), false)? {
+                    return Ok(super::created(&job));
+                }
                 match super::remote::cover_check(ctx, &row, &target, a, &node.id)? {
                     Ok(rule) => {
                         super::rule::used(ctx, &RuleUsed { rule: rule.id, thread: Some(thread.clone()), item: None, thing: None, reason: None })?;
@@ -6059,6 +6071,14 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
                 "this turn is not acting on a direct instruction from the member"
             };
             job_why = Some(why.to_owned());
+        }
+        // Sent to run only if it is allowed already: whoever would be asked
+        // (the member, or Hive for a sandbox's), nobody is. Refused with
+        // what holds it, after every wall and every way it runs unasked, so
+        // it is told no more, and let do no more, than one that asks.
+        if a.if_allowed {
+            let why = job_why.as_deref().unwrap_or("this command requires approval");
+            return not_allowed(format!("approval required (skipped because `if_allowed: true`; no ask was raised): {}", why.trim_end_matches('.')));
         }
     }
     // A job asked of the member gets its id now, kept with the command in
@@ -7873,13 +7893,15 @@ fn asked_again_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Comman
 fn setting_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Command, named: Option<&str>, why: &str) -> R<()> {
     let what = named.map_or_else(|| "This".to_owned(), |what| format!("\u{201c}{what}\u{201d}"));
     let note = format!("{what} can no longer be done as it was asked, so it was not done. The thread will ask again if it still applies.");
+    // Worded as `hub::reads_told` knows it.
+    let ([job_head, job_tail], [change_head, change_tail]) = (crate::hub::JOB_NOT_STARTED, crate::hub::CHANGE_NOT_MADE);
     let told = match command {
         Command::JobStart(job) => format!(
-            "The job you asked for (`{}`) did not start: it could no longer be run as you asked it ({why}). Do not wait on its output; call `job_start` again once you have fixed what stopped it.",
+            "{job_head}{}{job_tail}it could no longer be run as you asked it ({why}). Do not wait on its output; call `job_start` again once you have fixed what stopped it.",
             super::ask::command_line(&job.command)
         ),
         _ => format!(
-            "Your change (`{}`) was not made: it could no longer be done as you asked it ({why}). Do not count on it; ask again once you have fixed what stopped it.",
+            "{change_head}{}{change_tail}it could no longer be done as you asked it ({why}). Do not count on it; ask again once you have fixed what stopped it.",
             command.name()
         ),
     };

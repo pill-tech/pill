@@ -406,7 +406,7 @@ async fn a_slow_verdict_does_not_spare_a_turn_whose_nudge_is_held_behind_a_hung_
     node.applied(&turn.id).await;
     node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
     let running = EntryFrame {
-        entry: Some(EntryBody::Action { label: "Ran a command".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Ran a command".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, 2, 1, true, "")
     };
     node.send(&NodeFrame::Entry(running)).await;

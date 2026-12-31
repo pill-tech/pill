@@ -768,7 +768,7 @@ fn a_stranded_turn_sent_to_a_cloud_sandbox_waits_for_a_sandboxs_room_alone() {
     let ([on_laptop, on_desktop], [next, last], [pa, pb]) = two_full_machines(&mut w);
     w.hub(stranded(&w, &on_laptop, &[&pb])).unwrap();
     let entered_at = entry(&w, &on_laptop).unwrap().entered_at;
-    let capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false };
+    let capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() };
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Custom, plugin: "/opt/cloud".into(), name: Some("Cloud".into()), credential: None, fields: Some(SandboxFields::default()), capabilities: Some(capabilities), key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
     let cloud = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let target: ExecTarget = serde_json::from_value(serde_json::json!(format!("sandbox:{cloud}"))).unwrap();

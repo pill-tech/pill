@@ -24,7 +24,12 @@
 # the microphone), and the signature is read back to check every key in it
 # was embedded. The Isolated VM's pill-vm-krun and pill-vm-darwin are signed
 # with theirs (hypervisor, virtualization: beside their sources in
-# pill/crates/node/vm/) the same way. PILL_MACOS_SIGN_ENTITLEMENTS names another plist for every
+# pill/crates/node/vm/) the same way. pill-dictation-worker is signed with
+# pill/crates/dictation-worker/pill-dictation-worker.entitlements: it alone
+# may load a library another team signed, or nobody
+# (com.apple.security.cs.disable-library-validation), and any other program
+# signed with a plist that has that key is refused, PillNode.app too, and
+# pill-hub above all, which holds the member's keys. PILL_MACOS_SIGN_ENTITLEMENTS names another plist for every
 # program signed, or `none` for no entitlements at all. Ad hoc, no program
 # gets entitlements (and no hardened runtime), so its bytes stay the same.
 #
@@ -80,6 +85,15 @@ set -euo pipefail
 
 [ "$#" -ge 1 ] || { echo "usage: macos-sign.sh <program>... | --cua-in <app> | --node-app <PillNode.app> | --vm-helpers <folder>" >&2; exit 2; }
 command -v codesign >/dev/null 2>&1 || { echo "macos-sign.sh: codesign is macOS's; nothing signed" >&2; exit 2; }
+
+# Library validation is given up by the one program that holds nothing: any
+# other is refused a plist that would have it do so.
+only_the_worker() { # <program or app> <plist>
+  [ "$(basename "${1%.exe}")" != pill-dictation-worker ] || return 0
+  ! grep -qF com.apple.security.cs.disable-library-validation "$2" \
+    || { echo "macos-sign.sh: $1 is not signed with $2: only pill-dictation-worker may do without library validation" >&2; return 1; }
+}
+
 if [ "$1" = --node-app ]; then
   [ "$#" -eq 2 ] || { echo "usage: macos-sign.sh --node-app <PillNode.app>" >&2; exit 2; }
   app="$2"
@@ -87,6 +101,9 @@ if [ "$1" = --node-app ]; then
   [ -f "$app/Contents/MacOS/pill-node" ] || { echo "macos-sign.sh: $app has no Contents/MacOS/pill-node (pill/scripts/make-macos-node-app.sh)" >&2; exit 1; }
   grep -q '<string>dev.pill.node</string>' "$app/Contents/Info.plist" 2>/dev/null \
     || { echo "macos-sign.sh: $app's Info.plist is not PillNode.app's (dev.pill.node)" >&2; exit 1; }
+  # Before anything in it is signed.
+  ents="${PILL_MACOS_SIGN_ENTITLEMENTS:-none}"
+  if [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -f "$ents" ]; then only_the_worker "$app" "$ents" || exit 1; fi
   bash "$0" --cua-in "$app"
   [ ! -f "$app/Contents/MacOS/pill-shim" ] || bash "$0" "$app/Contents/MacOS/pill-shim"
   for helper in pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do
@@ -126,6 +143,7 @@ if [ "$1" = --node-app ]; then
     ents="${PILL_MACOS_SIGN_ENTITLEMENTS:-$crates/node/pill-node.entitlements}"
     if [ "$ents" = none ]; then ents=""; else
       [ -f "$ents" ] || { echo "macos-sign.sh: no entitlements at $ents for $app" >&2; exit 1; }
+      only_the_worker "$app" "$ents" || exit 1
       bflags+=(--entitlements "$ents")
     fi
   fi
@@ -214,6 +232,12 @@ entitlements_of() {
         || { echo "macos-sign.sh: no entitlements at $script_dir/../packaging/cua-driver.entitlements for $1" >&2; return 1; }
       printf '%s' "$script_dir/../packaging/cua-driver.entitlements"
       ;;
+    pill-dictation-worker)
+      # Without it the hardened runtime refuses it sherpa-onnx's library.
+      [ -f "$script_dir/../crates/dictation-worker/pill-dictation-worker.entitlements" ] \
+        || { echo "macos-sign.sh: no entitlements at $script_dir/../crates/dictation-worker/pill-dictation-worker.entitlements for $1" >&2; return 1; }
+      printf '%s' "$script_dir/../crates/dictation-worker/pill-dictation-worker.entitlements"
+      ;;
     pill-vm-krun)
       # Without com.apple.security.hypervisor, macOS starts it no VM.
       [ -f "$script_dir/../crates/node/vm/krun/pill-vm-krun.entitlements" ] \
@@ -283,6 +307,7 @@ for program in "$@"; do
   fi
   id="$(identifier_of "$program")"
   ents="$(entitlements_of "$program")" || exit 1
+  [ -z "$ents" ] || only_the_worker "$program" "$ents" || exit 1
   pflags=("${flags[@]}")
   [ -z "$ents" ] || pflags+=(--entitlements "$ents")
   codesign "${pflags[@]}" --identifier "$id" "$program"

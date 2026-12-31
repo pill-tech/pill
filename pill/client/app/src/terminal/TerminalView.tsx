@@ -325,20 +325,24 @@ export function TerminalView(props: {
     const family = termFont();
     const face = `${termPx(100)}px ${family.split(",")[0]}`;
     // Here already (every terminal but the page's first): measured right as it opened, so nothing is measured again.
-    if (term && document.fonts?.check?.(face)) {
+    if (term && document.fonts?.check?.(face, "0→")) {
       if (term.options.fontFamily === family) return;
       term.options.fontFamily = family;
       refit();
       return fitNow();
     }
-    void document.fonts?.load?.(face).then(() => {
+    const again = () => {
       if (!term || termFont() !== family) return;
       // Measured again: xterm.js passes over an option set to what it already is, so it is set away and back.
       term.options.fontFamily = "monospace";
       term.options.fontFamily = family;
       refit();
       fitNow();
-    }, () => undefined);
+    };
+    // As its letters come, and once more as its arrows do, a file of their own (design/fonts.css): xterm.js keeps each
+    // letter as it first drew or measured it, so an arrow that came later would stay the system's, or push the rest of
+    // its row off its columns.
+    for (const c of ["0", "0→"]) void document.fonts?.load?.(face, c).then(again, () => undefined);
   };
 
   // Find marks the match it is on with the selection, which xterm.js paints over the match's own colour; the keyboard is

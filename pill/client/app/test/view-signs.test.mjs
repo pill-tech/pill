@@ -13,11 +13,13 @@ import { load } from "./ts.mjs";
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const STOCK = resolve(APP, "../../crates/hub/stock_views");
 const SIGNS = "←→↔↗⋮⋯▴▸▾◂";
+/** The ones the app takes from the same files. */
+const ARROWS = "←→↔↗";
 const chars = (s) => new Set([...s].map((c) => c.codePointAt(0)));
 
 /** The code points a WOFF2 file draws: its `cmap`, formats 4 and 12 (WOFF2 stores that table as it is). */
-function drawn(file) {
-  const b = readFileSync(join(APP, "public", file));
+const drawn = (file) => drawnIn(readFileSync(join(APP, "public", file)));
+function drawnIn(b) {
   assert.equal(b.toString("latin1", 0, 4), "wOF2");
   let at = 48;
   const base128 = () => { for (let v = 0; ; ) { const x = b[at++]; v = v * 128 + (x & 127); if (x < 128) return v; } };
@@ -68,8 +70,64 @@ test("the signs' faces: ten signs each, in every View's frame, one beside its wo
     assert.equal(createHash("sha256").update(file).digest("hex"), FILES[f.family][1], f.file);
   }
   for (const f of FACES) if (!own.includes(f)) for (const c of drawn(f.file)) assert.ok(!SIGNS.includes(String.fromCodePoint(c)), `${f.file} draws U+${c.toString(16)} itself now: take it out of the signs`);
-  // The app draws icons there, and asks for none of these.
-  assert.ok(!readFileSync(join(APP, "src/design/fonts.css"), "utf8").includes("view-signs"));
+});
+
+test("the app has its arrows from the same two files, and no other sign of them: it draws icons there", () => {
+  const css = readFileSync(join(APP, "src/design/fonts.css"), "utf8");
+  const html = readFileSync(join(APP, "index.html"), "utf8");
+  const rules = [...(html + css).matchAll(/@font-face\{([^}]+)\}/g)].map((m) => Object.fromEntries(m[1].split(";").map((d) => [d.slice(0, d.indexOf(":")), d.slice(d.indexOf(":") + 1)])));
+  const own = rules.filter((r) => r.src.includes("view-signs"));
+  assert.deepEqual(own.map((r) => [r["font-family"], r.src]), Object.entries(FILES).map(([family, [file]]) => [`"${family}"`, `url(${file}) format("woff2")`]));
+  for (const r of own) {
+    assert.deepEqual(rangeOf(r["unicode-range"]), chars(ARROWS), r["font-family"]);
+    assert.equal(r["font-display"], "swap", "words wait on no second file");
+    // As the companion's: with other weights or widths than the face it stands in, one of the two is never looked at.
+    const main = rules.find((x) => x["font-family"] === r["font-family"] && /-latin\.woff2/.test(x.src));
+    assert.deepEqual([r["font-weight"], r["font-stretch"]], [main["font-weight"], main["font-stretch"]], r["font-family"]);
+    // Said after it: of two faces that hold a letter, the later is asked first.
+    assert.ok(rules.indexOf(r) > rules.indexOf(main), r["font-family"]);
+  }
+});
+
+test("a terminal is measured as its letters come and again as its arrows do: xterm.js keeps each as it first drew it", () => {
+  const view = readFileSync(join(APP, "src/terminal/TerminalView.tsx"), "utf8");
+  assert.match(view, /document\.fonts\?\.check\?\.\(face, "0→"\)/);
+  assert.match(view, /for \(const c of \["0", "0→"\]\) void document\.fonts\?\.load\?\.\(face, c\)\.then\(again, /);
+});
+
+test("the chevrons' face: `‹` and `›` alone, in the kit itself, and only its buttons and row ends ask for it", async () => {
+  const kit = readFileSync(join(APP, "src/sidebar-pages/kit.css"), "utf8").replace(/\/\*[^]*?\*\//g, "");
+  const faces = [...kit.matchAll(/@font-face \{([^}]*)\}/g)].map((m) => m[1]);
+  assert.equal(faces.length, 1);
+  const [, b64] = /font-family: "Pill Chevrons"; src: url\(data:font\/woff2;base64,([\w+/=]+)\)/.exec(faces[0]);
+  const file = Buffer.from(b64, "base64");
+  assert.ok(file.length <= 1024, `${file.length} bytes`);
+  assert.equal(createHash("sha256").update(file).digest("hex"), "b46ebf886b1bddb2a1548a3db728fb89e0d3788fa194084c580de8b875ecf1f1");
+  assert.deepEqual(drawnIn(file), chars("‹›"));
+  assert.deepEqual(rangeOf(/unicode-range: ([^;]+);/.exec(faces[0])[1]), chars("‹›"), "with a space in its range it would be the face a line is measured by");
+  // In words the two are quotation marks (French, German): the words' own faces draw them, under their own names.
+  const { FACES } = await load("views/fonts");
+  assert.ok(FACES.every((f) => f.family !== "Pill Chevrons"));
+  assert.deepEqual(FACES.filter((f) => drawn(f.file).has(0x2039)).map((f) => f.file), ["/fonts/InstrumentSans-latin.woff2", "/fonts/JetBrainsMono-latin.woff2"]);
+  const rules = [...kit.matchAll(/([^{}]+)\{([^{}]*"Pill Chevrons"[^{}]*)\}/g)].map((m) => m[1].trim()).filter((s) => s !== "@font-face");
+  assert.deepEqual(rules, [".u-btn", ':where(.u-insp-link > :last-child, [class$="-chev"], [class$="-link-c"], .sv-irow-v > :last-child, .sh-tray-c)']);
+});
+
+test("every back and row chevron a stock View types stands where the kit draws it as one", () => {
+  // How many there are is not said: a View may draw Pill's icon in its place.
+  const left = [];
+  for (const niche of readdirSync(STOCK)) for (const slug of readdirSync(join(STOCK, niche))) {
+    const text = readFileSync(join(STOCK, niche, slug, "index.html"), "utf8").replace(/\\u(2039|203a)/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+    for (const m of text.matchAll(/‹/g)) if (!/button\("$/.test(text.slice(0, m.index))) left.push(`${niche}/${slug}: ${text.slice(m.index - 60, m.index + 20)}`);
+    for (const m of text.matchAll(/›/g)) {
+      const before = text.slice(0, m.index), line = before.slice(before.lastIndexOf("\n") + 1);
+      // A path in a sentence ("View menu › Data sources") is words.
+      if (/View menu $|Data sources $/.test(before)) continue;
+      const inLink = /u-insp-link|sv-irow-v|add\("(?:Discussion|Outcome)"/.test(text.slice(Math.max(0, m.index - 900), m.index));
+      if (!/button\("$/.test(before) && !/"[\w-]*(?:-chev|-link-c|sh-tray-c)", "$/.test(line) && !inLink) left.push(`${niche}/${slug}: ${text.slice(m.index - 60, m.index + 20)}`);
+    }
+  }
+  assert.deepEqual(left, []);
 });
 
 test("the icons the signs were cut from are the icons Pill draws", () => {

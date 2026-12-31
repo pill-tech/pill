@@ -32,10 +32,6 @@ struct Open;
 
 #[async_trait::async_trait]
 impl StartGate for Open {
-    fn ready(&self, _asker: &str, _chat: &str) -> bool {
-        true
-    }
-
     async fn may_start(&self, _ask: StartAsk) -> Result<(), NotStarted> {
         Ok(())
     }

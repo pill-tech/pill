@@ -266,7 +266,7 @@ impl SbxApp {
     }
 
     fn start(&mut self, t: usize, sandbox: JobSandbox) -> Result<Applied, Rejected> {
-        let start = JobStart { secret_ask: None, id: None, thread: self.actors[t].clone(), command: "cargo test".into(), place: None, sandbox: Some(sandbox), secrets: Default::default(), notify_on_end: Some(false), node: None, folder: None };
+        let start = JobStart { secret_ask: None, id: None, thread: self.actors[t].clone(), command: "cargo test".into(), place: None, sandbox: Some(sandbox), secrets: Default::default(), notify_on_end: Some(false), node: None, folder: None, if_allowed: false };
         self.rec.send(Rec::agent(&self.actors[t]), Command::JobStart(start))
     }
 

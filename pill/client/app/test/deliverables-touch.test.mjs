@@ -70,7 +70,8 @@ describe("the Deliverable Surface under a finger", () => {
     }
     assert.ok(guarded >= 20, `the layer's hovers are all there, guarded: ${guarded}`);
     // The kit's own spelling of the same rule, so the two stay one grammar.
-    assert.match(read("design/unified.css"), /@media \(hover: hover\) \{\s*\.u-btn:hover:not\(:disabled\)/);
+    assert.match(read("design/unified.css"), /@media \(hover: hover\), \(any-hover: hover\) and \(any-pointer: fine\) \{\s*\.u-btn\.quiet:hover:not\(:disabled/);
+    assert.match(read("design/hover-fill.css"), /@media \(hover: hover\) and \(forced-colors: none\), \(any-hover: hover\) and \(any-pointer: fine\) and \(forced-colors: none\) \{\s*:where\(:root:not\(\[data-dragging\]\)\)\s*:where\(\s*\.u-btn:not\(\.quiet\)/);
   });
 
   test("pressed, a control answers at once: an icon takes its hover's step, a pill gives a little while held", () => {

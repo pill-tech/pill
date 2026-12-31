@@ -4190,6 +4190,7 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
             folder,
             origin_url: handoff.origin_url.as_deref(),
             unshallow: false,
+            for_origin_fetch: false,
             bundle_stage: GitStageKind::Bundle,
         },
     )
@@ -4242,6 +4243,9 @@ pub(crate) struct Delivery<'d> {
     /// A shallow receiver is given its whole history and left with no
     /// shallow boundary ([`Git::build_unshallow_bridge`]).
     pub unshallow: bool,
+    /// `git_fetch`'s: a bridge refused says the fetched commit, never a
+    /// handoff the caller knows nothing of ([`of_fetched_commit`]).
+    pub for_origin_fetch: bool,
     /// What the bundle is staged on the machine as: its kind alone says how
     /// large a staged file the machine takes, never what is done with it.
     pub bundle_stage: GitStageKind,
@@ -4319,7 +4323,7 @@ async fn checked_base(flow: &Flow<'_>, folder: Option<String>, base_commit: &str
 /// held: its bridge is cut from the cache with those joined to it
 /// ([`stack_joined`]), under the same rules, the cache itself left as it is.
 pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivered, String> {
-    let Delivery { bundle, sha256, branch, commit, base_commit, needs, handoff, target, checkout, folder, origin_url, unshallow, bundle_stage } = d;
+    let Delivery { bundle, sha256, branch, commit, base_commit, needs, handoff, target, checkout, folder, origin_url, unshallow, for_origin_fetch, bundle_stage } = d;
     let (checked, folder) = checked_base(flow, folder, base_commit, &needs, origin_url).await?;
     // Unshallowing asked of a full checkout is nothing to do: it is
     // delivered as ever.
@@ -4374,7 +4378,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
             root_dir: String::new(),
         };
         let multipack = flow.takes_bridge_multipack;
-        let limits = bridge_limits(&remote.url, multipack);
+        let limits = if receiver.is_shallow { bridge_limits(&remote.url, multipack) } else { full_bridge_limits(&remote.url, multipack) };
         let bridge_most = limits.max_commits;
         // Each boundary commit once, as the bridge reads them.
         let roots_named = receiver.shallow_roots.iter().collect::<std::collections::HashSet<_>>().len();
@@ -4502,7 +4506,8 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 Ok((Some(plan), Some(warned)))
             })
             .await
-            .map_err(|why| if !multipack && is_past_bridge_bytes(&why) { format!("{why}; {}", update_for_multipack(format!("up to {} MiB of missing history", GIT_HANDOFF_BRIDGE_TOTAL_MOST >> 20))) } else { why })?
+            .map_err(|why| if !multipack && is_past_bridge_bytes(&why) { format!("{why}; {}", update_for_multipack(format!("up to {} MiB of missing history", GIT_HANDOFF_BRIDGE_TOTAL_MOST >> 20))) } else { why })
+            .map_err(|why| if for_origin_fetch { of_fetched_commit(&why) } else { why })?
         };
         warning = warned;
         match plan {
@@ -4553,6 +4558,12 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
     }
     let capped_roots = needs_unshallow && checked.shallow_roots.len() >= GIT_HANDOFF_SHALLOW_ROOTS_MOST;
     Ok(Delivered { applied, bridged_commits, bridged_packs, warning, unjoined_beside, unshallowed: needs_unshallow && !unshallow_partial && !capped_roots, capped_roots, unshallow_partial })
+}
+
+/// Why a bridge was refused, as `git_fetch` says it: of the commit fetched,
+/// where [`Git::build_bridge_for`] speaks of a handoff.
+fn of_fetched_commit(why: &str) -> String {
+    why.replace("the handoff's base", "the fetched commit's base").replace("the handoff's prerequisite", "the fetched commit's prerequisite")
 }
 
 /// The hub's cache with the live handoffs `handoff` is stacked on joined to
@@ -4623,7 +4634,7 @@ fn say_stacked(tool: &str, handoff: &Handoff, stacked: &[Handoff], seen: &Seen, 
     eprintln!("pill-hub: {tool} put handoff {} on origin with those it is stacked on: {}", handoff.id, ids.join(", "));
 }
 
-/// The most commits one bridge from `url` carries
+/// The most commits one bridge from `url` carries to a shallow checkout
 /// ([`Git::build_bridge_for`]).
 fn bridge_commits_most(url: &str) -> usize {
     #[cfg(test)]
@@ -4635,9 +4646,17 @@ fn bridge_commits_most(url: &str) -> usize {
 }
 
 /// What one bridge from `url` carries ([`Git::build_bridge_for`]) to a
-/// machine that takes several packs (`takes_multipack`), or one alone.
+/// shallow checkout, on a machine that takes several packs
+/// (`takes_multipack`), or one alone.
 fn bridge_limits(url: &str, takes_multipack: bool) -> BridgeLimits {
     limits_of(bridge_commits_most(url), bridge_pack_most(url), takes_multipack)
+}
+
+/// [`bridge_limits`] for a full checkout: as many commits as unshallowing
+/// carries ([`unshallow_most`]), since one just unshallowed may lie as far
+/// behind the next branch it fetches.
+fn full_bridge_limits(url: &str, takes_multipack: bool) -> BridgeLimits {
+    limits_of(unshallow_most(url).0, bridge_pack_most(url), takes_multipack)
 }
 
 /// [`bridge_limits`] for an unshallowing one ([`unshallow_most`]).
@@ -5900,7 +5919,7 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     check_handoff_target_ref(&target)?;
     let delivered = deliver(
         flow,
-        Delivery { bundle: &bundle.0, sha256: &sha256, branch: &carried, commit: &commit, base_commit: &base, needs, handoff: None, target: &target, checkout, folder, origin_url: Some(&repo), unshallow, bundle_stage },
+        Delivery { bundle: &bundle.0, sha256: &sha256, branch: &carried, commit: &commit, base_commit: &base, needs, handoff: None, target: &target, checkout, folder, origin_url: Some(&repo), unshallow, for_origin_fetch: true, bundle_stage },
     )
     .await?;
     let applied = delivered.applied;

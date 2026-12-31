@@ -284,6 +284,44 @@ pub struct MessageFile {
     pub mime: String,
 }
 
+/// The one small thing an action's folded line says beside its words
+/// ([`EntryBody::Action::row_hint`]): what it was about, how much came back,
+/// or a change's lines. Data, never words of a sentence: a client says it in
+/// the member's language, and the label never says it.
+///
+/// Every field is optional, and a client draws only what it knows. A node
+/// puts no bare phone number, address of a person, id, hash or ARN in
+/// `target`: a folded line is read over a shoulder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ActionRowHint {
+    /// Where or whom it was about, by name: a repository, a zone, a
+    /// profile, a person's display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// How many of `unit` came back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// What `count` counts, as one of it, in the command's own word
+    /// (`record`, `instance`) or one a client has words for (`pr`, `issue`,
+    /// `result`, `match`, `row`). Three say what the number is instead:
+    /// `exit` (a command's exit code), `post` (a board post's number), and,
+    /// with no count, `sandbox` (`target` is its size).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// The lines a change put in and took out; said together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u64>,
+}
+
+impl ActionRowHint {
+    /// Whether it says nothing, and so is left out.
+    pub fn is_empty(&self) -> bool {
+        *self == ActionRowHint::default()
+    }
+}
+
 /// One step of a Code Mode call: a tool its script called, as compact as
 /// the timeline shows it ([`EntryBody::Action::inner_calls`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -318,6 +356,10 @@ pub struct CodeModeStepSummary {
     /// ([`EntryBody::Action::integration`]). Left out when it used none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integration: Option<String>,
+    /// What its folded line says beside its words, as a direct call of it
+    /// does ([`EntryBody::Action::row_hint`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_hint: Option<ActionRowHint>,
     /// The ids of what this step made (`itm_…`, `ask_…`), at most four,
     /// never the thread the call is of: its own chips, as a direct call of
     /// it shows them. The call's whole list is the action's
@@ -495,6 +537,12 @@ pub enum EntryBody {
         /// node could not tell, and by an older node.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         integration: Option<String>,
+        /// What its folded line says beside its words ([`ActionRowHint`]),
+        /// so a client draws it without reading the detail. Left out when
+        /// there is nothing to say, on a call that failed, and by an older
+        /// node.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row_hint: Option<ActionRowHint>,
         /// A Code Mode call's ([`is_code_mode_tool`]) tools its script called,
         /// each once, by its canonical name ([`normalize_inner_tool_id`]), in
         /// the order first called. Left out for any other action.
@@ -835,6 +883,7 @@ mod tests {
             tool_id: Some("codemode".into()),
             visibility: None,
             integration: None,
+            row_hint: None,
             inner_tools: vec!["read".into()],
             inner_calls: vec![step],
             created_entities: vec!["itm_1".into()],
@@ -847,6 +896,34 @@ mod tests {
         assert_eq!(value["created_entities"][0], "itm_1");
         assert_eq!((&value["inner_past"], &value["images"][0]), (&serde_json::json!(8), &serde_json::json!("/n/uploads/a.png")));
         assert_eq!(serde_json::from_value::<EntryBody>(value).unwrap(), new);
+    }
+
+    /// A folded line's hint is additive both ways: an entry and a step from
+    /// before it read with none, none is written where there is none, a hint
+    /// writes only what it says, and what a newer node adds to one is passed
+    /// over.
+    #[test]
+    fn a_row_hint_is_additive() {
+        let old: EntryBody = serde_json::from_value(serde_json::json!({ "kind": "action", "label": "Checked pull requests", "state": "done", "integration": "github" })).unwrap();
+        assert!(matches!(&old, EntryBody::Action { row_hint: None, .. }), "{old:?}");
+        assert!(serde_json::to_value(&old).unwrap().get("row_hint").is_none());
+        let hint = ActionRowHint { target: Some("trading-core".into()), count: Some(14), unit: Some("pr".into()), ..ActionRowHint::default() };
+        let said = serde_json::json!({ "target": "trading-core", "count": 14, "unit": "pr" });
+        assert_eq!(serde_json::to_value(&hint).unwrap(), said);
+        assert!(!hint.is_empty() && ActionRowHint::default().is_empty());
+        let mut newer = said.clone();
+        newer["tone"] = "calm".into();
+        let entry: EntryBody = serde_json::from_value(serde_json::json!({ "kind": "action", "label": "Checked pull requests", "state": "done", "row_hint": newer })).unwrap();
+        let EntryBody::Action { row_hint, .. } = &entry else { panic!("{entry:?}") };
+        assert_eq!(row_hint.as_ref(), Some(&hint));
+        assert_eq!(serde_json::to_value(&entry).unwrap()["row_hint"], said);
+
+        let step: CodeModeStepSummary = serde_json::from_value(serde_json::json!({ "id": "c1", "toolId": "read", "label": "Read a.rs" })).unwrap();
+        assert!(step.row_hint.is_none() && serde_json::to_value(&step).unwrap().get("rowHint").is_none());
+        let step = CodeModeStepSummary { row_hint: Some(hint), ..step };
+        let value = serde_json::to_value(&step).unwrap();
+        assert_eq!(value["rowHint"], said, "in camelCase, as a step's other fields are");
+        assert_eq!(serde_json::from_value::<CodeModeStepSummary>(value).unwrap(), step);
     }
 
     /// A step's parity fields (as a direct call of its tool says them) ride
@@ -937,7 +1014,7 @@ mod tests {
         assert!(matches!(&old, EntryBody::Action { subagent: None, .. }));
         assert!(serde_json::to_value(&old).unwrap().get("subagent").is_none(), "no subagent, no field");
         let run = SubagentRun { task: "Scan the repo".into(), steps: 3, failed: 1, last: Some("Read src/lib.rs".into()), ..SubagentRun::default() };
-        let new = EntryBody::Action { label: "Agent: Scan the repo".into(), state: ActionState::Running, output: None, job: None, subagent: Some(run), category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
+        let new = EntryBody::Action { label: "Agent: Scan the repo".into(), state: ActionState::Running, output: None, job: None, subagent: Some(run), category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
         let json = serde_json::to_value(&new).unwrap();
         assert_eq!(json["subagent"]["task"], "Scan the repo");
         assert_eq!(json["subagent"]["steps"], 3);
@@ -967,6 +1044,7 @@ mod tests {
             tool_id: Some("read_file".into()),
             visibility: Some(ActionVisibility::Internal),
             integration: None,
+            row_hint: None,
             inner_tools: Vec::new(),
             inner_calls: Vec::new(),
             created_entities: Vec::new(), inner_past: 0, images: Vec::new(),
@@ -987,6 +1065,7 @@ mod tests {
             tool_id: Some("mcp:betterstack:incidents".into()),
             visibility: Some(ActionVisibility::Normal),
             integration: None,
+            row_hint: None,
             inner_tools: Vec::new(),
             inner_calls: Vec::new(),
             created_entities: Vec::new(), inner_past: 0, images: Vec::new(),
@@ -997,7 +1076,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<EntryBody>(json).unwrap(), mcp);
         // The integration it used, said and read back.
         let EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, .. } = mcp else { unreachable!() };
-        let with = EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration: Some("better-stack".into()), inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
+        let with = EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration: Some("better-stack".into()), row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
         let json = serde_json::to_value(&with).unwrap();
         assert_eq!(json["integration"], "better-stack");
         assert_eq!(serde_json::from_value::<EntryBody>(json).unwrap(), with);

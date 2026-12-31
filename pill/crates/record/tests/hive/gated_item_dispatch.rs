@@ -58,7 +58,7 @@ fn provider(w: &mut World, name: &str) -> SandboxProviderId {
             name: Some(name.into()),
             credential: None,
             fields: Some(SandboxFields::default()),
-            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
+            capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }),
             key: None,
             setup_url: None,
             tier: None,
@@ -356,6 +356,68 @@ fn an_approved_gated_mac_task_is_started_at_once_on_the_mac() {
     let row = lab.thread_row(&worker);
     assert_eq!(row.place, Some(plc_mac));
     assert!(!row.turn_in_sandbox, "{row:?}");
+}
+
+/// A worker's opening quotes the ask that approved its task, and its name is
+/// for every thread to read: it is named by its task, given, never to be
+/// bettered from that opening. One an older build named from it takes its
+/// task's title back as the record opens, wherever that name went, once: a
+/// title the task takes later is not the worker's. A worker told of no ask
+/// keeps the name it was given.
+#[test]
+fn a_worker_is_named_by_its_task_never_from_the_ask_that_approved_it() {
+    let (mut lab, path) = disk_lab("worker-name");
+    let plc_mac = lab.plc_mac.clone();
+    let item = lab.gated("Print the flyers", &[DEPLOY], true, Some(&plc_mac));
+    let hive = lab.hive();
+    let ask = lab.raise(&hive, &item, Some(DEPLOY), vec![approve("p1", DEPLOY)]);
+    let member = lab.w.member();
+    let answered = lab.w.ok(member.clone(), answer(&ask, "p1", AnswerValue::Yes, "Only by the quokka express"));
+    let worker = dispatched(&answered, &item).expect("started");
+    assert!(handoff(&lab, &worker).contains("quokka"), "the premise: its opening quotes the ask");
+    let row = lab.thread_row(&worker);
+    assert_eq!((row.title.as_str(), row.named_by), ("Print the flyers", NamedBy::Hive));
+
+    // One whose ask is open again since: the choice beside its approval, which
+    // started it and so stays, taken back.
+    let undone = lab.gated("Post the flyers", &[DEPLOY], true, Some(&plc_mac));
+    let reopened = lab.raise(&hive, &undone, Some(DEPLOY), vec![choice("p1"), approve("p2", DEPLOY)]);
+    lab.w.ok(member.clone(), answer(&reopened, "p1", pick("a"), ""));
+    let answered = lab.w.ok(member.clone(), answer(&reopened, "p2", AnswerValue::Yes, "Only by the quokka post"));
+    let poster = dispatched(&answered, &undone).expect("started");
+    assert!(handoff(&lab, &poster).contains("quokka"), "the premise: its opening quotes the ask");
+
+    // One with nothing to approve.
+    let mut file = item_under(&lab.outcome, "Fold the flyers");
+    file.holder = Some(Holder::Agent { role: Some(lab.workhorse.clone()) });
+    file.auto_dispatch = Some(true);
+    file.place = Some(plc_mac);
+    let (plain, _) = lab.w.file(member.clone(), file);
+    let other = lab.claimer(&plain).expect("started");
+
+    // As an older build left both: named from their words, then by the model.
+    let started = lab.w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started, "{:?}", started.output);
+    for (thread, name) in [(&worker, "Quokka express flyers"), (&poster, "Quokka post flyers"), (&other, "Flyer folding")] {
+        rusqlite::Connection::open(&path).unwrap().execute("UPDATE r_thread SET body = json_set(body, '$.named_by', 'auto') WHERE id = ?1", [thread.as_str()]).unwrap();
+        let rename = Command::ThreadRename(ThreadRename { thread: thread.clone(), title: name.into() });
+        lab.w.store.apply(&Envelope::new(format!("title-model:{thread}"), Actor::Hub, rename), lab.w.now).unwrap();
+    }
+    assert_eq!(lab.w.store.registration(&worker).unwrap().expect("registered").current_title, "Quokka express flyers", "the premise: its registration took it");
+    lab.w.ok(member.clone(), take_back(&reopened, "p1"));
+    assert_eq!(lab.w.store.find::<Ask>(reopened.as_str()).unwrap().unwrap().state, AskState::Open, "the premise: open again");
+    for open in ["first", "again"] {
+        lab.w.store = pill_record::SqliteStore::open(&path).unwrap();
+        for (thread, name) in [(&worker, "Print the flyers"), (&poster, "Post the flyers"), (&other, "Flyer folding")] {
+            assert_eq!(lab.thread_row(thread).title, name, "{open}");
+        }
+        assert_eq!(lab.w.store.registration(&worker).unwrap().unwrap().current_title, "Print the flyers", "{open}");
+        let told: Vec<Event> = lab.w.store.events_since(Revision::ZERO).unwrap().into_iter().filter(|e| e.row.id == worker.as_str() && matches!(e.kind, EventKind::ThreadRegistered | EventKind::ThreadRenamed)).collect();
+        let kept = format!("{told:?} {:?}", lab.w.store.registration_history(&worker).unwrap());
+        assert!(!kept.to_lowercase().contains("quokka"), "{open}: {kept}");
+        // The task is named otherwise after: its worker is not.
+        rusqlite::Connection::open(&path).unwrap().execute("UPDATE r_item SET body = json_set(body, '$.title', 'Print the posters') WHERE id = ?1", [item.as_str()]).unwrap();
+    }
 }
 
 // ------------------------------------------- 2. batch dispatch, legacy items

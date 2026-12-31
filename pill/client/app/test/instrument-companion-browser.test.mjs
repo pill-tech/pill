@@ -35,6 +35,9 @@ const SIZES = [11, 13, 15, 28];
 const WEIGHTS = [400, 500, 600, 700];
 const MODES = { dark: ["#121311", "#F4F4F1"], light: ["#F4F4F1", "#121311"] };
 const COMPANION = "/fonts/InstrumentSans-companion.woff2";
+/** The app's arrows, by the typeface they stand in, and what each file is named inside. */
+const ARROWS = "←→↔↗";
+const ARROW_FILES = { "Instrument Sans": ["/fonts/InstrumentSans-view-signs.woff2", "Pill View Signs"], "JetBrains Mono": ["/fonts/JetBrainsMono-view-signs.woff2", "Pill View Signs Mono"] };
 
 const MAIN_RULE = /<style>(@font-face\{font-family:"Instrument Sans";[^<]+)<\/style>/.exec(readFileSync(join(APP, "index.html"), "utf8"))[1];
 const SHEET = readFileSync(join(APP, "src/design/fonts.css"), "utf8");
@@ -181,6 +184,51 @@ test("a View's own rules draw the signs from the companion too, and the signs it
       assert.ok(Math.abs(got.words[i] / 200 - em) < 0.003, `${c} is ${got.words[i] / 200} em wide, not ${em}`);
       assert.ok(Math.abs(got.code[i] / 200 - 0.6) < 0.001, `${c} is ${got.code[i] / 200} em wide in code, not 0.6`);
     });
+  });
+});
+
+test("the app's arrows are each typeface's own, in words and in code, and asked for only by a page that has one", async () => {
+  await open("/", async (p) => {
+    const files = Object.values(ARROW_FILES).map(([file]) => file);
+    const got = () => asked.filter((path) => files.includes(path)).sort();
+    // The arrows the Latin files keep, and the signs the app draws icons for.
+    await p.evaluate(async () => {
+      document.body.innerHTML = `<p>State ▾ ⋯ ↑ ↓ 84</p><p style='font-family:"JetBrains Mono",monospace'>▸ ⋮ ↑ ↓ 84</p>`;
+      document.body.getBoundingClientRect();
+      await document.fonts.ready;
+    });
+    await sleep(300);
+    assert.deepEqual(got(), []);
+    for (const [family, [file, inside]] of Object.entries(ARROW_FILES)) {
+      const wide = await p.evaluate(async ([family, arrows]) => {
+        await document.fonts.load(`400 20px "${family}"`, `0${arrows}`);
+        document.body.innerHTML = `<p id="t" style='font-family:"${family}",serif'>r4 → r5</p>`;
+        return [...`0${arrows}`].flatMap((c) => [400, 700].map((w) => {
+          const s = document.createElement("span");
+          s.style.cssText = `position:absolute;white-space:pre;font:${w} 200px "${family}",serif`;
+          s.textContent = c;
+          document.body.append(s);
+          const { width } = s.getBoundingClientRect();
+          s.remove();
+          return width / 200;
+        }));
+      }, [family, ARROWS]);
+      const code = family === "JetBrains Mono";
+      [...`0${ARROWS}`].forEach((c, i) => {
+        if (code) for (const w of wide.slice(2 * i, 2 * i + 2)) assert.ok(Math.abs(w - 0.6) < 0.001, `${c} is ${w} em wide in code, not 0.6`);
+        else if (i) assert.ok(Math.abs(wide[2 * i] - TYPED[c]) < 0.003, `${c} is ${wide[2 * i]} em wide, not ${TYPED[c]}`);
+      });
+      assert.equal(asked.filter((path) => path === file).length, 1, file);
+      if (BROWSER !== "chromium") continue;
+      const cdp = await p.context().newCDPSession(p);
+      await cdp.send("DOM.enable");
+      await cdp.send("CSS.enable");
+      const { root } = await cdp.send("DOM.getDocument");
+      const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#t" });
+      let fonts = [];
+      for (let i = 0; i < 40 && !fonts.length; i++) ({ fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId })), fonts.length || (await sleep(50));
+      assert.deepEqual(fonts.map((f) => [f.familyName, f.isCustomFont]).sort(), [[family, true], [inside, true]]);
+    }
   });
 });
 
@@ -461,6 +509,7 @@ test("in the app: a thread and a View with the signs in them", { skip: BROWSER !
     assert.ok(project, "the demo's Cobalt project");
     const thread = await newThread(app.hub, project, "Flat survey: 84 m², 12 m³, ₹1,250");
     await told(app.hub, thread, "The flat's floor is 84 m² and the slab takes 12 m³. Give each wall 1½ coats at ₹1,250 a visit (€1,250 for the hall), cut to ± 0.5 µm.");
+    for (const words of ["The hall goes primer → paint.", "`wall → ceiling`"]) await told(app.hub, thread, words);
     const html = `<main class="u-page"><h2>Flat survey</h2><p>Floor 84 m² · Slab 12 m³ · 1½ coats · ₹1,250 a visit</p><p>5 ≤ x &lt; 9 · y ≠ 3 · a = b ≈ c · ±0.5 · ₫1,250 or €1,250</p>
 <table class="u-table"><thead><tr><th>Room</th><th>Floor</th><th>Volume</th><th>Paint</th><th>Visit</th></tr></thead><tbody>
 <tr><td>Hall</td><td>84 m²</td><td>12 m³</td><td>1½ coats</td><td>₹1,250</td></tr>
@@ -476,15 +525,18 @@ test("in the app: a thread and a View with the signs in them", { skip: BROWSER !
     // What the thread's own words are drawn with, as the app has them.
     await screens.thread();
     await app.run("document.fonts.ready.then(() => true)");
+    await app.until(`["Instrument Sans", "JetBrains Mono"].every((family) => document.fonts.check('13px "' + family + '"', "→"))`, 15_000);
     await app.send("DOM.enable");
     await app.send("CSS.enable");
-    const faces = async (words) => {
-      await app.run(`(() => { document.querySelector("[data-companion]")?.removeAttribute("data-companion"); const w = document.createTreeWalker(document.querySelector(".scr"), NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) if (n.data.includes(${J(words)}) && n.parentElement.getClientRects().length) { n.parentElement.setAttribute("data-companion", ""); return true; } throw new Error("no words"); })()`);
+    const faces = async (words, within = "*") => {
+      await app.run(`(() => { document.querySelector("[data-companion]")?.removeAttribute("data-companion"); const w = document.createTreeWalker(document.querySelector(".scr"), NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) if (n.data.includes(${J(words)}) && n.parentElement.closest(${J(within)}) && n.parentElement.getClientRects().length) { n.parentElement.setAttribute("data-companion", ""); return true; } throw new Error("no words"); })()`);
       const { root } = await app.send("DOM.getDocument");
       const { nodeId } = await app.send("DOM.querySelector", { nodeId: root.nodeId, selector: "[data-companion]" });
       return (await app.send("CSS.getPlatformFontsForNode", { nodeId })).fonts.map((f) => f.familyName).sort();
     };
     for (const words of ["slab takes 12 m³", "Flat survey: 84 m²"]) assert.deepEqual(await faces(words), ["Instrument Sans", "Pill Instrument Companion"], words);
+    assert.deepEqual(await faces("primer → paint"), ["Instrument Sans", "Pill View Signs"]);
+    assert.deepEqual(await faces("wall → ceiling", "code"), ["JetBrains Mono", "Pill View Signs Mono"]);
     await screens.view();
     const frame = await app.run(`__pillFrameDoc(document.querySelector(".vw-canvas > iframe")).match(/unicode-range:U\\+B1-B3,/g)?.length ?? 0`);
     assert.equal(frame, 1, "the View has the companion's rule");

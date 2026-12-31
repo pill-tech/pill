@@ -35,6 +35,8 @@
 #   signed viewer on a fleet host, ios-prod-20.run.cloud); the app frames
 #   only one viewer label deep with its signed query (liveSession.ts). The
 #   wildcard never covers the bare run.cloud.
+# - frame-src https://dashboard.instabox.sh: a cloud sandbox's screen in its
+#   provider's own viewer, where that is how it is shown; that exact origin.
 # - frame-ancestors 'self' (with X-Frame-Options: SAMEORIGIN): other sites
 #   still cannot frame the app, but its own frames can be shown. Under CSP
 #   Level 3 a blob: document inherits this policy's frame-ancestors, and
@@ -55,7 +57,7 @@
   Referrer-Policy: no-referrer
   X-Frame-Options: SAMEORIGIN
   Permissions-Policy: camera=(self), geolocation=(), microphone=(self)
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; worker-src 'self' blob:; frame-src 'self' blob: https://live.browser-use.com https://*.run.cloud; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; worker-src 'self' blob:; frame-src 'self' blob: https://live.browser-use.com https://*.run.cloud https://dashboard.instabox.sh; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'
 
 # Pages adds Access-Control-Allow-Origin: * by default; nothing here is meant
 # for other origins' scripts, so it is taken off above (`!`).

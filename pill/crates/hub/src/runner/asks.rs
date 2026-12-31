@@ -77,18 +77,25 @@ const NOT_HERE: &str = "the thread that asked does not run on this machine now";
 /// Why an Agent-Managed server is refused a run in a thread whose work it does
 /// not take.
 const NOT_TAKEN_THERE: &str = "it no longer runs on the machine that asked to start it";
+/// Why a machine that says it holds a thread's token is refused a run in it,
+/// where the record has no such thread.
+const NOT_KNOWN: &str = "that thread is not one the hub knows";
+/// Why a sandbox's link that says it holds a thread's token is refused a run
+/// in it, where the thread is not noted on that link.
+const NOT_IN_SANDBOX: &str = "that thread does not run in this sandbox";
 
 impl Runner {
     /// A node asks whether a run one thread's agent started in another may
     /// go ahead. The record decides; the node is told, with the thread's
     /// own token when it may.
     pub(super) async fn on_helper(&mut self, node: NodeId, frame: HelperFrame) {
-        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame);
+        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame.parent, frame.in_vm);
         let ask = HelperAsk { caller_node, caller_in_vm, ..HelperAsk::from_frame(&node, &frame) };
         let refused = if self.held_elsewhere(&node, &frame.thread) {
             Some(LIVES_ELSEWHERE.to_owned())
         } else if self.outbox.is_sandbox_link(&node) {
-            self.link_may_start(&node, &frame).await.err()
+            let row = self.thread(&frame.thread).await;
+            self.link_may_start(&node, &frame.parent, &frame.thread, row.as_ref()).await.err()
         } else {
             // Before the record is asked: nothing is made, or queued, for one
             // that may not ask.
@@ -135,6 +142,58 @@ impl Runner {
         }
     }
 
+    /// A node that holds the token of the thread a run is asked for in asks
+    /// whether the one that asks still runs there. Weighed as leave is: by
+    /// [`Self::may_leave`], once the thread is one its token may be held of
+    /// there ([`Self::may_hold`], with [`Self::link_may_start`] on a sandbox's
+    /// link). No more than that: the run goes on in the turn the thread has, or
+    /// in one its node begins by itself, so no room is taken for it, nothing is
+    /// queued, and no run of it is written. As with leave, an Agent-Managed
+    /// server that refuses the work of either thread is let go of, and that
+    /// thread's token with it ([`Self::leave_refusing_server`]).
+    pub(super) async fn on_asker_check(&mut self, node: NodeId, frame: wire::AskerCheck) {
+        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame.parent, frame.in_vm);
+        let ask = HelperAsk {
+            node: node.clone(),
+            thread: frame.thread.clone(),
+            parent: frame.parent.clone(),
+            title: String::new(),
+            harness: String::new(),
+            model: None,
+            role: None,
+            at: frame.at,
+            caller_in_vm,
+            caller_node,
+        };
+        let refused = match self.may_hold(&node, &frame.parent, &frame.thread).await {
+            Ok(()) => self.may_leave(&frame.thread, &ask).await.err(),
+            Err(reason) => Some(reason),
+        };
+        if let Some(reason) = &refused {
+            eprintln!("pill-hub: {} asked for a run in {}, whose token its machine holds, and may not: {reason}", frame.parent, frame.thread);
+        }
+        let answer = wire::AskerChecked { id: frame.id, ok: refused.is_none(), reason: refused.unwrap_or_default() };
+        self.transcripts.send_after(&node, &HubFrame::AskerChecked(answer));
+    }
+
+    /// Whether `thread`, whose token `node` says it holds, is one it may be
+    /// asked to run for `parent` with no leave: one the record has, as none is
+    /// made for this. On a sandbox's link, only what a leave there could have
+    /// been for ([`Self::link_may_start`]), and run on that link already: a
+    /// token held in a sandbox reaches no further than leave does. So neither a
+    /// helper beside the one that asks nor the thread over it is given a run.
+    /// Fails closed where the thread cannot be read.
+    async fn may_hold(&self, node: &NodeId, parent: &ThreadId, thread: &ThreadId) -> Result<(), String> {
+        let row = self.read_thread(thread).await.map_err(|err| format!("the thread asked for could not be read: {err}"))?;
+        let Some(row) = row else { return Err(NOT_KNOWN.into()) };
+        if !self.outbox.is_sandbox_link(node) {
+            return Ok(());
+        }
+        self.link_may_start(node, parent, thread, Some(&row)).await?;
+        let on_link = self.transcripts.view(thread).is_some_and(|view| view.link.as_ref() == Some(node));
+        if on_link { Ok(()) } else { Err(NOT_IN_SANDBOX.into()) }
+    }
+
     /// Which paired machine asks, and whether the thread it asks for is in an
     /// Isolated VM there. The hub's own word first, of where it last sent that
     /// thread: a machine that says otherwise, or nothing, takes it out of no VM.
@@ -143,15 +202,11 @@ impl Runner {
     /// ([`wire::HELPER_IN_VM_FEATURE`]): taken off as it is read on any other's
     /// line (`nodes::Lanes::helper_in_vm`), which may be gone by now. Neither of a
     /// cloud sandbox's link, whose id is no machine's.
-    fn caller_of(&self, node: &NodeId, frame: &HelperFrame) -> (Option<NodeId>, Option<bool>) {
+    fn caller_of(&self, node: &NodeId, parent: &ThreadId, said: Option<bool>) -> (Option<NodeId>, Option<bool>) {
         if self.outbox.is_sandbox_link(node) {
             return (None, None);
         }
-        let in_vm = if frame.in_vm == Some(true) || self.sent_to_vm_of(&frame.parent, node) {
-            Some(true)
-        } else {
-            frame.in_vm
-        };
+        let in_vm = if said == Some(true) || self.sent_to_vm_of(parent, node) { Some(true) } else { said };
         (Some(node.clone()), in_vm)
     }
 
@@ -230,22 +285,21 @@ impl Runner {
         if row.is_none_or(|row| holder.is_none() && crate::nodes::lives_elsewhere(&row, node)) { Err(NOT_HERE.into()) } else { Ok(()) }
     }
 
-    /// Whether a cloud sandbox's link may start `frame.thread`: only a
-    /// helper of a thread the link runs, made under it and run nowhere yet
-    /// (or by this link already). Never another thread of the workspace.
-    pub(super) async fn link_may_start(&self, link: &NodeId, frame: &HelperFrame) -> Result<(), String> {
-        self.runs_asker(link, &frame.parent).await?;
-        if frame.thread == frame.parent {
+    /// Whether a cloud sandbox's link may start `thread`, whose row is `row`,
+    /// for `parent`: only a helper of a thread the link runs, made under it and
+    /// run nowhere yet (or by this link already). Never another thread of the
+    /// workspace.
+    pub(super) async fn link_may_start(&self, link: &NodeId, parent: &ThreadId, thread: &ThreadId, row: Option<&Thread>) -> Result<(), String> {
+        self.runs_asker(link, parent).await?;
+        if thread == parent {
             return Err("a thread is not its own helper".into());
         }
         // One the record has: only a helper made under that thread. One it
         // has not yet is a fresh helper the record makes now, under it.
-        if let Some(row) = self.thread(&frame.thread).await {
-            if row.parent.as_ref().map(|p| &p.thread) != Some(&frame.parent) {
-                return Err("that thread was not started from the thread this sandbox runs".into());
-            }
+        if row.is_some_and(|row| row.parent.as_ref().map(|p| &p.thread) != Some(parent)) {
+            return Err("that thread was not started from the thread this sandbox runs".into());
         }
-        let view = self.transcripts.view(&frame.thread).unwrap_or_default();
+        let view = self.transcripts.view(thread).unwrap_or_default();
         if view.node.is_some() || view.link.as_ref().is_some_and(|l| l != link) {
             return Err(LIVES_ELSEWHERE.into());
         }

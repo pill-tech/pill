@@ -3734,7 +3734,7 @@ mod tests {
         for name in ["pill-node", "pill-shim", "pill", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-node.exe", "pill-shim.exe", "pill.exe", "pill-zoho-cliq.exe", "pill-dropbox-sign.exe", "pill-quickbooks.exe", "pill-printenv.exe"] {
             assert!(swappable(name), "{name}");
         }
-        for name in ["pill-hub", "pill-hub.exe", "pill-watchdog", "pill-gateway", "pill-gateway.exe", "pill-hub.prev", "pill-node.prev", "pill-release", ""] {
+        for name in ["pill-hub", "pill-hub.exe", "pill-dictation-worker", "pill-watchdog", "pill-gateway", "pill-gateway.exe", "pill-hub.prev", "pill-node.prev", "pill-release", ""] {
             assert!(!swappable(name), "{name}");
         }
     }

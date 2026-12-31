@@ -23,8 +23,9 @@
 .th .crw-p .ab-av>.ab-pal{translate:none}
 .th .crw-b{display:grid;gap:1px;min-width:0}
 /* One line of it: the name whole while there is room, then who does it and its model, each whole or not there at all (a
-   second line of them is out of sight), never cut to a stub. The row's own label says all three. */
-.th .crw-w{display:flex;flex-wrap:wrap;align-content:flex-start;align-items:baseline;gap:0 8px;min-width:0;height:20px;overflow:hidden;white-space:nowrap}
+   second line of them is out of sight), never cut to a stub. The row's own label says all three. As tall as the name's
+   line at every text size, so its g, y and p keep their tails; the 4px between lines keeps the second's ink out. */
+.th .crw-w{display:flex;flex-wrap:wrap;align-content:flex-start;align-items:baseline;gap:4px 8px;min-width:0;height:var(--u-ls-20,20px);overflow:hidden;white-space:nowrap}
 .th .crw-n{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;font:var(--t-name);color:var(--text)}
 .th .crw-m{flex:none;font:var(--t-time);color:var(--text-2)}
 .th .crw-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-ui);color:var(--text-2)}
@@ -100,6 +101,12 @@ html .bd .app.r27:not(.phn)>.th>.rdk{margin-inline:var(--th-x)}
 .rdk-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (hover:hover){.rdk-q:hover{background:var(--control);color:var(--text)}}
 .rdk-q:focus-visible{background:var(--control);color:var(--text)}
+/* Windows' High Contrast draws no gradient and no fill of the capsule's own: the question ran into the rows under it. A
+   plain ground there, as tall as the capsule and the room over it, and the capsule the system's button. */
+@media (forced-colors:active){
+  .rdk[data-on]>.rdk-in::before{height:calc(100% + 4px);forced-color-adjust:none;background:Canvas}
+  .rdk .rdk-q{forced-color-adjust:none;background:ButtonFace;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
+}
 @media (pointer:coarse){.rdk .rdk-q{height:36px}.rdk .rdk-q::after{content:"";position:absolute;inset:-4px 0}}
 /* A finger's swipe that begins on it is the messages' to scroll; its tap is taken where it lands (ReadingDock.tsx). Only
    where a finger is the main pointer: a mouse or a trackpad on a touch laptop keeps its hover and the whole question's title. */

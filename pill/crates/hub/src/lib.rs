@@ -49,6 +49,7 @@ pub mod assistant_pulse;
 pub mod attachments;
 pub mod calendar;
 pub mod jobs;
+mod job_folder_cache;
 pub mod job_output;
 pub mod job_receipts;
 pub mod board;
@@ -80,7 +81,7 @@ pub mod dictation;
 pub mod dictation_resident;
 pub mod dictation_runners;
 pub mod dictation_segments;
-pub mod dictation_worker;
+pub use pill_dictation_worker as dictation_worker;
 pub mod discussion_refresh;
 pub mod derived_assets;
 pub mod file_downloads;
@@ -137,6 +138,9 @@ pub mod relay;
 pub mod mobility;
 pub mod models_dev;
 pub mod sandboxes;
+pub mod sandbox_screens;
+pub mod screen_vnc;
+mod sandbox_daemon;
 pub mod secret_leases;
 pub mod sandbox_git;
 pub mod sandbox_bin;
@@ -200,6 +204,7 @@ pub mod sound_mcp;
 pub mod hub_skills;
 pub mod sidebar_page_actions;
 pub mod sidebar_page_bridge;
+pub mod sidebar_page_customize;
 pub mod sidebar_pages;
 pub mod sidebar_page_lint;
 pub mod sidebar_page_smoke;
@@ -864,6 +869,7 @@ impl Hub {
             subscriptions: Arc::new(integrations::subscriptions::Subscriptions::open(&config.data)),
             advertised_features: offered.clone(),
             device_auth: Arc::new(device_auth::DeviceAuth::new(keys.clone(), record.clone(), offered.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(pill_proto::features::WEB_TOKEN_HARDENING_FEATURE)), places.hub_key())),
+            early_keys: Arc::default(),
             remote_mcp_oauth: Arc::new(remote_mcp_oauth::RemoteMcpOauthRegistry::default()),
             oauth_capture: oauth_capture::Captures::default(),
             pages: pages::Pages::new(config.data.join("pages")),
@@ -891,6 +897,7 @@ impl Hub {
             custom_plugins: Arc::new(custom_plugins::CustomPlugins::open(&config.data)),
             streams: file_stream::FileStream::new(),
             downloads: file_downloads::FileDownloads::new(),
+            screens_vnc: screen_vnc::Vnc::new(config.sandbox_loopback_endpoints),
             derived: std::sync::OnceLock::new(),
             setup: std::sync::OnceLock::new(),
             past: std::sync::OnceLock::new(),
@@ -946,6 +953,8 @@ impl Hub {
         let supervised = integrations::sessions::Sessions::new(record.clone(), way.lines.clone(), clock.clone(), integrations::sessions::SessionConfig::from_env());
         supervised.set_teardown(Arc::new(integrations::sessions::HubTeardown { way: Arc::downgrade(&way) }));
         supervised.set_live_source(Arc::new(integrations::sessions::HubTeardown { way: Arc::downgrade(&way) }));
+        supervised.set_screens(Arc::new(integrations::sessions::HubTeardown { way: Arc::downgrade(&way) }));
+        way.screens_vnc.set_way(&way);
         supervised.set_pictures(Arc::new(integrations::sessions::HubFiles { way: Arc::downgrade(&way) }));
         let _ = way.sessions.set(supervised.clone());
         // The files derived from deliverables' revisions.
@@ -994,14 +1003,17 @@ impl Hub {
             let snippets = way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE);
             let appearance = way.offers_feature(pill_proto::ui_prefs::APPEARANCE_FEATURE);
             let locale = way.offers_feature(pill_proto::ui_prefs::I18N_CHINESE_FEATURE);
+            let channels_apart = way.offers_feature(notifications::FEATURE);
             let subscriptions = way.offers_feature(integrations::subscriptions::FEATURE);
             let view_badges = way.offers_feature(sidebar_pages::VIEW_BADGES_FEATURE);
+            let view_customize = way.offers_feature(sidebar_pages::VIEW_CUSTOMIZE_FEATURE);
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
             let cross_project = way.offers_feature(pill_proto::command::CROSS_PROJECT_SETTINGS_FEATURE);
             let login_anywhere = way.offers_feature(vault::LOGIN_ANYWHERE);
             let card_blocks = way.offers_feature(cards::blocks::FEATURE);
             let models_search = way.offers_feature(models_dev::FEATURE);
             let card_save = way.offers_feature(pill_proto::vault::VAULT_CARD_SAVE_FEATURE);
+            let screens = way.offers_feature(sandbox_screens::FEATURE);
             move |catalog: tools::Catalog| {
                 // Nothing of the Vault password is said where it is not offered.
                 let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
@@ -1017,8 +1029,12 @@ impl Hub {
                 let catalog = if appearance { catalog } else { catalog.without_appearance() };
                 // Nor of the app's language, where it speaks English alone.
                 let catalog = if locale { catalog } else { catalog.without_locale() };
+                // Nor of in-app notifications and pushes apart, where one list is weighed for both.
+                let catalog = if channels_apart { catalog } else { catalog.without_notification_channels() };
                 // Nor of Views' badges and icons of their own, which no screen draws.
                 let catalog = if view_badges { catalog } else { catalog.without_view_badges() };
+                // Nor is the tool that changes a View's settings, where no screen has them.
+                let catalog = if view_customize { catalog } else { catalog.without_view_customize() };
                 // Nor a Mac's Spotlight exclusions, where their page is not.
                 let catalog = if spotlight { catalog } else { catalog.without_spotlight() };
                 // Nor that a bundle of settings may span projects, where no screen groups one.
@@ -1029,6 +1045,8 @@ impl Hub {
                 let catalog = if card_blocks { catalog } else { catalog.without_card_blocks() };
                 // Nor is the search of models.dev, where the hub makes none.
                 let catalog = if models_search { catalog } else { catalog.without_models_search() };
+                // Nor are cloud sandboxes' screens, nor the systems that come with them.
+                let catalog = if screens { catalog } else { catalog.without_sandbox_screens() };
                 // Nor are the tools of live subscriptions, where they are not.
                 if subscriptions { catalog } else { catalog.without_integration_subscriptions() }
             }
@@ -1750,7 +1768,7 @@ impl Hub {
         // elsewhere, and as many again for those from this machine.
         let unauth = config.relay_unauth_ms.map(Duration::from_millis).unwrap_or(relay::UNAUTH_TUNNEL_TIMEOUT).max(Duration::from_millis(1));
         let unauth_limit = relay::unauth_limit(config.relay_unauth_limit);
-        let relaying = relay::Relay::new(places.relay_identity(), unauth, unauth_limit);
+        let relaying = relay::Relay::new(places.relay_identity(), way.early_keys.clone(), unauth, unauth_limit);
         // Screens straight to the hub, end to end with its Ed25519 key: never
         // on a copy a move left.
         let direct = places.relay_identity().filter(|_| runs_here).map(|identity| e2e::Direct::new(identity, unauth, unauth_limit, places.demoted()));
@@ -1803,7 +1821,7 @@ impl Hub {
                 // An app of another release than this hub's (an update that
                 // put the new app where this hub does not read it) is said.
                 front::warn_app_mismatch(front::app_dir().as_deref(), &config.app_version);
-                let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone()), origins::Origins::new(Some(record.clone()))).await?;
+                let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone()), origins::Origins::new(Some(record.clone())), way.screens_vnc.clone()).await?;
                 let _ = std::fs::write(config.data.join(CLIENTS_ADDRESS_FILE), serving.address().to_string());
                 Some(Arc::new(serving))
             }
@@ -1856,6 +1874,7 @@ impl Hub {
                 relaying.set_downloads(way.downloads.clone());
             }
             let _ = places.relay.set(relaying.clone());
+            tasks.push(relay::turn_early_keys(way.early_keys.clone()));
             tasks.push(relaying.run(record.clone(), clients.clone(), places.demoted()));
 
             let counting = places.counting(Duration::from_secs(60));
@@ -2074,6 +2093,7 @@ impl Hub {
                 clock.clone(),
                 places.relay_identity(),
                 Arc::new(notifications::HttpsRelay::default()),
+                way.offers_feature(notifications::FEATURE),
             );
             way.lines.set_notifications(&notifying);
             book.set_notifications(notifying.clone());
@@ -2564,6 +2584,7 @@ impl Hub {
         let on_local_flag = local_node_on.clone();
         let on_runner = tx.clone();
         let on_downloads = way.downloads.clone();
+        let on_screens = way.screens_vnc.clone();
         tasks.push(tokio::spawn(async move {
             if demotion.wait_for(|demoted| *demoted).await.is_err() {
                 return;
@@ -2571,6 +2592,8 @@ impl Hub {
             // No download link outlives the hub that made it here, nor
             // does a download under way through its relay.
             on_downloads.clear();
+            // Nor a ticket to a cloud sandbox's screen, nor one carried now.
+            on_screens.clear();
             // No page is offered this machine's host proof from here on:
             // cleared before anything below that may take a while (this
             // machine's node stop and the channels' stop are both awaited),
@@ -2853,6 +2876,8 @@ impl Hub {
         // link, and a download under way through the relay stops.
         self.way.streams.clear();
         self.way.downloads.clear();
+        // Nor a screen's VNC.
+        self.way.screens_vnc.clear();
         // The start's sweeps first, so none goes on writing once the
         // runner below is gone.
         self.sweeps.abort_all();

@@ -118,9 +118,11 @@ export function hubEnvVars({ bins, data, bundledNode = false, gateway = false, h
 
 /**
  * @param {ReturnType<import('./sandbox.mjs').createSandbox>} sandbox
- * @param {{ bins: ReturnType<typeof locateBinaries>, data?: string, bundledNode?: boolean, workspace?: string, owner?: string, extraEnv?: Record<string,string> }} opts
+ * @param {{ bins: ReturnType<typeof locateBinaries>, data?: string, bundledNode?: boolean, workspace?: string, owner?: string, extraEnv?: Record<string,string>, keep?: number, onSpawn?: (proc: ReturnType<typeof startProcess>) => void }} opts
+ *   `keep`: how much of its output is held, in characters. `onSpawn`: told of its process at once, before it is ready.
+ *   One that does not get ready is stopped, its gateway too, and the error says how it ended (`err.hub`).
  */
-export async function startHub(sandbox, { bins, data = sandbox.hubData, bundledNode = false, gateway = false, harnessPath = false, workspace = "pill-e2e", owner = "E2E Owner", extraEnv = {} } = {}) {
+export async function startHub(sandbox, { bins, data = sandbox.hubData, bundledNode = false, gateway = false, harnessPath = false, workspace = "pill-e2e", owner = "E2E Owner", extraEnv = {}, keep, onSpawn = null } = {}) {
   if (!bins?.hub) throw new Error(missingBinariesHint(bins ?? locateBinaries()) ?? "no pill-hub");
   const env = sandbox.env(hubEnvVars({ bins, data, bundledNode, gateway, harnessPath, extraEnv }));
   const cli = async (args, { input, timeoutMs = 60_000 } = {}) => {
@@ -139,9 +141,16 @@ export async function startHub(sandbox, { bins, data = sandbox.hubData, bundledN
   // Addresses an earlier run on this folder left are not this run's.
   for (const f of ["clients.addr", "nodes.addr", "hooks.addr"]) if (existsSync(join(data, f))) writeFileSync(join(data, f), "");
   const t1 = Date.now();
-  const proc = startProcess(bins.hub, ["run"], { env });
+  const proc = startProcess(bins.hub, ["run"], { env, keep });
+  onSpawn?.(proc);
   const addr = (name) => (existsSync(join(data, name)) ? readFileSync(join(data, name), "utf8").trim() : "");
-  await proc.waitFor(() => addr("clients.addr") && addr("nodes.addr") && existsSync(join(data, "hub.sock")), 60_000, "its addresses and command socket");
+  try {
+    await proc.waitFor(() => addr("clients.addr") && addr("nodes.addr") && existsSync(join(data, "hub.sock")), 60_000, "its addresses and command socket");
+  } catch (err) {
+    err.hub = { by_itself: !!proc.exited, ...(await proc.stop(10_000)) };
+    if (gateway) await cli(["gateway", "stop"]);
+    throw err;
+  }
   timings.readyMs = Date.now() - t1;
 
   const hub = {
@@ -205,8 +214,8 @@ export async function startHub(sandbox, { bins, data = sandbox.hubData, bundledN
       const r = out.result ?? out.reads ?? [];
       return (Array.isArray(r) ? r : Object.keys(r)).map((c) => (typeof c === "string" ? c : c.name)).filter(Boolean);
     },
-    async stop() {
-      return proc.stop(10_000);
+    async stop(graceMs = 10_000) {
+      return proc.stop(graceMs);
     },
   };
   return hub;

@@ -6881,6 +6881,120 @@ async fn a_lost_compactions_late_end_never_lets_go_of_the_running_turns_refusal(
     stopped(hub, dir).await;
 }
 
+/// An MCP server every thread is given, hosted by `node`, which takes the
+/// hub's on connection `conn`.
+async fn hosts_a_server(hub: &crate::Hub, owner: &Actor, node: &StandIn, conn: u64) -> pill_proto::McpServerId {
+    hub.way.mcp().unwrap().link_up(&node.node, conn, &[pill_proto::wire::HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+    owner_does(hub, owner, "mcp_server.add", serde_json::json!({ "name": "docs", "host_node": node.node, "transport": { "kind": "stdio", "command": "docs-mcp" } })).await;
+    let servers = hub.record.read(|store| store.all::<pill_proto::McpServerRow>()).await.unwrap();
+    servers.into_iter().next().expect("added").id
+}
+
+/// A message of `thread`'s harness on `node`, one its turn must run for, to
+/// `server`: none where it is passed on, or why it is refused.
+async fn asks_server(hub: &crate::Hub, node: &StandIn, thread: &ThreadId, server: &pill_proto::McpServerId, call: &str) -> Option<String> {
+    let message = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": { "uri": "docs://one" } });
+    let ask = pill_proto::McpProxyReq { call_id: call.into(), thread: thread.clone(), server: server.clone(), session_id: Some(call.into()), message, expects_reply: true };
+    hub.way.mcp().unwrap().take_req(&node.node, ask);
+    within(&format!("{call} is answered or passed on"), || async {
+        node.frames.lock().unwrap().iter().find_map(|frame| match frame {
+            HubFrame::McpProxyReq(asked) if asked.session_id.as_deref() == Some(call) => Some(None),
+            HubFrame::McpProxyReply(reply) if reply.call_id == call => Some(Some(reply.error.clone().unwrap_or_default())),
+            _ => None,
+        })
+    })
+    .await
+}
+
+/// `itm_01MB3N7YVCMDQZ7TJBFKA3WF7W`: the turn a compaction lost with its node
+/// went ahead of is sent again under the id that compaction ran under. The
+/// compaction's end, late, names that turn and is not its end: its harness's
+/// calls go on. Its own end after it is, though its start was never written
+/// and the record is not told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_compactions_late_end_never_stops_the_calls_of_the_turn_behind_it() {
+    let (hub, owner, dir) = hub_that_runs_in("lost-compaction-calls", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let server = hosts_a_server(&hub, &owner, &node, 1).await;
+    let (thread, compact) = compacting_thread(&hub, &owner, &node, "Lost, with calls").await;
+    let turn = compact.turn_id().expect("the premise: handed for the turn behind it");
+    node.answers(&hub, &compact.id, None);
+    marks(&hub, &node, &thread, 3, begun_of(&turn)).await;
+    hub.settle().await;
+
+    // Its node comes back without it.
+    let mut back = None;
+    reconciled(&hub, || back = Some(StandIn::attach(&hub, node.node.clone(), 2))).await;
+    let node = back.unwrap();
+    hub.way.mcp().unwrap().link_up(&node.node, 2, &[pill_proto::wire::HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+    let start = node.started(&thread, 1).await;
+    let again = node.last_start(&thread).unwrap();
+    assert!(again.compact.is_none() && again.turn_id().as_ref() == Some(&turn), "the premise: the same turn, its message now");
+    assert!(again.mcp_servers.iter().any(|given| given.id == server), "the premise: given the server");
+    node.answers(&hub, &start, None);
+    node.caught_up(&hub).await;
+    let view = hub.transcripts.view(&thread).unwrap();
+    assert_eq!((view.started_seq, view.cut_seq, view.turn_open), (3, 3, false), "the premise: cut, its end owed");
+    assert_eq!(asks_server(&hub, &node, &thread, &server, "ahead").await, None);
+
+    marks(&hub, &node, &thread, 4, ended_of(Some(&turn), None)).await;
+    node.caught_up(&hub).await;
+    let view = hub.transcripts.view(&thread).unwrap();
+    assert_eq!((view.ended_seq, view.told_seq, view.ended_turn_id.as_ref()), (4, 4, Some(&turn)), "the premise: it came, under the turn's name");
+    assert_eq!(asks_server(&hub, &node, &thread, &server, "past-its-end").await, None);
+
+    hub.nodes.outbox().drop_ends_of(&thread, true);
+    marks(&hub, &node, &thread, 5, ended_of(Some(&turn), None)).await;
+    assert_eq!(asks_server(&hub, &node, &thread, &server, "over").await.as_deref(), Some(crate::mcp_proxy::TURN_ENDED));
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, row.turn), (ThreadState::Running, Some(turn)), "the record was never told of an end");
+    stopped(hub, dir).await;
+}
+
+/// `itm_01MB3N7YVCMDQZ7TJBFKA3WF7W`: a turn that begins and ends on its node
+/// (sent before, that node back) once it was judged to be sent, before what
+/// it is given is noted, has no more calls passed on, though the record is
+/// not told yet. One that has done neither has. So for a compaction handed
+/// ahead of its message too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_over_as_it_is_sent_has_no_calls_passed_on() {
+    let (hub, owner, dir) = hub_that_runs_in("over-as-sent", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let server = hosts_a_server(&hub, &owner, &node, 1).await;
+    for (n, (compacts, over)) in [(false, false), (false, true), (true, false), (true, true)].into_iter().enumerate() {
+        let what = format!("Compacts first: {compacts}, over: {over}");
+        let (thread, _, first) = taken_second(&hub, &owner, &node, &what).await;
+        marks(&hub, &node, &thread, 1, begun_of(&first)).await;
+        marks(&hub, &node, &thread, 2, ended_of(Some(&first), None)).await;
+        within("its first turn is over", || async { row_of(&hub, &thread).await.last_turn }).await;
+        hub.settle().await;
+        if compacts {
+            owner_does(&hub, &owner, "thread.compact", serde_json::json!({ "thread": thread })).await;
+            hub.settle().await;
+        }
+        let (giving, give) = hub.nodes.outbox().pause_at("mcp:giving");
+        let (given, go) = hub.nodes.outbox().pause_at("mcp:given");
+        say(&hub, &owner, &thread, "Third").await;
+        tokio::time::timeout(SOON, giving.notified()).await.expect("it is being sent");
+        let turn = row_of(&hub, &thread).await.turn.expect("a turn runs");
+        if over {
+            marks(&hub, &node, &thread, 3, begun_of(&turn)).await;
+            marks(&hub, &node, &thread, 4, ended_of(Some(&turn), None)).await;
+        }
+        give.notify_one();
+        tokio::time::timeout(SOON, given.notified()).await.expect("what it is given is noted");
+        let told = asks_server(&hub, &node, &thread, &server, &format!("call-{n}")).await;
+        assert_eq!(told.as_deref(), over.then_some(crate::mcp_proxy::TURN_ENDED), "{what}");
+        assert_eq!(row_of(&hub, &thread).await.state, ThreadState::Running, "the premise: {what}");
+        go.notify_one();
+        // The next one it is sent, by name: over, a compaction may have its
+        // message sent behind it already.
+        let sent = node.started(&thread, 2).await;
+        assert_eq!(sent.contains(COMPACT_MESSAGE), compacts, "the premise: {what}: {sent}");
+    }
+    stopped(hub, dir).await;
+}
+
 /// A node comes back to every thread it ever ran: only one last handed a
 /// compaction is read from the record to be told lost, never each idle one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

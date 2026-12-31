@@ -139,7 +139,10 @@ export interface MenuAnchor {
   h: number;
 }
 
-/** What a View gives `pill.menu`. An element for an anchor is sent to the app as its box (frame.ts `anchored`). */
+/**
+ * What a View gives `pill.menu`. An element for an anchor is sent to the app as its box; with none said, what was pressed
+ * for the menu is its anchor (frame.ts `anchored`). `null` is the app's sheet.
+ */
 export type MenuOpts = MenuLine[] | { items: MenuLine[]; anchor?: Element | MenuAnchor | null };
 
 export interface ConfirmOpts {

@@ -52,7 +52,6 @@
 .wk .wk-btn:active,.wkr .wk-btn:active{transform:scale(.97)}
 .wk .wk-btn:disabled,.wk .wk-btn[aria-disabled=true],.wkr .wk-btn:disabled,.wkr .wk-btn[aria-disabled=true],.wkr .ib[aria-disabled=true]{opacity:var(--u-dim);cursor:default;transform:none}
 .wk .wk-btn.pri,.wkr .wk-btn.pri{background:var(--button);color:var(--on-button)}
-.wk .wk-btn.pri:hover:not(:disabled),.wkr .wk-btn.pri:hover:not(:disabled,[aria-disabled=true]){opacity:.88}
 .wk .wk-btn.sec{background:var(--wk-fill);color:var(--text)}
 .wkr .wk-btn.sec{background:var(--control);color:var(--text)}
 .wk .wk-btn.sec:hover:not(:disabled){background:color-mix(in srgb,var(--text) 12%,var(--wk-fill))}

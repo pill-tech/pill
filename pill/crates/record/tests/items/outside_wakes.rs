@@ -18,7 +18,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::SqliteStore;
+use pill_record::{ReadGate, SqliteStore};
 use serde_json::{json, Value};
 
 const TITLE: &str = "The caterer's quote";
@@ -298,6 +298,71 @@ fn a_wake_set_on_an_open_outside_item_wakes_hive_at_its_time() {
     let ticked = w.tick();
     assert_eq!(fired(&ticked, &item), 1, "the premise");
     wakes_hive(&w, &ticked, &item, "an open item");
+}
+
+/// The hidden worker a wake opened for its item is no work the project's
+/// schedule goes by, told, waiting for room or at work: a quiet project
+/// whose beat is long due opens no check-in beside it, nor says one would
+/// open. What that worker starts, or files for an agent, is: then one opens.
+#[test]
+fn an_outside_items_worker_never_wakes_the_projects_check_in_but_what_it_leaves_does() {
+    for leaves in ["a worker at work", "an item for an agent"] {
+        let mut w = World::new();
+        let project = w.project("Spring launch");
+        w.hive(&project);
+        // Open, it would have a Horizon check said due a day on, were a
+        // check-in to open then.
+        w.outcome(&project, "Someday");
+        let row = w.store.find::<Project>(project.as_str()).unwrap().unwrap();
+        assert!(row.settings.hive_check_in_skip_when_inactive && row.settings.hive_heartbeat_mins.is_none(), "the premise: as every project starts");
+        assert_eq!((row.hive_beat_at, row.last_check_in_at), (Some(START), None), "the premise");
+        let horizon = |w: &World| w.store.check_in_digest(&project, w.now, None, Some(&ReadGate::open())).unwrap().0.horizon_check;
+        let beats = |events: &[Event]| -> Vec<Value> { events_of(events, EventKind::ProjectHiveCheckedIn).into_iter().map(|e| e.detail.clone()).collect() };
+
+        let items = [held(&mut w, Some(&project), caterer()), held(&mut w, Some(&project), caterer())];
+        for item in &items {
+            w.ok(w.member(), park(item, Some(START + DAY - HOUR), None));
+        }
+        w.now = START + DAY - HOUR;
+        let ticked = w.tick();
+        let [first, second] = items.each_ref().map(|item| wakes_hive(&w, &ticked, item, leaves));
+        assert_ne!(first, second, "{leaves}: the premise: a worker each");
+        assert_eq!(beats(&ticked), Vec::<Value>::new(), "{leaves}: only told");
+
+        // One at work, one waiting for room.
+        let role = w.project_role(&project, ProjectRole::Hive);
+        w.ok(w.member(), command("role.update", json!({ "role": role, "at_once": 1 })));
+        begin(&mut w, &first);
+        let waits = w.hub(Command::HubTurnWanted(TurnWanted { thread: second.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+        assert!(matches!(waits.output, Output::Queued { .. }), "{leaves}: the premise: {:?}", waits.output);
+        let threads = w.store.all::<Thread>().unwrap().len();
+        for _ in 0..3 {
+            w.pass(10 * MINUTE);
+            let ticked = w.tick();
+            assert_eq!(beats(&ticked), Vec::<Value>::new(), "{leaves}: at work and waiting");
+        }
+        assert_eq!(w.store.all::<Thread>().unwrap().len(), threads, "{leaves}: nothing opened");
+        assert_eq!((thread_row(&w, &first).state, thread_row(&w, &second).state), (ThreadState::Running, ThreadState::Queued), "{leaves}: the premise");
+        w.now = START + DAY;
+        assert_eq!(horizon(&w), None, "{leaves}: no check-in would open");
+
+        let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+        if leaves == "a worker at work" {
+            let mut create = new_thread(Some(&project), "Chase the caterer");
+            create.role = Some(workhorse);
+            let started: ThreadId = made(&w.ok(World::agent(&first), Command::ThreadCreate(create)));
+            assert!(!thread_row(&w, &started).origin.is_hidden_hub(), "the premise");
+            begin(&mut w, &started);
+        } else {
+            let file = json!({ "project": project, "title": "Chase the caterer", "holder": { "kind": "agent", "role": workhorse }, "auto_dispatch": false });
+            w.ok(World::agent(&first), command("item.file", file));
+        }
+        assert_eq!(horizon(&w), Some(DAY), "{leaves}: one would open now");
+        let ticked = w.tick();
+        let beat = beats(&ticked);
+        assert_eq!(beat.len(), 1, "{leaves}: {ticked:?}");
+        assert_eq!(beat[0]["opened"], true, "{leaves}: {beat:?}");
+    }
 }
 
 // ------------------------------------------------------------ an event

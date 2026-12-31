@@ -1,0 +1,79 @@
+/* What a filled control does under the pointer: its fill steps on and its words stay (itm_01MAYEXD516YK4A0ME847YCVYZ).
+   It was a fade of the whole control to 84%, said in some thirty places. That took the words with it: on Light a quiet
+   word fell from 5:1 to 3.6, the VM badge on a place chip to under 4, and a Light accent's own label from 5 to 3.7.
+
+   One rule for all of them, over whatever fill each has:
+     - the fill takes a wash (`--u-wash`, unified.css): 6% of the text, or on a primary's own fill `--u-wash-pri`;
+     - quiet words and the fault's come toward the text (`--u-lit-2`, `--u-lit-fault`), as an icon button's ink does, so
+       each still reads at 4.5:1 or more on the step, in every palette (test/button-hover.test.mjs). The name is read
+       first, as at rest.
+   The wash is a layer over the fill, never the fill said again: no sheet has to tell this one what it painted.
+   `!important` keeps it there under a sheet's own `background:`, which would take it off unseen. A control with a hover of
+   its own says `--u-wash: transparent`, and has the ink alone from here.
+
+   The pointer's two ways in are pointer-hover.css's (a mouse; a trackpad beside a finger). A finger alone matches neither,
+   so a tap leaves none behind. High Contrast draws its own (unified.css, forms.css). `:where` weighs nothing: a sheet's
+   own word on a colour wins as it did. Imported where unified.css is: main.tsx, secret-form/standalone.tsx. */
+
+/* A fill in the button's own colour takes the wash that suits its words. One that fills only for a while (the composer's
+   Send once there are words, Stop while there are none, a chip picked) says so where it fills; a pressed or main button
+   drawn in a quiet tone takes the page's own again there (`--u-wash: inherit`). */
+:where(
+  :is(.u-btn, .btn, .onb-btn, .wk-btn).pri,
+  .btn[aria-pressed="true"],
+  .nt-chip[aria-pressed="true"],
+  .onb-chip[aria-pressed="true"],
+  .ib.fil,
+  .vcb-done,
+  .me-up-retry-in,
+  .dlv-tray-foot .dlv-btn.is-primary,
+  .tpop-send[data-ready]
+) {
+  --u-wash: var(--u-wash-pri);
+}
+/* A fill in the text's colour, lettered in the ground's: the ground's own over it, whatever the accent. */
+:where(.ab-btn.inv, .map-exp, .mmcp .u-btn[data-copied]) {
+  --u-wash: color-mix(in srgb, var(--u-ground) 14%, transparent);
+}
+
+@media (hover: hover) and (forced-colors: none), (any-hover: hover) and (any-pointer: fine) and (forced-colors: none) {
+  :where(:root:not([data-dragging]))
+    :where(
+      .u-btn:not(.quiet),
+      .btn,
+      /* A chip that is only a word (a device's "Device") is no button: it answers nothing. */
+      .chip:is(button, a, label, summary, [role], [tabindex]),
+      .ib:is(.fil, .tn),
+      :is(.cr, .ws, .s10g, .s10h) .add,
+      :is(.sel, .ptk) > select,
+      .s10h .ich,
+      .s10g .pk,
+      .olk,
+      button.phr,
+      button.chx,
+      button.hb,
+      .onb-btn,
+      button.onb-chip,
+      .wk-btn.pri,
+      .ab-btn.inv,
+      .ab-mini,
+      .dlv-tray-foot .dlv-btn.is-primary,
+      .tpop-send[data-ready]
+    ):where(:hover):where(:not(:disabled, [aria-disabled="true"])) {
+    --u-text-2: var(--u-lit-2);
+    --text-2: var(--u-lit-2);
+    --u-fault: var(--u-lit-fault);
+    --fault: var(--u-lit-fault);
+    background-image: linear-gradient(var(--u-wash), var(--u-wash)) !important;
+  }
+  /* A fill in the fault's colour stays that colour, and steps toward the text: its words are the page's own. */
+  :where(.btn.pri.dng):where(:hover) {
+    --u-wash: color-mix(in srgb, var(--u-text) 20%, transparent);
+    --u-fault: inherit;
+    --fault: inherit;
+  }
+  /* A sent file's Retry: the pill is drawn inside its button, which is the finger's room round it. */
+  :where(.me-up-retry:hover) > :where(.me-up-retry-in) {
+    background-image: linear-gradient(var(--u-wash), var(--u-wash)) !important;
+  }
+}

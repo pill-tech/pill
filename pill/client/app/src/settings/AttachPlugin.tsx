@@ -8,6 +8,7 @@
 import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { hasFeature } from "../features";
 import { read, send } from "../sync";
 import { Ic, str } from "../ui";
 import { Toggle as KitToggle } from "../kit/Field";
@@ -86,8 +87,8 @@ const foundOf = (a: Row): Found[] =>
       // Where it is set up outside pill.dev, as its manifest says (`plugins.available[].setup_url`, `setup_note`).
       setupUrl: safeHref(p.setup_url),
       setupNote: shownLine(str(p.setup_note)),
-      // What its sandboxes may be (`plugins.available[].resources`, from its manifest): `GPUs`, `macOS`.
-      badges: p.kind === "sandbox" ? capabilityChips(p.resources) : [],
+      // What its sandboxes may be (`plugins.available[].resources` and `capabilities`, from its manifest).
+      badges: p.kind === "sandbox" ? capabilityChips(p.resources, p.capabilities, hasFeature("sandbox_screens")) : [],
     }))
     .filter((p) => p.id && p.path && !p.taken);
 

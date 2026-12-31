@@ -26,7 +26,13 @@ test("the passes together run every test file once; those that read the clock, a
   const all = passes(undefined, picked, 4);
   assert.deepEqual(all.map((p) => [p.name, p.concurrency]), [["unit", 4], ["unit (timed)", 1], ["browser", 1]]);
   const ran = all.flatMap((p) => p.files).sort();
-  assert.deepEqual(ran, readdirSync(join(APP, "test")).filter((f) => f.endsWith(".test.mjs")).map((f) => `test/${f}`).sort());
+  const inTest = readdirSync(join(APP, "test")).filter((f) => f.endsWith(".test.mjs")).map((f) => `test/${f}`);
+  assert.deepEqual(ran.filter((f) => f.startsWith("test/")), [...inTest].sort());
+  // One kept beside its code runs by itself, or through the file in test/ that imports it: never both, never neither.
+  const through = inTest.flatMap((f) => [...readFileSync(join(APP, f), "utf8").matchAll(/^import "\.\.\/(src\/.+\.test\.mjs)";$/gm)].map((m) => m[1]));
+  const inSrc = readdirSync(join(APP, "src"), { recursive: true }).filter((f) => f.endsWith(".test.mjs")).map((f) => `src/${f}`);
+  assert.deepEqual([...ran.filter((f) => !f.startsWith("test/")), ...through].sort(), inSrc.sort());
+  for (const f of ["desktopAppImage", "desktopUpdater"]) assert.ok(ran.includes(`src/shell/${f}.test.mjs`), f);
   assert.deepEqual(passes("unit", picked, 4), all.slice(0, 2));
   assert.deepEqual(passes("browser", picked, 4), all.slice(2));
   assert.deepEqual(all[0].files.slice(0, LONG.length), LONG, "the longest first, every one still a unit file");

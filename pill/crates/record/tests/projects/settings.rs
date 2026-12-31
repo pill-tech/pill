@@ -2085,10 +2085,17 @@ fn a_projects_thread_sets_its_repos_memory_filters_and_review_schedule_itself() 
     assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "its own project's settings were asked");
     let row = w.store.find::<Project>(launch.as_str()).unwrap().unwrap();
     assert_eq!(row.settings.repos, vec![RepoLink { repo: "acme/site".into(), git_account: Some(github.clone()), profile: None, no_ai_attribution: false }]);
-    // The repository's own rule, opted into: kept as set.
-    let strict = Command::ProjectSetRepos(ProjectSetRepos { project: launch.clone(), repos: vec![RepoLink { repo: "acme/site".into(), git_account: Some(github.clone()), profile: None, no_ai_attribution: true }] });
-    assert_eq!(w.ok(World::agent(&hive), strict).output, Output::Done);
-    assert!(w.store.find::<Project>(launch.as_str()).unwrap().unwrap().settings.repos[0].no_ai_attribution);
+    // The repository's own rule, opted into and out of: kept as set, and
+    // each change's event says which repositories hold it.
+    for (on, holding) in [(true, serde_json::json!(["acme/site"])), (false, serde_json::json!([]))] {
+        let set = Command::ProjectSetRepos(ProjectSetRepos { project: launch.clone(), repos: vec![RepoLink { repo: "acme/site".into(), git_account: Some(github.clone()), profile: None, no_ai_attribution: on }] });
+        let set = w.ok(World::agent(&hive), set);
+        assert_eq!(set.output, Output::Done);
+        assert_eq!(w.store.find::<Project>(launch.as_str()).unwrap().unwrap().settings.repos[0].no_ai_attribution, on);
+        let said = events_of(&set.events, EventKind::ProjectReposSet);
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].detail, serde_json::json!({ "repos": ["acme/site"], "no_ai_attribution": holding }));
+    }
     assert!(row.settings.memory.default_excluded);
     assert_eq!(w.store.find::<WikiReviewSchedule>(launch.as_str()).unwrap().unwrap().cadence, WikiReviewCadence::EveryDay);
 

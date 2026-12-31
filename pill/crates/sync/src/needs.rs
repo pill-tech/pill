@@ -340,6 +340,13 @@ pub trait Devices: Send + Sync + 'static {
         None
     }
 
+    /// The key a client seals the first frames of its next line through a relay
+    /// to, said in every welcome ([`pill_proto::client::Welcome::relay_early_key`]).
+    /// None: this hub reads none said there.
+    fn relay_early_key(&self) -> Option<pill_proto::client::RelayEarlyKey> {
+        None
+    }
+
     /// [`Devices::who`], of a device that signed `nonce`, the challenge its
     /// line was given, rather than say its token.
     fn who_proved(&self, proof: pill_proto::client::DeviceProof, nonce: String) -> Fut<'_, Result<Option<Who>, String>> {

@@ -1112,13 +1112,6 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   border: 0;
   border-radius: var(--u-r-pill);
 }
-/* Under the pointer its fill steps on and its words keep their ink: the kit's fade would read as a button going out. */
-@media (hover: hover) {
-  .um-int-instead > .u-btn:hover:not(:disabled) {
-    background-color: var(--u-hover);
-    opacity: 1;
-  }
-}
 /* A sentence of the sheet's own; what it turns on (an account, a time left) is in the text colour. */
 .um-int-say {
   max-width: 60ch;

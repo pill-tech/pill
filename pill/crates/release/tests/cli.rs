@@ -1630,6 +1630,52 @@ fn signing_a_sigstore_root_by_touch_alone_keeps_the_signature_made_with_the_pin(
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Signing runs the `ssh-keygen` in an absolute folder on `PATH`, never one of
+/// the folder it is started in, whatever `PATH` puts first. Not on macOS, where
+/// Homebrew's would come before `PATH`.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn signing_runs_no_ssh_keygen_of_a_relative_folder_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("keygen-path");
+    let place = |folder: &str, mode: u32, script: &str| {
+        let folder = dir.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("ssh-keygen");
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(mode)).unwrap();
+        (s(&folder), s(&program))
+    };
+    let ran = dir.join("planted-ran");
+    let planted = format!("#!/bin/sh\n: >'{}'\nexit 3\n", ran.display());
+    place("", 0o755, &planted);
+    place("bin", 0o755, &planted);
+    // Passed over as the system does: it may not be run.
+    let (plain, _) = place("plain", 0o644, &planted);
+    // Says what it was run as, and fails: what it signs is no matter here.
+    let (good, program) = place("good", 0o755, "#!/bin/sh\necho \"ran as $0\" >&2\nexit 9\n");
+    std::fs::write(dir.join("next.json"), sigstore_root_ahead(1, |_| ())).unwrap();
+    rotated_roots(&dir);
+    let sign = |path: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_pill-release"))
+            .args(["sigstore-root", "sign", "next.json", "--key", "stick", "--root", "root.json"])
+            .current_dir(&dir)
+            .env_remove("PILL_SSH_KEYGEN")
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && !ran.exists(), "PATH={path}: ran a planted one");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for first in ["", ".", "bin", "./bin", plain.as_str()] {
+        let said = sign(&format!("{first}:{good}:/usr/bin:/bin"));
+        assert!(said.contains(&format!("signing with {program}")) && said.contains(&format!("ran as {program}")), "PATH starts `{first}`: {said}");
+    }
+    let said = sign(":.:bin");
+    assert!(said.contains("absolute folders on PATH") && said.contains("PILL_SSH_KEYGEN"), "{said}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// `sigstore-root verify` takes a signature file as an install does, which reads
 /// its bytes as they are and fetches only so many.
 #[test]

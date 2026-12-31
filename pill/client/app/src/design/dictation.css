@@ -126,9 +126,9 @@ html[data-u-at="phone"] .u-set-voice .u-list .u-row.u-set-in > .u-row-e {
   font: var(--u-t-ui);
   cursor: pointer;
 }
-@media (hover: hover) {
+@media (hover: hover), (any-hover: hover) and (any-pointer: fine) {
   .u-set-voice .u-set-field > input[type="file"]::file-selector-button:hover {
-    opacity: 0.84;
+    background-image: linear-gradient(var(--u-wash), var(--u-wash));
   }
 }
 .u-set-voice .u-set-hint {
@@ -204,7 +204,7 @@ html[data-u-at="phone"] .u-set-voice .u-set-vimp > .u-set-mode > .u-seg {
 .nec-a .vb>.ib{border-radius:var(--u-r-pill,999px);color:var(--text-2)}
 .nec-a>.nec-rm{display:inline-flex;align-items:center;gap:6px;background:none;color:var(--text-2)}
 .nec-a>.nec-no{background:none;color:var(--text)}
-.nec-a>:is(.nec-rm,.nec-no):hover{background:var(--step);color:var(--text)}
+.nec-a>:is(.nec-rm,.nec-no):hover{--u-wash:transparent;background:var(--step);color:var(--text)}
 .nec-sp{flex:1 1 auto}
 .nec-f.vcb-rec{min-height:44px}
 .nec-vcw{margin:0}
@@ -244,14 +244,16 @@ html[data-u-kb] .th[data-citing]>.desk::before{visibility:visible}
    comment, which nobody writes in then, gives up its room (SelectionMenu.tsx `folds`), and the comment's strip is the
    composer's whole shape. So does the background group's line over it, unseen already: one that comes as it records would
    leave the bar no room. */
-html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp>form.comp,html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.th-foot{display:none}
+html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp>form.comp,html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.th-foot:not([data-read]){display:none}
 html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp.cmp-one.cmp-one>.acs{padding-bottom:8px;border-radius:var(--u-r-window,16px)}
 /* Under the box a file's comment that records is the composer's own row, not a card in it: where its strip scrolls to the
    bar, the card would be cut to a square-cornered slab at the composer's edge. Its Done is drawn 36 in its 44, as the
-   composer's own is (composer-next.css): clear of that edge, and second to the box's Attach over it. Not in High
-   Contrast, which would draw the clear border. */
+   composer's own is (composer-next.css): clear of that edge, and second to the box's Attach over it. Only where it is 44
+   (a phone's frame, a finger): under a touch laptop's mouse it is 32 already. Not in High Contrast, which would draw the
+   clear border. */
 html[data-u-kb] .bd .app.r27>.th[data-citing]>.cmp>.acs:not(.sent)>.ach.is-editing{background:none}
-@media (forced-colors:none){html[data-u-kb] .bd .app.r27>.th[data-citing]>.cmp>.acs>.ach.is-editing .vcb>.ib.tn.vcb-done{border:4px solid transparent;background-clip:padding-box}}
+@media (forced-colors:none){html[data-u-kb] .bd .app.r27.phn>.th[data-citing]>.cmp>.acs>.ach.is-editing .vcb>.ib.tn.vcb-done{border:4px solid transparent;background-clip:padding-box}}
+@media (forced-colors:none) and (pointer:coarse){html[data-u-kb] .bd .app.r27>.th[data-citing]>.cmp>.acs>.ach.is-editing .vcb>.ib.tn.vcb-done{border:4px solid transparent;background-clip:padding-box}}
 /* On its side a phone has 190px or so. A draft whose dictation goes on gives up its words to that recording's bar, which
    they pushed under the keys; a file's comment has the composer's foot as upright; and the question docked over the
    thread, which the box covers, is never over the bar (discussions.css: its fade is taller than the thread is there). */
@@ -273,7 +275,7 @@ html[data-u-kb] .bd .app.r27:not(.phn)>.main.akv[data-citing] :is(.akb,.um-secre
 .slb{align-items:center;gap:2px;padding:4px;border-radius:var(--u-r-pill)}
 .slb .btn{display:inline-flex;align-items:center;gap:6px;border-radius:var(--u-r-pill);background:none;color:var(--u-text)}
 .slb .btn:is(:active,:focus-visible){background:var(--u-float-step);opacity:1}
-@media (hover:hover){.slb .btn:hover{background:var(--u-float-step);opacity:1}}
+@media (hover:hover){.slb .btn:hover{--u-wash:transparent;background:var(--u-float-step)}}
 .slb .q{padding-inline:8px 12px}
 /* Under a finger, and on a phone: 44px targets. */
 @media (any-hover:none),(pointer:coarse){.slb .btn{min-width:44px;height:44px}}

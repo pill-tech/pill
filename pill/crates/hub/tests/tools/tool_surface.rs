@@ -36,6 +36,12 @@ async fn start(name: &str, surfaces: ToolSurfaces) -> World {
 
 /// [`start`] with a node that says `features`.
 async fn start_saying(name: &str, surfaces: ToolSurfaces, features: &[&str]) -> World {
+    start_offering(name, surfaces, features, None).await
+}
+
+/// [`start_saying`] with the parts of the app the hub is told by name to
+/// offer (`PILL_HUB_FEATURES`).
+async fn start_offering(name: &str, surfaces: ToolSurfaces, features: &[&str], offered: Option<&str>) -> World {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -43,6 +49,7 @@ async fn start_saying(name: &str, surfaces: ToolSurfaces, features: &[&str]) -> 
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     config.tool_surface = surfaces;
+    config.features_override = offered.map(Into::into);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
@@ -758,24 +765,41 @@ async fn the_full_surface_lists_every_tool_and_no_tool_find_or_tool_run() {
     // A pull request card's two, the three of live subscriptions,
     // `secret_store`, the snippet tools and a View's badge are among them, on
     // this hub of the Stable track; but not the card tools, for it does not
-    // say its cards are on (`WayIn::cards_enabled`).
+    // say its cards are on (`WayIn::cards_enabled`), nor the one that changes
+    // a View's settings, hidden on every track.
     let forge = pill_hub::integrations::git_forge::TOOLS;
     assert!(forge.iter().all(|tool| names.contains(tool)), "{names:?}");
     let cards = pill_hub::cards::TOOLS;
     assert!(cards.iter().all(|card| pill_hub::tools::WORKER_TOOLS.contains(card) && !names.contains(card)), "{names:?}");
     assert!(names.contains(&pill_hub::vault_store::TOOL), "{names:?}");
     assert!(pill_hub::tools::WORKER_TOOLS.contains(&"sidebar_page_badge_set") && names.contains(&"sidebar_page_badge_set"), "{names:?}");
+    assert!(pill_hub::tools::WORKER_TOOLS.contains(&"sidebar_page_customize") && !names.contains(&"sidebar_page_customize"), "{names:?}");
     let snippets = pill_hub::tools::SNIPPET_TOOLS;
     assert!(snippets.iter().all(|snippet| pill_hub::tools::WORKER_TOOLS.contains(snippet) && names.contains(snippet)), "{names:?}");
     let live = pill_hub::integrations::subscriptions::TOOLS;
     assert!(live.iter().all(|tool| pill_hub::tools::WORKER_TOOLS.contains(tool) && names.contains(tool)), "{names:?}");
-    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - cards.len() + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
+    // Nor a cloud sandbox's screen, a feature this hub does not say it has.
+    let screens = pill_hub::sandbox_screens::TOOLS;
+    assert!(screens.iter().all(|screen| pill_hub::tools::WORKER_TOOLS.contains(screen) && !names.contains(screen)), "{names:?}");
+    // The one more left out is `sidebar_page_customize`.
+    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - cards.len() - screens.len() - 1 + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
     for (n, tool) in [TOOL_FIND, TOOL_RUN].into_iter().enumerate() {
         let why = call(&mut w, &format!("meta-{n}"), &tid, tool, json!({ "query": "wiki", "name": "wiki_index" })).await.unwrap_err();
         assert!(why.contains("is not one of this thread's tools"), "{tool}: {why}");
     }
     w.node.close().await;
     w.hub.stop().await;
+}
+
+/// The systems a screen may run are found by name: `tool_find` reads a
+/// tool's name and description, never its schema's enums.
+#[test]
+fn a_sandboxs_screen_is_found_by_the_system_it_runs() {
+    let screens = pill_hub::sandbox_screens::specs();
+    for os in ["Linux", "Windows", "macOS", "Android"] {
+        let found = pill_hub::tools::find(&screens, &[], os, None);
+        assert_eq!(found["matches"][0]["name"], "sandbox_screen_start", "{os}: {found}");
+    }
 }
 
 const SENDBLUE: &str = "dev.pill.sendblue";
@@ -1264,4 +1288,23 @@ async fn a_routine_asked_of_the_member_is_answered_short_and_kept_whole() {
     }
     w.node.close().await;
     w.hub.stop().await;
+}
+
+/// In-app notifications and pushes are an agent's to tune apart only where
+/// the hub weighs them apart: elsewhere its tool names neither way, the
+/// member's own nor a device's, for a choice of one would change nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_agent_is_told_of_notification_channels_on_a_hub_that_does_not_offer_them() {
+    for (told, apart) in [("none", false), ("notification_channels", true)] {
+        let mut w = start_offering(&format!("tool-surface-channels-{apart}"), ToolSurfaces::all(ToolSurface::Full), &["harness_ask_bare"], Some(told)).await;
+        assert_eq!(w.hub.way.offers_feature("notification_channels"), apart, "the premise");
+        let home = w.member.created("thread.create", json!({ "title": "At home", "harness": "a-harness" }));
+        let list = opened(&mut w, &home).await;
+        let input = &list.iter().find(|tool| tool.name == "member_set_notification_prefs").expect("Home sets the member's notifications").input;
+        assert!(input["properties"]["device_overrides"].is_object() && input["properties"]["categories"].is_object(), "{input}");
+        let said = input.to_string();
+        for way in ["\"in_app\":", "\"push\":"] {
+            assert_eq!(said.matches(way).count(), if apart { 2 } else { 0 }, "{told}: {way} in {said}");
+        }
+    }
 }

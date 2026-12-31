@@ -630,7 +630,7 @@ fn the_owners_routine_run_runs_moves_or_cancels_nothing_his_assistant_waits_for(
     let his = assistant_routine(&mut s, "Bill reminder", None, None);
     let run = routine_run(&mut s, &his, "Bill reminder", None);
     let helper = under(&mut s, &run, ParentAs::Helper, "Look it up");
-    let started = s.w.ok(s.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: mine.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None }));
+    let started = s.w.ok(s.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: mine.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false }));
     let job: JobId = made(&started);
     let waiting = [Runner::Thread { thread: mine.clone() }, Runner::Job { job: job.clone() }];
     for who in &waiting {

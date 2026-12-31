@@ -257,3 +257,19 @@ test("markerPattern: one escaped alternation, each marker matched literally; no 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("a home listed only in part is named, whichever listing was cut short", () => {
+  const home = fakeHome();
+  const dirs = realHarnessDirs(home);
+  const proof = (change) => {
+    const g = createIsolationGuard({ dirs, mode: "strict", maxEntries: 2 });
+    g.start();
+    change();
+    return g.finish().truncated;
+  };
+  const claude = join(home, ".claude");
+  assert.deepEqual(proof(() => {}), []);
+  assert.deepEqual(proof(() => writeFileSync(join(claude, "a"), "")), [claude], "past the most after the run");
+  assert.deepEqual(proof(() => rmSync(join(claude, "a"))), [claude], "past the most before it");
+  rmSync(home, { recursive: true, force: true });
+});

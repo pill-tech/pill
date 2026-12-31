@@ -20,6 +20,7 @@ domain, URLs and email addresses, and use `pill` for the command.
 | `crates/record` | The SQLite state machine the hub owns: deterministic reducers, actor permissions, sealed compartments, the event history. |
 | `crates/proto` | The types every part shares: ids, rows, commands and events. |
 | `crates/platform` | `pill-platform`: the OS contracts Pill runs on (private files, process trees, sealed folders, local transport, terminals, execution, confinement, desktop, VMs, lifecycle) and what each can do on this machine. |
+| `crates/dictation-worker` | `pill-dictation-worker`: keeps a local Parakeet model loaded between recordings, apart from the hub and with none of its keys or data. |
 | `crates/gateway` | `pill-gateway`: every API-provider model request, with the provider key swapped in and usage counted. |
 | `crates/node` | `pill-node`, a Cargo workspace of its own because it links the engine: runs threads on a machine in worktrees, microVMs or cloud Sandboxes. |
 | `crates/sync`, `client/sync` | The typed WebSocket feed that keeps a screen's own copy current, hub side and client side. |
@@ -65,7 +66,9 @@ domain, URLs and email addresses, and use `pill` for the command.
 
 `client/sync` builds and tests on its own: `npm ci && npm test` (Node 22.4 or later, and cargo for
 the stand-in hub it dials). `npm run scale` runs a scale and latency simulation against a release
-build of the real hub, with this client's own engine as its clients (`bench/scale.ts`).
+build of the real hub, with this client's own engine as its clients (`bench/scale.ts`). That hub
+comes from `npm run stand-in`, so it also has test features that a shipped one does not
+(`.config/hakari.toml`).
 
 ## Rules of the project
 

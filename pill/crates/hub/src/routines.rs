@@ -411,7 +411,9 @@ fn trigger_not_held(now: &NodeNow, run: &pill_proto::wire::IntegrationTriggerRun
 /// machine `says` its features. A profile's file variables and an output
 /// redaction need `integration_runtime_v3`; a secret config file needs
 /// `integration_secret_config_file` (an older machine would drop it, and
-/// the tool would read its owner's own config in its place); a held run's
+/// the tool would read its owner's own config in its place); a pinned one
+/// needs `integration_pinned_config_file` (the tool would read the config of
+/// the folder it runs in); a held run's
 /// address ranges need `integration_egress_cidrs` (an older machine would
 /// run it with no network); a `HOME` of the profile's own needs
 /// `integration_isolate_home` (an older Mac would run the tool in its
@@ -435,6 +437,9 @@ fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec,
     }
     if run.needs_secret_config_file_feature() && !says(pill_proto::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations' private config files: update it");
+    }
+    if run.needs_pinned_config_file_feature() && !says(pill_proto::integrations_exec::INTEGRATION_PINNED_CONFIG_FILE_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before integrations' pinned config files: update it");
     }
     if run.needs_isolate_home_feature() && !pill_proto::integrations_exec::home_is_the_profiles(os) && !says(pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations' own home folders: update it");
@@ -3990,6 +3995,19 @@ mod tests {
         assert_eq!(trigger_update_wait(&filed, "macOS 27", saying(&[INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE])), None, "placed");
         assert_eq!(trigger_update_wait(&filed, "macOS 27", saying(&[INTEGRATION_SECRET_CONFIG_FILE_FEATURE])), None, "it needs nothing of runtime_v3's");
         assert_eq!(trigger_update_wait(&plain, "macOS 27", saying(&[])), None, "a run with no file waits for nothing new");
+    }
+
+    /// `itm_01MA5TKEHPPHYTZ38Y4XRV0RAG`: so does one with a pinned config
+    /// file, for a machine that says `integration_pinned_config_file`.
+    #[test]
+    fn a_trigger_with_a_pinned_config_file_waits_for_a_machine_that_writes_one() {
+        use pill_proto::integrations_exec::{IntegrationRunSpec, PinnedConfigFileSpec, INTEGRATION_PINNED_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE};
+        let plain = IntegrationRunSpec { integration_id: "conftest".into(), profile: "default".into(), program: "conftest".into(), ..IntegrationRunSpec::default() };
+        let pinned = IntegrationRunSpec { pinned_config_file: Some(PinnedConfigFileSpec { flag: "--config-file".into(), extension: "toml".into(), content: String::new() }), ..plain.clone() };
+        let why = trigger_update_wait(&pinned, "macOS 27", |feature| feature == INTEGRATION_SECRET_CONFIG_FILE_FEATURE).expect("it waits");
+        assert!(why.contains("pinned config files") && why.ends_with("update it"), "{why}");
+        assert_eq!(trigger_update_wait(&pinned, "macOS 27", |feature| feature == INTEGRATION_PINNED_CONFIG_FILE_FEATURE), None, "placed");
+        assert_eq!(trigger_update_wait(&plain, "macOS 27", |_| false), None, "a run with no file waits for nothing new");
     }
 
     /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a trigger whose run has a `HOME` of

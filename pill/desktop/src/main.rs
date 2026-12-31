@@ -1447,6 +1447,7 @@ mod boot_tests {
         };
         std::thread::scope(|scope| {
             let booting = scope.spawn(|| crate::hub::boot(&shell.data, &programs, &shell.starts, &shell.quitting).err());
+            let _quits = crate::test_programs::QuitsOnDrop(&shell.quitting);
             crate::test_programs::wait_for(&dir.join("run"));
             assert!(shell.hub.lock().unwrap().is_none(), "not up yet");
             stop_hub(&shell);

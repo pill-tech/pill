@@ -304,7 +304,7 @@ fn every_auto_settle_guard_keeps_its_thread() {
     // A job running.
     let mut r = Rec::new("job");
     let t = r.home("Building");
-    let job = created_id(&r.w.ok(r.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })));
+    let job = created_id(&r.w.ok(r.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })));
     r.w.hub(Command::HubJobState(JobStateSet { job: JobId::parse(&job).unwrap(), state: JobState::Running, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();
     kept_by(&mut r, None, &t, "an active job");
 

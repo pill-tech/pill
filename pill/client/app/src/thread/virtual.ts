@@ -213,6 +213,8 @@ export function useVirtual<T>(o: {
   streaming?: () => boolean;
   /** The stored piece before the first one held: it drops as older pieces are read in above. */
   after?: Accessor<number>;
+  /** Told as other turns are drawn, or the same ones again: they are on the page, and nothing of it has been read yet. */
+  onDrawn?: () => void;
   /**
    * Told each time the list scrolled the thread itself (to keep the turn read in place), with where it put it; and, when
    * it read them for the write (put at the end), how tall the turns and the pane were. Held at the end with nothing to
@@ -1376,6 +1378,7 @@ export function useVirtual<T>(o: {
   createEffect(
     () => [span(), o.items()] as const,
     ([range, items], previous) => {
+      o.onDrawn?.();
       const s = span();
       if (o.items().length === 0) spacerWas = belowWas = 0;
       else {

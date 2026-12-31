@@ -14,6 +14,7 @@ import { execFile } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
@@ -98,7 +99,7 @@ test("1: the member's Create lands in its Project setup discussion, under Discus
   await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
   await app.until(`!!document.querySelector('.rail button.npr')`, 15_000);
   await app.run(`document.querySelector('.rail button.npr').click()`);
-  await app.until(`${SHEET}?.querySelectorAll('.np-role').length === 2`, 15_000);
+  await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role').length === 2`, 15_000);
   const sheet = await app.run(`(() => ({ covers: ${SHEET}.textContent.includes('What this project covers'), desc: !!${SHEET}.querySelector('.np-desc'), agent: [...${SHEET}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Set up with an agent') }))()`);
   assert.deepEqual(sheet, { covers: false, desc: false, agent: true }, "no What this project covers; Set up with an agent kept");
   await app.run(typeIn(NAME, "Harbor setup"));

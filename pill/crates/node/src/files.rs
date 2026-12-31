@@ -743,22 +743,25 @@ pub fn take(node: &Arc<Node>, frame: HubFrame) -> Option<HubFrame> {
             let looked = node.clone();
             let reading = move || {
                 let (order, own) = if order.unrestricted { (member_for_thread(&data, &state.missing, looked.store(), order), None) } else { for_thread(&data, &state.missing, looked.store(), order) };
-                // What is mounted not known, nothing is told from either.
-                if let Err(why) = pill_files::Whereabouts::of(&data).looked(&order.path) {
+                // What is mounted is looked up once for all this read is held
+                // to, and anew for the next one. Not known, nothing is told
+                // from either.
+                let at = pill_files::Whereabouts::of(&data);
+                if let Err(why) = at.looked(&order.path) {
                     return pill_proto::wire::FilePiece { id: order.id.clone(), error: Some(why), ..Default::default() };
                 }
                 // The host proof is this machine's own screen's alone
                 // (Ruling 44): never read for anyone, by path or link.
-                if crate::integrations::names_host_proof(&data, &order.path) {
+                if crate::integrations::names_host_proof_beside(&data, &order.path, &at) {
                     return pill_proto::wire::FilePiece { id: order.id.clone(), error: Some(crate::integrations::HOST_PROOF_UNREADABLE.to_owned()), ..Default::default() };
                 }
                 // Nor the hub's keys for its projects' Agent-Managed
                 // servers, on the hub's own machine.
-                if names_hub_agent_keys(&data, &order.path) {
+                if names_hub_agent_keys_beside(&data, &order.path, &at) {
                     return pill_proto::wire::FilePiece { id: order.id.clone(), error: Some(HUB_AGENT_KEYS_UNREADABLE.to_owned()), ..Default::default() };
                 }
                 let walls = agent_walls(&data, key_file.as_deref(), order.allowed_threads.as_deref());
-                let (mut piece, failed) = pill_files::with_failure(|| if order.unrestricted { pill_files::read_unrestricted_walled(&order, walls.as_ref()) } else { pill_files::read_in_walled(&order, own.as_deref(), Some(&threads), walls.as_ref()) });
+                let (mut piece, failed) = pill_files::with_failure(|| if order.unrestricted { pill_files::read_unrestricted_walled_beside(&order, walls.as_ref(), &at) } else { pill_files::read_in_walled_beside(&order, own.as_deref(), Some(&threads), walls.as_ref(), &at) });
                 if piece.error.is_some() {
                     piece.failure = state.volumes.classify(&order.path, failed);
                 }
@@ -1074,6 +1077,12 @@ fn is_agent_dir(name: &std::ffi::OsStr) -> bool {
 /// written and with every link followed, the folder's name in any case;
 /// a hard link to one of its keys too.
 pub fn names_hub_agent_keys(data: &std::path::Path, path: &str) -> bool {
+    names_hub_agent_keys_beside(data, path, &pill_files::Whereabouts::of(data))
+}
+
+/// As [`names_hub_agent_keys`], with what was looked up for `near`, a place
+/// looked at for this same read: never one kept from another.
+pub(crate) fn names_hub_agent_keys_beside(data: &std::path::Path, path: &str, near: &pill_files::Whereabouts) -> bool {
     let raw = path.trim();
     let raw = raw.strip_prefix("file://").unwrap_or(raw);
     let expanded = pill_files::expand(raw);
@@ -1088,7 +1097,7 @@ pub fn names_hub_agent_keys(data: &std::path::Path, path: &str) -> bool {
     // And by every other path that leads there: a mount of it or of a folder
     // above it, or the layers an overlay keeps it in.
     // What is mounted not known, any path may be one.
-    let at = pill_files::Whereabouts::of(real.as_deref().unwrap_or(&as_written));
+    let at = near.beside(real.as_deref().unwrap_or(&as_written));
     if at.looked(path).is_err() || !at.below_by_any_path(&dirs).is_empty() {
         return true;
     }
@@ -2327,9 +2336,9 @@ mod hub_agent_keys_tests {
 mod never_read_by_mounts_tests {
     use std::path::{Path, PathBuf};
 
-    use super::{names_hub_agent_keys, NeverSearched, HUB_AGENT_DIR};
+    use super::{names_hub_agent_keys, names_hub_agent_keys_beside, NeverSearched, HUB_AGENT_DIR};
     use crate::file_write::tests::{again_in_namespace, OVERLAY};
-    use crate::integrations::{names_host_proof, renew_host_proof, DIR, HOST_PROOF};
+    use crate::integrations::{names_host_proof, names_host_proof_beside, renew_host_proof, DIR, HOST_PROOF};
     use pill_proto::wire::{SearchFiles, SearchWhat};
 
     /// The host proof and the hub's keys for its projects' servers are no
@@ -2398,6 +2407,22 @@ mod never_read_by_mounts_tests {
         for path in &fine {
             assert!(!names_host_proof(&data, &named(path)) && !names_hub_agent_keys(&data, &named(path)), "{}", path.display());
         }
+
+        // Alike with what one read looked up, whichever place that was for.
+        let gone = [data.join(DIR).join(".host-proof.abc"), in_upper(&proof).with_file_name(".host-proof.abc"), hub.join(HUB_AGENT_DIR).join("tunnels.json")];
+        for near in [&data, &machine.join("work")].map(|near| pill_files::Whereabouts::of(near)) {
+            for path in proofs.iter().chain(&keys).chain(&fine).chain(&gone).map(|path| named(path)) {
+                assert_eq!(names_host_proof_beside(&data, &path, &near), names_host_proof(&data, &path), "{path}");
+                assert_eq!(names_hub_agent_keys_beside(&data, &path, &near), names_hub_agent_keys(&data, &path), "{path}");
+            }
+        }
+        // And by that alone, looking nothing up again: a mount made since is not
+        // known to it, and is to the next read.
+        let before = pill_files::Whereabouts::of(&data);
+        bind(&hub.join(HUB_AGENT_DIR).join(second), &dir.join("since"));
+        let since = named(&dir.join("since/id_ed25519"));
+        assert!(!names_hub_agent_keys_beside(&data, &since, &before));
+        assert!(names_hub_agent_keys(&data, &since) && names_hub_agent_keys_beside(&data, &since, &pill_files::Whereabouts::of(&data)));
 
         // A member's own search, of names and of contents.
         let never = NeverSearched::of(&data, "").unwrap();

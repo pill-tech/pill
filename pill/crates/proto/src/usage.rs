@@ -1527,6 +1527,21 @@ mod tests {
         assert_eq!(canonical_model("us.anthropic.claude-haiku-5-5-20261101-v1:0"), "claude-haiku-5-5");
     }
 
+    /// Meta's Muse and Z.ai's GLM 5.3 models are known to the bundled book
+    /// with flat windows, and the harness spellings (`gemini-4-neon-c`,
+    /// Muse's `-contributor` ids) reach their own models.
+    #[test]
+    fn muse_glm_5_3_and_the_neon_control_arm_are_known_flat() {
+        for id in ["muse-wonder-1.0", "muse-spark-1.3", "muse-ember-1.1", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx"] {
+            assert_eq!(bundled_cliffs().cliffs.get(id), Some(&None), "{id}");
+            assert_eq!(bundled_long_context_threshold(id), None, "{id}");
+        }
+        for (alias, id) in [("gemini-4-neon-c", "gemini-4-neon-control"), ("muse-wonder-1.0-contributor", "muse-wonder-1.0"), ("muse-spark-1.3-contributor", "muse-spark-1.3")] {
+            assert_eq!(bundled_cliffs().names.get(alias), Some(&id.to_owned()), "{alias}");
+            assert_eq!(bundled_long_context_threshold(alias), None, "{alias}");
+        }
+    }
+
     /// A `same_thread` routine moves on at 120K tokens, or at 80% of a
     /// lower long-context cliff.
     #[test]

@@ -1054,6 +1054,8 @@ pub struct Link {
     connected: AtomicBool,
     /// When the present connection was made.
     connected_at: AtomicI64,
+    /// How the present connection's bytes move ([`Link::heard_at`]).
+    progress: Mutex<Option<StreamProgress>>,
     /// The hub closed the present connection saying it is restarting
     /// ([`HUB_RESTARTING`]): the next dials come quickly ([`next_wait`]).
     hub_restarting: AtomicBool,
@@ -1070,6 +1072,8 @@ pub struct Link {
     /// welcome said: only then is anything handed back. [`HELD_RETURN_UNSAID`]
     /// until a hub has welcomed the node.
     hub_held_return: std::sync::atomic::AtomicU8,
+    /// [`Link::hub_checks_askers`].
+    hub_checks_askers: Mutex<Option<bool>>,
     /// Time from the node first having a piece to the piece leaving, for the
     /// pieces made while connected, since the last heartbeat.
     delays: Mutex<Vec<u32>>,
@@ -1170,11 +1174,13 @@ impl Link {
             source_states: Mutex::new((HashMap::new(), HashSet::new())),
             connected: AtomicBool::new(false),
             connected_at: AtomicI64::new(0),
+            progress: Mutex::new(None),
             hub_restarting: AtomicBool::new(false),
             hub_system_message: AtomicBool::new(false),
             hub_previews_made: AtomicBool::new(false),
             hub_helper_in_vm: AtomicBool::new(false),
             hub_held_return: std::sync::atomic::AtomicU8::new(HELD_RETURN_UNSAID),
+            hub_checks_askers: Mutex::new(None),
             delays: Mutex::new(Vec::new()),
             pong_pending: AtomicBool::new(false),
             expire_log: Mutex::new(ExpireLog::default()),
@@ -1282,14 +1288,13 @@ impl Link {
     /// ([`loose_goes`]), and a live one marked as on the line. None once
     /// every loose frame has gone. The lock is never held while a frame is
     /// looked at.
-    fn next_loose(&self, tools: &crate::tools::Tools) -> Option<NodeFrame> {
+    pub(crate) fn next_loose(&self, tools: &crate::tools::Tools) -> Option<NodeFrame> {
         loop {
             let frame = self.loose.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop_front()?;
-            if loose_goes(tools, &frame) {
-                return Some(match frame {
-                    NodeFrame::Helper(question) => NodeFrame::Helper(self.as_read(question)),
-                    frame => frame,
-                });
+            if loose_goes(tools, &frame)
+                && let Some(frame) = self.as_read(frame)
+            {
+                return Some(frame);
             }
         }
     }
@@ -1611,12 +1616,33 @@ impl Link {
         self.hub_helper_in_vm.store(on, Ordering::Release);
     }
 
-    /// `question` as the hub on the line reads it. Looked at as it is written,
-    /// not as it is asked: one asked on another line, its first copy or one
-    /// asked again, may go to another hub.
-    fn as_read(&self, mut question: pill_proto::wire::HelperFrame) -> pill_proto::wire::HelperFrame {
-        question.in_vm = question.in_vm.filter(|_| self.hub_reads_helper_in_vm());
-        question
+    /// Whether the hub answers who may ask for a run in a thread whose token the
+    /// node holds ([`pill_proto::wire::ASKER_CHECK_FEATURE`]), as its last
+    /// welcome said: with no line too, unlike the above, or a thread that moved
+    /// while this machine was cut off would be asked for here unasked. None
+    /// before the first welcome since the node started: not known.
+    pub fn hub_checks_askers(&self) -> Option<bool> {
+        *self.hub_checks_askers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What the hub's welcome said of [`Link::hub_checks_askers`].
+    pub fn set_hub_checks_askers(&self, on: bool) {
+        *self.hub_checks_askers.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(on);
+    }
+
+    /// `frame` as the hub on the line reads it, a question of a run one thread
+    /// asks for in another; none where it reads no such frame. Any other as it
+    /// is. Looked at as it is written, not as it is asked: one asked on another
+    /// line, its first copy or one asked again, may go to another hub.
+    fn as_read(&self, mut frame: NodeFrame) -> Option<NodeFrame> {
+        let in_vm = match &mut frame {
+            NodeFrame::Helper(question) => &mut question.in_vm,
+            NodeFrame::AskerCheck(_) if self.hub_checks_askers() != Some(true) => return None,
+            NodeFrame::AskerCheck(question) => &mut question.in_vm,
+            _ => return Some(frame),
+        };
+        *in_vm = in_vm.filter(|_| self.hub_reads_helper_in_vm());
+        Some(frame)
     }
 
     /// Whether the hub takes back what the node held for a turn that no
@@ -1640,6 +1666,14 @@ impl Link {
     /// Whether the hub has welcomed the node on a connection that stands.
     pub fn connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
+    }
+
+    /// When bytes from the hub last arrived on the connection that stands,
+    /// None when none does. Bytes, not whole frames: a slow line may be a
+    /// long time over one large frame, with everything else behind it.
+    pub fn heard_at(&self) -> Option<tokio::time::Instant> {
+        let progress = self.progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        progress.as_ref().filter(|_| self.connected()).map(StreamProgress::last_read_at)
     }
 
     /// The messages held for a thread. Only the latest for each thread is
@@ -2582,6 +2616,10 @@ where
     node.link.set_hub_reads_previews_made(welcome.features.iter().any(|feature| feature == pill_proto::wire::PREVIEWS_MADE_FEATURE));
     // Where the thread that asks for a run is, only to a hub that reads it.
     node.link.set_hub_reads_helper_in_vm(welcome.features.iter().any(|feature| feature == pill_proto::wire::HELPER_IN_VM_FEATURE));
+    // Whether a thread may still ask for runs from here, only of a hub that
+    // answers it; what waits for the word of one that does not goes on.
+    node.link.set_hub_checks_askers(welcome.features.iter().any(|feature| feature == pill_proto::wire::ASKER_CHECK_FEATURE));
+    crate::helpers::hub_welcomed(node);
     crate::spotlight::hub_welcomed(node, welcome.features.iter().any(|feature| feature == pill_proto::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE));
     // A message of the system's is sent as one only to a hub that reads it.
     node.link.set_hub_speaks_system_message(welcome.features.iter().any(|feature| feature == pill_proto::wire::SYSTEM_MESSAGE_FEATURE));
@@ -2647,7 +2685,7 @@ where
     let sessions_held = crate::sessions::Sent::held(welcome.sources.iter().map(|have| (have.source.clone(), have.version)));
     node.sessions.welcomed(&welcome.sources);
     node.sessions.retry_now(&welcome.retry);
-    line_up(node);
+    line_up(node, &progress);
     node.link.liveness.note();
     // OS permissions still blocked, and those resolved while the line was
     // down, to a hub that takes them.
@@ -2799,6 +2837,9 @@ where
                             tunnel.deliver(frame);
                         }
                     }
+                    // Whether a thread may still ask goes straight to the run
+                    // that waits for it, never behind the orders.
+                    Ok(HubFrame::AskerChecked(said)) => crate::helpers::checked(&node, said),
                     // A piece of a file the hub keeps goes straight to the
                     // start of a turn that waits for it in its thread's line.
                     Ok(HubFrame::AttachmentPiece(piece)) => {
@@ -2961,7 +3002,7 @@ where
 /// reader starts: the reader answers a terminal's order the moment it
 /// arrives, often before the writer first runs, and that answer is this
 /// line's, never to be let go as stale.
-fn line_up(node: &Node) {
+fn line_up(node: &Node, progress: &StreamProgress) {
     let link = &node.link;
     // Pictures from before the line went down are stale: none is sent.
     link.pips.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
@@ -2971,6 +3012,7 @@ fn line_up(node: &Node) {
     link.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     link.let_go_verifications();
     link.connected_at.store(now_ms(), Ordering::Release);
+    *link.progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(progress.clone());
     link.connected.store(true, Ordering::Release);
 }
 
@@ -3100,7 +3142,7 @@ where
         link,
         sink,
         &WriteBudget::new(progress, WRITE_TIMEOUT),
-        || node.helpers.waiting(),
+        || node.helpers.ask_again(),
         || calls_again(link, &node.shared.tools),
     )
     .await;
@@ -3139,7 +3181,7 @@ async fn catch_up<S>(
     link: &Link,
     sink: &mut Sink<S>,
     budget: &WriteBudget<'_>,
-    helpers: impl FnOnce() -> Vec<pill_proto::wire::HelperFrame>,
+    helpers: impl FnOnce() -> Vec<NodeFrame>,
     calls: impl FnOnce() -> Vec<pill_proto::wire::ToolCallFrame>,
 ) -> anyhow::Result<()>
 where
@@ -3155,8 +3197,9 @@ where
     }
     // A thread still waiting for the hub's leave to start: the question may
     // have been lost with the last connection, so it is asked again.
-    for question in helpers() {
-        budget.feed(sink, Message::Text(text(&NodeFrame::Helper(link.as_read(question)))?)).await?;
+    // So is whether the thread that asked for a run still runs here.
+    for question in helpers().into_iter().filter_map(|question| link.as_read(question)) {
+        budget.feed(sink, Message::Text(text(&question)?)).await?;
     }
     // The same for a call of one of the hub's tools. The hub tells a repeat
     // by the call's id. Each is marked as on the line (so a give-up of it
@@ -4567,6 +4610,106 @@ mod tests {
         node.engine.shutdown().await;
     }
 
+    /// Who asks for a run in a thread that holds its token is asked only of a
+    /// hub whose welcome says it answers. One from before is asked nothing, and
+    /// what waited goes on; one that answers is asked on the line that stands
+    /// and, for a run asked for while the machine was cut off, on the next: it
+    /// never starts unasked for want of a line.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_for_a_token_held_waits_for_a_hub_that_says_who_may_ask() {
+        use crate::engine::{StartAsk, StartGate};
+        use pill_proto::wire::{ASKER_CHECK_FEATURE, AskerChecked};
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        const WITHIN: Duration = Duration::from_secs(10);
+        let place = crate::node::test_node::Place::new("link-asker-check");
+        let node = place.node().await;
+        crate::helpers::run(&node);
+        let asker = place.thread(node.store(), "asker", None);
+        let helper = place.thread(node.store(), "helper", Some(&asker));
+        let ask = || {
+            let ask = StartAsk { chat: helper.chat.clone(), asking: asker.chat.clone(), title: "Helps".into(), harness: "mock".into(), model: None, folder: place.work().to_string_lossy().into_owned(), ask_before: Default::default() };
+            let gate = node.shared.clone();
+            tokio::spawn(async move { gate.may_start(ask).await })
+        };
+        // Asked before any hub was heard from.
+        let mut held = ask();
+        let mut last = None;
+        for (answers, yes) in [(false, true), (true, false), (true, true), (false, true)] {
+            // With the last hub one from before, the token is enough with no line
+            // too, as it ever was; else it waits for one.
+            let waits = last != Some(false);
+            last = Some(answers);
+            if waits {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert!(!held.is_finished(), "answers: {answers}, yes: {yes}: it started with no line");
+            } else {
+                tokio::time::timeout(WITHIN, &mut held).await.expect("the run was never told").unwrap().expect("the token is enough");
+            }
+            let (node_end, hub_end) = tokio::io::duplex(1 << 20);
+            let (node_end, progress) = Tracked::new(node_end);
+            let node_ws = tokio_tungstenite::WebSocketStream::from_raw_socket(node_end, Role::Client, None).await;
+            let mut hub_ws = tokio_tungstenite::WebSocketStream::from_raw_socket(hub_end, Role::Server, None).await;
+            let (stop, stop_rx) = watch::channel(false);
+            let session = {
+                let node = node.clone();
+                tokio::spawn(async move { serve_ws(&node, node_ws, progress, stop_rx).await })
+            };
+            tokio::time::timeout(WITHIN, hub_ws.next()).await.expect("the node says hello").unwrap().unwrap();
+            let features = if answers { vec![ASKER_CHECK_FEATURE.to_owned()] } else { Vec::new() };
+            hub_ws.send(Message::Text(serde_json::to_string(&HubFrame::Welcome(Welcome { wire: WIRE_VERSION, features, ..Welcome::default() })).unwrap())).await.unwrap();
+            // Read by the node before one is asked on this line: until then what
+            // the last hub said stands, and one from before is asked nothing.
+            tokio::time::timeout(WITHIN, async {
+                while node.link.hub_checks_askers() != Some(answers) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the node reads the welcome");
+            // The one held from before this line, then one asked on it.
+            for on_line in [false, true].into_iter().filter(|on_line| *on_line || waits) {
+                if on_line {
+                    held = ask();
+                }
+                if answers {
+                    let question = loop {
+                        let message = tokio::time::timeout(WITHIN, hub_ws.next()).await.expect("the hub is asked").unwrap().unwrap();
+                        let Message::Text(text) = message else { continue };
+                        // One held may have been sent twice, first copy and again: the
+                        // copy of one answered already is passed over.
+                        if let NodeFrame::AskerCheck(question) = serde_json::from_str(&text).unwrap()
+                            && node.helpers.ask_again().contains(&NodeFrame::AskerCheck(pill_proto::wire::AskerCheck { in_vm: Some(false), ..question.clone() }))
+                        {
+                            assert_eq!(question.in_vm, None, "this hub does not read where it is");
+                            break question;
+                        }
+                    };
+                    assert_eq!((&question.thread, &question.parent), (&helper.thread, &asker.thread));
+                    assert!(!held.is_finished(), "it started before the hub said so");
+                    let said = AskerChecked { id: question.id, ok: yes, reason: "it moved".into() };
+                    hub_ws.send(Message::Text(serde_json::to_string(&HubFrame::AskerChecked(said)).unwrap())).await.unwrap();
+                }
+                let told = tokio::time::timeout(WITHIN, &mut held).await.expect("the run was never told").unwrap();
+                assert_eq!(told.err().map(|no| no.reason), (!yes).then(|| "it moved".to_owned()), "answers: {answers}, on the line: {on_line}");
+            }
+            stop.send(true).unwrap();
+            let rest = tokio::spawn(async move {
+                let mut asked = 0;
+                while let Some(Ok(message)) = hub_ws.next().await {
+                    asked += usize::from(message.to_text().is_ok_and(|text| text.contains("asker_check")));
+                }
+                asked
+            });
+            let _ = tokio::time::timeout(WITHIN, session).await.expect("the session ends when asked").unwrap();
+            if !answers {
+                assert_eq!(tokio::time::timeout(WITHIN, rest).await.expect("the line ends").unwrap(), 0, "a hub from before was asked");
+            }
+            // The line is down: one more, for the next.
+            held = ask();
+        }
+        node.engine.shutdown().await;
+    }
+
     /// A hub's terminal order can come right behind its welcome, and be
     /// answered before the session's writer first runs: the answer is sent
     /// all the same, and nothing the last line left waiting is.
@@ -4600,7 +4743,7 @@ mod tests {
 
         // Welcomed; the reader takes an order and it is answered; only then
         // does the writer run.
-        line_up(&node);
+        line_up(&node, &StreamProgress::new());
         assert!(node.link.connected());
         assert!(!node.link.has_terminals() && !node.link.has_pip(), "the last line's frames wait on the new one");
         node.link.terminal_kept("", answer(2));
@@ -4641,6 +4784,38 @@ mod tests {
         let reading = tokio::spawn(async move { while let Some(Ok(_)) = hub_ws.next().await {} });
         let _ = tokio::time::timeout(Duration::from_secs(10), writer).await.expect("the writer ends when asked").unwrap();
         reading.abort();
+    }
+
+    /// The hub is heard by every byte that arrives, a large frame's still
+    /// coming among them, on the line that stands alone.
+    #[tokio::test]
+    async fn the_hub_is_heard_by_its_bytes_on_the_line_that_stands() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("pill-link-heard-at-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _dir = TempDir(dir.clone());
+        let node = node_at(&dir).await;
+        assert!(node.link.heard_at().is_none(), "no hub yet");
+
+        let (node_end, mut hub_end) = tokio::io::duplex(1024);
+        let (mut node_end, progress) = Tracked::new(node_end);
+        line_up(&node, &progress);
+        let before = node.link.heard_at().expect("the line stands");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(node.link.heard_at(), Some(before), "nothing arrived");
+        let asked = tokio::time::Instant::now();
+        // The head of a frame of 1 MiB, and a little of it.
+        hub_end.write_all(&[0x81, 0x7f, 0, 0, 0, 0, 0, 0x10, 0, 0, b'{']).await.unwrap();
+        node_end.read_exact(&mut [0; 11]).await.unwrap();
+        // Kept to the microsecond.
+        assert!(node.link.heard_at().unwrap() + Duration::from_micros(1) >= asked, "a frame's first bytes are heard");
+
+        node.link.line_down();
+        assert!(node.link.heard_at().is_none(), "the line is gone");
+        // The next line's own bytes, never the last one's.
+        let (_next, progress) = Tracked::new(tokio::io::empty());
+        line_up(&node, &progress);
+        assert_eq!(node.link.heard_at(), Some(progress.last_read_at()));
     }
 
     /// Review 1 P2-1: a refused input is said even of a terminal told it
@@ -7525,7 +7700,7 @@ mod tests {
             &WriteBudget::new(&progress, Duration::from_secs(5)),
             || {
                 written_when_asked.lock().unwrap().push(progress.write_bytes());
-                vec![helper.clone()]
+                vec![NodeFrame::Helper(helper.clone())]
             },
             || {
                 written_when_asked.lock().unwrap().push(progress.write_bytes());

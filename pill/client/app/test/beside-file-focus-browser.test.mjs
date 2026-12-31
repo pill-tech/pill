@@ -1,0 +1,207 @@
+// The focus of a file beside a thread (thread/besideFocus.ts), in the running app, on a tablet and a desktop:
+//
+// - Over the pane (under 900px of it) and Expanded in place, the focus is in the file and everything else in the pane is
+//   inert; beside the pane (from 900px) neither, and closing never takes the focus from where the reader put it since.
+// - A window that narrows or widens under an open file changes from one to the other.
+// - A second file in the first's place closes onto what opened the first; so does one opened over the lineage, which
+//   steps aside for it and comes back.
+//
+// - Ctrl+F finds in the file over the pane as it opens and once its words are pressed; beside it, in the one the focus is in.
+//
+// From a queued message on a phone: composer-short-room-browser.test.mjs. The rules with no page: beside-focus.test.mjs.
+
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { openApp, ownThread } from "./browser.mjs";
+import { openOn } from "./cite-popover-lib.mjs";
+
+const J = JSON.stringify;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const TH = `document.querySelector('.app.r27>.th:not([data-parked])')`;
+const DLP = `${TH}.querySelector(':scope>.dlp')`;
+const DESKTOP = { width: 1440, height: 900, touch: false, mobile: false };
+const PORTRAIT = { width: 834, height: 1194, touch: true, mobile: false };
+
+const stop = new AbortController();
+let app, T;
+before(async () => {
+  app = await openApp({ width: DESKTOP.width, height: DESKTOP.height, threads: 1, listen: true, signal: stop.signal });
+  T = (await ownThread(app, "Beside a file")).id;
+});
+after(async () => {
+  await app?.close();
+  stop.abort();
+});
+
+async function on(device) {
+  await openOn(app, { name: "", ...device });
+  await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(T)} } })`);
+  await app.until(`location.hash.includes(${J(T)}) && !!${TH}?.querySelector('#msg') && !!globalThis.__pill?.split`, 20_000);
+  await sleep(500);
+}
+async function narrow(device) {
+  await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 2, mobile: false });
+  await sleep(600);
+}
+const file = async (name) => {
+  assert.equal(await app.run(`__pill.split.beside(${J(T)}, ${J(name)}, 'Words of ${name}')`), true);
+  await app.until(`${DLP}?.querySelector('.dlv-title')?.textContent.includes(${J(name)}) && !!${DLP}.querySelector('.dlv-close')`, 15_000);
+  await sleep(400);
+};
+/** `at`: what has the focus, `in` the file, else the first of these it is. */
+const seen = () =>
+  app.run(`(() => { const th = ${TH}, box = ${DLP}, on = document.activeElement; const behind = [...th.children].filter((e) => e !== box && !e.matches('.lnp-scrim')); return { mode: box?.dataset.mode ?? null, at: box?.contains(on) ? 'in' : on.matches('.lnc') ? 'lineage' : on.closest('.lnp') ? 'panel' : on.closest('.cmp') ? 'words' : on === document.body ? 'none' : on.className || on.tagName, inert: behind.every((e) => e.hasAttribute('inert')) ? 'all' : behind.some((e) => e.hasAttribute('inert')) ? 'some' : 'none' }; })()`);
+const focus = (sel) => app.run(`(() => { const e = ${TH}.querySelector(${J(sel)}); e.focus(); return document.activeElement === e; })()`);
+const gone = async () => {
+  await app.until(`!${DLP}`, 8_000);
+  await sleep(250);
+};
+const pressX = async () => {
+  await app.run(`(() => { const x = ${DLP}.querySelector('.dlv-close'); x.focus(); x.click(); return true; })()`);
+  await gone();
+};
+const escape = async () => {
+  for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+};
+
+test("a tablet upright: over the thread, the file has the focus and the rest is inert; a second file keeps the first one's opener", async () => {
+  await on(PORTRAIT);
+  for (const how of ["×", "Escape", "scrim", "store"]) {
+    assert.ok(await focus(".lnc"));
+    await file("first.txt");
+    assert.deepEqual(await seen(), { mode: "over", at: "in", inert: "all" }, how);
+    assert.equal(await app.run(`${TH}.querySelector(':scope>.thh').matches('[inert]') && !${TH}.querySelector(':scope>.thh').matches('[inert]:not(.th:has(> .dlp) > .thh)')`), true, "the head is the screen's still (SessionChromePill.tsx)");
+    await file("second.txt");
+    assert.deepEqual(await seen(), { mode: "over", at: "in", inert: "all" }, `${how}: the second file`);
+    if (how === "×") await pressX();
+    else {
+      if (how === "Escape") await escape();
+      else if (how === "scrim") await app.run(`(${TH}.querySelector(':scope>.dlp-scrim').click(), true)`);
+      else await app.run(`__pill.split.unbeside(${J(T)}).then(() => true)`);
+      await gone();
+    }
+    assert.deepEqual(await seen(), { mode: null, at: "lineage", inert: "none" }, `${how}: back on what opened the first`);
+  }
+});
+
+test("over the lineage: it steps aside for the file, which keeps the rest inert, and comes back as it was", async () => {
+  await on(PORTRAIT);
+  await app.run(`(${TH}.querySelector('.lnc').click(), true)`);
+  await app.until(`${TH}.querySelector(':scope>.lnp')?.dataset.mode === 'over'`, 5_000);
+  await sleep(300);
+  assert.deepEqual(await seen(), { mode: null, at: "panel", inert: "some" });
+  await file("over.txt");
+  assert.deepEqual(await seen(), { mode: "over", at: "in", inert: "all" });
+  await pressX();
+  const back = await app.run(`(() => { const th = ${TH}, l = th.querySelector(':scope>.lnp'); return { mode: l?.dataset.mode ?? null, live: [...th.children].filter((e) => !e.hasAttribute('inert') && !e.matches('.lnp, .lnp-scrim')).map((e) => e.className) }; })()`);
+  assert.deepEqual(back, { mode: "over", live: [] });
+  await escape();
+  await app.until(`!${TH}.querySelector(':scope>.lnp')`, 5_000);
+  await sleep(200);
+  assert.deepEqual(await seen(), { mode: null, at: "lineage", inert: "none" });
+});
+
+test("a desktop: beside the thread nothing is taken or inert; the focus goes back only if it went with the file", async () => {
+  await on(DESKTOP);
+  assert.ok(await focus(".lnc"));
+  await file("beside.txt");
+  assert.deepEqual(await seen(), { mode: "beside", at: "lineage", inert: "none" });
+  assert.equal(await app.run(`${DLP}.hasAttribute('tabindex')`), false, "a press on its words takes no focus from the page's keys");
+  await pressX();
+  assert.deepEqual(await seen(), { mode: null, at: "lineage", inert: "none" }, "closed from inside it");
+  await file("beside.txt");
+  await focus("#msg");
+  await app.run(`__pill.split.unbeside(${J(T)}).then(() => true)`);
+  await gone();
+  assert.deepEqual(await seen(), { mode: null, at: "words", inert: "none" }, "the reader is in the message box");
+});
+
+test("a window that narrows takes the focus into the file, and gives the thread back as it widens; Expanded in place covers it too", async () => {
+  await on(DESKTOP);
+  assert.ok(await focus(".lnc"));
+  await file("turned.txt");
+  await focus("#msg");
+  await narrow(PORTRAIT);
+  assert.deepEqual(await seen(), { mode: "over", at: "in", inert: "all" });
+  await narrow(DESKTOP);
+  assert.deepEqual([(await seen()).mode, (await seen()).inert], ["beside", "none"]);
+  await app.run(`(() => { const b = ${DLP}.querySelector('.dlv-expand'); b.focus(); b.click(); return true; })()`);
+  await app.until(`${DLP}?.dataset.mode === 'expanded'`, 10_000);
+  await sleep(500);
+  assert.deepEqual(await seen(), { mode: "expanded", at: "in", inert: "all" });
+  await escape();
+  await app.until(`${DLP}?.dataset.mode === 'beside'`, 10_000);
+  await sleep(300);
+  assert.equal((await seen()).inert, "none");
+  await pressX();
+  assert.deepEqual(await seen(), { mode: null, at: "lineage", inert: "none" });
+});
+
+test("a window that narrows never takes the focus from outside the pane", async () => {
+  await on(DESKTOP);
+  await file("aside.txt");
+  assert.equal((await seen()).mode, "beside");
+  const ROW = `document.querySelector('.app.r27 .col .row')`;
+  assert.ok(await app.run(`(${ROW}.focus(), document.activeElement === ${ROW})`), "the sidebar has it");
+  await narrow({ width: 1100, height: 900 });
+  assert.deepEqual([(await seen()).mode, (await seen()).inert], ["over", "all"]);
+  assert.ok(await app.run(`document.activeElement === ${ROW}`), "and keeps it");
+  await app.run(`__pill.split.unbeside(${J(T)}).then(() => true)`);
+  await gone();
+  assert.ok(await app.run(`document.activeElement === ${ROW}`), "closed too");
+});
+
+test("Ctrl+F: over the pane it finds in the file, as it opens and once its words are pressed; beside it, where the focus is", async () => {
+  const finds = () => app.run(`({ file: !!${DLP}?.querySelector('.dlv-find'), thread: !!document.querySelector('.tf-bar') })`);
+  const find = async (want, why) => {
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "f", code: "KeyF", windowsVirtualKeyCode: 70, modifiers: 2 });
+    await app.until(`!!document.querySelector('.dlv-find, .tf-bar')`, 5_000).catch(() => {});
+    await sleep(200);
+    assert.deepEqual(await finds(), want, why);
+    await escape();
+    await app.until(`!document.querySelector('.dlv-find, .tf-bar')`, 5_000);
+  };
+  // The words as drawn, in the code view's own root (`diffs-container`).
+  const WORDS = `(() => { const h = ${DLP}?.querySelector('.dla-code-host, .dla-plain'), root = h?.querySelector('diffs-container')?.shadowRoot ?? h; if (!root) return null; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) if (n.data.includes('Words') && !n.parentElement?.closest('style')) { const r = document.createRange(); r.selectNodeContents(n); const b = r.getBoundingClientRect(); if (b.width) return { x: b.left + 8, y: b.top + b.height / 2 }; } return null; })()`;
+  const pressWords = async () => {
+    await app.until(`!!${WORDS}`, 10_000);
+    const at = await app.run(WORDS);
+    for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+    await sleep(100);
+    assert.equal((await seen()).at, "in", "a press on its words keeps the focus in the file");
+  };
+  await on({ ...PORTRAIT, touch: false });
+  await focus(".lnc");
+  await file("search.txt");
+  assert.deepEqual(await seen(), { mode: "over", at: "in", inert: "all" });
+  await find({ file: true, thread: false }, "just opened");
+  assert.equal((await seen()).at, "in", "Find put away, the focus is in the file still");
+  await pressWords();
+  await find({ file: true, thread: false }, "its words pressed");
+  await pressX();
+  await on(DESKTOP);
+  await file("search.txt");
+  assert.equal((await seen()).mode, "beside");
+  await focus("#msg");
+  await find({ file: false, thread: true }, "beside it, from the thread");
+  await app.run(`(${DLP}.querySelector('.dlv-close').focus(), true)`);
+  await find({ file: true, thread: false }, "beside it, from the file");
+  await pressX();
+});
+
+test("the thread opened again with its file still beside it: a desktop's message box and page keep the focus", async () => {
+  await on(DESKTOP);
+  await file("kept.txt");
+  await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
+  await app.until(`!${TH}`, 10_000);
+  await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(T)} } })`);
+  await app.until(`!!${TH} && !!${DLP}`, 10_000);
+  await sleep(500);
+  const s = await seen();
+  assert.equal(s.mode, "beside");
+  assert.notEqual(s.at, "in", "an unmeasured pane never counts as covered");
+  assert.equal(s.inert, "none");
+  await app.run(`__pill.split.unbeside(${J(T)}).then(() => true)`);
+  await gone();
+  assert.deepEqual(app.said.filter((x) => /REACTIVITY_HALTED|TypeError/.test(x.text)).map((x) => x.text.slice(0, 200)), []);
+});

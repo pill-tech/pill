@@ -48,6 +48,20 @@
 //!   by the remote-MCP engine before `_meta` is stripped from what the
 //!   caller reads, and asked for again when a screen says its token ran out
 //!   ([`Sessions::refresh_live_view_url`], paced, one ask at a time).
+//! - **A cloud sandbox's screen** ([`IntegrationSessionKind::SandboxDesktop`],
+//!   [`IntegrationSessionKind::SandboxAndroid`], started by
+//!   [`crate::sandbox_screens`]). Who drives it is its row's `controller`,
+//!   and the hub's own gate, the same on every OS, whatever its provider
+//!   holds back itself: while a person does, no input of the agent's is
+//!   sent ([`Sessions::screen_input`]). A person's turn is a lease the hub
+//!   keeps: renewed at the provider on each look while they are there (its
+//!   VNC open here, or the thread on a screen for the provider's own
+//!   viewer), and handed back once nobody was for [`HUMAN_AWAY_MS`]. While
+//!   it holds, the session is in use: neither idle nor let go as its thread
+//!   sleeps, its hard limit standing. Its VNC is carried by
+//!   [`crate::screen_vnc`], each connection holding a [`ViewerSeat`] here,
+//!   ended as the session's stop begins or it is shown another way. A
+//!   sandbox made for it is destroyed with it.
 //! - **Frames in memory.** The last [`INTEGRATION_SESSION_FRAMES_MOST`]
 //!   frames of each session, [`INTEGRATION_SESSION_FRAME_STORE_BYTES`] for
 //!   all, oldest let go first ([`FrameStore`]): read by
@@ -66,7 +80,7 @@ use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, Integratio
 use pill_proto::{
     browser_use_viewer_url, browser_use_whole_viewer_url, https_url, pip_mime_ok, provider_session_id, run_cloud_viewer_url, session_error, session_label, AgentBrowserCall, CapabilityTier, Command, EventKind, IdGen, IntegrationPipFrameEvent, IntegrationProfileId, IntegrationProfileRow, IntegrationSessionEnd,
     IntegrationSessionHeartbeat, IntegrationSessionId, IntegrationSessionKind, IntegrationSessionLiveUrlEvent, IntegrationSessionRow, IntegrationSessionState, IntegrationSessionStopReason, IntegrationSessionUpsert, IntegrationVaultLock, Millis, NodeId,
-    ProjectId, Thread, ThreadId, ThreadState, INTEGRATION_SESSION_FRAMES_MOST, INTEGRATION_SESSION_FRAME_STORE_BYTES, INTEGRATION_SESSION_HARD_TTL_MS, INTEGRATION_SESSION_IDLE_TTL_MS, INTEGRATION_SESSION_REAPER_MS,
+    LiveStreamMode, ProjectId, SandboxOs, SandboxProviderId, ScreenController, Thread, ThreadId, ThreadState, INTEGRATION_SESSION_FRAMES_MOST, INTEGRATION_SESSION_FRAME_STORE_BYTES, INTEGRATION_SESSION_HARD_TTL_MS, INTEGRATION_SESSION_IDLE_TTL_MS, INTEGRATION_SESSION_REAPER_MS,
 };
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -74,6 +88,7 @@ use zeroize::Zeroizing;
 use crate::clock::Clock;
 use crate::connections::Detached;
 use crate::record::Record;
+use crate::sandboxes::ScreenControl;
 use crate::way_in::WayIn;
 
 /// Run Cloud's catalog id.
@@ -88,6 +103,16 @@ pub const BITWARDEN: &str = "bitwarden";
 /// How often a session's activity is written at most: what is done in
 /// between is counted with the next.
 pub const HEARTBEAT_EVERY_MS: Millis = 10_000;
+/// How long a person's turn at a cloud sandbox's screen outlasts the last
+/// sign of them (its VNC closed here, the thread on no screen) before it is
+/// handed back: time to fetch a code from another app, never an agent held
+/// back for a page long closed.
+pub const HUMAN_AWAY_MS: Millis = 60_000;
+/// How often sandboxes made for screens that no screen has are looked for.
+const LEFT_LOOK_MS: Millis = 60_000;
+/// How long a take over waits for what the agent is doing on the screen to
+/// end by itself before it is cut off.
+const LAST_ACTION_GRACE: Duration = Duration::from_secs(3);
 /// How many times a stop is tried before it is kept `teardown_failed`.
 pub const TEARDOWN_TRIES: u32 = 3;
 
@@ -226,6 +251,16 @@ pub const AUTO_RETRY_FOR_MS: Millis = 24 * 60 * 60 * 1000;
 /// What a stop says when the machine that keeps a session is no longer
 /// paired: nothing is left to stop it with.
 pub const NODE_GONE: &str = "the machine that keeps it is no longer paired";
+
+/// What a stop says when the provider of a screen's sandbox is no longer set
+/// up: as [`NODE_GONE`], with no key left to stop it with. The sandbox's own
+/// time to live ends it there.
+pub const PROVIDER_GONE: &str = "its sandbox provider is no longer set up";
+
+/// Whether nothing is left to stop a session with.
+fn unreachable_for_good(said: &str) -> bool {
+    said == NODE_GONE || said == PROVIDER_GONE
+}
 
 // ------------------------------------------------------------------ frames
 
@@ -406,6 +441,54 @@ struct Live {
     /// a row it found none.
     looked_up_at: Option<Millis>,
     not_found: u32,
+    /// A cloud sandbox's screen alone, from here on. Held for reading by
+    /// each input of the agent's while it is done, for writing as control
+    /// changes hands: so none is under way once a person has the screen.
+    turn: Arc<tokio::sync::RwLock<()>>,
+    /// How many changes of control waited enough for what is under way, and
+    /// wait still ([`Cutting`]): while any does, what holds `turn` is cut off.
+    /// A state and no signal, so it is never missed, whenever it is looked at.
+    cut: Arc<tokio::sync::watch::Sender<usize>>,
+    /// Tells the screen's VNC connections to end; its sender dropped (the
+    /// session forgotten) ends them too.
+    ending: tokio::sync::watch::Sender<u64>,
+    /// How many VNC connections it has, and when a person was last seen at
+    /// it.
+    viewers: usize,
+    there_at: Option<Millis>,
+    /// A person drives it by the provider's own word, not through the hub:
+    /// theirs to give back, so it is looked at, never renewed nor taken.
+    elsewhere: bool,
+    /// The provider said it never holds its agent back itself: a takeover
+    /// there is nothing to renew.
+    unpausable: bool,
+    /// The addresses of its viewer were to end as it was handed back, and the
+    /// provider did not end them: one that takes input may live. Asked again
+    /// on each look until it does.
+    revoke_owed: bool,
+}
+
+/// A change of control that waited long enough: what holds the screen's turn
+/// is cut off while this is held.
+struct Cutting(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Cutting {
+    fn new(cut: Arc<tokio::sync::watch::Sender<usize>>) -> Cutting {
+        cut.send_modify(|n| *n += 1);
+        Cutting(cut)
+    }
+}
+
+/// Waits until a change of control waits on whoever holds the turn, or the
+/// session is forgotten.
+async fn cut_off(cut: &mut tokio::sync::watch::Receiver<usize>) {
+    let _ = cut.wait_for(|waiting| *waiting > 0).await;
+}
+
+impl Drop for Cutting {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 /// How many times in a row a cloud browser's live view is looked up for the
@@ -477,6 +560,108 @@ pub trait LiveViewSource: Send + Sync + 'static {
 /// the signed viewer its `_meta` carried, or why it could not be asked.
 pub type LiveViewAsked = Result<(Value, Option<Zeroizing<String>>), String>;
 
+/// A cloud sandbox's screen at its provider: control given, and addresses of
+/// its viewer made and ended. Mocked in tests; the hub's own is
+/// [`HubTeardown`].
+pub trait ScreenProvider: Send + Sync + 'static {
+    /// Gives the screen to `to`; a person's, given again, is renewed.
+    fn control<'a>(&'a self, session: &'a IntegrationSessionRow, to: ScreenController) -> BoxFuture<'a, Result<ScreenControl, String>>;
+    /// Who drives it now, nothing changed.
+    fn look<'a>(&'a self, session: &'a IntegrationSessionRow) -> BoxFuture<'a, Result<ScreenControl, String>>;
+    /// An address of the provider's viewer, taking input only where not
+    /// `view_only`.
+    fn stream<'a>(&'a self, session: &'a IntegrationSessionRow, view_only: bool) -> BoxFuture<'a, Result<Zeroizing<String>, String>>;
+    /// Ends every such address made.
+    fn revoke<'a>(&'a self, session: &'a IntegrationSessionRow) -> BoxFuture<'a, Result<(), String>>;
+    /// Destroys what sandboxes made for a screen no screen has.
+    fn let_go_unused<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// A cloud sandbox's screen to keep a session of ([`Sessions::screen_opened`]).
+pub struct ScreenOpened<'a> {
+    pub kind: IntegrationSessionKind,
+    pub thread: &'a ThreadId,
+    pub provider: &'a SandboxProviderId,
+    pub sandbox: &'a str,
+    pub label: &'a str,
+    pub os: SandboxOs,
+    /// Made for this screen, and destroyed with it.
+    pub made: bool,
+    /// When the sandbox's own time runs out, where that is known.
+    pub expires_at: Option<Millis>,
+}
+
+/// What is said of a running screen again ([`Sessions::screen_said`]): each
+/// left out is kept as it was.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScreenSaid {
+    pub os: Option<SandboxOs>,
+    pub mode: Option<LiveStreamMode>,
+    pub size: Option<(u32, u32)>,
+    pub controller: Option<ScreenController>,
+    pub made: Option<bool>,
+}
+
+/// Why the agent's input to a screen was not sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputRefused {
+    /// A person drives it.
+    HumanInControl,
+    /// It runs no more.
+    Ended,
+    /// A person took over while it was being done: it may have been.
+    CutOff,
+}
+
+/// Why a screen was not started again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartRefused {
+    /// A person drives it, or takes it over now: it is left as they have it.
+    HumanInControl,
+    /// It runs no more.
+    Ended,
+    Failed(String),
+}
+
+/// Why a screen's VNC was not opened here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoSeat {
+    /// No such session, or none of a screen's.
+    NotFound,
+    /// It ended, or its stop has begun.
+    Ended,
+    /// It is shown another way.
+    NotVnc,
+}
+
+/// One VNC connection's place at a screen ([`Sessions::viewer`]): the person
+/// is there while any is held.
+pub struct ViewerSeat {
+    sessions: Arc<Sessions>,
+    id: IntegrationSessionId,
+    ending: tokio::sync::watch::Receiver<u64>,
+}
+
+impl ViewerSeat {
+    /// Waits until the connection is to end: the session's stop began, or it
+    /// is shown another way.
+    pub async fn over(&mut self) {
+        let _ = self.ending.changed().await;
+    }
+}
+
+impl Drop for ViewerSeat {
+    fn drop(&mut self) {
+        let now = self.sessions.clock.now();
+        if let Some(live) = self.sessions.live().get_mut(&self.id) {
+            live.viewers = live.viewers.saturating_sub(1);
+            live.there_at = Some(now);
+        }
+    }
+}
+
 /// How long a session's live view is not asked for again, whoever asks.
 pub const LIVE_VIEW_REFRESH_EVERY_MS: Millis = 15_000;
 
@@ -530,8 +715,15 @@ pub struct Sessions {
     teardown: OnceLock<Arc<dyn SessionTeardown>>,
     pictures: OnceLock<Arc<dyn SavedPictures>>,
     live_source: OnceLock<Arc<dyn LiveViewSource>>,
+    screens: OnceLock<Arc<dyn ScreenProvider>>,
     run_cloud: OnceLock<tokio::sync::mpsc::UnboundedSender<RunCloudCall>>,
     browser_use_cloud: OnceLock<tokio::sync::mpsc::UnboundedSender<RunCloudCall>>,
+    /// One screen's session is opened at a time: two starts of one sandbox
+    /// are one session.
+    opening: tokio::sync::Mutex<()>,
+    /// When sandboxes left behind by their screens were last looked for; held
+    /// while they are let go of.
+    left_looked: tokio::sync::Mutex<Option<Millis>>,
     hints: Mutex<Vec<Hint>>,
     woken: tokio::sync::Notify,
     ids: Mutex<IdGen>,
@@ -571,6 +763,11 @@ impl Drop for SeededView<'_> {
     }
 }
 
+/// Whether a running cloud sandbox's screen is a person's now.
+fn human_has(row: &IntegrationSessionRow) -> bool {
+    row.state == IntegrationSessionState::Active && row.kind.sandbox_screen() && row.controller == Some(ScreenController::Human)
+}
+
 /// Holds a session's one stop under way; let go as it ends.
 struct OneStop<'a> {
     sessions: &'a Sessions,
@@ -608,8 +805,11 @@ impl Sessions {
             teardown: OnceLock::new(),
             pictures: OnceLock::new(),
             live_source: OnceLock::new(),
+            screens: OnceLock::new(),
             run_cloud: OnceLock::new(),
             browser_use_cloud: OnceLock::new(),
+            opening: tokio::sync::Mutex::default(),
+            left_looked: tokio::sync::Mutex::default(),
             hints: Mutex::default(),
             woken: tokio::sync::Notify::new(),
             ids: Mutex::new(IdGen::new()),
@@ -636,6 +836,12 @@ impl Sessions {
     /// one set stays.
     pub fn set_live_source(&self, source: Arc<dyn LiveViewSource>) {
         let _ = self.live_source.set(source);
+    }
+
+    /// What gives a cloud sandbox's screen to a person and back. The first
+    /// one set stays.
+    pub fn set_screens(&self, screens: Arc<dyn ScreenProvider>) {
+        let _ = self.screens.set(screens);
     }
 
     pub fn config(&self) -> &SessionConfig {
@@ -705,6 +911,8 @@ impl Sessions {
         for live in self.live().values_mut() {
             live.secret.take();
             live.live_view_url.take();
+            // A copy that no longer leads carries no screen either.
+            live.ending.send_modify(|n| *n += 1);
         }
     }
 
@@ -789,6 +997,7 @@ impl Sessions {
     fn wipe_live_view(&self, id: &IntegrationSessionId) {
         if let Some(live) = self.live().get_mut(id) {
             live.live_view_url.take();
+            live.ending.send_modify(|n| *n += 1);
         }
     }
 
@@ -866,6 +1075,8 @@ impl Sessions {
             height: None,
             controller: None,
             agent_paused: None,
+            sandbox_provider: None,
+            sandbox_made: None,
         };
         let mut seeded = view.filter(|_| known.is_none()).and_then(|raw| viewer_of(kind, raw)).map(|url| {
             self.hold_view(&id, &url);
@@ -1076,7 +1287,7 @@ impl Sessions {
         let outcome = match self.tear_down(&row).await {
             // The machine that held it is gone: a member's Stop ends it
             // cleanly, as nothing is left to stop it with.
-            Err(said) if said == NODE_GONE && reason == IntegrationSessionStopReason::Manual => Ok(Teardown::AlreadyGone),
+            Err(said) if unreachable_for_good(&said) && reason == IntegrationSessionStopReason::Manual => Ok(Teardown::AlreadyGone),
             other => other,
         };
         let lock = |session: Option<IntegrationSessionId>| Command::HubIntegrationVaultLock(IntegrationVaultLock { integration_id: row.integration_id.clone(), session_id: session, reason: Some(reason) });
@@ -1129,7 +1340,7 @@ impl Sessions {
             match teardown.stop(row).await {
                 Ok(done) => return Ok(done),
                 // Nothing a second try right away changes.
-                Err(said) if said == NODE_GONE => return Err(said),
+                Err(said) if unreachable_for_good(&said) => return Err(said),
                 Err(said) => last = said,
             }
         }
@@ -1277,6 +1488,10 @@ impl Sessions {
     }
 
     async fn pass(self: &Arc<Self>, under_way: &Detached) {
+        let sessions = self.clone();
+        under_way.spawn(async move { sessions.tend_screens().await });
+        let sessions = self.clone();
+        under_way.spawn(async move { sessions.let_go_unused().await });
         for (id, reason) in self.due().await {
             if self.stopping_now(&id) {
                 continue;
@@ -1284,6 +1499,18 @@ impl Sessions {
             let sessions = self.clone();
             under_way.spawn(async move { sessions.finish(id, reason).await });
         }
+    }
+
+    /// Has what was made for a screen and none has destroyed, once at a time
+    /// and at most every [`LEFT_LOOK_MS`].
+    async fn let_go_unused(&self) {
+        let (Some(screens), Ok(mut looked)) = (self.screens.get().cloned(), self.left_looked.try_lock()) else { return };
+        let now = self.clock.now();
+        if looked.is_some_and(|at| now.saturating_sub(at).unsigned_abs() < LEFT_LOOK_MS.unsigned_abs()) {
+            return;
+        }
+        *looked = Some(now);
+        screens.let_go_unused().await;
     }
 
     async fn hinted(self: &Arc<Self>, under_way: &Detached) {
@@ -1300,6 +1527,11 @@ impl Sessions {
                         // A failed turn stops what is billed; an archive,
                         // everything, a vault too.
                         if reason != IntegrationSessionStopReason::ThreadArchived && !row.kind.metered() {
+                            continue;
+                        }
+                        // Nor one a person drives: it is let go of as any
+                        // other once they hand it back.
+                        if reason == IntegrationSessionStopReason::ThreadCrashed && human_has(&row) {
                             continue;
                         }
                         let sessions = self.clone();
@@ -1320,6 +1552,507 @@ impl Sessions {
         self.hinted(&under_way).await;
         while !under_way.is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    // --------------------------------------------- cloud sandboxes' screens
+
+    /// Keeps a session of a cloud sandbox's screen, before it is started:
+    /// a sandbox made for it is stopped with it from here on, whatever
+    /// becomes of this hub. The thread's own running one of the same
+    /// sandbox is that one, said again; another thread's is refused.
+    pub async fn screen_opened(&self, opened: ScreenOpened<'_>) -> Result<IntegrationSessionRow, String> {
+        let ScreenOpened { kind, thread, provider, sandbox, label, os, made, expires_at } = opened;
+        if provider_session_id(sandbox) != sandbox {
+            return Err(format!("a session cannot be kept of a sandbox called `{}`", sandbox.escape_debug()));
+        }
+        // Looked for and kept as one: the record refuses a second all the same.
+        let _one = self.opening.lock().await;
+        // Owing a stop too: its sandbox is on its way out.
+        let held = self.rows().await.into_iter().find(|row| row.sandbox_provider.as_ref() == Some(provider) && row.provider_session_id == sandbox);
+        let known = match held {
+            Some(row) if row.state != IntegrationSessionState::Active => return Err(format!("the screen of `{sandbox}` is being stopped: start one in a new sandbox")),
+            Some(row) if row.thread_id.as_ref() != Some(thread) => return Err(format!("another thread has the screen of `{sandbox}`")),
+            Some(row) if row.kind != kind => return Err(format!("`{sandbox}` has a screen of another kind running (`{}`): stop it first", row.id)),
+            // Nothing of it changes under them: weighed again as it starts.
+            Some(row) if row.controller == Some(ScreenController::Human) => return Err(crate::sandbox_screens::HUMAN_IN_CONTROL.into()),
+            held => held,
+        };
+        let id = known.as_ref().map_or_else(|| self.new_id(), |row| row.id.clone());
+        let (idle_ttl_ms, hard_ttl_ms) = self.config.limits(kind);
+        let of = thread.clone();
+        let project = self.record.read(move |store| Ok(store.find::<Thread>(of.as_str())?.and_then(|t| t.project))).await.map_err(|err| err.to_string())?;
+        let ceiling = self.clock.now().saturating_add(i64::try_from(hard_ttl_ms).unwrap_or(i64::MAX));
+        let upsert = IntegrationSessionUpsert {
+            session_id: id.clone(),
+            kind,
+            integration_id: pill_proto::SANDBOX_SCREENS.to_owned(),
+            profile_id: None,
+            thread_id: Some(thread.clone()),
+            project_id: project,
+            node_id: None,
+            provider_session_id: sandbox.to_owned(),
+            label: label.to_owned(),
+            live_url: None,
+            idle_ttl_ms: Some(idle_ttl_ms),
+            expires_at: Some(expires_at.map_or(ceiling, |at| at.min(ceiling))),
+            sandbox_os: Some(os),
+            live_stream_mode: None,
+            width: None,
+            height: None,
+            controller: known.is_none().then_some(ScreenController::Agent),
+            agent_paused: known.is_none().then_some(false),
+            sandbox_provider: Some(provider.clone()),
+            // One running already is whose it was.
+            sandbox_made: known.is_none().then_some(made),
+        };
+        self.record.hub(self.command_id("upsert", &id), Command::HubIntegrationSessionUpsert(upsert)).await.map_err(|err| err.to_string())?;
+        let now = self.clock.now();
+        self.live().entry(id.clone()).or_default().beat_at = now;
+        self.row(&id).await.ok_or_else(|| "the screen's session was not kept".to_owned())
+    }
+
+    /// Writes what is newly known of a running screen; nothing where it is
+    /// as it was. Shown another way than by VNC, its VNC ends.
+    pub async fn screen_said(&self, row: &IntegrationSessionRow, said: ScreenSaid) -> Result<(), String> {
+        let changed = (said.os.is_some() && said.os != row.sandbox_os)
+            || (said.mode.is_some() && said.mode != row.live_stream_mode)
+            || (said.size.is_some() && said.size != row.width.zip(row.height))
+            || (said.controller.is_some() && (said.controller != row.controller || row.agent_paused.is_none()))
+            || (said.made.is_some() && said.made != row.sandbox_made);
+        if !changed {
+            return Ok(());
+        }
+        let upsert = IntegrationSessionUpsert {
+            session_id: row.id.clone(),
+            kind: row.kind,
+            integration_id: row.integration_id.clone(),
+            profile_id: None,
+            thread_id: row.thread_id.clone(),
+            project_id: row.project_id.clone(),
+            node_id: None,
+            provider_session_id: row.provider_session_id.clone(),
+            label: String::new(),
+            live_url: None,
+            idle_ttl_ms: None,
+            expires_at: None,
+            sandbox_os: said.os,
+            live_stream_mode: said.mode,
+            width: said.size.map(|s| s.0),
+            height: said.size.map(|s| s.1),
+            controller: said.controller,
+            // The hub's gate holds on every OS: a person's turn is the
+            // agent's pause.
+            agent_paused: said.controller.map(|who| who == ScreenController::Human),
+            sandbox_provider: None,
+            sandbox_made: said.made,
+        };
+        self.record.hub(self.command_id("screen", &row.id), Command::HubIntegrationSessionUpsert(upsert)).await.map_err(|err| err.to_string())?;
+        if row.live_stream_mode == Some(LiveStreamMode::Vnc) && said.mode.is_some_and(|mode| mode != LiveStreamMode::Vnc) {
+            if let Some(live) = self.live().get_mut(&row.id) {
+                live.ending.send_modify(|n| *n += 1);
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes how a provider's screens change hands, and whether a person
+    /// has this one by its own word (never through the hub).
+    /// Said as it starts, never while a person has it through the hub: theirs
+    /// is renewed and handed back here.
+    pub fn screen_control_said(&self, id: &IntegrationSessionId, control: ScreenControl) {
+        let mut live = self.live();
+        let entry = live.entry(id.clone()).or_default();
+        entry.unpausable = !control.agent_pausable;
+        entry.elsewhere = control.controller == ScreenController::Human;
+    }
+
+    /// Shows a screen in its provider's own viewer: a fresh address, view
+    /// only or not, held in memory alone and sent to the screens that have
+    /// its thread open. Refused: one that is not of this very sandbox.
+    pub async fn screen_streamed(&self, row: &IntegrationSessionRow, view_only: bool) -> Result<(), String> {
+        let screens = self.screens.get().cloned().ok_or("the hub is still starting: retry")?;
+        let raw = screens.stream(row, view_only).await?;
+        let of_it = viewer_of(row.kind, &raw).is_some_and(|url| url.split('#').next().is_some_and(|plain| plain.ends_with(&format!("/desktop/{}", row.provider_session_id))));
+        if !of_it {
+            return Err("the provider gave an address of its viewer that Pill does not show in a frame".into());
+        }
+        if !self.live_view(row, Some(raw.as_str())).await && !self.still_active(&row.id).await {
+            return Err("the screen was stopped".into());
+        }
+        Ok(())
+    }
+
+    /// A screen's turn, and what says that whoever holds it is cut off.
+    fn turn_of(&self, id: &IntegrationSessionId) -> (Arc<tokio::sync::RwLock<()>>, Arc<tokio::sync::watch::Sender<usize>>) {
+        let mut live = self.live();
+        let entry = live.entry(id.clone()).or_default();
+        (entry.turn.clone(), entry.cut.clone())
+    }
+
+    /// A screen's turn to change who drives it, with nothing of the agent's
+    /// under way: that has [`LAST_ACTION_GRACE`] to end by itself, then is
+    /// cut off. Its place in the queue is kept throughout, so nothing asked
+    /// after it goes first.
+    async fn turn_to_change(&self, id: &IntegrationSessionId) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        let (turn, cut) = self.turn_of(id);
+        let write = turn.write_owned();
+        tokio::pin!(write);
+        tokio::select! {
+            biased;
+            turn = &mut write => return turn,
+            () = tokio::time::sleep(LAST_ACTION_GRACE) => {}
+        }
+        let _cutting = Cutting::new(cut);
+        write.await
+    }
+
+    /// Does one input of the agent's on a screen, only while the agent
+    /// drives it: refused while a person does, and cut off where one takes
+    /// over and it does not end soon by itself. Control never changes hands
+    /// while it runs.
+    pub async fn screen_input<T>(&self, id: &IntegrationSessionId, act: impl Future<Output = T>) -> Result<T, InputRefused> {
+        self.screen_input_told(id, act, |_| false).await
+    }
+
+    /// [`Sessions::screen_input`]; where what came of it says a person has
+    /// the screen at its provider (`theirs`), it is theirs here too, before
+    /// control may change hands again: so no old word undoes a hand back.
+    pub async fn screen_input_told<T>(&self, id: &IntegrationSessionId, act: impl Future<Output = T>, theirs: impl FnOnce(&T) -> bool) -> Result<T, InputRefused> {
+        let (turn, cut) = self.turn_of(id);
+        let _turn = turn.read().await;
+        // Its own sender let go of: a session forgotten meanwhile cuts it off.
+        let mut waited_for = cut.subscribe();
+        drop(cut);
+        // Read once it has its turn: a take over it waited behind is seen.
+        let row = self.row(id).await.filter(|row| row.state == IntegrationSessionState::Active);
+        let Some(row) = row.filter(|_| !self.stopping_now(id)) else { return Err(InputRefused::Ended) };
+        // Theirs, or about to be: not sent.
+        if row.controller == Some(ScreenController::Human) || *waited_for.borrow() > 0 {
+            return Err(InputRefused::HumanInControl);
+        }
+        let done = tokio::select! {
+            biased;
+            done = act => done,
+            () = cut_off(&mut waited_for) => return Err(InputRefused::CutOff),
+        };
+        if theirs(&done) {
+            self.human_elsewhere(&row).await;
+        }
+        Ok(done)
+    }
+
+    /// Starts a screen, or one that runs again, by `work`, given its row as it
+    /// is then: never while a person has it, and let go of where one takes it
+    /// over meanwhile. One that never ran and does not start is stopped.
+    pub async fn screen_starting<T, F>(&self, id: &IntegrationSessionId, work: impl FnOnce(IntegrationSessionRow) -> F) -> Result<T, StartRefused>
+    where
+        F: Future<Output = Result<T, String>>,
+    {
+        let (turn, cut) = self.turn_of(id);
+        let _turn = turn.write_owned().await;
+        let mut waited_for = cut.subscribe();
+        drop(cut);
+        let Some(row) = self.row(id).await.filter(|row| row.state == IntegrationSessionState::Active && !self.stopping_now(id)) else {
+            if self.row(id).await.is_none_or(|row| row.state.ended()) {
+                self.live().remove(id);
+            }
+            return Err(StartRefused::Ended);
+        };
+        if row.controller == Some(ScreenController::Human) || *waited_for.borrow() > 0 {
+            return Err(StartRefused::HumanInControl);
+        }
+        let never_ran = row.live_stream_mode.is_none();
+        let done = tokio::select! {
+            biased;
+            done = work(row) => done,
+            () = cut_off(&mut waited_for) => {
+                // Stopped meanwhile, there is nothing to take over.
+                let runs = self.row(id).await.is_some_and(|row| row.state == IntegrationSessionState::Active && !self.stopping_now(id));
+                return Err(if runs { StartRefused::HumanInControl } else { StartRefused::Ended });
+            }
+        };
+        match done {
+            Ok(done) => Ok(done),
+            Err(why) => {
+                // One that ran already goes on as it was.
+                if never_ran {
+                    self.finish(id.clone(), IntegrationSessionStopReason::ProviderClosed).await;
+                }
+                Err(StartRefused::Failed(why))
+            }
+        }
+    }
+
+    /// The agent's own turn to stop a screen: none while a person drives it,
+    /// nor may one take it over while this is held.
+    pub async fn turn_to_stop(&self, id: &IntegrationSessionId) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
+        let turn = self.turn_of(id).0.read_owned().await;
+        let theirs = self.row(id).await.is_some_and(|row| row.state == IntegrationSessionState::Active && row.controller == Some(ScreenController::Human));
+        (!theirs).then_some(turn)
+    }
+
+    /// Gives a running screen to the member, or back to the agent (the
+    /// member's own `integration_session.takeover`). A person's is asked of
+    /// the provider first, with none of the agent's input under way, and
+    /// written only once it is theirs; refused, everything is as it was.
+    /// Asked again as it stands, it changes nothing.
+    ///
+    /// Where the screen is shown in the provider's own viewer, a person is
+    /// given an address that takes input; handed back, every address ends
+    /// and a view-only one is made.
+    pub async fn takeover(&self, id: &IntegrationSessionId, to: ScreenController) -> Result<(), String> {
+        // One that never ran is nobody's to take or hand back, nor its start
+        // to cut off.
+        if self.row(id).await.is_some_and(|row| row.kind.sandbox_screen() && row.state == IntegrationSessionState::Active && row.live_stream_mode.is_none()) {
+            return Err("the screen is still starting: try again in a moment".into());
+        }
+        let _turn = self.turn_to_change(id).await;
+        let row = self.row(id).await.filter(|row| row.state == IntegrationSessionState::Active && !self.stopping_now(id));
+        let Some(row) = row else {
+            // Never an entry left for a session that is not there.
+            if self.row(id).await.is_none_or(|row| row.state.ended()) {
+                self.live().remove(id);
+            }
+            return Err("the screen is no longer running".into());
+        };
+        if !row.kind.sandbox_screen() {
+            return Err("only a cloud sandbox's screen is taken over here".into());
+        }
+        let elsewhere = self.live().get(id).is_some_and(|live| live.elsewhere);
+        if row.controller == Some(to) && !elsewhere {
+            self.seen_there(id);
+            return Ok(());
+        }
+        match to {
+            ScreenController::Human => self.give_to_human(&row).await,
+            ScreenController::Agent => self.give_to_agent(&row, false).await,
+        }
+    }
+
+    /// Someone was at the screen now.
+    fn seen_there(&self, id: &IntegrationSessionId) {
+        let now = self.clock.now();
+        if let Some(live) = self.live().get_mut(id) {
+            live.there_at = Some(now);
+        }
+    }
+
+    async fn give_to_human(&self, row: &IntegrationSessionRow) -> Result<(), String> {
+        let screens = self.screens.get().cloned().ok_or("the hub is still starting: retry")?;
+        let mode = row.live_stream_mode.unwrap_or(LiveStreamMode::Frames);
+        if mode == LiveStreamMode::Frames {
+            return Err("this screen is shown as pictures alone: nobody can take it over".into());
+        }
+        let control = screens.control(row, ScreenController::Human).await?;
+        if control.agent_pausable && control.controller != ScreenController::Human {
+            return Err("the provider did not give the screen over".into());
+        }
+        let taken = async {
+            if mode == LiveStreamMode::Iframe {
+                self.screen_streamed(row, false).await?;
+            }
+            self.screen_said(row, ScreenSaid { controller: Some(ScreenController::Human), ..ScreenSaid::default() }).await
+        };
+        if let Err(why) = taken.await {
+            // As it was: the agent's, at the provider too, and no address
+            // that takes input left.
+            if let Err(also) = self.give_to_agent(row, true).await {
+                eprintln!("pill-hub: a screen whose take over failed was not handed back: {}", session_error(&also));
+            }
+            return Err(why);
+        }
+        {
+            let mut live = self.live();
+            let entry = live.entry(row.id.clone()).or_default();
+            (entry.unpausable, entry.elsewhere, entry.there_at) = (!control.agent_pausable, false, Some(self.clock.now()));
+        }
+        Ok(())
+    }
+
+    /// Hands a screen back to the agent. `anyway`: even where the provider
+    /// did not answer (its own hold lapses by itself once nobody renews
+    /// it); else a refusal leaves the person in control.
+    async fn give_to_agent(&self, row: &IntegrationSessionRow, anyway: bool) -> Result<(), String> {
+        let screens = self.screens.get().cloned().ok_or("the hub is still starting: retry")?;
+        let framed = row.live_stream_mode == Some(LiveStreamMode::Iframe);
+        // The address that takes input first: the agent never drives beside
+        // it.
+        if framed {
+            let ended = screens.revoke(row).await;
+            if anyway || ended.is_ok() {
+                self.live().entry(row.id.clone()).or_default().revoke_owed = ended.is_err();
+            }
+            match ended {
+                Ok(()) => {}
+                Err(why) if anyway => eprintln!("pill-hub: the addresses of a screen's viewer were not ended (asked again on each look): {}", session_error(&why)),
+                Err(why) => return Err(why),
+            }
+        }
+        match screens.control(row, ScreenController::Agent).await {
+            // One whose screens hold nobody back always says the agent.
+            Ok(control) if control.controller == ScreenController::Human && !anyway => return Err("the provider did not hand the screen back".into()),
+            Ok(_) => {}
+            Err(why) if anyway => eprintln!("pill-hub: a screen was not handed back at its provider: {}", session_error(&why)),
+            Err(why) => {
+                // Still the person's: with an address that takes input again.
+                if framed {
+                    let _ = self.screen_streamed(row, false).await;
+                }
+                return Err(why);
+            }
+        }
+        let mode = if framed { self.view_only_again(row).await } else { None };
+        if let Some(live) = self.live().get_mut(&row.id) {
+            live.elsewhere = false;
+        }
+        self.screen_said(row, ScreenSaid { controller: Some(ScreenController::Agent), mode, ..ScreenSaid::default() }).await
+    }
+
+    /// A framed screen whose every address ended, shown by a view-only one
+    /// again; else as pictures alone, which is given back to be written: the
+    /// ended address is shown to nobody.
+    async fn view_only_again(&self, row: &IntegrationSessionRow) -> Option<LiveStreamMode> {
+        let why = self.screen_streamed(row, true).await.err()?;
+        eprintln!("pill-hub: a screen is shown as pictures alone: {}", session_error(&why));
+        self.wipe_live_view(&row.id);
+        Some(LiveStreamMode::Frames)
+    }
+
+    /// A person took the screen over at its provider, by what it just said of
+    /// an input of the agent's, whose turn is still held: theirs in the row
+    /// too, and the agent held back, until the provider says otherwise.
+    async fn human_elsewhere(&self, row: &IntegrationSessionRow) {
+        {
+            let mut live = self.live();
+            let entry = live.entry(row.id.clone()).or_default();
+            (entry.elsewhere, entry.unpausable) = (true, false);
+        }
+        if let Err(err) = self.screen_said(row, ScreenSaid { controller: Some(ScreenController::Human), ..ScreenSaid::default() }).await {
+            eprintln!("pill-hub: who drives a screen was not kept: {err}");
+        }
+    }
+
+    /// A place for one VNC connection at a running screen shown by VNC.
+    pub async fn viewer(self: &Arc<Self>, id: &IntegrationSessionId) -> Result<(ViewerSeat, IntegrationSessionRow), NoSeat> {
+        let row = self.row(id).await.filter(|row| row.kind.sandbox_screen()).ok_or(NoSeat::NotFound)?;
+        if row.state != IntegrationSessionState::Active || self.stopping_now(id) {
+            return Err(NoSeat::Ended);
+        }
+        if row.live_stream_mode != Some(LiveStreamMode::Vnc) {
+            return Err(NoSeat::NotVnc);
+        }
+        let seat = {
+            let mut live = self.live();
+            let entry = live.entry(id.clone()).or_default();
+            entry.viewers += 1;
+            entry.there_at = Some(self.clock.now());
+            ViewerSeat { sessions: self.clone(), id: id.clone(), ending: entry.ending.subscribe() }
+        };
+        // Its stop begun, or its way of showing changed, as the seat was
+        // taken: not told of either, so asked again.
+        match self.row(id).await {
+            Some(now) if now.state == IntegrationSessionState::Active && !self.stopping_now(id) && now.live_stream_mode == Some(LiveStreamMode::Vnc) => Ok((seat, now)),
+            _ => {
+                drop(seat);
+                if self.row(id).await.is_none_or(|now| now.state.ended()) {
+                    self.live().remove(id);
+                }
+                Err(NoSeat::Ended)
+            }
+        }
+    }
+
+    /// Whether a person is at a screen now.
+    fn someone_there(&self, row: &IntegrationSessionRow) -> bool {
+        let viewers = self.live().get(&row.id).map_or(0, |live| live.viewers);
+        // The provider's own viewer says nothing to the hub: a screen that
+        // has the thread open stands for it.
+        let framed = row.live_stream_mode == Some(LiveStreamMode::Iframe);
+        viewers > 0 || (framed && row.thread_id.as_ref().is_some_and(|thread| self.lines.watching(thread)))
+    }
+
+    /// Each running screen a person has: renewed at the provider while they
+    /// are there, handed back once nobody was for [`HUMAN_AWAY_MS`]. One a
+    /// person took at the provider itself is only looked at, and the
+    /// agent's again once the provider says so. And each handed back whose
+    /// viewer's addresses were not ended: asked again.
+    pub async fn tend_screens(&self) {
+        let Some(screens) = self.screens.get().cloned() else { return };
+        let owed: HashSet<IntegrationSessionId> = self.live().iter().filter(|(_, live)| live.revoke_owed).map(|(id, _)| id.clone()).collect();
+        let tended = self.rows().await.into_iter().filter(|row| human_has(row) || (row.state == IntegrationSessionState::Active && owed.contains(&row.id)));
+        futures_util::future::join_all(tended.map(|row| self.tend_screen(screens.as_ref(), row))).await;
+    }
+
+    async fn tend_screen(&self, screens: &dyn ScreenProvider, row: IntegrationSessionRow) {
+        // Control is changing hands now: the next look.
+        let Ok(_turn) = self.turn_of(&row.id).0.try_write_owned() else { return };
+        // As it is now, not as it was listed.
+        let Some(row) = self.row(&row.id).await.filter(|row| row.state == IntegrationSessionState::Active && !self.stopping_now(&row.id)) else { return };
+        if !human_has(&row) {
+            return self.revoke_again(screens, &row).await;
+        }
+        let there = self.someone_there(&row);
+        let now = self.clock.now();
+        let (away, elsewhere, renews) = {
+            let mut live = self.live();
+            let entry = live.entry(row.id.clone()).or_default();
+            if there || entry.there_at.is_none() {
+                // Not known of this hub's life: from now.
+                entry.there_at = Some(now);
+            }
+            (now.saturating_sub(entry.there_at.unwrap_or(now)) >= HUMAN_AWAY_MS, entry.elsewhere, !entry.unpausable)
+        };
+        if elsewhere {
+            match screens.look(&row).await {
+                Ok(control) if control.controller == ScreenController::Agent => {
+                    if let Some(live) = self.live().get_mut(&row.id) {
+                        live.elsewhere = false;
+                    }
+                    if let Err(err) = self.screen_said(&row, ScreenSaid { controller: Some(ScreenController::Agent), ..ScreenSaid::default() }).await {
+                        eprintln!("pill-hub: who drives a screen was not kept: {err}");
+                    }
+                }
+                Ok(_) => {}
+                Err(why) => eprintln!("pill-hub: who drives a screen could not be read: {}", session_error(&why)),
+            }
+        } else if away {
+            if let Err(why) = self.give_to_agent(&row, true).await {
+                eprintln!("pill-hub: a screen nobody is at was not handed back: {}", session_error(&why));
+            }
+        } else if renews {
+            // Its provider's own hold lapses unless it is asked again. The
+            // agent is held back here either way.
+            match screens.control(&row, ScreenController::Human).await {
+                Ok(control) => {
+                    if let Some(live) = self.live().get_mut(&row.id) {
+                        live.unpausable = !control.agent_pausable;
+                    }
+                }
+                Err(why) => eprintln!("pill-hub: a person's hold of a screen was not renewed at its provider: {}", session_error(&why)),
+            }
+        }
+    }
+
+    /// The addresses of a screen's viewer that were not ended as the agent got
+    /// it back, asked to be again; ended, it is shown by a new view-only one.
+    async fn revoke_again(&self, screens: &dyn ScreenProvider, row: &IntegrationSessionRow) {
+        if !self.live().get(&row.id).is_some_and(|live| live.revoke_owed) {
+            return;
+        }
+        if let Err(why) = screens.revoke(row).await {
+            eprintln!("pill-hub: the addresses of a screen's viewer were not ended yet: {}", session_error(&why));
+            return;
+        }
+        if let Some(live) = self.live().get_mut(&row.id) {
+            live.revoke_owed = false;
+        }
+        if row.live_stream_mode != Some(LiveStreamMode::Iframe) {
+            return;
+        }
+        let mode = self.view_only_again(row).await;
+        if let Err(err) = self.screen_said(row, ScreenSaid { mode, ..ScreenSaid::default() }).await {
+            eprintln!("pill-hub: how a screen is shown was not kept: {err}");
         }
     }
 
@@ -1969,14 +2702,14 @@ fn simulator_status(answer: &Value) -> Option<String> {
 }
 
 /// A session's whole live view, held to its own provider's viewer: a Run
-/// Cloud simulator's signed one, a cloud browser's Browser Use's; a vault
-/// has none.
+/// Cloud simulator's signed one, a cloud browser's Browser Use's, a cloud
+/// sandbox's screen instabox.sh's; a vault has none.
 fn viewer_of(kind: IntegrationSessionKind, raw: &str) -> Option<Zeroizing<String>> {
     match kind {
         IntegrationSessionKind::RunCloudIos | IntegrationSessionKind::RunCloudAndroid => run_cloud_viewer_url(raw),
         IntegrationSessionKind::BrowserUseCloud => browser_use_viewer_url(raw),
-        // A sandbox screen's viewer is not taken yet: none is started here.
-        IntegrationSessionKind::VaultUnlock | IntegrationSessionKind::SandboxDesktop | IntegrationSessionKind::SandboxAndroid => None,
+        IntegrationSessionKind::SandboxDesktop | IntegrationSessionKind::SandboxAndroid => pill_proto::sandbox_viewer_url(raw),
+        IntegrationSessionKind::VaultUnlock => None,
     }
     .map(Zeroizing::new)
 }
@@ -2050,20 +2783,23 @@ pub fn error_message(answer: &Value) -> String {
 /// Why an active session is due a stop now, if it is: its thread archived
 /// or gone (`thread`: `Some(None)` gone), a metered one's thread asleep or
 /// parked, its hard limit (a vault's time) reached, or (metered) idle past
-/// its limit.
+/// its limit. A cloud sandbox's screen a person drives is in use, whatever
+/// the hub hears of it: never idle, nor let go as its thread sleeps; its
+/// hard limit holds.
 pub fn decide(row: &IntegrationSessionRow, thread: Option<Option<ThreadState>>, now: Millis) -> Option<IntegrationSessionStopReason> {
     if row.state != IntegrationSessionState::Active {
         return None;
     }
+    let driven = row.controller == Some(ScreenController::Human);
     match thread {
         Some(None | Some(ThreadState::Archived)) => return Some(IntegrationSessionStopReason::ThreadArchived),
-        Some(Some(ThreadState::Asleep | ThreadState::Parked)) if row.kind.metered() => return Some(IntegrationSessionStopReason::ThreadSettled),
+        Some(Some(ThreadState::Asleep | ThreadState::Parked)) if row.kind.metered() && !driven => return Some(IntegrationSessionStopReason::ThreadSettled),
         _ => {}
     }
     if row.expires_at.is_some_and(|at| now >= at) {
         return Some(IntegrationSessionStopReason::HardTtl);
     }
-    if row.kind.metered() && now >= row.last_activity_at.saturating_add(i64::try_from(row.idle_ttl_ms).unwrap_or(i64::MAX)) {
+    if row.kind.metered() && !driven && now >= row.last_activity_at.saturating_add(i64::try_from(row.idle_ttl_ms).unwrap_or(i64::MAX)) {
         return Some(IntegrationSessionStopReason::IdleTtl);
     }
     None
@@ -2265,7 +3001,8 @@ pub fn image_in_text(text: &str) -> Option<(String, String)> {
 /// remote-MCP engine (`stop_simulator`), a cloud browser closed by Agent
 /// Browser on the machine that keeps its key (`-p browser-use close`, the
 /// key read there and never here), a Bitwarden vault locked there
-/// (`bw lock`).
+/// (`bw lock`), a cloud sandbox's screen stopped at its provider, and the
+/// sandbox made for it destroyed.
 pub struct HubTeardown {
     pub way: Weak<WayIn>,
 }
@@ -2287,9 +3024,51 @@ impl SessionTeardown for HubTeardown {
                 }
                 IntegrationSessionKind::VaultUnlock if session.integration_id == BITWARDEN && session.node_id.is_some() => cli_stop(&way, session, BITWARDEN, &["lock".to_owned()]).await,
                 IntegrationSessionKind::VaultUnlock => Ok(Teardown::Stopped),
-                // Never said to be stopped: this hub starts none, so one
-                // found was a newer hub's, and may still run.
-                IntegrationSessionKind::SandboxDesktop | IntegrationSessionKind::SandboxAndroid => Err("this hub does not run sandbox screens: stop it at its provider".into()),
+                IntegrationSessionKind::SandboxDesktop | IntegrationSessionKind::SandboxAndroid => crate::sandbox_screens::tear_down(&way, session).await,
+            }
+        })
+    }
+}
+
+impl ScreenProvider for HubTeardown {
+    fn control<'a>(&'a self, session: &'a IntegrationSessionRow, to: ScreenController) -> BoxFuture<'a, Result<ScreenControl, String>> {
+        Box::pin(async move {
+            let way = self.way.upgrade().ok_or("the hub is stopping")?;
+            let provider = crate::sandbox_screens::provider_of(&way, session).await?;
+            way.places.sandboxes.screen_takeover(&provider, &session.provider_session_id, to).await.map_err(|e| e.message)
+        })
+    }
+
+    fn look<'a>(&'a self, session: &'a IntegrationSessionRow) -> BoxFuture<'a, Result<ScreenControl, String>> {
+        Box::pin(async move {
+            let way = self.way.upgrade().ok_or("the hub is stopping")?;
+            let provider = crate::sandbox_screens::provider_of(&way, session).await?;
+            // One that runs is left as it is, and says who drives it.
+            let now = way.places.sandboxes.screen_start(&provider, &session.provider_session_id, session.sandbox_os, (None, None)).await.map_err(|e| e.message)?;
+            Ok(ScreenControl { controller: now.controller, agent_pausable: now.agent_pausable })
+        })
+    }
+
+    fn stream<'a>(&'a self, session: &'a IntegrationSessionRow, view_only: bool) -> BoxFuture<'a, Result<Zeroizing<String>, String>> {
+        Box::pin(async move {
+            let way = self.way.upgrade().ok_or("the hub is stopping")?;
+            let provider = crate::sandbox_screens::provider_of(&way, session).await?;
+            way.places.sandboxes.screen_stream(&provider, &session.provider_session_id, view_only).await.map_err(|e| e.message)
+        })
+    }
+
+    fn revoke<'a>(&'a self, session: &'a IntegrationSessionRow) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let way = self.way.upgrade().ok_or("the hub is stopping")?;
+            let provider = crate::sandbox_screens::provider_of(&way, session).await?;
+            way.places.sandboxes.screen_stream_revoke(&provider, &session.provider_session_id).await.map_err(|e| e.message)
+        })
+    }
+
+    fn let_go_unused<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(way) = self.way.upgrade() {
+                crate::sandbox_screens::let_go_unused(&way).await;
             }
         })
     }
@@ -2487,6 +3266,8 @@ mod tests {
             height: None,
             controller: None,
             agent_paused: None,
+            sandbox_provider: None,
+            sandbox_made: None,
             created_rev: pill_proto::Revision(1),
             rev: pill_proto::Revision(1),
         }

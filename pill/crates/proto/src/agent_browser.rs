@@ -382,9 +382,11 @@ mod tests {
         assert_eq!(blocked_in_batch(&other, Some(b"x")), None, "Agent Browser's alone");
     }
 
-    /// Each was run at v0.45.0 under `strace`: the first started no process and
-    /// opened no socket. Of the rest, those its CLI takes started its service
-    /// or answer of one, and the others are not known.
+    /// The first were run at v0.45.0 under `strace`: none started a process or
+    /// opened a socket. The rest are refused, not all for what they do: some
+    /// start its service or answer of one, some are not known, and some start
+    /// nothing (`batch --help`, `--session a skills get core`) but are in no
+    /// form that is sure to.
     #[test]
     fn only_what_is_sure_to_open_no_browser_is_said_to() {
         let opens_none = |argv: &[&str]| AgentBrowserCall::opens_no_browser(&argv.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());

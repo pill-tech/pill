@@ -478,6 +478,63 @@ test("desktop: one Deliverable Surface across two panes: a file stays beside its
   }
 });
 
+test("desktop: a file over a pane: ⌘⌥] and ⌘⌥[ go into it, never the words behind it; one that comes over its pane takes no focus from outside it", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ hover: true, signal: t.signal });
+  try {
+    await app.until(`!!globalThis.__pill?.split`, 10_000);
+    const [a, b] = app.world.threads;
+    await goThread(app, a);
+    assert.equal(await app.run(`__pill.split.open(${J(b)}, __pill.the().row('thread', ${J(b)})?.project ?? null)`), true);
+    await app.until(`!!document.querySelector(${J(`${SECONDARY} .cmp [contenteditable=true], ${SECONDARY} .cmp textarea`)})`, 20_000);
+    const at = () => app.run(`(() => { const e = document.activeElement, p = e?.closest('.app.r27>.th.pane'); return { pane: p?.dataset.splitRole ?? null, on: e.matches('.dlp') ? 'file' : e.closest('.cmp') ? 'words' : e.matches('.sp-div') ? 'divider' : e.className || e.tagName, bar: document.querySelector('.sp-bar[data-active]')?.dataset.role ?? null }; })()`);
+    const mode = () => app.run(`document.querySelector(${J(`${SECONDARY}>.dlp`)})?.dataset.mode ?? null`);
+    const words = async (pane) => {
+      await app.run(`(document.querySelector(${J(`${pane} .cmp [contenteditable=true], ${pane} .cmp textarea`)}).focus(), true)`);
+      await wait(100);
+    };
+    const size = (width) => app.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+
+    await words(SECONDARY);
+    assert.equal(await app.run(`__pill.split.beside(${J(b)}, 'over.txt', 'Over the second pane')`), true);
+    await app.until(`document.querySelector(${J(`${SECONDARY}>.dlp`)})?.dataset.mode === 'over' && !!document.querySelector(${J(`${SECONDARY}>.dlp .dlv-close`)})`, 15_000);
+    await wait(300);
+    await words(PRIMARY);
+    assert.deepEqual(await at(), { pane: "primary", on: "words", bar: "primary" });
+    await key(app, "]", "BracketRight", 221, 1 | 2);
+    await wait(300);
+    assert.deepEqual(await at(), { pane: "secondary", on: "file", bar: "secondary" }, "into the file over the second pane");
+    // What is typed now goes to no one's message. Real keys: `Input.insertText` writes at the last caret, focused or not.
+    const type = async () => {
+      const q = { key: "q", code: "KeyQ", windowsVirtualKeyCode: 81 };
+      await app.send("Input.dispatchKeyEvent", { type: "keyDown", text: "q", ...q });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...q });
+      await wait(150);
+      return app.run(`[${J(PRIMARY)}, ${J(SECONDARY)}].map((p) => { const e = document.querySelector(p + ' .cmp [contenteditable=true], ' + p + ' .cmp textarea'); return (e.value ?? e.textContent).trim(); })`);
+    };
+    assert.deepEqual(await type(), ["", ""], "typed over the file, in no message box");
+    await key(app, "[", "BracketLeft", 219, 1 | 2);
+    await wait(300);
+    assert.deepEqual(await at(), { pane: "primary", on: "words", bar: "primary" }, "back into the first's words, nothing over them");
+    assert.deepEqual(await type(), ["q", ""], "and what is typed there is the first's");
+
+    // Wide enough for a file beside its thread in half the window, then narrowed: it comes over the second pane.
+    for (const [where, put] of [["words", () => words(PRIMARY)], ["divider", () => app.run(`(document.querySelector('.app.r27>.sp-div').focus(), true)`)]]) {
+      await size(2560);
+      await app.until(`document.querySelector(${J(`${SECONDARY}>.dlp`)})?.dataset.mode === 'beside'`, 10_000);
+      await wait(300);
+      await put();
+      assert.equal((await at()).on, where);
+      await size(1440);
+      await app.until(`document.querySelector(${J(`${SECONDARY}>.dlp`)})?.dataset.mode === 'over'`, 10_000);
+      await wait(300);
+      assert.equal(await mode(), "over");
+      assert.equal((await at()).on, where, "left where the reader has it");
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test("phone: never a split; a detached thread's pill floats above the dock, and Expand takes it back to the thread", { timeout: 240_000 }, async (t) => {
   const app = await openApp({ width: 390, height: 844, signal: t.signal });
   try {

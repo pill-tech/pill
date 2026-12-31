@@ -59,7 +59,7 @@ export const project = english("project", {
   "new.chooseIcon": "Choose an icon",
   "new.icon": "Icon",
   "w.chooseModel": "Choose a model",
-  "new.startsWith": "Starts with",
+  "new.team": "Team & models",
   "new.notCreatedShort": "Not created",
   "new.title": "New project",
   "new.withAgent": "Set up with an agent",

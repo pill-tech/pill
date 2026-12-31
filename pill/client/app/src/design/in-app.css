@@ -123,7 +123,7 @@ html[data-mode="paper"] {
   gap: 8px;
 }
 .iac-who.mid h1 {
-  font: 600 15px/20px var(--u-sans);
+  font: var(--u-t-bar);
 }
 
 /* ---- search ---- */

@@ -18,4 +18,5 @@ mod wiki;
 mod wiki_assets;
 mod wiki_incremental_refresh;
 mod wiki_move;
+mod wiki_repos;
 mod wiki_split;

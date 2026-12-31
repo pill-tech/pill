@@ -21,7 +21,7 @@ export type LineState = "offline" | "dialling" | "open" | "stopped";
 export interface LineOptions {
   url: string;
   /**
-   * What to send first on a new connection: the hello, then anything else (a frame, or one already encoded). `moved`:
+   * What to send first on a new connection: the hello (unless the socket said it already), then anything else (a frame, or one already encoded). `moved`:
    * the line moved onto it while open (`swap`), rather than dialled it after a drop.
    */
   greet(moved: boolean): Array<ClientFrame | Uint8Array<ArrayBuffer>>;
@@ -304,10 +304,15 @@ export class Line {
     if (moved) this.srtt = null;
     this.set("open");
     this.helloAt = null;
-    for (const frame of this.opts.greet(moved)) {
+    const frames = this.opts.greet(moved);
+    // Greeting it, this side let the line go (`restart`).
+    if (this.ws !== ws) return;
+    for (const frame of frames) {
       if (!(frame instanceof Uint8Array) && frame.t === "hello") this.helloAt = Date.now();
       this.sendOn(ws, frame);
     }
+    // Its hello went before the line was open (`RelaySocket.saidEarly`), so the welcome times nothing: a ping does.
+    if (this.helloAt === null && (ws as { saidEarly?: unknown }).saidEarly) this.ping(ws);
     this.keepAlive();
   }
 

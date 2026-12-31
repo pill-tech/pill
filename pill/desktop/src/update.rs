@@ -152,9 +152,31 @@ pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// The `User-Agent` of a shell that is no release: one built from source
+/// without `PILL_DESKTOP_VERSION`. `0.1.0` is the version `releases.pill.dev`
+/// leaves out of its counts, as it does `pill-hub`'s (`DEV_USER_AGENT` in
+/// `crates/hub/src/release.rs`).
+const DEV_USER_AGENT: &str = "pill-desktop/0.1.0";
+
 /// The `User-Agent` the shell sends where releases are published (the
-/// channel manifests and the desktop builds): `pill-desktop/<version>`, the
-/// release alone, as `pill-hub` sends its own (`release_user_agent` in
+/// channel manifests and the desktop builds): the release it was built as,
+/// or [`DEV_USER_AGENT`] when it is no release. [`current`], which updates
+/// are compared with, is the crate's version then.
+fn outbound_user_agent() -> String {
+    outbound_user_agent_for(option_env!("PILL_DESKTOP_VERSION"))
+}
+
+/// [`outbound_user_agent`] of a build `PILL_DESKTOP_VERSION` stamped, or did
+/// not (unset or empty).
+fn outbound_user_agent_for(stamped: Option<&str>) -> String {
+    match stamped {
+        Some(version) if !version.is_empty() => release_user_agent(version),
+        _ => DEV_USER_AGENT.to_owned(),
+    }
+}
+
+/// The `User-Agent` of a release: `pill-desktop/<version>`, the release
+/// alone, as `pill-hub` names its own (`release_user_agent` in
 /// `crates/hub/src/release.rs`, the same rules). A leading `v` or `V` goes,
 /// build metadata (`+…`) is dropped, and so is a commit in the pre-release
 /// (12 or more hex digits, either case, `git describe`'s `g` before them or
@@ -384,10 +406,10 @@ impl Source {
     }
 
     /// Every request to the release mirror (manifests, signatures, builds)
-    /// carries [`release_user_agent`] of [`current`].
+    /// carries [`outbound_user_agent`].
     fn agent(&self) -> ureq::Agent {
         ureq::AgentBuilder::new()
-            .user_agent(&release_user_agent(current()))
+            .user_agent(&outbound_user_agent())
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(60))
             .redirects(5)
@@ -2026,13 +2048,38 @@ pub(crate) mod tests {
         }
     }
 
-    /// This build's own version makes a good agent, and the agent the
-    /// mirror is reached with builds with it.
+    /// A shell built from source is no release, whatever the crate's
+    /// version says.
     #[test]
-    fn this_build_sends_its_release() {
-        let agent = release_user_agent(current());
-        assert!(agent.starts_with("pill-desktop/"), "{agent}");
-        assert!(Version::parse(agent.trim_start_matches("pill-desktop/")).is_ok(), "{agent}");
+    fn only_a_stamped_shell_names_its_release() {
+        for (stamped, agent) in [
+            (None, "pill-desktop/0.1.0"),
+            (Some(""), "pill-desktop/0.1.0"),
+            (Some("1.0.1"), "pill-desktop/1.0.1"),
+            (Some("1.0.2-redpill.3"), "pill-desktop/1.0.2-redpill.3"),
+            (Some("1.0.2-redpill.3+84ecce2ba9ab"), "pill-desktop/1.0.2-redpill.3"),
+        ] {
+            assert_eq!(outbound_user_agent_for(stamped), agent, "{stamped:?}");
+        }
+    }
+
+    /// This build sends its release when stamped, [`DEV_USER_AGENT`] when
+    /// not, and the agent the mirror is reached with builds with it. The
+    /// version updates are compared with stays the crate's own unstamped.
+    #[test]
+    fn this_build_sends_its_release_or_that_it_is_none() {
+        let expected = match option_env!("PILL_DESKTOP_VERSION") {
+            Some(version) if !version.is_empty() => {
+                assert_eq!(current(), version);
+                release_user_agent(version)
+            }
+            Some(_) => DEV_USER_AGENT.to_owned(),
+            None => {
+                assert_eq!(current(), env!("CARGO_PKG_VERSION"));
+                DEV_USER_AGENT.to_owned()
+            }
+        };
+        assert_eq!(outbound_user_agent(), expected);
         let _ = Source::default().agent();
     }
 

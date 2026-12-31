@@ -1350,11 +1350,11 @@ mod tests {
     }
 
     fn action(seq: u64, label: &str, state: ActionState) -> EntryFrame {
-        piece(seq, EntryBody::Action { label: label.into(), state, output: None, job: None, subagent: None, category: None, tool_id: Some("exec".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() })
+        piece(seq, EntryBody::Action { label: label.into(), state, output: None, job: None, subagent: None, category: None, tool_id: Some("exec".into()), visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() })
     }
 
     fn reading(seq: u64, path: &str) -> EntryFrame {
-        piece(seq, EntryBody::Action { label: format!("Read {path}"), state: ActionState::Done, output: None, job: None, subagent: None, category: Some(ActionCategory::Read), tool_id: Some("read_file".into()), visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() })
+        piece(seq, EntryBody::Action { label: format!("Read {path}"), state: ActionState::Done, output: None, job: None, subagent: None, category: Some(ActionCategory::Read), tool_id: Some("read_file".into()), visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() })
     }
 
     fn reply(seq: u64, text: &str) -> EntryFrame {
@@ -1508,7 +1508,7 @@ mod tests {
     /// action said again in place still replaces itself.
     #[test]
     fn another_kind_reusing_a_block_id_never_takes_a_replys_place() {
-        let ran = |seq, state| block(seq, 1, false, EntryBody::Action { label: "Ran the tests".into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() });
+        let ran = |seq, state| block(seq, 1, false, EntryBody::Action { label: "Ran the tests".into(), state, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() });
         let pieces = vec![
             block(1, 1, false, EntryBody::Text { text: "Built.".into() }),
             ran(2, ActionState::Running),
@@ -1533,8 +1533,8 @@ mod tests {
     /// at all. A reply its turn cut short is said so.
     #[test]
     fn a_block_in_several_pieces_is_carried_once_as_it_ended() {
-        let running = |seq| block(seq, 2, true, EntryBody::Action { label: "Ran the tests".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() });
-        let done = |seq| block(seq, 2, false, EntryBody::Action { label: "Ran the tests".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() });
+        let running = |seq| block(seq, 2, true, EntryBody::Action { label: "Ran the tests".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() });
+        let done = |seq| block(seq, 2, false, EntryBody::Action { label: "Ran the tests".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() });
         let handed = prepare(&[], &[], &handing(3, Some("a"), "b"), &Fit::budget(10_000), &none).entry;
         let failed_hand = prepare(&[], &[], &handing(4, Some("b"), "c"), &Fit::budget(10_000), &none).entry;
         let pieces = vec![

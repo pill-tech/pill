@@ -169,6 +169,28 @@ fn a_disconnect_purges_every_tagged_row_and_leaves_the_rest() {
     assert!(skipped(&w.hub(purge(None, None)).unwrap()));
 }
 
+/// Why a page was said to be stale, or its review mark withdrawn, may quote
+/// what it held: neither line keeps it past the page's purge.
+#[test]
+fn a_purge_scrubs_why_a_page_was_flagged_and_its_mark_withdrawn() {
+    let mut w = World::new();
+    let p = w.project("Launch");
+    let agent = World::agent(&w.thread(Some(&p), "Read the docs"));
+    let t0 = w.now;
+    let Command::WikiWrite(write) = page(&p, "figures", "Zephyrine figures.", None, vec![source(t0)]) else { unreachable!() };
+    w.ok(agent.clone(), Command::WikiWrite(WikiWrite { watch_paths: Some(vec!["src/".into()]), ..write }));
+    w.ok(agent.clone(), Command::WikiFlagStale(WikiFlagStale { project: Some(p.clone()), slug: "figures".into(), reason: "Zephyrine moved".into(), ..Default::default() }));
+    w.ok(agent.clone(), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { paths: vec!["src/a.rs".into()], ..Default::default() }));
+    w.ok(agent, Command::WikiClearReview(WikiClearReview { slug: Some("figures".into()), reason: Some("Zephyrine is elsewhere".into()), ..Default::default() }));
+    w.hub(purge(None, None)).unwrap();
+    let events = w.store.events_since(Revision::ZERO).unwrap();
+    assert!(events.iter().all(|event| !event.detail.to_string().contains("ephyrine")), "no event says its words");
+    for kind in [EventKind::WikiFlaggedStale, EventKind::WikiReviewCleared] {
+        let said = events.iter().find(|event| event.kind == kind).expect("its line stays");
+        assert_eq!(said.detail["reason"], RETENTION_REMOVED_LINE);
+    }
+}
+
 /// The hourly sweep takes only what was taken in at or before its cut-off,
 /// and a rewrite never moves a page's clock: its sources keep the earliest
 /// time per integration and profile.
@@ -1090,4 +1112,49 @@ fn an_escalations_note_a_waits_why_and_a_holds_reason_go_with_it() {
     assert!(!set.is_empty() && set.iter().all(|e| !e.detail.to_string().to_lowercase().contains("zephyrine")), "{set:?}");
     assert!(w.item(&parked).waits_on.iter().any(|wait| wait.on == WaitOn::Hold { hold: hold.clone() }), "what it parks stays parked");
     assert!(skipped(&w.hub(purge(None, None)).unwrap()), "nothing left to do");
+}
+
+/// `item.update`: a title or a body written after calling the integration
+/// tags its item, and a purge takes both and the title its event keeps. An
+/// edit that changes nothing, or that only clears the body, tags nothing.
+#[test]
+fn an_items_edited_title_and_body_go_with_it() {
+    let mut w = World::new();
+    let project = w.project("Aurora");
+    let outcome = w.outcome(&project, "Ship the launch");
+    let t0 = w.now;
+    let filed = |w: &mut World, title: &str| {
+        let mut file = item_under(&outcome, title);
+        file.body = "The first draft.".into();
+        w.file(w.member(), file).0
+    };
+    let update = |item: &ItemId, title: Option<&str>, body: Option<&str>| {
+        Command::ItemUpdate(ItemUpdate { retention_sources: vec![source(t0)], item: item.clone(), title: title.map(str::to_owned), body: body.map(str::to_owned), epoch: None })
+    };
+
+    let same = filed(&mut w, "Print the flyers");
+    assert!(skipped(&w.ok(w.member(), update(&same, Some("Print the flyers"), Some("The first draft.")))));
+    assert!(!tagged_item(&w, &same), "nothing was written");
+    w.ok(w.member(), update(&same, None, Some("")));
+    assert!(!tagged_item(&w, &same), "a cleared body has no words");
+
+    let retitled = filed(&mut w, "Order the paper");
+    w.ok(w.member(), update(&retitled, Some("Order the zephyrine paper"), None));
+    let specced = filed(&mut w, "Book the hall");
+    w.ok(w.member(), update(&specced, None, Some("Zephyrine wants the big hall.")));
+    for item in [&retitled, &specced] {
+        assert!(tagged_item(&w, item), "{item}");
+    }
+    assert_eq!(item_events(&w, &retitled, EventKind::ItemUpdated)[0].detail["title"], "Order the zephyrine paper");
+
+    let done = w.hub(purge(None, None)).unwrap();
+    assert_eq!(events_of(&done.events, EventKind::RetentionPurged)[0].detail["items"].as_u64(), Some(2));
+    for item in [&retitled, &specced] {
+        let row = w.item(item);
+        assert_eq!((row.title.as_str(), row.body.as_str()), (RETENTION_REMOVED_LINE, REDACTED_RECORD_TEXT));
+        for event in item_events(&w, item, EventKind::ItemUpdated) {
+            assert!(!event.detail.to_string().to_lowercase().contains("zephyrine"), "{}", event.detail);
+        }
+    }
+    assert_eq!(w.item(&same).title, "Print the flyers", "an untagged item stays");
 }

@@ -68,7 +68,7 @@ fn in_the_cloud(w: &mut World, thread: &ThreadId) {
                 name: Some("Cloud".into()),
                 credential: None,
                 fields: Some(SandboxFields::default()),
-                capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
+                capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }),
                 key: None,
                 setup_url: None,
                 tier: None,
@@ -98,7 +98,7 @@ fn hand_off(thread: &ThreadId, place: &PlaceId) -> Command {
 }
 
 fn run_on(thread: &ThreadId, node: &NodeId) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: Some(node.clone()), folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: Some(node.clone()), folder: None, if_allowed: false })
 }
 
 fn answer(ask: &Ask, value: AnswerValue) -> Command {

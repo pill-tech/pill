@@ -47,9 +47,10 @@ const docs = new WeakMap<object, string>();
  * Sends `html` to the frame `el` once its host page, loaded on `channel` (`frameSrc`), says it is ready from that
  * frame's own window; only once, whatever else is said, then calls `onHanded`. Returns a stop that hears no more (for a
  * frame taken down before it was ready). Set this up before the frame loads. A page still being made ready is a promise
- * of it (one that never fails): sent once both are, unless stopped by then.
+ * of it (one that never fails): sent once both are, unless stopped by then. A page that depends on when it is drawn (its
+ * theme) is a function: asked once, as the frame says it is ready, which a `loading="lazy"` one does only near the view.
  */
-export function handDoc(el: HTMLIFrameElement, channel: string, html: string | Promise<string>, ear: Ear = window, onHanded?: () => void): () => void {
+export function handDoc(el: HTMLIFrameElement, channel: string, html: string | Promise<string> | (() => string | Promise<string>), ear: Ear = window, onHanded?: () => void): () => void {
   let heard = false;
   let off = false;
   const stop = () => {
@@ -63,17 +64,19 @@ export function handDoc(el: HTMLIFrameElement, channel: string, html: string | P
     ear.removeEventListener("message", on);
     const give = (page: string) => {
       if (off || el.contentWindow !== win) return;
+      if (TESTING) docs.set(el, page);
       // The host page has an opaque origin: no target origin names it.
       win.postMessage(docMessage(channel, page), "*");
       onHanded?.();
     };
-    if (typeof html === "string") give(html);
-    else void html.then(give);
+    const page = typeof html === "function" ? html() : html;
+    if (typeof page === "string") give(page);
+    else void page.then(give);
   };
   ear.addEventListener("message", on);
   if (TESTING) {
     if (typeof html === "string") docs.set(el, html);
-    else void html.then((page) => docs.set(el, page));
+    else if (typeof html !== "function") void html.then((page) => docs.set(el, page));
   }
   return stop;
 }

@@ -110,17 +110,17 @@ const CLEAN_UP_AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
 const END_GRACE: Duration = Duration::from_secs(5);
 /// What a run ended for its time says of itself ([`timed_out`]).
 const TOOK_LONGER: &str = " took longer than ";
-/// How many commits a bridge may carry at most.
+/// How many commits a shallow checkout's bridge may carry at most.
 pub const BRIDGE_COMMITS_MOST: usize = 1000;
 /// How many commits an unshallowing bridge ([`Git::build_unshallow_bridge`])
-/// may carry at most: a checkout's whole history, its pack still held to
-/// the bridge's bytes and git's wait.
+/// may carry at most, and the hub's to a full checkout: a checkout's whole
+/// history, its pack still held to the bridge's bytes and git's wait.
 pub const UNSHALLOW_COMMITS_MOST: usize = 50_000;
 /// How many commits a full checkout reports it shares with origin.
 pub const KNOWN_COMMITS_MOST: usize = pill_proto::wire::GIT_HANDOFF_KNOWN_COMMITS_MOST;
 /// Why a full checkout that shares no commit with the hub's cache is not
 /// bridged: it is never made shallow instead.
-pub const FULL_UNKNOWN: &str = "this full checkout shares no fetched origin commit with the hub; run git fetch origin and retry branch_fetch";
+pub const FULL_UNKNOWN: &str = "this full checkout shares no fetched origin commit with the hub; fetch on a machine with origin credentials (git fetch origin) or start from a fresh checkout";
 /// The most a command's output is read into memory.
 const OUTPUT_MOST: usize = 256 << 20;
 /// The most of a command's error output kept.
@@ -682,9 +682,10 @@ pub struct BaseCheck {
     pub is_shallow: bool,
     pub shallow_roots: Vec<String>,
     /// Commits a full checkout holds with all their history that origin
-    /// has too (its `refs/remotes/origin/*` tips, and where its HEAD meets
-    /// origin's), at most [`KNOWN_COMMITS_MOST`]: what a bridge for it is
-    /// thinned against when its HEAD is its own.
+    /// has too (its `refs/remotes/origin/*` tips, what `git_fetch` landed
+    /// under `refs/pill/handoffs/`, and where its HEAD meets origin's), at
+    /// most [`KNOWN_COMMITS_MOST`]: what a bridge for it is thinned against
+    /// when its HEAD is its own.
     pub known_commits: Vec<String>,
     /// The prerequisites asked of it ([`Git::check_prerequisites`]) it does
     /// not hold as connected commits; empty when none were asked or none
@@ -2785,26 +2786,31 @@ impl Git {
             && self.git(dir, &["rev-list", "-n", "2", sha]).is_ok_and(|ran| ran.ok && ran.stderr.trim().is_empty())
     }
 
-    /// The commits a full checkout shares with origin: its
-    /// `refs/remotes/origin/*` tips, and where its HEAD meets `origin/HEAD`
-    /// (or the first of them), at most [`KNOWN_COMMITS_MOST`].
+    /// The commits a full checkout shares with origin, at most
+    /// [`KNOWN_COMMITS_MOST`]: first where its HEAD meets `origin/HEAD` (or
+    /// the newest of `refs/remotes/origin/*`), then by turns, newest first,
+    /// the tips of `refs/remotes/origin/*` (`origin/HEAD`'s before the
+    /// rest) and the commits `git_fetch` landed on its own refs
+    /// (`refs/pill/handoffs/commits/*`, `refs/pill/handoffs/origin/*`), so
+    /// that many of one never leave out the other. The rest of
+    /// `refs/pill/handoffs/` holds handoffs, which origin may lack: never
+    /// named.
     fn known_commits(&self, root: &Path, head: Option<&str>) -> Result<Vec<String>, String> {
-        let tips = self.git_ok(root, &["for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"])?.text();
-        let mut known: Vec<String> = Vec::new();
-        for sha in tips.lines().map(str::trim).filter(|sha| check_commit_sha(sha).is_ok()) {
-            if !known.iter().any(|k| k == sha) {
-                known.push(sha.to_owned());
-            }
+        let tips = |under: &[&str]| -> Result<Vec<String>, String> {
+            let mut args = vec!["for-each-ref", "--sort=-committerdate", "--format=%(if:equals=commit)%(objecttype)%(then)%(objectname)%(end)"];
+            args.extend_from_slice(under);
+            Ok(self.git_ok(root, &args)?.text().lines().map(str::trim).filter(|sha| check_commit_sha(sha).is_ok()).map(str::to_owned).collect())
+        };
+        let mut origin = tips(&["refs/remotes/origin/"])?;
+        let fetched = tips(&["refs/pill/handoffs/commits/", "refs/pill/handoffs/origin/"])?;
+        if let Some(default) = self.resolve(root, "refs/remotes/origin/HEAD") {
+            origin.insert(0, default);
         }
-        if let Some(head) = head {
-            let meet = self.resolve(root, "refs/remotes/origin/HEAD").or_else(|| known.first().cloned());
-            if let Some(merge) = meet.and_then(|tip| self.merge_base(root, &tip, head)) {
-                // Where HEAD meets origin is the likeliest shared commit:
-                // always first, so a cut to the most never drops it.
-                known.retain(|sha| *sha != merge);
-                known.insert(0, merge);
-            }
-        }
+        // Where HEAD meets origin is the likeliest shared commit: always
+        // first, so a cut to the most never drops it.
+        let meet = head.zip(origin.first()).and_then(|(head, tip)| self.merge_base(root, tip, head));
+        let turns = (0..origin.len().max(fetched.len())).flat_map(|n| [origin.get(n), fetched.get(n)]).flatten().cloned();
+        let mut known = unique(&meet.into_iter().chain(turns).collect::<Vec<_>>());
         known.truncate(KNOWN_COMMITS_MOST);
         Ok(known)
     }
@@ -4632,10 +4638,14 @@ impl Git {
                     line.trim().chars().take(120).collect::<String>()
                 ));
             }
-            self.no_ai_attribution_with(dir, commit, &format!("tags/{tag}"), false)?;
         }
+        // Read before the commit's history is: it is held to origin's default
+        // branch, which the cache may not have heard yet.
         let remote_ref = format!("refs/tags/{tag}");
         let refs = self.ls_remote(dir, remote, true, true)?;
+        if options.no_ai_attribution {
+            self.no_ai_attribution_tag(dir, commit, &tag)?;
+        }
         if let Some(there) = refs.get(&remote_ref) {
             return Err(format!("origin has tag `{tag}` already (at {}): a tag is never overwritten; delete it first (git_tag action delete), then push it again", &there.commit()[..12]));
         }
@@ -4763,7 +4773,7 @@ impl Git {
         let max_commits = limits.max_commits;
         let targets = unique(targets);
         if targets.is_empty() {
-            return Err("there is nothing between the receiver and the handoff's base to bridge".into());
+            return Err(NOTHING_BETWEEN.into());
         }
         for t in &targets {
             check_commit_sha(t)?;
@@ -4788,17 +4798,20 @@ impl Git {
             if against.is_empty() {
                 return Err(FULL_UNKNOWN.to_owned());
             }
-            let mut args = vec!["rev-list".to_owned(), "--parents".to_owned()];
-            args.extend(targets.iter().cloned());
-            args.extend(against.iter().map(|sha| format!("^{sha}")));
-            let set = self.commits_of(cache, &args, max_commits, true)?;
             let revs: String = targets.iter().map(|t| format!("{t}\n")).chain(against.iter().map(|sha| format!("^{sha}\n"))).collect();
+            let count = self.count_commits(cache, &revs, max_commits, "bridge")?;
+            if count == 0 {
+                return Err(NOTHING_BETWEEN.into());
+            }
+            if count > max_commits {
+                return Err(full_too_far(max_commits));
+            }
             let packs = match self.pack_one(cache, &["--revs", "--thin"], &revs, limits.max_pack_bytes, out)? {
                 Some(pack) => vec![pack],
                 None if limits.max_packs <= 1 => return Err(past_one_pack(limits.max_pack_bytes)),
                 None => self.pack_several(cache, &["--revs"], &revs, self.disk_usage(cache, &revs), limits, packs_dir)?,
             };
-            return Ok(BridgePlan::of(packs, Vec::new(), Vec::new(), set.len(), false));
+            return Ok(BridgePlan::of(packs, Vec::new(), Vec::new(), count, false));
         }
         // A boundary commit the receiver names but is itself asked for (a
         // target), or the base it says it lacks, is not held: an older node
@@ -4859,9 +4872,9 @@ impl Git {
                 // bridged through it.
                 alone = true;
                 primary_alone = true;
-                within(self.rev_list(cache, &one_commit(t))?, max_commits, false)?
+                within(self.rev_list(cache, &one_commit(t))?, max_commits)?
             } else if is_primary(t) {
-                within(set, max_commits, false)?
+                within(set, max_commits)?
             } else if past {
                 // A prerequisite beside the base that would take the bridge
                 // past what it carries (an old merge parent, far below the
@@ -4869,9 +4882,9 @@ impl Git {
                 // alone, as a new shallow root: the bundle still verifies
                 // and fetches.
                 alone = true;
-                within(self.rev_list(cache, &one_commit(t))?, max_commits, false)?
+                within(self.rev_list(cache, &one_commit(t))?, max_commits)?
             } else if set.is_empty() {
-                return Err("there is nothing between the receiver and the handoff's base to bridge".into());
+                return Err(NOTHING_BETWEEN.into());
             } else {
                 set
             };
@@ -4881,7 +4894,7 @@ impl Git {
             merged.extend(part);
         }
         if merged.len() > max_commits {
-            return Err(too_far(merged.len(), max_commits, false));
+            return Err(too_far(merged.len(), max_commits));
         }
         let in_set: HashSet<&str> = merged.keys().map(String::as_str).collect();
         let held_set: HashSet<&str> = held.iter().map(String::as_str).collect();
@@ -5273,11 +5286,7 @@ impl Git {
         let count = if tips.is_empty() {
             0
         } else {
-            let counted = self.run(Some(cache), &[OsString::from("rev-list"), OsString::from("--count"), OsString::from(format!("--max-count={}", max_commits.saturating_add(1))), OsString::from("--stdin")], Input::Bytes(revs.clone().into_bytes()), Output::Capture, &[], false)?;
-            if !counted.ok {
-                return Err(format!("the history to unshallow could not be counted: {}", said(&counted.stderr)));
-            }
-            counted.line().parse::<usize>().map_err(|_| format!("git rev-list counted no commits: {}", counted.line()))?
+            self.count_commits(cache, &revs, max_commits, "unshallow")?
         };
         if count <= max_commits {
             // Sized first, in a moment, from what the cache holds on disk: a
@@ -5295,6 +5304,18 @@ impl Git {
         // Counted from here: the boundary's parents are judged under the
         // cache's lock too, before any pack is cut.
         self.deepen_unshallow(cache, &targets, &held, receiver, base, limits, out, packs_dir, Tries::new(self.wait))
+    }
+
+    /// How many commits `revs` (one a line, `^` before those left out) name
+    /// in `cache`, counted no further than one past `most`: the history to
+    /// `what`, when git cannot say.
+    fn count_commits(&self, cache: &Path, revs: &str, most: usize, what: &str) -> Result<usize, String> {
+        let most = format!("--max-count={}", most.saturating_add(1));
+        let counted = self.run(Some(cache), &os(&["rev-list", "--count", &most, "--stdin"]), Input::Bytes(revs.as_bytes().to_vec()), Output::Capture, &[], false)?;
+        if !counted.ok {
+            return Err(format!("the history to {what} could not be counted: {}", said(&counted.stderr)));
+        }
+        counted.line().parse::<usize>().map_err(|_| format!("git rev-list counted no commits: {}", counted.line()))
     }
 
     /// What a history's objects take on disk in `cache`, from `revs` (one
@@ -5716,12 +5737,6 @@ impl Git {
             })
             .collect())
     }
-
-    /// Each commit `rev-list --parents` lists, with its parents; refused
-    /// past `most`.
-    fn commits_of(&self, cache: &Path, args: &[String], most: usize, full: bool) -> Result<Vec<(String, Vec<String>)>, String> {
-        within(self.rev_list(cache, args)?, most, full)
-    }
 }
 
 impl BridgePlan {
@@ -6053,13 +6068,14 @@ fn base_not_on_origin(need: &str) -> String {
     )
 }
 
-/// A set of commits a bridge carries, refused past `most` or empty.
-fn within(set: Vec<(String, Vec<String>)>, most: usize, full: bool) -> Result<Vec<(String, Vec<String>)>, String> {
+/// A set of commits a shallow receiver's bridge carries, refused past
+/// `most` or empty.
+fn within(set: Vec<(String, Vec<String>)>, most: usize) -> Result<Vec<(String, Vec<String>)>, String> {
     if set.len() > most {
-        return Err(too_far(set.len(), most, full));
+        return Err(too_far(set.len(), most));
     }
     if set.is_empty() {
-        return Err("there is nothing between the receiver and the handoff's base to bridge".into());
+        return Err(NOTHING_BETWEEN.into());
     }
     Ok(set)
 }
@@ -6087,11 +6103,18 @@ fn reachable<'a>(commits: &'a BTreeMap<String, Vec<String>>, cut: &HashSet<&str>
     seen
 }
 
-/// Why a bridge of `commits` is refused past `most`.
-fn too_far(commits: usize, most: usize, full: bool) -> String {
-    // A full checkout catches up by fetching; a shallow one is made anew.
-    let advice = if full { "run git fetch origin and retry branch_fetch" } else { "start from a newer checkout" };
-    format!("the receiver is {commits} commits from the handoff's base, past the {most} the hub bridges: {advice}")
+/// Why a bridge with no commit to carry is not cut.
+const NOTHING_BETWEEN: &str = "there is nothing between the receiver and the handoff's base to bridge";
+
+/// Why a shallow receiver's bridge of `commits` is refused past `most`.
+fn too_far(commits: usize, most: usize) -> String {
+    format!("the receiver is {commits} commits from the handoff's base, past the {most} the hub bridges: run git_fetch with unshallow: true, or start from a newer checkout")
+}
+
+/// Why a full receiver's bridge is refused past `most`: its commits are
+/// counted no further ([`Git::count_commits`]).
+fn full_too_far(most: usize) -> String {
+    format!("the receiver is more than {most} commits from the handoff's base, the most the hub bridges: fetch on a machine with origin credentials (git fetch origin), or start from a newer checkout")
 }
 
 /// `rev-list` of a commit alone, with its parents.

@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 
 use pill_proto::wire::{Applied, CancelToolCall, HubFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec, ToolsOrder, TOOL_RESULT_IMAGES_FEATURE};
 use pill_proto::command::{AskWithdraw, IntegrationChoose};
-use pill_proto::{registry, Actor, Ask, AskState, Command, CommandSpec, ConnectionId, GitAccountId, NodeId, Rejected, ThreadId};
+use pill_proto::{registry, Actor, Ask, AskState, Command, CommandSpec, ConnectionId, GitAccountId, NodeId, Rejected, SandboxProviderId, ThreadId};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -994,8 +994,8 @@ fn for_read_threads(read: &str, args: &Value) -> Value {
 /// A field that takes one of some words, as a string `enum` of every word
 /// it takes (each `const` or `enum` word anywhere in it, through `$ref`s to
 /// `defs`), with the field's own description (`own`, as written: a compacted
-/// field may say its type's too, [`said_by_its_place`]) and nothing each word
-/// or their type says.
+/// field may say its type's too, [`said_by_its_place`]; its first paragraph
+/// alone, as every field's) and nothing each word or their type says.
 fn words_alone(field: &Value, defs: &Value, own: Option<&Value>) -> Value {
     fn gather(schema: &Value, defs: &Value, words: &mut Vec<Value>, seen: &mut HashSet<String>) {
         match schema {
@@ -1038,7 +1038,7 @@ fn words_alone(field: &Value, defs: &Value, own: Option<&Value>) -> Value {
     out.insert("type".into(), json!("string"));
     out.insert("enum".into(), Value::Array(words));
     if let Some(said) = own.and_then(Value::as_str).filter(|said| !said.trim().is_empty()) {
-        out.insert("description".into(), Value::String(one_line(said)));
+        out.insert("description".into(), Value::String(first_paragraph(said)));
     }
     Value::Object(out)
 }
@@ -1051,6 +1051,16 @@ fn without_properties(input: &mut Value, gone: &[&str]) {
     }
     if let Some(Value::Array(required)) = input.get_mut("required") {
         required.retain(|name| !name.as_str().is_some_and(|name| gone.contains(&name)));
+    }
+}
+
+/// [`without_properties`] of every object `input` describes, however deep.
+fn without_properties_anywhere(input: &mut Value, gone: &[&str]) {
+    without_properties(input, gone);
+    match input {
+        Value::Object(fields) => fields.values_mut().for_each(|field| without_properties_anywhere(field, gone)),
+        Value::Array(items) => items.iter_mut().for_each(|item| without_properties_anywhere(item, gone)),
+        _ => {}
     }
 }
 
@@ -1303,6 +1313,7 @@ const CURATED: &[(&str, &str)] = &[
     ("item_hold", "Change who holds a task"),
     ("item_wait", "Make a task wait"),
     ("item_stuck", "Mark a task stuck"),
+    ("item_update", "Update a task's title or body"),
     ("item_rank", "Move a task within its outcome"),
     ("item_park", "Park a task"),
     ("item_resume", "Resume a parked task"),
@@ -1457,6 +1468,7 @@ const CURATED: &[(&str, &str)] = &[
     ("wiki_review_start", "Start a wiki review"),
     ("wiki_review_schedule_set", "Schedule wiki reviews"),
     ("wiki_check_watch_paths", "Check Wiki docs for changed files"),
+    ("wiki_clear_review", "Withdraw a Wiki doc's review mark"),
     ("wiki_move", "Move a Wiki doc"),
     ("wiki_split", "Split a Wiki doc"),
     ("wiki_asset_upload", "Upload a wiki picture"),
@@ -1498,6 +1510,7 @@ const CURATED: &[(&str, &str)] = &[
     ("sidebar_page_store_set", "Update a View's store"),
     ("sidebar_page_dataset_put", "Update a View's data"),
     ("sidebar_page_badge_set", "Set a View's badge"),
+    ("sidebar_page_customize", "Change a View's settings"),
     ("sidebar_page_guide", "Read the View guide"),
     ("sidebar_page_list", "List Views"),
     ("sidebar_page_read", "Read a View"),
@@ -1956,6 +1969,96 @@ pub(crate) async fn job_node_named(record: &crate::record::Record, thread: &Thre
     }
 }
 
+/// The sandbox provider `tool` names in its arguments, and how a refusal
+/// says the field: a `job_start`'s in its `sandbox`, a sandbox read's own.
+fn sandbox_provider_field<'a>(tool: &str, arguments: &'a mut Value) -> Option<(&'static str, &'a mut Value)> {
+    match tool {
+        "job_start" => Some(("sandbox.provider", arguments.get_mut("sandbox")?.get_mut("provider")?)),
+        "sandboxes_list" | "sandbox_preview" | "sandbox_destroy" => Some(("provider", arguments.get_mut("provider")?)),
+        _ => None,
+    }
+}
+
+/// The providers of `providers` that `asked` names, in any case: those
+/// whose name, or integrated provider's own id (`boat.dev`), it is; only
+/// where there is none, those it shortens (that id's or name's part before
+/// its first dot) or whose name it is but for how its words are parted
+/// (`home-sandbox`).
+fn sandbox_providers_like<'a>(providers: &'a [pill_proto::SandboxProvider], asked: &str) -> Vec<&'a pill_proto::SandboxProvider> {
+    fn folded(text: &str) -> String {
+        text.trim().to_lowercase()
+    }
+    fn stem(text: &str) -> Option<&str> {
+        text.split_once('.').map(|(stem, _)| stem.trim())
+    }
+    fn slug(text: &str) -> String {
+        text.split(|c: char| c == '-' || c == '_' || c.is_whitespace()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-")
+    }
+    let asked = folded(asked);
+    // A custom one's `plugin` is a path on the hub: never a name of it.
+    let known = |p: &pill_proto::SandboxProvider| (folded(&p.name), (p.kind == pill_proto::SandboxKind::Integrated).then(|| folded(&p.plugin)));
+    let exact: Vec<_> = providers
+        .iter()
+        .filter(|p| {
+            let (name, plugin) = known(p);
+            name == asked || plugin.as_deref() == Some(asked.as_str())
+        })
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    let words = slug(&asked);
+    providers
+        .iter()
+        .filter(|p| {
+            let (name, plugin) = known(p);
+            stem(&name) == Some(asked.as_str()) || plugin.as_deref().and_then(stem) == Some(asked.as_str()) || (!words.is_empty() && slug(&name) == words)
+        })
+        .collect()
+}
+
+/// The sandbox provider a `job_start` (`sandbox.provider`) or a sandbox
+/// read (`provider`) names, when it does by a name
+/// ([`sandbox_providers_like`]) or as a target says it (`sandbox:<id>`):
+/// made that provider's id, of those the calling thread's work reaches. An
+/// id is left for the record, or the read, to weigh. A name no reachable
+/// provider has, or several have, is refused, naming only providers it
+/// reaches: never one across a sealed wall.
+pub(crate) async fn sandbox_provider_named(record: &crate::record::Record, thread: &ThreadId, tool: &str, arguments: &mut Value) -> Result<(), String> {
+    const TARGET: &str = "sandbox:";
+    let Some((field, given)) = sandbox_provider_field(tool, arguments) else { return Ok(()) };
+    let Some(asked) = given.as_str().map(str::trim).map(str::to_owned) else { return Ok(()) };
+    if asked.is_empty() {
+        return Err(format!("`{field}` names no provider: give a provider's `sbx_` id or name, or leave it out"));
+    }
+    let of_target = asked.get(..TARGET.len()).filter(|start| start.eq_ignore_ascii_case(TARGET)).map(|_| asked[TARGET.len()..].trim());
+    if let Ok(id) = SandboxProviderId::parse(of_target.unwrap_or(&asked)) {
+        *given = json!(id);
+        return Ok(());
+    }
+    let of = thread.clone();
+    let reached = record
+        .read(move |store| {
+            let Some(row) = store.find::<pill_proto::Thread>(of.as_str())? else { return Ok(Vec::new()) };
+            let reaching = crate::reach::reaching(store, &row)?;
+            let mut providers = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+            providers.retain(|p| pill_proto::targets::provider_covers(Some(&reaching), p));
+            Ok(providers)
+        })
+        .await
+        .map_err(|err| format!("the hub could not look up sandbox providers just now: {err}"))?;
+    let listed = |of: &[&pill_proto::SandboxProvider]| of.iter().map(|p| format!("{} ({})", p.name, p.id)).collect::<Vec<_>>().join(", ");
+    match sandbox_providers_like(&reached, &asked).as_slice() {
+        [one] => {
+            *given = json!(one.id);
+            Ok(())
+        }
+        [] if reached.is_empty() => Err(format!("No sandbox provider is named `{asked}`, and this thread reaches none")),
+        [] => Err(format!("No sandbox provider is named `{asked}`: pass an `sbx_` id or one of {}, or leave it out for the default", listed(&reached.iter().collect::<Vec<_>>()))),
+        many => Err(format!("Several sandbox providers match `{asked}`: pass an `sbx_` id, one of {}", listed(many))),
+    }
+}
+
 /// The least and most a `job_start` waits for its job's end (`wait_ms`).
 pub const JOB_WAIT_LEAST: std::time::Duration = std::time::Duration::from_secs(5);
 pub const JOB_WAIT_MOST: std::time::Duration = std::time::Duration::from_secs(600);
@@ -1968,7 +2071,7 @@ pub fn with_job_wait(input: &mut Value, tool: &str) {
         return;
     }
     let Some(properties) = input.as_object_mut().and_then(|schema| schema.get_mut("properties")).and_then(Value::as_object_mut) else { return };
-    properties.insert("wait_ms".into(), json!({ "type": "integer", "description": "Wait up to this long for its end, 5000 to 600000 ms (0, default: answer at once). Never stops it." }));
+    properties.insert("wait_ms".into(), json!({ "type": "integer", "description": "Wait up to this long for its end, 5000-600000 ms (0, default: answer at once). Never stops it." }));
 }
 
 /// Why a `job_start` that asked to wait was not waited on: the job is
@@ -2141,6 +2244,11 @@ pub fn hub_tools(only: Option<&[String]>) -> Vec<ToolSpec> {
     // `tool_find`; each the one entry for the setting it sends
     // (`pill_proto::SENT_THROUGH_HUB_TOOLS`).
     tools.extend(crate::sign_in_tools::specs().into_iter().filter(|tool| only.is_none_or(|only| named(only, crate::sign_in_tools::configured_name(&tool.name)))));
+    // A cloud sandbox's screen, started, driven and stopped
+    // (`crate::sandbox_screens`): never core, found with `tool_find`, never
+    // a contact's conversation's ([`allowed`]) nor a reader's, and only on a
+    // hub that offers them ([`Catalog::without_sandbox_screens`]).
+    tools.extend(crate::sandbox_screens::specs().into_iter().filter(|tool| only.is_none_or(|only| named(only, &tool.name.replacen("sandbox_screen_", "sandbox.screen_", 1)))));
     // Pill's built-in workflow guides, read on demand
     // (`crate::workflow_guides`): never core, found with `tool_find`,
     // never a contact's conversation's ([`allowed`]).
@@ -2659,6 +2767,7 @@ pub const WORKER_TOOLS: &[&str] = &[
     "item_renew",
     "item_close",
     "item_stuck",
+    "item_update",
     "item_file",
     "item_hold",
     "item_release",
@@ -2726,6 +2835,7 @@ pub const WORKER_TOOLS: &[&str] = &[
     "wiki_flag_stale",
     "wiki_verify",
     "wiki_check_watch_paths",
+    "wiki_clear_review",
     "wiki_asset_upload",
     "wiki_asset_list",
     // A wiki picture seen, one of a wiki it may read alone (a reader's and
@@ -2752,6 +2862,7 @@ pub const WORKER_TOOLS: &[&str] = &[
     "sidebar_page_store_set",
     "sidebar_page_dataset_put",
     "sidebar_page_badge_set",
+    "sidebar_page_customize",
     "sidebar_page_action_preflight",
     // Pill's built-in workflow guides, read on demand
     // (`crate::workflow_guides`): never core, found with `tool_find`.
@@ -2950,6 +3061,11 @@ pub const WORKER_TOOLS: &[&str] = &[
     crate::git_handoff::REMOTE_REFS,
     crate::git_handoff::GIT_FETCH,
     crate::git_handoff::GIT_TAG,
+    // A cloud sandbox's screen (`crate::sandbox_screens`), its own alone:
+    // none core, each found with `tool_find`.
+    crate::sandbox_screens::START,
+    crate::sandbox_screens::ACTION,
+    crate::sandbox_screens::STOP,
     // `pill.link` cards and previews (`crate::cards`): a public link is
     // held to the member's word or blanket approval by the hub.
     crate::cards::CREATE,
@@ -3353,6 +3469,11 @@ pub const READS_ONLY_HELD: &[&str] = &[
     crate::integrations::media_render::START_TOOL,
     crate::integrations::media_render::UPDATE_TOOL,
     crate::integrations::media_render::CANCEL_TOOL,
+    // Nor starts, drives or stops a cloud sandbox's screen: a sandbox is
+    // made and billed for it.
+    crate::sandbox_screens::START,
+    crate::sandbox_screens::ACTION,
+    crate::sandbox_screens::STOP,
     // Nor saves or removes a prompt snippet: it reads them
     // (`record_rows`), and the record refuses it too.
     "snippet_save",
@@ -3364,7 +3485,13 @@ pub const READS_ONLY_HELD: &[&str] = &[
     // (`sidebar_page_contract_store_list`), and `view_contracts` refuses
     // it too.
     "sidebar_page_contract_store_upsert",
+    // Nor does it edit an item's title or body (`item.update`): it still
+    // claims, renews, says stuck and closes the items it works.
+    "item_update",
 ];
+
+/// Why a thread that only reads is refused `item_update`.
+pub const READS_ONLY_ITEM_UPDATE_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may read items, never edit an item's title or body"}"#;
 
 /// What a thread in an Isolated VM (`file_write::runs_in_vm`) is never
 /// offered, though its kind of caller is: whatever reads, writes, searches
@@ -3571,6 +3698,9 @@ const LOGIN_FILL_ON_ITS_SITES: &str = "Type one field of a vaulted login (userna
 /// The tool that sets a View's badge, a thread's only on a hub that offers
 /// them ([`Catalog::without_view_badges`]).
 const VIEW_BADGE_TOOL: &str = "sidebar_page_badge_set";
+/// The tool that changes a View's settings, a thread's only on a hub that
+/// offers them ([`Catalog::without_view_customize`]).
+const VIEW_CUSTOMIZE_TOOL: &str = "sidebar_page_customize";
 /// The tools that give a View its icon.
 const VIEW_ICON_TOOLS: [&str; 2] = ["sidebar_page_upsert", "sidebar_page_update_meta"];
 /// The most changes `settings_propose` says it takes, and where, on a hub
@@ -3581,6 +3711,10 @@ const SINGLE_PROJECT_CHANGES_MOST: usize = 12;
 /// and where bundles across projects are not.
 const CROSS_PROJECT_SAID: &str = "1 to 32 changes, in one or more projects, the workspace, or both.";
 const SINGLE_PROJECT_SAID: &str = "All in one project, or all outside projects.";
+/// What `job_start` says of a sandbox's `os`: as offered, and where Windows
+/// and Android are not ([`Catalog::without_sandbox_screens`]).
+const OS_SAID: &str = "macos, windows, android; unset: Linux.";
+const OS_SAID_WITHOUT_SCREENS: &str = "`macos` where allowed; unset: Linux.";
 /// What both say of an icon of the View's own.
 const VIEW_ICON_SAID: &str = " Pick a fitting icon: a service's brand or your own file (`custom_icon`), else a standard `icon`.";
 
@@ -3615,6 +3749,10 @@ pub const SAVE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this
 /// is a live public capability, never a reader's to mint.
 pub const DOWNLOAD_LINK_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it makes no download link; read the file where it is (`attachment_file`, `files_read_from_node`), or flag the link it needs to your own Hive (ask_raise or board_post)"}"#;
 
+/// Why a thread that only reads is refused a cloud sandbox's screen
+/// (`crate::sandbox_screens`).
+pub const SCREENS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it starts and drives no cloud sandbox's screen; flag what it needs to your own Hive (ask_raise or board_post)"}"#;
+
 /// What a thread that only reads is told when it calls a tool in
 /// [`READS_ONLY_HELD`]: [`READS_ONLY_REFUSED`] for a deliverable tool
 /// (`deliverable_*`) alone, each other change its own words.
@@ -3641,6 +3779,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         FILES_WRITE_READS_ONLY_REFUSED
     } else if crate::integrations::media_render::WRITE_TOOLS.contains(&tool) {
         RENDER_READS_ONLY_REFUSED
+    } else if crate::sandbox_screens::is_tool(tool) {
+        SCREENS_READS_ONLY_REFUSED
     } else if tool == crate::vault_store::TOOL {
         VAULT_READS_ONLY_REFUSED
     } else if tool == "thread_rewind" {
@@ -3649,6 +3789,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         KEPT_ROWS_READS_ONLY_REFUSED
     } else if SNIPPET_TOOLS.contains(&tool) {
         SNIPPETS_READS_ONLY_REFUSED
+    } else if tool == "item_update" {
+        READS_ONLY_ITEM_UPDATE_REFUSED
     } else {
         READS_ONLY_REFUSED
     }
@@ -4368,6 +4510,7 @@ pub const OWN_PROJECT_ONLY: &[&str] = &[
     "wiki_asset_save",
     "wiki_asset_upload",
     "wiki_check_watch_paths",
+    "wiki_clear_review",
     "wiki_flag_stale",
     "wiki_history",
     "wiki_index",
@@ -4414,7 +4557,7 @@ pub fn held_to(list: Vec<ToolSpec>, caller: &AssistantCaller) -> Vec<ToolSpec> {
 /// name, as calling it would ([`TOOL_RUN`]): read as the node reads them
 /// ([`pill_proto::tool_run`]).
 pub use pill_proto::tool_run::{normalized_name, FIND_NAMES, RUN_DEPTH, RUN_NAMES, TOOL_FIND, TOOL_RUN};
-use pill_proto::tool_run::{reads_from_folder, run_shape, Shape};
+use pill_proto::tool_run::{reads_from_folder, run_shape, through_view, Shape};
 /// The two tools of the tiered surface, made here rather than from the
 /// record's commands and reads.
 pub const META_TOOLS: &[&str] = &[TOOL_FIND, TOOL_RUN];
@@ -6260,7 +6403,8 @@ fn asks_to_wait(args: &Value) -> bool {
 /// `thread_ask_peer`, a git handoff or origin call, a sign-in the hub runs,
 /// started or finished, a file carried to or from the thread's folder
 /// ([`carries_file`], [`reads_from_folder`]), and a `board_read` or
-/// `board_task_claim` (one naming no task) that asks to `wait`.
+/// `board_task_claim` (one naming no task) that asks to `wait`. A
+/// `sidebar_page_call` as the call it carries ([`through_view`]).
 fn waits_long(tool: &str, args: &Value) -> bool {
     let wait = asks_to_wait(args);
     let blocking = args.get("blocking").and_then(Value::as_bool);
@@ -6272,10 +6416,12 @@ fn waits_long(tool: &str, args: &Value) -> bool {
         crate::ops::WAIT => true,
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
         crate::integrations::REMOTE_MCP_OAUTH_START_TOOL | crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL => true,
+        _ if crate::sandbox_screens::is_tool(tool) => true,
         "job_start" => job_waits(args),
         "thread_ask_peer" => blocking == Some(true) || (wait && blocking != Some(false)),
         "board_read" => wait,
         "board_task_claim" => args.get("seq").is_none_or(Value::is_null) && wait,
+        "sidebar_page_call" => through_view(tool, args).is_some_and(|(tool, args)| waits_long(tool, &args)),
         _ => reads_from_folder(tool, args),
     }
 }
@@ -6538,6 +6684,8 @@ const CALL_LOG_KEPT: usize = 64;
 /// `board_task_claim` (of no one task) with a `wait`, `recall_ask`, a
 /// blocking `thread_ask_peer`, a blocking `consult_model` (the default), or
 /// a call whose file is read where the thread runs ([`reads_from_folder`]).
+/// A `sidebar_page_call` is one when the call it carries is
+/// ([`through_view`]).
 /// As the node judges how long to wait for it (`node::tools::wait_for`).
 /// A `thread_ask_peer` with a `wait` and no `blocking` is admitted as one
 /// too: the hub reads it as blocking, and holds it no longer than a read
@@ -6571,6 +6719,9 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         // A file carried into the thread's folder, or to a machine, may
         // take minutes.
         _ if carries_file(tool) => true,
+        // A cloud sandbox made and its screen started takes minutes; an
+        // action there, and the picture after it, up to two.
+        _ if crate::sandbox_screens::is_tool(tool) => true,
         // A sign-in the hub runs waits on its vendor as it starts (where to
         // sign in read, a client registered) and as its poll ends it (its
         // trade).
@@ -6580,6 +6731,7 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
         "board_read" => asks_to_wait(arguments),
         "board_task_claim" => asks_to_wait(arguments) && arguments.get("seq").is_none_or(Value::is_null),
+        "sidebar_page_call" => through_view(tool, arguments).is_some_and(|(tool, arguments)| long_poll(tool, &arguments)),
         // A file read where the thread runs, a piece at a time (up to 20 s
         // each), may take minutes.
         _ => reads_from_folder(tool, arguments),
@@ -7332,6 +7484,27 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not offer cloud sandboxes' screens
+    /// ([`crate::sandbox_screens::FEATURE`]) lists them: none of theirs
+    /// seen, found or run, and `job_start` saying nothing of the systems that
+    /// came with them. A job that names one is told why it is refused
+    /// ([`crate::sandbox_screens::os_not_offered`]).
+    pub fn without_sandbox_screens(mut self) -> Catalog {
+        fn unsaid(schema: &mut Value) {
+            match schema {
+                Value::String(text) if text.contains(OS_SAID) => *text = text.replace(OS_SAID, OS_SAID_WITHOUT_SCREENS),
+                Value::Object(fields) => fields.values_mut().for_each(unsaid),
+                Value::Array(items) => items.iter_mut().for_each(unsaid),
+                _ => {}
+            }
+        }
+        self.list.retain(|tool| !crate::sandbox_screens::is_tool(&tool.name));
+        self.schemas.retain(|name, _| !crate::sandbox_screens::is_tool(name));
+        self.list.iter_mut().filter(|tool| tool.name == "job_start").for_each(|tool| unsaid(&mut tool.input));
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools of a hub that does not offer agents' vault writes (AVW-1):
     /// `secret_store` is neither listed, found with `tool_find`, nor run.
     pub fn without_agent_vault_writes(mut self) -> Catalog {
@@ -7481,6 +7654,21 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not tune in-app notifications and pushes
+    /// apart ([`crate::notifications::FEATURE`]) lists them:
+    /// `member_set_notification_prefs` says nothing of `in_app` nor `push`,
+    /// the member's or a device's, so no agent sets what that hub weighs for
+    /// nothing. What a call's arguments are read against is as it was.
+    pub fn without_notification_channels(mut self) -> Catalog {
+        for spec in self.list.iter_mut().filter(|spec| spec.name == "member_set_notification_prefs") {
+            without_properties_anywhere(&mut spec.input, &["in_app", "push"]);
+            // The definition they alone used goes with them.
+            spec.input = compact_schema(std::mem::take(&mut spec.input));
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools of a hub that does not offer Views' badges and icons of
     /// their own ([`crate::sidebar_pages::VIEW_BADGES_FEATURE`]):
     /// `sidebar_page_badge_set` is neither listed, found nor run, and the
@@ -7497,6 +7685,19 @@ impl Catalog {
         }
         self.commands.remove(VIEW_BADGE_TOOL);
         self.schemas.remove(VIEW_BADGE_TOOL);
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The tools of a hub that does not offer Views' settings
+    /// ([`crate::sidebar_pages::VIEW_CUSTOMIZE_FEATURE`]):
+    /// `sidebar_page_customize` is neither listed, found nor run.
+    pub fn without_view_customize(mut self) -> Catalog {
+        for list in [&mut self.list, &mut self.sandbox_list] {
+            list.retain(|tool| tool.name != VIEW_CUSTOMIZE_TOOL);
+        }
+        self.commands.remove(VIEW_CUSTOMIZE_TOOL);
+        self.schemas.remove(VIEW_CUSTOMIZE_TOOL);
         self.digest = digest_of(&self.list);
         self
     }
@@ -9073,6 +9274,17 @@ impl Tools {
             let wrong = ArgsWrong::shape_if(error.as_deref().is_some_and(|why| why.starts_with("the arguments")));
             return (content, error, wrong);
         }
+        // A cloud sandbox's screen: done by the hub at its provider, held to
+        // the thread's own (`crate::sandbox_screens`). Only where this hub
+        // offers it.
+        if crate::sandbox_screens::is_tool(&frame.tool) {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
+                return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
+            }
+            begun(start).await;
+            let (content, error, wrong) = Box::pin(crate::sandbox_screens::call(&self.way, &frame.thread, &frame.call, &frame.tool, &arguments)).await;
+            return (content, error, ArgsWrong::shape_if(wrong));
+        }
         // A built-in workflow guide: read by the hub, held to the thread's
         // scope (Home's or a project's). Only where this hub offers it.
         if crate::workflow_guides::is_tool(&frame.tool) {
@@ -9186,6 +9398,10 @@ impl Tools {
             if let Err(why) = job_node_named(&self.way.record, &frame.thread, &mut arguments).await {
                 return (String::new(), Some(why), ArgsWrong::Shape);
             }
+        }
+        // So too the sandbox provider a job or a sandbox read names.
+        if let Err(why) = sandbox_provider_named(&self.way.record, &frame.thread, &frame.tool, &mut arguments).await {
+            return (String::new(), Some(why), ArgsWrong::Shape);
         }
         // A `job_start`'s approved Inbox secret leases (NI-W4): the hub's,
         // never the record's (no field of `job.start`). A lease's own name
@@ -10095,7 +10311,7 @@ type KeptAnswer = (String, Option<String>, Vec<ToolResultImage>);
 /// name or through `tool_run` (by then its frame is the tool it names).
 /// `deliverable_inspect` answers with `bytes_b64` for a raster deliverable
 /// alone; its other answers are left whole.
-pub const IMAGE_RESULT_TOOLS: &[&str] = &["attachment_picture", "wiki_asset_read", "assistant_request_attachment", crate::deliverables::INSPECT];
+pub const IMAGE_RESULT_TOOLS: &[&str] = &["attachment_picture", "wiki_asset_read", "assistant_request_attachment", crate::deliverables::INSPECT, crate::sandbox_screens::START, crate::sandbox_screens::ACTION];
 
 /// The pictures an MCP client is given as an image block: rasters alone,
 /// never SVG (which a client may run) or anything else.
@@ -10230,6 +10446,27 @@ pub(crate) mod tests {
         assert_eq!(on.schemas["secret_intake_link"], off.schemas["secret_intake_link"]);
         assert_eq!(mode(&Catalog::build(None).without_vault_password().without_cards()), None);
         assert_eq!(mode(&Catalog::build(None).without_cards().without_vault_password()), None);
+    }
+
+    /// A hub that does not offer cloud sandboxes' screens has none of their
+    /// tools, and `job_start` says nothing of the systems that came with
+    /// them; nothing else of any tool differs.
+    #[test]
+    fn a_sandboxs_screen_is_in_no_tool_until_it_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_sandbox_screens());
+        for tool in crate::sandbox_screens::TOOLS {
+            assert!(on.list.iter().any(|spec| spec.name == tool) && !off.list.iter().any(|spec| spec.name == tool) && !off.schemas.contains_key(tool), "{tool}");
+            assert!(pill_proto::tool_run::HUB_OWN_TOOLS.contains(&tool) && long_poll(tool, &json!({})) && waits_long(tool, &json!({})), "{tool}");
+            assert_eq!(reads_only_refused(tool), SCREENS_READS_ONLY_REFUSED);
+            assert!(!allowed(tool, &AssistantCaller::Contact(ContactCaller::default())) && allowed(tool, &AssistantCaller::Worker { drafts_outward: false }) && allowed(tool, &AssistantCaller::Hive) && allowed(tool, &AssistantCaller::Work), "{tool}");
+        }
+        assert_ne!(on.digest, off.digest);
+        for with in on.list.iter().filter(|spec| !crate::sandbox_screens::is_tool(&spec.name)) {
+            let without = off.list.iter().find(|spec| spec.name == with.name).expect("still there");
+            assert_eq!(with.name == "job_start", with.input != without.input, "{}", with.name);
+        }
+        let os = |catalog: &Catalog| catalog.list.iter().find(|spec| spec.name == "job_start").unwrap().input.to_string();
+        assert!(os(&on).contains(OS_SAID) && os(&off).contains(OS_SAID_WITHOUT_SCREENS) && !os(&off).contains("windows"));
     }
 
     /// NI-W4: a hub that offers no secret leases lists its tools without the
@@ -10403,6 +10640,45 @@ pub(crate) mod tests {
         }
     }
 
+    /// As the locale: a hub that does not tune in-app notifications and
+    /// pushes apart lists `member_set_notification_prefs` with neither, the
+    /// member's own nor a device's, and no other tool differs.
+    #[test]
+    fn the_notification_channels_are_in_no_tool_until_they_are_offered() {
+        /// How many objects in `schema` describe a property called `name`.
+        fn describes(schema: &Value, name: &str) -> usize {
+            let here = usize::from(schema["properties"].get(name).is_some());
+            here + match schema {
+                Value::Object(fields) => fields.values().map(|field| describes(field, name)).sum(),
+                Value::Array(items) => items.iter().map(|item| describes(item, name)).sum(),
+                _ => 0,
+            }
+        }
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_notification_channels());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let mut differ = Vec::new();
+        for (with, without) in on.list.iter().zip(&off.list) {
+            assert_eq!((&with.name, &with.description), (&without.name, &without.description));
+            if with.input != without.input {
+                differ.push(with.name.as_str());
+            }
+        }
+        assert_eq!(differ, ["member_set_notification_prefs"]);
+        let input = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == "member_set_notification_prefs").unwrap().input.clone();
+        let (with, without) = (input(&on), input(&off));
+        for way in ["in_app", "push"] {
+            assert_eq!(describes(&with, way), 2, "the member's own `{way}` and a device's: {with}");
+            assert_eq!(describes(&without, way), 0, "`{way}`: {without}");
+        }
+        // The rest of both is as it was.
+        for (kept, places) in [("badge_source", 2), ("preview_privacy", 2), ("sound", 2), ("category_sounds", 2), ("device_overrides", 1), ("project_overrides", 1), ("updates_in_app", 1)] {
+            assert_eq!((describes(&with, kept), describes(&without, kept)), (places, places), "`{kept}`");
+        }
+        assert!(!without.to_string().contains("ChannelOverrideChoices"), "{without}");
+    }
+
     /// `models_search` is offered only where the hub searches models.dev
     /// ([`Catalog::without_models_search`]), and nothing else goes with it.
     #[test]
@@ -10438,6 +10714,20 @@ pub(crate) mod tests {
         }
         differ.sort_unstable();
         assert_eq!(differ, ["sidebar_page_update_meta", "sidebar_page_upsert"]);
+    }
+
+    /// Where Views' settings are not offered no tool changes them, and every
+    /// other tool is as it was.
+    #[test]
+    fn a_views_settings_have_a_tool_only_where_they_are_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_view_customize());
+        assert_ne!(on.digest, off.digest);
+        let names = |c: &Catalog| c.list.iter().map(|tool| tool.name.clone()).collect::<Vec<_>>();
+        assert!(names(&on).iter().any(|name| name == VIEW_CUSTOMIZE_TOOL));
+        let rest: Vec<&ToolSpec> = on.list.iter().filter(|tool| tool.name != VIEW_CUSTOMIZE_TOOL).collect();
+        assert_eq!(off.list.iter().collect::<Vec<_>>(), rest);
+        assert!(!off.commands.contains_key(VIEW_CUSTOMIZE_TOOL) && !off.schemas.contains_key(VIEW_CUSTOMIZE_TOOL));
+        assert!(!serde_json::to_string(&off.list).unwrap().contains(VIEW_CUSTOMIZE_TOOL), "no other tool names it");
     }
 
     /// Where cards of blocks and the card kit are not offered, `card_create`
@@ -11145,7 +11435,7 @@ pub(crate) mod tests {
     #[test]
     fn a_contacts_wiki_tools_follow_its_mode_and_whether_it_is_a_group() {
         use pill_proto::ContactWikiMode as M;
-        let never = ["wiki_pin", "wiki_review_start", "wiki_review_schedule_set", "wiki_check_watch_paths"];
+        let never = ["wiki_pin", "wiki_review_start", "wiki_review_schedule_set", "wiki_check_watch_paths", "wiki_clear_review"];
         for (mode, is_group, reads, writes) in [
             (M::Off, false, false, false),
             (M::Own, false, true, true),
@@ -11325,6 +11615,15 @@ pub(crate) mod tests {
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": "{\"kind\":\"file\",\"path\":\"icon.svg\"}" }), true),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "brand", "brand": "x" } }), false),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices" }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "path": "out/prs.json" }), true),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "attachment": "att_1", "path": "" }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": [1], "path": null }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page.dataset_put", "args": { "name": "prs", "path": "out/prs.json" } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": { "name": "prs", "data": [1], "path": "" } }), false),
+            ("thread_send", json!({ "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]" }), true),
+            ("thread_send", json!({ "thread": "thr_1", "text": "See /w/a.png" }), false),
+            ("thread_steer", json!({ "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]" }), true),
+            ("thread_steer", json!({ "thread": "thr_1", "text": "hi" }), false),
         ]
     }
 
@@ -11342,6 +11641,62 @@ pub(crate) mod tests {
                 assert_eq!(long_poll(&inner.tool, &inner.arguments), reads, "{tool} {sent} through tool_run");
             }
         }
+    }
+
+    /// Called through a View (`sidebar_page_call`), a command the bridge
+    /// carries for a thread is let in as it is by its own name; one the
+    /// bridge refuses a thread reads no file, and stays a short call.
+    #[test]
+    fn a_call_through_a_view_is_let_in_as_the_command_it_carries() {
+        use crate::sidebar_page_bridge::{carried_for_a_thread, resolve};
+        let mut carried = Vec::new();
+        for (tool, args, reads) in folder_reads() {
+            let Some((name, _)) = resolve(tool) else { continue };
+            // An ask is the thread's own to raise, never through a View.
+            let through = carried_for_a_thread(name) && name != "ask.raise";
+            for said in [tool, name] {
+                let call = json!({ "page": "spg_1", "tool": said, "args": args });
+                assert_eq!(long_poll("sidebar_page_call", &call), reads && through, "{call}");
+            }
+            if reads && through {
+                carried.push(name);
+            }
+        }
+        assert_eq!(carried, ["sidebar_page.dataset_put", "thread.send"]);
+    }
+
+    /// Every command and read a View's bridge carries for a thread is let in
+    /// through it as by its own name, a wait and a file named included; one
+    /// it refuses a thread is a short call. One the bridge carries later that
+    /// the hub may hold fails here until `through_view` names it.
+    #[test]
+    fn everything_a_view_carries_is_held_as_its_direct_call() {
+        use crate::sidebar_page_bridge::{carried_for_a_thread, Scope, COMMANDS, READS};
+        let refused = [("board.task_claim", Scope::Project), ("thread.steer", Scope::Thread), ("thread.ask_peer", Scope::Thread), ("recall.ask", Scope::Project)];
+        let mut held = std::collections::BTreeSet::new();
+        for (name, _) in COMMANDS.iter().chain(READS).chain(&refused) {
+            let tool = tool_name(name);
+            for args in [
+                json!({}),
+                json!({ "wait": 30 }),
+                json!({ "wait": "30" }),
+                json!({ "wait": 0 }),
+                json!({ "path": "a", "file_path": "a", "source": { "path": "a" }, "files": [{ "path": "a" }] }),
+                json!({ "text": "See [[pill:file::a.md]]", "body": "See [[pill:file::a.md]]", "first_message": "See [[pill:file::a.md]]" }),
+            ] {
+                // An ask is the thread's own to raise, never through a View.
+                let through = carried_for_a_thread(name) && *name != "ask.raise";
+                for said in [tool.as_str(), *name] {
+                    let call = json!({ "page": "spg_1", "tool": said, "args": args });
+                    assert_eq!(Held::of("sidebar_page_call", &call), if through { Held::of(&tool, &args) } else { Held::Short }, "{call}");
+                    assert_eq!(waits_long("sidebar_page_call", &call), through && waits_long(&tool, &args), "{call}");
+                    if long_poll("sidebar_page_call", &call) {
+                        held.insert(*name);
+                    }
+                }
+            }
+        }
+        assert_eq!(held.into_iter().collect::<Vec<_>>(), ["board.read", "sidebar_page.dataset_put", "thread.send"]);
     }
 
     /// A View published over a cloud sandbox's link, or from the node whose
@@ -12666,7 +13021,7 @@ pub(crate) mod tests {
             let (listed_now, unlisted) = split_as(held.clone(), &hive, &listing);
             let unreached = held.iter().filter(|tool| WIKI_REVIEW_UNREACHED.contains(&tool.name.as_str())).count();
             assert_eq!((unreached, listed_now.len() + unlisted.len()), (WIKI_REVIEW_UNSPOKEN.len(), held.len() - unreached));
-            for name in ["job_start", "item_claim", "board_post", "thread_send", "thread_answer_peer", "wiki_check_watch_paths"] {
+            for name in ["job_start", "item_claim", "board_post", "thread_send", "thread_answer_peer", "wiki_check_watch_paths", "wiki_clear_review"] {
                 assert!(unlisted.iter().any(|tool| tool.name == name), "{name} is found");
                 let found = find(&unlisted, &listed_now, name, None);
                 assert_eq!(found["matches"][0]["name"], json!(name), "{found}");
@@ -12774,7 +13129,7 @@ pub(crate) mod tests {
         for name in ["wiki_move", "wiki_archive"] {
             assert!(!allowed(name, &WORKER), "{name} is not a worker's");
         }
-        let writes = ["wiki_write", "wiki_move", "wiki_archive", "wiki_verify", "wiki_flag_stale", "wiki_check_watch_paths"];
+        let writes = ["wiki_write", "wiki_move", "wiki_archive", "wiki_verify", "wiki_flag_stale", "wiki_check_watch_paths", "wiki_clear_review"];
         let hive = AssistantCaller::Hive;
         let mut reads_only = held_to(every(), &hive);
         reads_only.retain(|tool| !writes.contains(&tool.name.as_str()));
@@ -13297,6 +13652,7 @@ pub(crate) mod tests {
             "sidebar_page_store_set",
             "sidebar_page_dataset_put",
             "sidebar_page_badge_set",
+            "sidebar_page_customize",
             "sidebar_page_action_preflight",
             "sidebar_page_contract_store_list",
             "sidebar_page_contract_store_upsert",
@@ -13334,7 +13690,7 @@ pub(crate) mod tests {
     #[test]
     fn every_wiki_command_and_read_is_a_tool_of_every_thread() {
         let commands: Vec<String> = offered(None).into_iter().map(|(tool, _)| tool.name).collect();
-        for wanted in ["wiki_write", "wiki_flag_stale", "wiki_verify", "wiki_pin", "wiki_archive", "wiki_unarchive", "wiki_review_start", "wiki_review_schedule_set", "wiki_check_watch_paths", "wiki_move", "wiki_asset_upload", "wiki_split"] {
+        for wanted in ["wiki_write", "wiki_flag_stale", "wiki_verify", "wiki_pin", "wiki_archive", "wiki_unarchive", "wiki_review_start", "wiki_review_schedule_set", "wiki_check_watch_paths", "wiki_clear_review", "wiki_move", "wiki_asset_upload", "wiki_split"] {
             assert!(commands.iter().any(|name| name == wanted), "{wanted} is not offered");
         }
         let reads: Vec<(ToolSpec, &str)> = read_tools(None);
@@ -13344,9 +13700,9 @@ pub(crate) mod tests {
         // A kept picture's bytes: a lazy read since TP-2, held to the wikis
         // the thread may read.
         assert!(reads.iter().any(|(tool, _)| tool.name == "wiki_asset_read" && tool.reads));
-        // Held to the wiki: its twelve commands and six reads, none taking a secret.
+        // Held to the wiki: its thirteen commands and six reads, none taking a secret.
         let only = ["wiki.*".to_owned()];
-        assert_eq!(offered(Some(&only)).len(), 12);
+        assert_eq!(offered(Some(&only)).len(), 13);
         assert_eq!(read_tools(Some(&only)).len(), 6);
         // A worker uploads, lists and sees its project's pictures, as its
         // Hive does.
@@ -13813,8 +14169,25 @@ pub(crate) mod tests {
             assert!(said.contains(wants), "{at}: {said}");
             assert!(said.chars().count() <= most && !said.contains(['…', '\n']), "{at}: {} chars: {said}", said.chars().count());
         }
-        for said in [&sandbox["description"], &shape["properties"]["folder"]["description"]] {
-            assert!(said.as_str().unwrap().contains("PILL_JOB_GIT_*"), "{said}");
+        // The variables that say the commit, by name: `PILL_JOB_GIT_*` alone
+        // had a caller guess one that is never set.
+        for (said, names) in [(&sandbox["description"], "`PILL_JOB_GIT_HEAD/TREE/DIRTY` set"), (&shape["properties"]["folder"]["description"], "`PILL_JOB_GIT_HEAD` set")] {
+            assert!(said.as_str().unwrap().contains(names), "{said}");
+        }
+    }
+
+    /// A field shown as its words alone says its own first paragraph, on one
+    /// line: what follows is for maintainers, never a model.
+    #[test]
+    fn words_alone_says_a_fields_first_paragraph_only() {
+        let defs = json!({ "Kind": { "oneOf": [{ "const": "a", "description": "The first." }, { "const": "b" }] } });
+        let field = json!({ "anyOf": [{ "$ref": "#/$defs/Kind" }, { "type": "null" }] });
+        let words = json!(["a", "b"]);
+        let own = json!("What it is,\non two lines.\n\nFor maintainers: how it works.\n\nAnd more.");
+        assert_eq!(words_alone(&field, &defs, Some(&own)), json!({ "type": "string", "enum": words, "description": "What it is, on two lines." }));
+        assert_eq!(words_alone(&field, &defs, Some(&json!("One line."))), json!({ "type": "string", "enum": words, "description": "One line." }));
+        for none in [None, Some(&json!(" \n\n "))] {
+            assert_eq!(words_alone(&field, &defs, none), json!({ "type": "string", "enum": words }));
         }
     }
 
@@ -15370,7 +15743,7 @@ pub(crate) mod tests {
             "board_task_fail" => json!({ "seq": 1, "text": "It broke" }),
             "board_delete" | "board_task_assign" | "board_task_cancel" | "board_task_claim" | "board_task_complete" | "board_task_release" | "board_task_renew" | "board_task_reopen" | "board_task_unblock" => json!({ "seq": 1 }),
             "board_leases" | "board_list_channels" | "board_read" | "board_schedules" | "board_stats" | "board_tasks" | "board_watches" | "wiki_asset_list" | "wiki_index" | "wiki_review_start" => json!({}),
-            "wiki_read" | "wiki_history" | "wiki_verify" | "wiki_archive" | "wiki_unarchive" => json!({ "slug": "ops/guide" }),
+            "wiki_read" | "wiki_history" | "wiki_verify" | "wiki_clear_review" | "wiki_archive" | "wiki_unarchive" => json!({ "slug": "ops/guide" }),
             "wiki_write" => json!({ "slug": "ops/new", "title": "New", "summary": "What is new", "body": "New." }),
             "wiki_flag_stale" => json!({ "slug": "ops/guide", "reason": "It moved" }),
             "wiki_check_watch_paths" => json!({ "paths": ["src/lib.rs"] }),
@@ -16502,6 +16875,55 @@ pub(crate) mod tests {
         }
     }
 
+    /// `item_update`: an open item's title or body edited in place, offered
+    /// to every caller that works items (deferred, in no core list), never
+    /// to a contact's conversation, held from a thread that only reads with
+    /// its own `read_only` refusal, and found first by what a model says
+    /// for it.
+    #[test]
+    fn item_update_is_a_deferred_worker_tool_held_from_readers_and_found_by_its_words() {
+        let name = "item_update";
+        assert!(WORKER_TOOLS.contains(&name), "`{name}` is a worker's");
+        for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
+            assert!(allowed(name, &caller), "`{name}`: {caller:?}");
+            assert!(!listed(name, &caller), "`{name}` is deferred, in no core list: {caller:?}");
+        }
+        let contact = AssistantCaller::Contact((pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap()).into());
+        assert!(!allowed(name, &contact), "`{name}`: a contact");
+        assert!(READS_ONLY_HELD.contains(&name), "`{name}` is held from a thread that only reads");
+        let said = reads_only_refused(name);
+        assert_eq!(said, READS_ONLY_ITEM_UPDATE_REFUSED);
+        let said: Value = serde_json::from_str(said).expect("its refusal is JSON");
+        assert_eq!(said["code"], "read_only", "{said}");
+        assert!(said["message"].as_str().unwrap().contains("never edit an item's title or body"), "{said}");
+        assert_eq!(curated_label(name), Some("Update a task's title or body"));
+        let all = all_registered();
+        let tool = all.iter().find(|tool| tool.name == name).expect("`item_update` is a tool");
+        assert!(tool.description.chars().count() <= TOOL_DESCRIPTION_CHARS, "{}", tool.description);
+        for caller in [WORKER, AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
+            let (_, unlisted) = split(held_to(every(), &caller), &caller);
+            for query in ["update item body", "item_edit", "item_update rewrite body", "item spec amend"] {
+                let found = find(&unlisted, &[], query, None);
+                assert_eq!(found["matches"][0]["name"], name, "{caller:?} {query}: {found}");
+            }
+        }
+        // Found by its own words alone (no `LEXICON` entry): queries about
+        // other things keep their own tools first.
+        let hive = held_to(all.clone(), &AssistantCaller::Hive);
+        let owner = held_to(all.clone(), &AssistantCaller::Owner);
+        let top = |tools: &[ToolSpec], query: &str| find(tools, &[], query, None)["matches"][0]["name"].as_str().unwrap_or_default().to_owned();
+        // Neither `item_update` nor the `_update` tool a synonym for
+        // `update` would pull in (`deliverable_note_update`,
+        // `sidebar_page_update_meta`) leads them.
+        for (caller, tools) in [("hive", &hive), ("owner", &owner)] {
+            for (query, pulled_in) in [("edit deliverable", "deliverable_note_update"), ("rewrite wiki page", "sidebar_page_update_meta"), ("edit view", "sidebar_page_update_meta")] {
+                let first = top(tools, query);
+                eprintln!("tool_find {caller} {query:?}: {first}");
+                assert!(!first.is_empty() && first != name && first != pulled_in, "{caller} {query}: {first}");
+            }
+        }
+    }
+
     /// PB-4B: Pill's own words for what a query says in other words find
     /// the tools they mean, a word that is a part of a name always above
     /// one meaning it, and never inside a part (S6).
@@ -17445,6 +17867,7 @@ pub(crate) mod tests {
                 "sidebar_page_store_set",
                 "sidebar_page_dataset_put",
                 "sidebar_page_badge_set",
+                "sidebar_page_customize",
                 "sidebar_page_allow_paths",
                 "sidebar_page_action_preflight",
                 "sidebar_page_contract_store_list",
@@ -18279,5 +18702,224 @@ pub(crate) mod tests {
         assert_eq!(job_wait_error(&Err("the record has stopped".into())), JOB_NOT_CHECKED);
         assert_eq!(job_wait_error(&Ok(false)), JOB_NOT_WAITED);
         assert_ne!(JOB_NOT_CHECKED, JOB_NOT_WAITED);
+    }
+
+    /// A hub with a project's thread, and one of a project behind a sealed
+    /// wall.
+    struct Named {
+        dir: std::path::PathBuf,
+        hub: crate::Hub,
+        me: Actor,
+        open: ThreadId,
+        sealed: ThreadId,
+        vault: pill_proto::ProjectId,
+        n: usize,
+    }
+
+    impl Named {
+        async fn new(name: &str) -> Named {
+            let dir = std::env::temp_dir().join(format!("pill-hub-tools-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let none: ThreadId = "thr_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap();
+            let mut w = Named { dir, hub, me: Actor::Member { member: owner }, open: none.clone(), sealed: none, vault: "prj_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap(), n: 0 };
+            let open = w.made("project.create", json!({ "name": "Shop" })).await;
+            let wall = w.made("compartment.create", json!({ "name": "Clients", "sealed": true })).await;
+            let vault = w.made("project.create", json!({ "name": "Client A" })).await;
+            w.sent("project.set_compartment", json!({ "project": vault, "compartment": wall })).await;
+            w.open = w.made("thread.create", json!({ "project": open, "title": "Open" })).await.parse().unwrap();
+            w.sealed = w.made("thread.create", json!({ "project": vault, "title": "Sealed" })).await.parse().unwrap();
+            w.vault = vault.parse().unwrap();
+            w
+        }
+
+        async fn sent(&mut self, name: &str, args: Value) -> pill_proto::Output {
+            self.n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+            self.hub.record.apply(pill_proto::Envelope::new(format!("named-{}", self.n), self.me.clone(), command)).await.unwrap_or_else(|why| panic!("{name}: {why:?}")).output
+        }
+
+        async fn made(&mut self, name: &str, args: Value) -> String {
+            match self.sent(name, args).await {
+                pill_proto::Output::Created { row } => row.id,
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+
+        /// A provider added, by its name; its id.
+        async fn provider(&mut self, kind: &str, plugin: &str, name: &str) -> String {
+            self.sent("sandbox_provider.add", json!({ "kind": kind, "plugin": plugin, "name": name, "fields": { "live_sandboxes": true } })).await;
+            let named = name.to_owned();
+            let found = self.hub.record.read(move |store| Ok(store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| p.name == named)))).await.unwrap();
+            found.expect("the provider added").id.to_string()
+        }
+
+        /// What `asked` is made for `thread`, in the field `tool` names a
+        /// provider in.
+        async fn named(&self, thread: &ThreadId, tool: &str, asked: Value) -> Result<Value, String> {
+            let mut args = match tool {
+                "job_start" => json!({ "command": "ls", "sandbox": { "provider": asked } }),
+                _ => json!({ "provider": asked }),
+            };
+            sandbox_provider_named(&self.hub.record, thread, tool, &mut args).await?;
+            Ok(if tool == "job_start" { args["sandbox"]["provider"].take() } else { args["provider"].take() })
+        }
+    }
+
+    impl Drop for Named {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const NAME_A_PROVIDER: [&str; 4] = ["job_start", "sandboxes_list", "sandbox_preview", "sandbox_destroy"];
+
+    /// A job's or a sandbox read's provider by its name, its integrated
+    /// provider's id, that id's or name's first part, its name's words
+    /// parted another way, or as a target says it: made its id. A name none
+    /// or several have is refused, saying which there are; an id is left to
+    /// the record.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sandbox_provider_named_makes_a_name_its_id() {
+        let mut w = Named::new("provider-named").await;
+        let thread = w.open.clone();
+        assert_eq!(w.named(&thread, "job_start", json!("boat")).await.unwrap_err(), "No sandbox provider is named `boat`, and this thread reaches none");
+        let boat = w.provider("integrated", "boat.dev", "Build box").await;
+        let home = w.provider("custom", "/opt/home", "Home Sandbox").await;
+        let one = w.provider("custom", "/opt/lab.one", "lab.one").await;
+        let two = w.provider("custom", "/opt/lab.two", "Lab.two").await;
+        // Its name is another's first part: the whole name goes first.
+        let gpu = w.provider("custom", "/opt/gpu", "gpu").await;
+        let gpu_dev = w.provider("custom", "/opt/gpu.dev", "gpu.dev").await;
+        for tool in NAME_A_PROVIDER {
+            for (asked, id) in [
+                ("Build box", &boat),
+                (" build BOX ", &boat),
+                ("boat.dev", &boat),
+                ("Boat.Dev", &boat),
+                ("boat", &boat),
+                ("BOAT", &boat),
+                ("build_box", &boat),
+                ("home sandbox", &home),
+                ("home-sandbox", &home),
+                ("Home__Sandbox", &home),
+                ("lab.one", &one),
+                ("LAB.TWO", &two),
+                ("gpu", &gpu),
+                ("gpu.dev", &gpu_dev),
+            ] {
+                assert_eq!(w.named(&thread, tool, json!(asked)).await, Ok(json!(id)), "{tool}: {asked}");
+            }
+            for asked in [format!("sandbox:{home}"), format!("SandBox: {home}"), home.clone(), format!("  {home} ")] {
+                assert_eq!(w.named(&thread, tool, json!(asked)).await, Ok(json!(home)), "{tool}: {asked}");
+            }
+            // An id no provider has is the record's to weigh.
+            let gone = "sbx_01JD00000000000000000000ZZ";
+            assert_eq!(w.named(&thread, tool, json!(gone)).await, Ok(json!(gone)), "{tool}");
+            // What is no string is read as it was sent.
+            for other in [Value::Null, json!(7), json!({ "id": home })] {
+                assert_eq!(w.named(&thread, tool, other.clone()).await, Ok(other), "{tool}");
+            }
+            let field = if tool == "job_start" { "`sandbox.provider`" } else { "`provider`" };
+            for empty in ["", "  "] {
+                assert_eq!(w.named(&thread, tool, json!(empty)).await.unwrap_err(), format!("{field} names no provider: give a provider's `sbx_` id or name, or leave it out"));
+            }
+            // Part of a name, a plugin's path, a target of no provider, and
+            // separators alone name none.
+            for none in ["buil", "/opt/home", "sandbox:auto", "sandbox:", "-", "é"] {
+                let why = w.named(&thread, tool, json!(none)).await.unwrap_err();
+                assert_eq!(
+                    why,
+                    format!("No sandbox provider is named `{none}`: pass an `sbx_` id or one of Build box ({boat}), Home Sandbox ({home}), lab.one ({one}), Lab.two ({two}), gpu ({gpu}), gpu.dev ({gpu_dev}), or leave it out for the default")
+                );
+            }
+            let why = w.named(&thread, tool, json!("lab")).await.unwrap_err();
+            assert_eq!(why, format!("Several sandbox providers match `lab`: pass an `sbx_` id, one of lab.one ({one}), Lab.two ({two})"));
+        }
+        // No provider named, no sandbox, and any other tool: as sent.
+        for (tool, sent) in [("job_start", json!({ "command": "ls" })), ("job_start", json!({ "command": "ls", "sandbox": null })), ("job_start", json!({ "command": "ls", "sandbox": {} })), ("sandboxes_list", json!({})), ("job_start", json!({ "provider": "boat" })), ("sandbox_stop", json!({ "provider": "boat" }))] {
+            let mut args = sent.clone();
+            sandbox_provider_named(&w.hub.record, &thread, tool, &mut args).await.unwrap();
+            assert_eq!(args, sent, "{tool}");
+        }
+    }
+
+    /// A provider a thread's work does not reach is neither found by a name
+    /// nor told of: to it, there is none by that name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sandbox_provider_named_never_crosses_a_sealed_wall() {
+        use pill_proto::{ProjectReach, Reach, ThreadReach};
+        let mut w = Named::new("provider-named-sealed").await;
+        let boat = w.provider("integrated", "boat.dev", "boat.dev").await;
+        let vault = w.provider("custom", "/opt/vault", "vault.runner").await;
+        let (open_side, sealed_side) = (w.open.clone(), w.sealed.clone());
+        let only = Reach { projects: ProjectReach::Only { projects: vec![w.vault.clone()] }, threads: ThreadReach::None, lines: Vec::new(), except: Vec::new() };
+        w.sent("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": vault }, "reach": only })).await;
+        w.sent("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": boat }, "reach": Reach::everywhere() })).await;
+        for tool in NAME_A_PROVIDER {
+            for (thread, own, id, other, hidden) in [(&open_side, "boat", &boat, ["vault.runner", "vault"], &vault), (&sealed_side, "vault", &vault, ["boat.dev", "boat"], &boat)] {
+                assert_eq!(w.named(thread, tool, json!(own)).await, Ok(json!(id)), "{tool}");
+                for asked in other {
+                    let why = w.named(thread, tool, json!(asked)).await.unwrap_err();
+                    assert!(why.starts_with(&format!("No sandbox provider is named `{asked}`: ")) && why.contains(id.as_str()), "{tool}: {why}");
+                    assert!(!why.contains(hidden.as_str()) && why.matches(other[0]).count() == usize::from(asked == other[0]), "{tool}: {why}");
+                }
+            }
+        }
+        // One of the same first part behind the wall makes nothing ambiguous.
+        let twin = w.provider("custom", "/opt/boat.lab", "boat.lab").await;
+        let only = Reach { projects: ProjectReach::Only { projects: vec![w.vault.clone()] }, threads: ThreadReach::None, lines: Vec::new(), except: Vec::new() };
+        w.sent("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": twin }, "reach": only })).await;
+        assert_eq!(w.named(&open_side, "job_start", json!("boat")).await, Ok(json!(boat)));
+        assert_eq!(w.named(&sealed_side, "job_start", json!("boat")).await, Ok(json!(twin)));
+    }
+
+    /// Each of those tools, called: a provider's name is answered as its id
+    /// is, and one none has is refused before the tool does anything.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sandbox_provider_named_in_a_call_is_answered_as_its_id() {
+        let mut w = Named::new("provider-named-called").await;
+        let boat = w.provider("integrated", "boat.dev", "boat.dev").await;
+        let thread = w.open.clone();
+        // Each refused for what is no provider's name: macOS not allowed
+        // there, a list a thread is not given, a sandbox no job kept.
+        type Naming = fn(&str, &ThreadId) -> Value;
+        let calls: [(bool, &str, Naming); 4] = [
+            (false, "job.start", |p, t| json!({ "thread": t, "command": "ls", "sandbox": { "provider": p, "os": "macos" } })),
+            (true, "sandboxes.list", |p, _| json!({ "provider": p, "list": "warm" })),
+            (true, "sandbox.preview", |p, _| json!({ "provider": p, "sandbox": "sb-none", "port": 3000 })),
+            (true, "sandbox.destroy", |p, _| json!({ "provider": p, "sandbox": "sb-none" })),
+        ];
+        for (n, (read, name, args)) in calls.into_iter().enumerate() {
+            let by_id = w.hub.tools.run_for_socket(&thread, read, name, args(&boat, &thread), format!("id-{n}")).await;
+            let why = by_id.1.clone().unwrap_or_else(|| panic!("{name}: refused by its id: {}", by_id.0));
+            assert!(!why.contains("sandbox provider is named") && !why.contains("expected an id"), "{name}: {why}");
+            for (at, asked) in ["boat", "BOAT.dev", &format!("sandbox:{boat}")].into_iter().enumerate() {
+                let by_name = w.hub.tools.run_for_socket(&thread, read, name, args(asked, &thread), format!("name-{n}-{at}")).await;
+                assert_eq!(by_name, by_id, "{name}: {asked}");
+            }
+            let (_, why) = w.hub.tools.run_for_socket(&thread, read, name, args("nothing", &thread), format!("none-{n}")).await;
+            assert!(why.as_deref().is_some_and(|why| why.contains(&format!("No sandbox provider is named `nothing`: pass an `sbx_` id or one of boat.dev ({boat})"))), "{name}: {why:?}");
+        }
+    }
+
+    /// What a harness checks its input by takes a provider's name: a
+    /// string, said to be an id or a name, with no id's pattern.
+    #[test]
+    fn a_sandbox_providers_schema_takes_a_name() {
+        // Two of them are offered beside a tier's list (`sandbox_read_tools`).
+        let offered: HashMap<String, Value> = offered(None).into_iter().chain(read_tools(None)).chain(sandbox_read_tools()).map(|(tool, _)| (tool.name, tool.input)).collect();
+        for tool in NAME_A_PROVIDER {
+            let input = &offered[tool];
+            let field = if tool == "job_start" { &input["properties"]["sandbox"]["anyOf"][0]["properties"]["provider"] } else { &input["properties"]["provider"] };
+            assert_eq!(field["type"], json!(["string", "null"]), "{tool}: {field}");
+            assert!(field.get("pattern").is_none(), "{tool}: {field}");
+            let words = field["description"].as_str().unwrap_or_default();
+            assert!(words.contains("`sbx_") && words.contains("name"), "{tool}: {words}");
+        }
     }
 }

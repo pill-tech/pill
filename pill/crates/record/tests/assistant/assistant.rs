@@ -724,7 +724,7 @@ fn a_contacts_conversation_is_in_a_vm_by_its_pin_and_never_by_the_default() {
     let in_vm = pinned(&mut s, "+15550701", "Vera", RunsAt::Vm(mac.clone()));
     let on_machine = pinned(&mut s, "+15550702", "Nora", RunsAt::Node(mac.clone()));
     assert_eq!((in_vm.target.clone(), on_machine.target.clone()), (None, None), "the pin, never a target of its own");
-    let job = |thread: &Thread| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.id.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let job = |thread: &Thread| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.id.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
     let living = |thread: &Thread| Thread { node: Some(mac.clone()), ..thread.clone() };
     for default in ["node", "vm"] {
         s.w.ok(s.w.member(), Command::WorkspaceSetTarget(SetTarget { target: Some(format!("{default}:{mac}").parse().unwrap()) }));
@@ -755,13 +755,13 @@ fn only_isolated_thread_sandboxes_are_offered_to_contacts_and_one_runs_them_with
         })
     };
     s.w.ok(s.w.member(), add("/opt/jobs", "Jobs only", None));
-    s.w.ok(s.w.member(), add("/opt/open", "Open", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: false, closed_inbound: None, endpoint_revoke: false })));
+    s.w.ok(s.w.member(), add("/opt/open", "Open", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: false, closed_inbound: None, endpoint_revoke: false, ..Default::default() })));
     let targets = s.w.store.assistant_targets().unwrap();
     assert!(!targets.iter().any(|t| t.class == "sandbox"), "neither is offered: {targets:?}");
     let providers = |w: &World| w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
     let open = providers(&s.w).into_iter().find(|p| p.name == "Open").unwrap();
     assert!(open.supports_threads() && !open.supports_isolated_threads());
-    s.w.ok(s.w.member(), add("/opt/iso", "Isolated", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false })));
+    s.w.ok(s.w.member(), add("/opt/iso", "Isolated", Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() })));
     let iso = providers(&s.w).into_iter().find(|p| p.name == "Isolated").unwrap();
     let targets = s.w.store.assistant_targets().unwrap();
     let offered: Vec<&RunsAtOption> = targets.iter().filter(|t| t.class == "sandbox").collect();
@@ -1978,7 +1978,7 @@ fn on_behalf_of_a_row_missing_or_unseen_is_told_alike() {
         s.w.file(member, item_under(&outcome, title)).0
     };
     let job_on = |s: &mut Setup, thread: &ThreadId| -> JobId {
-        made(&s.w.ok(s.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })))
+        made(&s.w.ok(s.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })))
     };
     let channel_in = |s: &mut Setup, project: &ProjectId| -> BoardChannelId {
         match s.w.ok(s.w.member(), Command::BoardCreateChannel(BoardCreateChannel { id: None, project: Some(project.clone()), path: "dev/quotes".into(), topic: String::new() })).output {
@@ -2113,7 +2113,7 @@ fn walled(s: &mut Setup) -> Walled {
     let member = s.w.member();
     let helper_item = s.w.file(member, ItemFile { outcome: None, thread: Some(helper.clone()), ..item_under(&any_outcome, "Count the numbers") }).0;
     let job_on = |s: &mut Setup, thread: &ThreadId| -> JobId {
-        made(&s.w.ok(s.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })))
+        made(&s.w.ok(s.w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })))
     };
     let open_job = job_on(s, &worker);
     let helper_job = job_on(s, &helper);
@@ -9049,7 +9049,7 @@ fn a_contacts_conversation_never_names_paths_nor_sends_a_folder_to_a_sandbox() {
         create.paths = vec![path.into()];
         let refused = s.w.refused(them.clone(), Command::ThreadCreate(create));
         assert!(matches!(refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("Maya's assistant can't do that"), "{path}: {refused:?}");
-        let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: theirs.id.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox { folder: Some(path.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
+        let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: theirs.id.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox { folder: Some(path.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false });
         let refused = s.w.refused(them.clone(), job);
         assert!(matches!(refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("Maya's assistant can't do that"), "{path}: {refused:?}");
     }
@@ -9066,7 +9066,7 @@ fn a_contacts_conversation_never_names_paths_nor_sends_a_folder_to_a_sandbox() {
         let mut create = common::new_thread(Some(&p), "Grade");
         create.paths = vec![path.into()];
         s.w.ok(mine.clone(), Command::ThreadCreate(create));
-        let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox { folder: Some(path.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
+        let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox { folder: Some(path.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false });
         let applied = s.w.ok(mine.clone(), job);
         assert!(matches!(applied.output, Output::Created { .. }), "{path}: ran unasked: {:?}", applied.output);
     }

@@ -19,7 +19,7 @@ import { pairRelay } from "../src/client.js";
 import { Line } from "../src/line.js";
 import type { LineState } from "../src/line.js";
 import { startLocal } from "../src/local.js";
-import { E2E_KEY_MISMATCH, PairLinkError, RELAY_DIAL_MOST, RELAY_MAX_MESSAGE, RELAY_MAX_QUEUED, closeOf, connectionOf, e2eSocket, parsePairLink, relayLineUrl, relaySocket } from "../src/relay.js";
+import { E2E_KEY_MISMATCH, PairLinkError, RELAY_DIAL_MOST, RELAY_MAX_MESSAGE, RELAY_MAX_QUEUED, closeOf, connectionOf, e2eSocket, parsePairLink, relayHint, relayLineUrl, relaySocket } from "../src/relay.js";
 import type { RelayPairLink } from "../src/relay.js";
 import { PILL, until } from "./hub.js";
 import { RealHub } from "./real.js";
@@ -241,7 +241,7 @@ test("through the real relay and the real hub: a screen pairs, its engine catche
     await assert.rejects(pairRelay(through, "Another"), /expired or was used/);
 
     // The engine, through the relay: caught up, and a command confirmed.
-    const { pill, close } = await startLocal({ url: relayLineUrl(paired.connection), token: paired.token, relay: paired.connection, ...quick });
+    const { pill, engine, close } = await startLocal({ url: relayLineUrl(paired.connection), token: paired.token, relay: paired.connection, ...quick });
     try {
       await until(() => pill.status.caughtUp && pill.status.line === "open", 20_000, "the engine caught up through the relay");
       assert.equal(pill.status.device, paired.device);
@@ -249,6 +249,16 @@ test("through the real relay and the real hub: a screen pairs, its engine catche
       assert.equal(answer.ok, true, JSON.stringify(answer));
       const ws = hub.rows("workspace")[0] as { connection: { prefer_tailnet: boolean } };
       assert.equal(ws.connection.prefer_tailnet, false);
+
+      // What the relay and the hub said they take shortens the next dial: the hello in the upgrade, the line's own
+      // inside it, sealed to the key the hub's welcome gave, and read there.
+      await until(() => relayHint(paired.connection)?.hello === true && relayHint(paired.connection)?.early !== undefined, 5_000, "what the relay and the hub take");
+      const { line } = engine as unknown as { line: Line };
+      line.restart("dialled again");
+      await until(() => engine.welcomes === 2 && pill.status.caughtUp, 15_000, "caught up again");
+      assert.ok((line.socket as unknown as { saidEarly: unknown }).saidEarly, "said early");
+      assert.equal(relayHint(paired.connection)!.early!.refused, undefined, "and read");
+      assert.equal((await pill.send("workspace.set_connection", { prefer_tailnet: false }).answer).ok, true);
 
       // A device revoked through the relay is signed out by the close code
       // alone (4001, carried in the stream's close), never dialled again: a

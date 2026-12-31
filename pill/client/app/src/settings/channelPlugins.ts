@@ -243,11 +243,23 @@ export function channelState(channel: Row, check?: { state?: unknown } | null): 
 }
 
 /**
+ * A count or a wait in a fault's words ("failed 17 times in a row", "reads resume in 42 s"), which moves while the fault
+ * stays. Only a number with its unit: a phone number, an address or an id says which fault it is.
+ */
+const MOVING = /(?<![\w.+:-])\d+(?:\.\d+)?(?=\s*(?:times?|ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\b)/gi;
+
+/**
  * The fault the hub reports of a channel it runs, as one word that changes when another arrives; "" while there is none.
- * Its time of checking is left out: every check moves that, the same fault found again too.
+ * Its time of checking is left out, and what its words count: a check moves those, the same fault found again too.
  */
 export const faultOf = (channel: Row, check?: { state?: unknown; since?: unknown; reason?: unknown } | null): string =>
-  !placedAway(channel) && channelState(channel, check).fault ? [str(check?.state), String(check?.since ?? ""), str(check?.reason)].join("\n") : "";
+  !placedAway(channel) && channelState(channel, check).fault ? [str(check?.state), String(check?.since ?? ""), str(check?.reason).replace(MOVING, "#")].join("\n") : "";
+
+/**
+ * When the hub's last check found that fault, moved by each that finds it again; "" while there is none, once a check was
+ * good (the hub keeps the fault until a second is), and from a hub that does not say.
+ */
+export const faultFoundAt = (channel: Row, check?: { state?: unknown; fault_at?: unknown } | null): string => (faultOf(channel, check) ? String(check?.fault_at ?? "") : "");
 
 /**
  * A channel row's second line (ruling 22): "With {provider}" while it is being set up; then its account's label

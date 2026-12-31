@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync as zlibDeflate } from "node:zlib";
 import { openApp } from "./browser.mjs";
 import { bareControls } from "./controls.mjs";
+import { ENDS, ROUND } from "./pill-ends.mjs";
 import { load } from "./ts.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -666,7 +667,7 @@ for (const d of [
           return {
             edge: s.borderTopWidth, corner: s.borderTopLeftRadius, mat: [Math.round(r.left - o.left), Math.round(o.right - r.right), Math.round(o.bottom - r.bottom)], sheet: getComputedStyle(p).borderTopLeftRadius,
             line: getComputedStyle(v.querySelector(':scope > .vh')).borderBottomWidth, rings: [...parts, ...tools].map((b) => getComputedStyle(b).boxShadow).filter((x) => x !== 'none'),
-            pills: [...parts, ...v.querySelectorAll('.vh .vta .lk, .vh .vta > .ib')].every((b) => parseFloat(getComputedStyle(b).borderTopLeftRadius) >= 16),
+            pills: [...parts, ...v.querySelectorAll('.vh .vta .lk, .vh .vta > .ib')].every((b) => ${ENDS}(b).off <= ${ROUND}),
             toned: !clear(s.backgroundColor), faces: [...v.querySelectorAll('.vh .vta .lk, .vh .vta > .ib')].every((b) => !clear(getComputedStyle(b).backgroundColor)),
             name: Math.round(v.querySelector('.vh .vzt').getBoundingClientRect().left - r.left),
             bar: [Math.round(Math.min(...tools.map((t) => face(t)[0])) - r.left), Math.round(r.right - Math.max(...tools.map((t) => face(t)[1])))],

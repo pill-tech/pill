@@ -531,6 +531,8 @@ export interface Frame {
   wiki?: boolean;
   /** One of two panes side by side: its own bar names its project. */
   split?: boolean;
+  /** The sidebar beside the pane does not list the screen shown (an outcome, where a project's Overview lists them): its way up is drawn. */
+  unlisted?: boolean;
   /** A pop-out window, the screen it was opened on (null: not known), and that one as a crumb while another is shown. */
   popout?: { first: Place | null; back?: Crumb | null };
 }
@@ -571,10 +573,10 @@ export function trailIn(trail: readonly Crumb[], f: Frame): Crumb[] {
 
 /**
  * Whether a trail is drawn: some screen above is not on screen beside the pane. Then it is drawn whole. In a pop-out gone
- * on from its first screen always: `trailIn` gave it a way back there.
+ * on from its first screen always: `trailIn` gave it a way back there; and so for a screen its sidebar does not list.
  */
 export function trailDrawn(trail: readonly Crumb[], frame: Frame): boolean {
-  if (frame.popout?.back) return trail.length > 0;
+  if (frame.popout?.back || frame.unlisted) return trail.length > 0;
   return trail.some((c) => !beside(c, frame));
 }
 

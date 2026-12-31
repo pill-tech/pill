@@ -1,6 +1,6 @@
 # Conftest: audit
 
-Audited 2026-12-18. Sums computed and every check below run in a clean cloud sandbox.
+Audited 2026-12-18, the pinned config file 2026-12-30. Sums computed and every check below run in a clean cloud sandbox.
 
 | | |
 |---|---|
@@ -34,7 +34,36 @@ With networking removed entirely (`unshare -rn`), with a `policy/` folder holdin
 
 ## Telemetry, updates and network
 
-No telemetry, no update check and no self-update command. Testing is offline unless something asks for policies to be fetched. Blocked at every level: `pull` (fetches policies over OCI, Git, HTTP, S3 or GCS through go-getter), `push` (publishes a bundle to an OCI registry), `plugin` (installs plugins from a path or URL), `test --update` / `-u` (downloads policies before the test), and `-c` / `--config-file` (loads another config file, which can name `update` URLs). conftest does not read `--config_file` as that flag (`unknown flag`).
+No telemetry, no update check and no self-update command. Testing is offline unless something asks for policies to be fetched. Blocked at every level: `pull` (fetches policies over OCI, Git, HTTP, S3 or GCS through go-getter), `push` (publishes a bundle to an OCI registry), `plugin` (installs plugins from a path or URL), `test --update` / `-u` (downloads policies before the test), and `-c` / `--config-file` (loads another config file, which can name `update` URLs; pill passes its own, below). conftest does not read `--config_file` as that flag (`unknown flag`).
+
+## A repository's own config file
+
+conftest reads flag defaults from a `conftest` config file in the working folder. One with `update = ["http://127.0.0.1:8765/remote.rego"]` makes a plain `conftest test cm.yaml` fetch that file, write it to `policy/remote.rego` and run its rule (`WARN ... REMOTE_POLICY_RAN`), with no flag passed. `conftest.toml`, `conftest.yaml`, `conftest.json` and `conftest.env` all did.
+
+So every run is given an empty config file of pill's own (`profiles.pinned_config_file`): `conftest --config-file <file>.toml test cm.yaml`. The file is made for that run alone, outside the working folder, and removed after it. conftest reads no other config file when given one.
+
+Run with a local server logging each request, a `conftest.toml` naming it in the working folder and the empty file given:
+
+| Command | Requests | Result |
+|---|---|---|
+| `test cm.yaml` (no file given) | 2 | the remote rule is written and run |
+| `test cm.yaml`, `test -o json cm.yaml` | 0 | the repository's own rule alone |
+| `verify` | 0 | `1 test, 1 passed` |
+| `parse Dockerfile`, `fmt policy`, `--version` | 0 | as without it |
+| `test cm.yaml`, with `conftest.yaml`, `.json` or `.env` instead | 0 | the repository's own rule alone |
+
+- An empty file must be a real one with a known extension: `--config-file=/dev/null` and a missing path both stop conftest (`Unsupported Config Type ""`, `no such file or directory`).
+- A later `--config-file` or `-c` overrides the one given (2 requests, the remote rule run), which is why callers' are refused.
+- What a repository's `conftest.toml` sets (`policy`, `namespace`, `fail-on-warn`, `output`) is not read either: pass it as flags.
+
+**A setting not passed on can turn a failing check into a pass.** `test cm.yaml` against a policy that denies (`package k8s`) or warns (`package main`) on it:
+
+| The repository's `conftest.toml` | Read by conftest (no file given) | Empty file given | Empty file, setting passed as a flag |
+|---|---|---|---|
+| `namespace = "k8s"` | 1 failure, exit 1 | `0 tests`, **exit 0** | `--namespace k8s` or `--all-namespaces`: 1 failure, exit 1 |
+| `fail-on-warn = true` | 1 warning, exit 1 | 1 warning, **exit 0** | `--fail-on-warn`: 1 warning, exit 1 |
+
+So the safety notes tell callers to read the repository's config first and pass what it sets, and never to report `0 tests` as a pass.
 
 ## Levels
 
@@ -50,10 +79,10 @@ No telemetry, no update check and no self-update command. Testing is offline unl
 ## Known gaps and design notes
 
 - A policy can call Rego's `http.send`. Policies in the repository are the team's own; `--capabilities` with a file that leaves `http.send` out stops it for policies from elsewhere.
-- **A repository's own `conftest.toml` can still fetch policies.** conftest reads flag defaults from a `conftest.toml` in the working folder. With `update = ["http://127.0.0.1:8765/remote.rego"]` there, a plain `conftest test cm.yaml` fetched the file (one request logged), wrote it to `policy/remote.rego` and ran its rule (`WARN ... REMOTE_POLICY_RAN`). This could not be pinned off: `--config-file=/dev/null` and a missing path both stop conftest before it tests anything (`Unsupported Config Type ""`, `no such file or directory`), and a later `--config-file` or `-c` overrides an earlier one, which is why callers' are refused. In Pill a run starts in an empty folder, so a repository's own is not read (see Per-run working folder); the safety notes say so.
+- `version` is allowed at both levels, but v0.71.1 has no such subcommand (`unknown command "version"`); `conftest --version` prints it.
 
 ## Per-run working folder (2026-12-20)
 
 Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
 
-Checked on the pinned v0.71.1: in an empty folder `conftest test x.json` fails with "stat policy: no such file or directory" (the policy folder defaults to `./policy`), and `conftest.toml` is read from the working folder alone, so a repository's own is never read. The quick examples pass `-p` by absolute path.
+Checked on the pinned v0.71.1: in an empty folder `conftest test x.json` fails with "stat policy: no such file or directory" (the policy folder defaults to `./policy`), and `conftest.toml` is read from the working folder alone, so a repository's own is never read there; the empty config file (above) holds whatever folder a run starts in, or is given. The quick examples pass `-p` by absolute path.

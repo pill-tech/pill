@@ -146,7 +146,10 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `device_node_link`: see [`DEVICE_NODE_LINK_FEATURE`].
 ///
 /// `sidebar_page_approval_policy`: see [`PAGE_APPROVAL_POLICY_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE];
+///
+/// `notification_channels_v1`: see
+/// [`crate::notifications::NOTIFICATION_CHANNELS_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, crate::notifications::NOTIFICATION_CHANNELS_FEATURE];
 
 /// The feature that says a hub keeps which machine a device runs on
 /// (`Device::node`, `device.set_node`). A hub that did not say so knows
@@ -2077,6 +2080,12 @@ pub struct CheckHealth {
     /// Since when it is in this state.
     pub since: Millis,
     pub checked_at: Millis,
+    /// When its last check found it at fault: each check that finds the
+    /// same fault again moves it. None while it is good, and from the first
+    /// good check of one that blocks, whose state is kept until the second.
+    /// Left out by a hub from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault_at: Option<Millis>,
     #[serde(default)]
     pub next_check_at: Option<Millis>,
     /// The last day as 24 hourly cells, oldest first, the hour ending now
@@ -2102,6 +2111,7 @@ impl CheckHealth {
             reason: row.reason.clone(),
             since: row.since,
             checked_at: row.checked_at,
+            fault_at: (row.state != crate::rows::HealthState::Good && row.good_in_a_row == 0).then_some(row.checked_at),
             next_check_at: row.next_check_at,
             hours: row.hours(now),
             diagnostic: None,
@@ -2320,6 +2330,30 @@ pub struct Welcome {
     /// before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_e2e_key: Option<String>,
+    /// The key to seal the first frames of the next line through a relay to.
+    /// None from a hub that reads none said there, and from one from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_early_key: Option<RelayEarlyKey>,
+}
+
+/// A hub's short-lived key for what a client says inside the end-to-end hello
+/// of a stream through a relay (pill.link's version 3,
+/// `vendor/pill-link/docs/protocol.md`, "Early data"): its [`Hello`], and after
+/// it only [`Pace`] and [`ClientFrame::Open`]. Whoever carries them can play
+/// them again, so nothing that acts is ever taken there.
+///
+/// The hub keeps the secret half in memory alone, and wipes it `ttl_ms` from
+/// now at the latest. A client keeps this only from a line on which the hub
+/// proved its Ed25519 key ([`Welcome::hub_e2e_key`]), and uses it for that hub.
+/// One the hub no longer has costs a round trip, never the line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayEarlyKey {
+    /// Which key it is: 8 bytes, unpadded base64url.
+    pub id: String,
+    /// The X25519 public key: 32 bytes, unpadded base64url.
+    pub key: String,
+    /// How long the hub still reads what is sealed to it, in milliseconds.
+    pub ttl_ms: u64,
 }
 
 /// Changes to rows. Apply `reset`, then `changes` in order.
@@ -2996,6 +3030,7 @@ mod tests {
             subagent: None,
             category: None, tool_id: None, visibility: None,
             integration: None,
+            row_hint: None,
             inner_tools: Vec::new(),
             inner_calls: Vec::new(),
             created_entities: Vec::new(), inner_past: 0, images: Vec::new(),
@@ -3127,6 +3162,7 @@ mod tests {
             sound: Some("default".into()),
             quick_approve: None,
             quick_reply: None,
+            channel: None,
         });
         let dismiss = FeedFrame::NotifyDismiss(NotifyDismiss { collapse_id: "ask:ask_1".into(), badge: 0 });
         for (frame, t) in [(notify, "notify"), (dismiss, "notify_dismiss")] {
@@ -3135,6 +3171,17 @@ mod tests {
             assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["t"], t);
         }
         assert!(CLIENT_FEATURES.contains(&NOTIFICATIONS_FEATURE));
+    }
+
+    /// In-app and push apart is a feature of its own: a hub that said
+    /// `notifications_v1` alone reads neither `in_app` nor `push`, so an
+    /// app falls back to the choices both ways share.
+    #[test]
+    fn in_app_and_push_apart_is_said_as_its_own_feature() {
+        use crate::notifications::{NOTIFICATIONS_FEATURE, NOTIFICATION_CHANNELS_FEATURE};
+        assert!(CLIENT_FEATURES.contains(&NOTIFICATION_CHANNELS_FEATURE));
+        assert_ne!(NOTIFICATION_CHANNELS_FEATURE, NOTIFICATIONS_FEATURE, "never the older feature overloaded");
+        assert_eq!(NOTIFICATION_CHANNELS_FEATURE, "notification_channels_v1", "the name the app asks for");
     }
 
     /// A View's sign-in goes to the hub in a `get`, and its `Debug` (what a
@@ -3223,7 +3270,7 @@ mod tests {
 
         let gone = Change::Gone { row: RowRef::new(RowKind::Thread, thread().to_string()), rev: Revision(12) };
         let hub = [
-            FeedFrame::Welcome(Welcome { member, rev: Revision(12), batch_ms: 100, screenful: 400, warm_most: 64, version: Some(1), features: vec![], app_version: None, device: None, hub_key: None, hub_e2e_key: None }),
+            FeedFrame::Welcome(Welcome { member, rev: Revision(12), batch_ms: 100, screenful: 400, warm_most: 64, version: Some(1), features: vec![], app_version: None, device: None, hub_key: None, hub_e2e_key: None, relay_early_key: None }),
             FeedFrame::Rows(Rows {
                 from: Some(Revision(11)),
                 to: Some(Revision(12)),
@@ -3742,6 +3789,8 @@ mod tests {
             ("hub-welcome", json!({"t": "welcome", "member": MEM, "rev": 22221, "batch_ms": 100, "screenful": 400, "warm_most": 64,
                 "version": 1, "features": ["app_version", "catch_up_parts"], "app_version": "0.1.0+a1b2c3", "device": "dev_01JD0000000000000000000015", "hub_key": "hpk_0123456789abcdef0123",
                 "hub_e2e_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"})),
+            ("hub-welcome-early_key", json!({"t": "welcome", "member": MEM, "rev": 22221, "batch_ms": 100, "screenful": 400, "warm_most": 64, "version": 1,
+                "relay_early_key": {"id": "AAECAwQFBgc", "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "ttl_ms": 86400000}})),
             ("hub-paired", json!({"t": "paired", "device": "dev_01JD0000000000000000000015", "member": MEM, "token": "0123456789abcdef", "hub_key": "hpk_0123456789abcdef0123"})),
             ("hub-paired-hardens", json!({"t": "paired", "device": "dev_01JD0000000000000000000015", "member": MEM, "token": "0123456789abcdef", "hub_key": "hpk_0123456789abcdef0123", "hardens": true})),
             ("hub-device_challenge", json!({"t": "device_challenge", "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"})),

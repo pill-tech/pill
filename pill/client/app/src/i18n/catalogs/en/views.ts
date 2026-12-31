@@ -181,7 +181,6 @@ export const views = english("views", {
   "switcher.switchView": "Switch view",
 
   "list.onTheSidebar": "On the sidebar",
-  "list.morePinned": "More pinned",
   "list.views": "Views",
   "list.deliverables": "Deliverables",
   "list.wikiDocs": "Wiki docs",

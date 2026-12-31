@@ -125,8 +125,7 @@ html[data-mode="paper"] .dlv-bottom{--dlv-track:color-mix(in srgb,var(--u-text) 
 .dlv-retry:focus-visible{background-color:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}
 .dlv-retry:disabled{opacity:.52;cursor:default}
 /* Under a finger, as the bar's own buttons are: a 32px face in a 44px target, the clear edge round it 6px. */
-@media (pointer:coarse){.dlv-retry{min-height:44px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}}
-@media (pointer:coarse){.dlv-retry{--u-clear:6px}}
+@media (pointer:coarse){.dlv-retry{--u-clear:6px;min-height:44px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}}
 /* On a narrow surface (a phone, a narrow side panel) a word at rest (Pinned, Delivered, Read-only, Proposed) is not
    drawn, so it is never cut to a letter; it stays the live region, read out as before. A word that needs the member
    (Conflict, Save failed) is drawn, unless the line under the bar says it with its ways out and stays until it is
@@ -937,17 +936,17 @@ input:placeholder-shown~.dlv-clear{display:none}
    radius, type and press as Dismiss, Start new thread and Comment beside it wherever the tray is drawn (the notice's
    column, Expanded, the phone's), a finger's 44px under one, and 44px in a phone-sized window with a mouse as the
    footer's buttons are there. With a mouse that is the kit's 32px, or a control's height (`--u-tap`) where larger text or
-   Comfortable makes it more (Compact's is less: 28px). Its hover dims as theirs does, never washed to the quiet buttons'
-   hover; its press is theirs, a 1px drop at once (never the tools' eased scale). */
+   Comfortable makes it more (Compact's is less: 28px). Its hover steps as theirs does (hover-fill.css), never washed to the quiet
+   buttons' hover; its press is theirs, a 1px drop at once (never the tools' eased scale). */
 .dlv-tray-foot .dlv-btn.is-primary{height:32px;min-height:var(--u-tap);padding:0 12px;border-radius:var(--u-r-pill,999px);background-color:var(--u-button);color:var(--u-on-button);font:var(--u-t-ui);white-space:nowrap;flex:none}
-@media (hover:hover){.dlv-tray-foot .dlv-btn.is-primary:hover:not(:disabled){background-color:var(--u-button);opacity:.84}}
+@media (hover:hover){.dlv-tray-foot .dlv-btn.is-primary:hover:not(:disabled){background-color:var(--u-button)}}
 .dlv-tray-foot .dlv-btn.is-primary.is-primary:active:not(:disabled){transform:translateY(1px);transition:none}
 @media (pointer:coarse){.dlv-tray-foot .dlv-btn.is-primary{height:auto;min-height:44px;padding:0 12px}}
 .dlv[data-placement=mobile] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-height:44px;padding:0 12px}
 html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-height:44px;padding:0 12px}
 /* While updates wait, Send updates to thread is the one primary: the notice's Dismiss beside it steps back (saved edits
    or not; NoticeView only knows the saved ones). Expanded here; the notice's column and the phone's in ask-view.css. */
-.dlv-host-foot.has-tray .akn-actions .btn.pri{background:var(--u-step);color:var(--u-text)}
+.dlv-host-foot.has-tray .akn-actions .btn.pri{background:var(--u-step);color:var(--u-text);--u-wash:inherit}
 /* Notes open as a sheet (under 720px of surface): the file keeps the room above it, so a film's controls, a slide, a
    picture or code lines stay in view and in reach while a note is written (#19158 V4). */
 @container dlv (max-width:719px){
@@ -1262,7 +1261,7 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 /* Proposals waiting behind the head: one pill beside `Rev N ▾`, a 32px plate (a finger's 44px target round it). */
 .dlv-proposal-pill{flex:none;display:inline-flex;align-items:center;min-height:var(--u-tap);margin:0;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-small);white-space:nowrap;cursor:pointer}
 .dlv-proposal-pill.is-static{cursor:default}
-.dlv-pill-plate{display:inline-flex;align-items:center;gap:0;box-sizing:border-box;height:28px;padding:0 12px;border-radius:var(--u-r-pill);background-color:var(--u-step);box-shadow:none;font-variant-numeric:tabular-nums}
+.dlv-pill-plate{display:inline-flex;align-items:center;gap:0;box-sizing:border-box;height:32px;padding:0 12px;border-radius:var(--u-r-pill);background-color:var(--u-step);box-shadow:none;font-variant-numeric:tabular-nums}
 /* It says what pressing it does; a tone up from the bar's other chips, as the one thing here that waits on a person. */
 .dlv-proposal-pill:not(.is-static)>.dlv-pill-plate{background-color:var(--dlv-on);font-weight:600}
 .dlv-pill-word{white-space:pre}
@@ -1315,6 +1314,8 @@ html[data-mode="paper"] .dlv-bar :is(.dlv-head-btn,.dlv-step-pill){--dlv-over:co
   .dlv-bar :is(.dlv-icon-btn,.dlv-btn,.dlv-tool),.dlv-bar .dlv-rev.dlv-rev-btn,.dlv :is(.dlv-tools,[data-strip],.dlv-office-tools,.dlv-office-viewswitch,.pdfe-bar) :is(.dlv-tool,.dlv-btn),.dlv-sheet-foot .dlv-tab,.dlv .dlv-sheet-stat-pick{
     --u-clear:6px;box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
   .dlv-bar .dlv-btn{padding-inline:6px}
+  /* Edit Rev H in words: as much room at its end as with a mouse. */
+  @container dlv (min-width:600px){.dlv-bar:not(:has(.dlv-sig-btn)) .dlv-head-btn{padding-inline:8px 10px}}
   /* A desktop's Find under a finger (a tablet's), as the strips: 32px faces, its fields' too, and no gap in its rows or
      between them: the clear edges leave 12px each way. */
   .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind) :is(.dlv-tool,.dlv-btn){
@@ -1586,29 +1587,29 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
    A field typed in has its edge at 2px in the selection's colour, as every field (design/no-focus-outline.css); a ring is
    inside its button, where the bar would cut it. A phone's Replace says its pressed step by more weight (office.css). */
 @media (forced-colors:active){
-  .dlv-find-input:not(.dlv-find-well>*),.dlv-find-well,.dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind) .dlv-input,.dlv .dlv-formula>.dlv-input,.dlv-sheet-find .dlv-input,.dlv-mfind :is(.dlv-mfind-field,.dlv-mfind-by){--u-text:FieldText;--u-text-2:FieldText;forced-color-adjust:none;background-color:Field!important;color:FieldText!important;caret-color:FieldText;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)!important}
-  .dlv :is(.dlv-find-well,.dlv-mfind-field):has(>input:focus-visible),.dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find,.dlv-sheet-find) .dlv-input:focus-visible,.dlv .dlv-formula>.dlv-input:focus-visible{--_fw:2px;--_fl:Highlight}
-  :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find,.dlv-sheet-find) .dlv-input::placeholder{color:GrayText!important}
+  .dlv-find-input:not(.dlv-find-well>*),.dlv-find-well,.dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind) .dlv-input,.dlv .dlv-formula>.dlv-input,.dlv-sheet-find .dlv-input,.dlv-mfind :is(.dlv-mfind-field,.dlv-mfind-by),.dlv-sp-font-input,.dlv-filter-search{--u-text:FieldText;--u-text-2:FieldText;forced-color-adjust:none;background-color:Field!important;color:FieldText!important;caret-color:FieldText;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)!important}
+  .dlv :is(.dlv-find-well,.dlv-mfind-field):has(>input:focus-visible),.dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find,.dlv-sheet-find) .dlv-input:focus-visible,.dlv .dlv-formula>.dlv-input:focus-visible,:is(.dlv-sp-font-input,.dlv-filter-search):focus-visible{--_fw:2px;--_fl:Highlight}
+  :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find,.dlv-sheet-find) .dlv-input::placeholder,:is(.dlv-sp-font-input,.dlv-filter-search)::placeholder{color:GrayText!important}
   @media not (pointer:coarse){.dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) .is-icon:not([aria-pressed=true]):focus-visible{outline-offset:-2px}}
   /* A tablet's Find on the row under the bar has no clear edge to hold its ring, and the row cuts what is past it. */
   .dlv :is(.dlv-mfind-foot .dlv-btn,.dlv-tool-row .dlv-find .is-icon):focus-visible{outline-offset:-2px}
 }
 @media (forced-colors:active){
-  :is(.dlv-btn,.dlv-tool,.dlv-icon-btn,.dlv-tab,.dlv-rev-btn,.dlv-retry,.dlv-sheet-stat-pick,.dla-tool,.dla-review-chip,.dlv-prov-mode,.dlv-prov-conflict){
+  :is(.dlv-btn,.dlv-tool,.dlv-icon-btn,.dlv-tab,.dlv-tab-add,.dlv-rev-btn,.dlv-retry,.dlv-sheet-stat-pick,.dla-tool,.dla-review-chip,.dlv-prov-mode,.dlv-prov-conflict,.pdfe-tool,.pdfe-chip,.pdfe-mini,.pdfe-act,:where(.dlv-notes-list) .dlv-link,:where(.dlv-filter-bulk)>.dlv-link){
     --_bare:ButtonFace;--_face:var(--_bare);--_ink:ButtonText;--_off:GrayText;--_line:ButtonBorder;
     --u-text:var(--_ink);--u-text-2:var(--_ink);--u-fault:var(--_ink);--u-on-button:var(--_ink);
     forced-color-adjust:none;background-color:var(--_face)!important;color:var(--_ink)!important;box-shadow:inset 0 0 0 1px var(--_line)!important;
-    &:where(.is-icon,.is-quiet,.dlv-icon-btn,.dlv-rev-btn,.dlv-compare-btn,.dlv-notes-btn,:is([data-strip],.dlv-rl-bar,.dlv-doc-picbar,.dlv-prov-row,.dlv-sheet-foot,.dla-stepper,.pdfe-size,.dla-seg,.dlv-office-viewswitch) *){--_bare:transparent;--_off:transparent;--_line:transparent}
+    &:where(.is-icon,.is-quiet,.dlv-icon-btn,.dlv-rev-btn,.dlv-compare-btn,.dlv-notes-btn,.dlv-link:not(.is-primary),.pdfe-tool,.pdfe-chip:not(.pdfe-apply-redactions),.pdfe-mini,.pdfe-act,:is([data-strip],.dlv-rl-bar,.dlv-doc-picbar,.dlv-prov-row,.dlv-sheet-foot,.dlv-sp-new,.dla-stepper,.dla-zoomer,.dla-seg,.dlv-office-viewswitch) *){--_bare:transparent;--_off:transparent;--_line:transparent}
     &:where(:active,[aria-expanded=true],.dlv-tab-edit){--_line:ButtonBorder}
     @media (hover:hover){&:where(:hover){--_line:ButtonBorder}}
-    &:where(:is(.dla-seg,.dlv-office-viewswitch) *){--_line:transparent}
-    &:where([aria-pressed=true],[aria-checked=true],[aria-selected=true],[data-selected],.is-primary:not(.dlv-prov-row *),.dlv-sp-present-btn){--_face:Highlight;--_ink:HighlightText;--_line:transparent}
+    &:where(:is(.dla-seg,.dlv-office-viewswitch) *,.pdfe-seg:not(.pdfe-size,.pdfe-type *)>.pdfe-chip:where(:is([aria-pressed],[aria-checked],[aria-selected]):not(:only-child))){--_line:transparent}
+    &:where([aria-pressed=true],[aria-checked=true],[aria-selected=true],[data-selected],.is-primary:not(.dlv-prov-row *,.dlv-link),.dlv-sp-present-btn){--_face:Highlight;--_ink:HighlightText;--_line:transparent}
     &:where(:disabled,[aria-disabled=true],.is-blocked,.is-off){--_face:var(--_bare);--_ink:GrayText;--_line:var(--_off);opacity:1!important}
     /* Twice, to outweigh a screen's own `.scr :focus-visible{outline-offset:2px}`: in its @scope (board9c.css) it wins a draw. */
     &:focus-visible:focus-visible{outline-offset:calc(2px - var(--u-clear,0px))}
   }
   .dlv-proposal-pill:not(.is-static)>.dlv-pill-plate,.dlv-sig-btn>.dlv-sig-face{--u-text:ButtonText;--u-text-2:ButtonText;--u-fault:ButtonText;forced-color-adjust:none;background-color:ButtonFace!important;color:ButtonText!important;box-shadow:inset 0 0 0 1px ButtonBorder}
-  :is(.dlv-office-viewswitch,.dla-seg,.dla-stepper,.pdfe-size)::before{forced-color-adjust:none;background:ButtonFace;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)}
+  :is(.dlv-office-viewswitch,.dla-seg,.dla-stepper,.pdfe-size,.dla-zoomer)::before{forced-color-adjust:none;background:ButtonFace;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)}
   .dla-stepper:has(input:focus-visible){--_fw:2px;--_fl:Highlight}
   .dla-stepper .dla-pageno input{forced-color-adjust:none;background-color:transparent!important;color:ButtonText;caret-color:ButtonText}
   .dlv .seg.dlv-seg{forced-color-adjust:none;background:ButtonFace!important;box-shadow:inset 0 0 0 1px ButtonBorder}
@@ -1618,8 +1619,6 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   @media (pointer:coarse){
     .dlv .dlv-redline .seg.dlv-seg{background:none!important;box-shadow:none}
     .dlv .dlv-redline .seg.dlv-seg::before{background:ButtonFace!important;box-shadow:inset 0 0 0 1px ButtonBorder}
-    /* Its thumb's clear edge is thicker above than beside: the corners say so, or the fill is an egg and its ring meets its rim. */
-    .dlv .dlv-redline .seg.dlv-seg>[role=radio]{border-radius:calc(22px - var(--_in))/22px}
   }
   /* The colour a tool is set to: its edge in the tool's ink, outside a thin bar so the colour keeps its 3px. An author's is theirs. */
   .dlv :is(.dlv-docs-colorbar,.dlv-sp-color-bar,.dlv-color-bar){box-shadow:0 0 0 1px currentColor!important}
@@ -1629,6 +1628,15 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   .dlv-pick>select{--u-text:ButtonText;forced-color-adjust:none;background-color:ButtonFace!important;box-shadow:inset 0 0 0 1px ButtonBorder}
   .dlv-pick>select:disabled{--u-text:GrayText;box-shadow:inset 0 0 0 1px GrayText;opacity:1}
   .dlv-pick>select:focus-visible{outline-offset:calc(2px - var(--u-clear,0px))}
+}
+/* There too, by an outline, which moves nothing and leaves the forced colours on all inside: a new note, a reply and an edit
+   have a field's edge round the whole box, 2px in the selection's colour while typed in, as a message box has; and a PDF's
+   page in view has the selection's round it among the others, said by a shadow alone elsewhere. */
+@media (forced-colors:active){
+  .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose){outline:var(--_fw,1px) solid var(--_fl,ButtonBorder);outline-offset:calc(-1*var(--_fw,1px))}
+  .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose):has(textarea:focus-visible){--_fw:2px;--_fl:Highlight}
+  :is(.pdfe-thumb,.pdfe-rail-item)[data-current]{outline:2px solid Highlight;outline-offset:2px}
+  .pdfe-rail-item[data-current]{border-radius:4px}
 }
 /* All's face ends 14px from the edge, where Present's under it and Send's at the foot do. */
 .dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:4px 8px}
@@ -1652,6 +1660,63 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 }
 @media not (pointer:coarse){
   .dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:8px}
+}
+
+/* The bar of a file with no signature (a tablet, a wide Side Panel, a small window). Three things may stand in it beside the
+   name: proposals waiting, the way back to the head (an older revision in view), and a word that needs the member or says
+   how far an upload has come. `×`, `‹` and `›` never give way (wiki ux/deliverable-navigation). A phone's bar has its own
+   rules. An older revision's Read-only goes first (`Rev 1 of 2` says it, and it is still read out); beside any two of the
+   three, the proposals' words, Compare's (its glyph stays) and the files' count (its group's label says it); beside all
+   three Compare is in Version history. */
+@container dlv (min-width:600px) and (max-width:1099px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn) .dlv-save:not(.is-error,.is-conflict,.is-uploading){position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) :is(.dlv-pill-word,.dlv-compare-word,.dlv-sibs-n),.dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) :is(.dlv-pill-word,.dlv-compare-word,.dlv-sibs-n){display:none}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn,.dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn{min-width:var(--u-tap);padding-inline:7px}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn>.ic,.dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn>.ic{display:block}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)):has(.dlv-rev-btn) .dlv-compare-btn{display:none}
+}
+/* The count goes a little sooner beside all three, and beside the way back alone where Download and Open beside still stand
+   in a bar this narrow. */
+@container dlv (min-width:1100px) and (max-width:1129px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-sibs-n{display:none}
+}
+@container dlv (min-width:880px) and (max-width:899px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn) .dlv-sibs-n{display:none}
+}
+/* Narrower: Edit Rev H is its glyph, but only beside such a word. */
+@container dlv (min-width:600px) and (max-width:919px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-head-btn{padding-inline:8px}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-head-word{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+/* Narrower: the words and the count go beside any one of the three. Beside proposals, Edit Rev H in words is worth more than
+   a second glyph: Compare is in Version history. */
+@container dlv (min-width:600px) and (max-width:799px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill,.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) :is(.dlv-pill-word,.dlv-compare-word,.dlv-sibs-n){display:none}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill,.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn{min-width:var(--u-tap);padding-inline:7px}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill,.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-compare-btn>.ic{display:block}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill):has(.dlv-head-btn):has(.dlv-rev-btn) .dlv-compare-btn{display:none}
+}
+/* Beside both others the way back to the head is in Version history a little sooner. */
+@container dlv (min-width:600px) and (max-width:739px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn))[data-steps]:has(.dlv-proposal-pill):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)):has(.dlv-rev-btn) .dlv-head-btn{display:none}
+}
+/* Narrower: Version history has Compare, and, with steps and beside another of the three, the way back to the head. */
+@container dlv (min-width:600px) and (max-width:719px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-proposal-pill,.dlv-head-btn,.dlv-save:is(.is-error,.is-conflict,.is-uploading)):has(.dlv-rev-btn) .dlv-compare-btn,.dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn))[data-steps]:has(.dlv-proposal-pill,.dlv-save:is(.is-error,.is-conflict,.is-uploading)):has(.dlv-rev-btn) .dlv-head-btn{display:none}
+}
+/* Narrower: a word that needs the member has the room before the proposals Version history lists, as on a narrower bar;
+   `Rev N ▾` says in its name that they wait (DeliverableSurface.tsx `pillFolds`). */
+@container dlv (min-width:600px) and (max-width:699px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-proposal-pill[data-listed]{display:none}
+}
+/* Narrowest: Edit Rev H, where it still stands, is its glyph. */
+@container dlv (min-width:600px) and (max-width:659px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)) .dlv-head-btn{padding-inline:8px}
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)) .dlv-head-word{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+}
+/* The longest word, an upload's, in the narrowest: the gaps give it their last pixels. */
+@container dlv (min-width:600px) and (max-width:619px){
+  .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save.is-uploading)>.dlv-bar-slot[data-slot=left]{gap:6px}
 }
 
 /* ---------------------------------------------------------------- a signature's state (NI-W6, waves/active #50016) */

@@ -1,0 +1,257 @@
+// The focus of a file beside a thread (thread/besideFocus.ts), on a small stand-in page: what counts as its opener, whose
+// opener a second file keeps, where the focus goes once the file is gone, and what is inert behind it. The app itself is
+// `composer-short-room-browser.test.mjs` (from a queued message, on a phone) and `beside-file-focus-browser.test.mjs`.
+
+import { beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./ts.mjs";
+
+const fits = (el, one) => one.trim().split(/(?=[.[#])/).every((p) => (p[0] === "." ? el.classes.includes(p.slice(1)) : p[0] === "[" ? el.attrs.has(p.slice(1, -1).split("=")[0]) : el.tag === p));
+class El {
+  constructor(cls = "", { tag = "div", drawn = true, editable = false } = {}) {
+    Object.assign(this, { tag, classes: cls.split(" ").filter(Boolean), attrs: new Map(), kids: [], up: null, drawn, isContentEditable: editable, ownerDocument: page });
+    this.classList = { contains: (c) => this.classes.includes(c) };
+    if (editable) this.attrs.set("contenteditable", "true");
+  }
+  get children() {
+    return this.kids;
+  }
+  get parentElement() {
+    return this.up;
+  }
+  get isConnected() {
+    return this === page.body || !!this.up?.isConnected;
+  }
+  append(...els) {
+    for (const e of els) (e.up = this), this.kids.push(e);
+    return this;
+  }
+  remove() {
+    if (this.contains(page.activeElement)) page.activeElement = page.body;
+    this.up.kids = this.up.kids.filter((e) => e !== this);
+    this.up = null;
+  }
+  contains(o) {
+    return !!o && (o === this || this.contains(o.up));
+  }
+  matches(sel) {
+    return sel.split(",").some((s) => fits(this, s));
+  }
+  closest(sel) {
+    return this.matches(sel) ? this : (this.up?.closest(sel) ?? null);
+  }
+  /** One simple selector, `:scope > x`, or `.a x`. */
+  querySelector(sel) {
+    if (sel.startsWith(":scope > ")) return this.kids.find((e) => fits(e, sel.slice(9))) ?? null;
+    const all = (e) => e.kids.flatMap((k) => [k, ...all(k)]);
+    return all(this).find((e) => sel.split(",").some((s) => { const [own, ...over] = s.trim().split(" ").reverse(); return fits(e, own) && over.every((o) => e.up?.closest(o)); })) ?? null;
+  }
+  getClientRects() {
+    return this.drawn ? [1] : [];
+  }
+  hasAttribute(k) {
+    return this.attrs.has(k);
+  }
+  setAttribute(k, v) {
+    this.attrs.set(k, v);
+  }
+  removeAttribute(k) {
+    this.attrs.delete(k);
+  }
+  focus() {
+    if (this.isConnected && !this.closest("[inert]")) page.activeElement = this;
+  }
+}
+const page = { getSelection: () => null };
+page.body = new El("body");
+page.activeElement = page.body;
+globalThis.document = page;
+let touch = false;
+globalThis.matchMedia = (q) => ({ matches: q.includes("coarse") ? touch : !touch });
+let changed = null;
+globalThis.MutationObserver = class {
+  constructor(fn) {
+    this.fn = fn;
+  }
+  observe() {
+    changed = this.fn;
+  }
+  disconnect() {
+    changed = null;
+  }
+};
+const F = await load("thread/besideFocus");
+
+let pane, msgs, chip, foot, queued, head, row, words, box;
+beforeEach(() => {
+  for (const k of [...page.body.kids]) k.remove();
+  touch = false;
+  page.activeElement = page.body;
+  pane = new El("th pane");
+  msgs = new El("msgs");
+  chip = new El("ech", { tag: "button" });
+  foot = new El("th-foot");
+  queued = new El("th-qnext");
+  head = new El("th-qnext-h", { tag: "button" });
+  row = new El("ech", { tag: "button" });
+  words = new El("rte", { editable: true });
+  page.body.append(pane.append(msgs.append(chip), foot.append(queued.append(head, row)), new El("cmp").append(words)));
+});
+/** A file put in the pane as FileFrame does (over it unless `beside`); its way out, as any close: off the page, then what follows. */
+function open({ beside = false } = {}) {
+  const at = F.openerNow();
+  const mine = (box = new El("dlp"));
+  mine.append(new El("dlv-close", { tag: "button" }));
+  pane.append(mine);
+  F.keepOpener(pane, at);
+  let undo = null;
+  if (!beside) F.focusInto(mine), (undo = F.coverPane(mine));
+  return () => (undo?.(), mine.remove(), () => F.besideGone(pane));
+}
+const close = (gone) => gone()();
+const inert = () => pane.kids.filter((e) => e.hasAttribute("inert")).map((e) => e.classes[0]);
+
+describe("over the pane", () => {
+  test("the focus is in the file, the rest of the pane inert, what is drawn there meanwhile too; closed, all is back", () => {
+    chip.focus();
+    const gone = open();
+    assert.equal(page.activeElement, box);
+    assert.deepEqual(inert(), ["msgs", "th-foot", "cmp"]);
+    pane.append(new El("lnp-scrim dlp-scrim"), new El("offline"));
+    changed();
+    assert.deepEqual(inert(), ["msgs", "th-foot", "cmp", "offline"], "never its own scrim");
+    close(gone);
+    assert.deepEqual([page.activeElement, inert(), changed], [chip, [], null]);
+  });
+  test("the focus is left where the file put it", () => {
+    const at = (box = new El("dlp")).append(new El("dlv-title")).kids[0];
+    pane.append(box);
+    at.focus();
+    F.focusInto(box);
+    assert.equal(page.activeElement, at);
+  });
+  test("turned from beside the pane: a focus lost or in the pane comes along, one the reader has elsewhere stays there", () => {
+    const side = new El("sp-div");
+    page.body.append(side);
+    pane.append((box = new El("dlp")));
+    for (const [at, to] of [[side, side], [words, box], [page.body, box]]) {
+      page.activeElement = at;
+      F.focusInto(box, true);
+      assert.equal(page.activeElement, to, at.classes[0]);
+    }
+    side.focus();
+    F.focusInto(box);
+    assert.equal(page.activeElement, box, "opened over the pane, it is the reader's place wherever they were");
+  });
+  test("what another panel holds inert, or was inert before, stays so", () => {
+    chip.setAttribute("inert", "");
+    foot.setAttribute("inert", "");
+    const lineage = new El("lnp");
+    pane.append(lineage);
+    const first = F.coverPane(lineage);
+    lineage.remove();
+    pane.append((box = new El("dlp")));
+    const second = F.coverPane(box);
+    first();
+    assert.deepEqual(inert(), ["msgs", "th-foot", "cmp"], "the lineage stepping aside frees nothing the file holds");
+    second();
+    assert.deepEqual(inert(), ["th-foot"], "inert of its own");
+  });
+});
+
+describe("back to what opened it", () => {
+  test("a second file in its place keeps the first one's opener, and its going gives nothing back behind the second", () => {
+    chip.focus();
+    const a = open();
+    box.kids[0].focus();
+    const at = F.openerNow();
+    assert.equal(at, null, "a control of the file before is no opener");
+    const after = a();
+    const b = open();
+    after();
+    assert.equal(page.activeElement, box, "the second file has it");
+    close(b);
+    assert.equal(page.activeElement, chip);
+  });
+  test("beside the pane, a second file pressed in the thread closes onto what was pressed", () => {
+    chip.focus();
+    const a = open({ beside: true });
+    row.focus();
+    const after = a();
+    const b = open({ beside: true });
+    after();
+    box.kids[0].focus();
+    close(b);
+    assert.equal(page.activeElement, row);
+  });
+  test("beside the pane nothing is taken, and the focus put elsewhere since stays there", () => {
+    chip.focus();
+    const gone = open({ beside: true });
+    assert.deepEqual([page.activeElement, inert()], [chip, []]);
+    words.focus();
+    close(gone);
+    assert.equal(page.activeElement, words);
+  });
+  test("the queued row gone or folded: its line; the line gone too: the message box, but never where that raises the keys", () => {
+    row.focus();
+    let gone = open();
+    row.remove();
+    close(gone);
+    assert.equal(page.activeElement, head);
+    queued.append(row);
+    row.focus();
+    gone = open();
+    row.drawn = false;
+    close(gone);
+    assert.equal(page.activeElement, head, "not drawn");
+    for (const finger of [false, true]) {
+      touch = finger;
+      head.focus();
+      gone = open();
+      queued.remove();
+      close(gone);
+      assert.equal(page.activeElement, finger ? page.body : words, finger ? "a finger's screen" : "a desktop");
+      foot.append(queued);
+    }
+  });
+  test("a row elsewhere gone never lands on a foot line", () => {
+    chip.focus();
+    const gone = open();
+    chip.remove();
+    close(gone);
+    assert.equal(page.activeElement, words);
+  });
+  test("opened from the words with a finger: they are left alone, and nothing else is focused for them", () => {
+    touch = true;
+    words.focus();
+    close(open());
+    assert.equal(page.activeElement, page.body);
+  });
+  test("the pane out of sight or gone: nothing; back on screen, the file drawn again closes onto its first opener", () => {
+    chip.focus();
+    const a = open();
+    pane.setAttribute("data-parked", "");
+    close(a);
+    assert.equal(page.activeElement, page.body);
+    const side = new El("row", { tag: "a" });
+    page.body.append(side);
+    side.focus();
+    pane.removeAttribute("data-parked");
+    close(open());
+    assert.equal(page.activeElement, chip);
+    const b = open();
+    pane.remove();
+    close(b);
+    assert.equal(page.activeElement, page.body);
+  });
+  test("a file's surface parked with the focus still in it, inert, is no reader's place", () => {
+    chip.focus();
+    const gone = open();
+    const park = new El("dlv-park"), x = new El("dlv-close");
+    page.body.append(park.append(x));
+    x.focus();
+    park.setAttribute("inert", "");
+    close(gone);
+    assert.equal(page.activeElement, chip);
+  });
+});

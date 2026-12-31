@@ -187,3 +187,38 @@ fn the_choices_sync_with_the_member_row_whole() {
     let kept = me(&w).notification_prefs.unwrap();
     assert_eq!(kept.device_overrides[&device].categories, BTreeMap::from([(NotificationCategory::ThreadDone, false)]));
 }
+
+/// In-app and push apart: each channel's choices kept on the member and on
+/// a device, emptied blocks let go, the Off preset a device's switch alone,
+/// and what a member sends strict.
+#[test]
+fn in_app_and_push_are_kept_apart_and_let_go_when_emptied() {
+    let mut w = World::new();
+    let dev = phone(&mut w);
+    let off = serde_json::to_value(DevicePreset::Off.choices().unwrap()).unwrap();
+    w.ok(
+        w.member(),
+        command(
+            "member.set_notification_prefs",
+            json!({
+                "in_app": { "categories": { "inbox_asks_blocking": true, "agent_pings": false } },
+                "push": { "categories": { "inbox_asks_nonblocking": true } },
+                "device_overrides": { dev.as_str(): off }
+            }),
+        ),
+    );
+    let kept = me(&w).notification_prefs.unwrap();
+    assert!(!kept.category_on_for(None, None, NotificationChannel::InApp, NotificationCategory::AgentPings));
+    assert!(kept.category_on_for(None, None, NotificationChannel::Push, NotificationCategory::InboxAsksNonBlocking));
+    assert!(!kept.category_on_for(None, None, NotificationChannel::InApp, NotificationCategory::InboxAsksNonBlocking), "push's choice alone");
+    assert_eq!(kept.device_overrides[&dev], DeviceNotificationPrefs { enabled: Some(false), ..Default::default() });
+    // Merged: one category let go, the other kept.
+    w.ok(w.member(), command("member.set_notification_prefs", json!({ "in_app": { "categories": { "agent_pings": null } } })));
+    let kept = me(&w).notification_prefs.unwrap();
+    assert_eq!(kept.in_app.as_ref().unwrap().categories, BTreeMap::from([(NotificationCategory::InboxAsksBlocking, true)]));
+    // Every block let go and the device's choices too: nothing kept.
+    w.ok(w.member(), command("member.set_notification_prefs", json!({ "in_app": null, "push": { "categories": { "inbox_asks_nonblocking": null } }, "device_overrides": { dev.as_str(): null } })));
+    assert_eq!(me(&w).notification_prefs, None, "every default again");
+    // Strict: an unknown field of a channel is refused.
+    assert!(serde_json::from_value::<Command>(json!({ "name": "member.set_notification_prefs", "args": { "push": { "style": "banner" } } })).is_err());
+}

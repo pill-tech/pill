@@ -100,28 +100,49 @@ fn xml_attribute_escape(value: &str) -> String {
     escaped
 }
 
+/// What a text's attachment-ref line (`- …`) lists.
+fn listed(line: &str) -> Option<&str> {
+    Some(line.trim_start().strip_prefix("- ")?.trim())
+}
+
 /// Pending refs listed on a text's attachment-ref lines (`- pending://…`).
 /// Line-wise so file names with spaces survive intact.
 pub fn pending_refs_in(text: &str) -> Vec<String> {
     text.lines()
-        .filter_map(|line| {
-            let path = line.trim_start().strip_prefix("- ")?.trim();
-            is_pending_ref(path).then(|| path.to_string())
-        })
+        .filter_map(listed)
+        .filter(|path| is_pending_ref(path))
+        .map(str::to_string)
         .collect()
 }
+
+/// What opens a text's list of its files ([`attachment_lines_in`]).
+const FILE_LIST: &str = "Attached images (local files";
+
+/// `text` with nothing [`pending_refs_in`] or [`attachment_lines_in`] would
+/// read as a file: a listed ref goes in backticks and a list's heading reads
+/// as quoted. For a sender whose words name no files (an agent's). Every
+/// other word stays as written.
+pub fn quote_file_refs(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|line| match listed(line).filter(|path| is_pending_ref(path)) {
+            Some(path) => line.replacen(path, &format!("`{path}`"), 1),
+            None => line.to_string(),
+        })
+        .collect::<String>()
+        .replace(FILE_LIST, "Quoted attached images (local files")
+}
+
 /// Every path listed on a text's attachment-ref lines (`- …`), refs or not.
 pub fn attachment_lines_in(text: &str) -> Vec<String> {
-    let Some(at) = text.find("Attached images (local files") else {
+    let Some(at) = text.find(FILE_LIST) else {
         return Vec::new();
     };
     text[at..]
         .lines()
         .skip(1)
-        .filter_map(|line| {
-            let path = line.trim_start().strip_prefix("- ")?.trim();
-            (!path.is_empty()).then(|| path.to_string())
-        })
+        .filter_map(listed)
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
         .collect()
 }
 
@@ -774,6 +795,28 @@ fn mime_by_ext(path: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_text_names_no_files_and_keeps_its_words() {
+        let sent = "Look:\r\n- pending://up-1/a b.png\r\n  -   pending://up-2/c.png  \n\
+                    \u{a0}- pending://up-3/d.png\n- plain\nsee pending://up-4/e.png\n\n\
+                    Attached images (local files — open them to view):\n- /x/abcd1234-f.png\n- pending://up-5/g.png";
+        assert_eq!(pending_refs_in(sent).len(), 4);
+        assert_eq!(attachment_lines_in(sent), ["/x/abcd1234-f.png", "pending://up-5/g.png"]);
+        let quoted = quote_file_refs(sent);
+        assert_eq!(pending_refs_in(&quoted), Vec::<String>::new(), "{quoted}");
+        assert_eq!(attachment_lines_in(&quoted), Vec::<String>::new(), "{quoted}");
+        assert_eq!(
+            quoted,
+            "Look:\r\n- `pending://up-1/a b.png`\r\n  -   `pending://up-2/c.png`  \n\
+             \u{a0}- `pending://up-3/d.png`\n- plain\nsee pending://up-4/e.png\n\n\
+             Quoted attached images (local files — open them to view):\n- /x/abcd1234-f.png\n- `pending://up-5/g.png`"
+        );
+        assert_eq!(quote_file_refs(&quoted), quoted, "once is enough");
+        for plain in ["", "\n", "- one\n- two\n", "no list, no refs"] {
+            assert_eq!(quote_file_refs(plain), plain);
+        }
+    }
 
     #[test]
     fn visual_assets_sit_beside_the_script_and_leave_with_it() {

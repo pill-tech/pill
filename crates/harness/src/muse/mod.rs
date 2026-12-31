@@ -15,7 +15,8 @@
 //! - Protocol: MSP v1 as Muse Code 1.4.28 serves it. The account host opts
 //!   into the experimental surface, and so does a coding session, for one
 //!   member: it starts the MCP servers the host gives it and none a folder's
-//!   `.mcp.json` names ([`own_servers`]).
+//!   `.mcp.json` names ([`own_servers`]). In an Isolated VM the driver never
+//!   says the folder is trusted, so that its hooks do not run ([`host::Mode`]).
 //! - The model catalog and title generation run on a separate read-only
 //!   host (`--disable-shell --disable-write --no-session-log`).
 //! - Full access is `allowAll` with the `:unrestricted` profile outside the
@@ -209,6 +210,7 @@ impl MuseHarness {
             Mode::Session {
                 sandbox: !full_access(&request)
                     && request.sandbox != zeron_proto::SandboxLevel::DangerFullAccess,
+                trusted: !request.env.contains_key(crate::ISOLATED_VM_ENV),
             }
         };
         let host = Host::spawn(&exe, Path::new(&request.cwd), mode, &request.env)?;

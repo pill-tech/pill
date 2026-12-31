@@ -484,7 +484,7 @@ fn settling_keeps_a_change_the_record_applies_itself() {
     let gate = match &w
         .ok(
             World::agent(&worker),
-            Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None }),
+            Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false }),
         )
         .output
     {
@@ -571,7 +571,7 @@ fn settling_keeps_a_proposal_raised_before_the_mark() {
     let gate = match &w
         .ok(
             World::agent(&worker),
-            Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None }),
+            Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false }),
         )
         .output
     {
@@ -643,7 +643,7 @@ fn a_hive_withdraws_a_gate_ask_raised_for_its_worker() {
     let other_projects_hive = w.hive(&other);
     let applied = w.ok(
         World::agent(&worker),
-        Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None }),
+        Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false }),
     );
     let ask = match &applied.output {
         Output::Raised { ask } => ask.id.clone(),

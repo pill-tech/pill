@@ -420,9 +420,12 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Agent processes an earlier run left with no parent. Stopped before the
-    // engine starts, so nothing the engine starts can be among them.
-    let orphans = process::stop_orphans(&mark, Some(&engine_dir));
+    // Agent processes, and jobs cut short, an earlier run left with no
+    // parent. Stopped before the engine starts, so nothing the engine starts
+    // can be among them.
+    let orphans = process::stop_orphans(&mark, Some(&engine_dir), Some(&config.data));
+    // From here on this run's own jobs are recorded, for the next start.
+    let _job_ledger = pill_node::jobs::attach_ledger(&config.data);
     if !orphans.is_empty() {
         let which: Vec<String> = orphans.iter().map(|orphan| format!("{} {}", orphan.pid, orphan.name)).collect();
         tracing::warn!(count = orphans.len(), processes = ?which, "stopped processes left by an earlier run");

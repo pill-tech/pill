@@ -1214,7 +1214,7 @@ fn heavy_provider(w: &mut World) {
 
 /// `thread` starts a job in a sandbox, its end told to it: queued.
 fn job_of(w: &mut World, thread: &ThreadId) -> JobId {
-    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None });
+    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false });
     let job: JobId = made(&w.ok(World::agent(thread), start));
     let state = w.store.find::<Job>(job.as_str()).unwrap().unwrap().state;
     assert!(matches!(state, JobState::Queued | JobState::Running), "the premise: the job under way, {state:?}");

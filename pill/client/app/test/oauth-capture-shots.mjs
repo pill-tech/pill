@@ -208,7 +208,7 @@ async function account(app, tag, mode, offered, finger) {
   const GONE = ["Auto-capture", "Paste URL", "Finishes automatically", "Paste address", "Not signed in", "Not finished", "Port 1455"];
   // How it stands is said by the panel, never beside the account's name as well.
   const QUIET = [...GONE, "Finish signing in"];
-  const HELP = ["Paste the link instead", "Approve the sign-in in your browser.", "Copy the link from the address bar of the page you land on. A blank or error page is fine.", "Paste it here."];
+  const HELP = ["Paste the link instead", "Approve the sign-in in your browser.", "Copy the link from the address bar of the page you land on.", "It's fine if that page doesn't load.", "Paste it here."];
   const sent = "__oac.cmds.filter(([n]) => n === 'account.finish_sign_in').length";
   if (finger) {
     await press(app, "/^Sign in$/");
@@ -423,7 +423,7 @@ async function integration(app, tag, mode, offered, finger) {
   }
   await shot(app, "int-idle", tag, { buttons: ["Connect PagerDuty"], says: ["then click Connect PagerDuty"] }, ["Continue to PagerDuty"]);
   const GONE = ["Auto-capture", "Paste URL", "Finishes automatically", "Paste address", "Waiting for approval", "New PagerDuty profile"];
-  const HELP = ["Paste the link instead", "Approve the sign-in in your browser.", "Copy the link from the address bar of the page you land on. A blank or error page is fine.", "Paste it here."];
+  const HELP = ["Paste the link instead", "Approve the sign-in in your browser.", "Copy the link from the address bar of the page you land on.", "It's fine if that page doesn't load.", "Paste it here."];
   const turned = "!!document.querySelector('.u-sheet .um-int-steps input[placeholder^=\"Starts with\"]')";
   await go();
   await shot(app, "int-listening", tag, { chip: "", paste: false, says: ["Waiting for sign-in"], buttons: ["Open the page again", "Stop waiting"], without: ["Finish", "Not working?"] }, [...GONE, COPY]);

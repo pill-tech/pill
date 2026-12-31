@@ -536,6 +536,13 @@ impl Book {
         if let Some(info) = resolved.estimated_as.as_ref().and_then(|as_id| self.models.get(as_id)).and_then(|p| p.info.as_ref()) {
             return (id.to_owned(), info.provider.clone());
         }
+        // An alias kept as written (`gemini-4-neon-c`, Muse's
+        // `-contributor` ids, stored before the book knew them): shown as
+        // the model it names. A dated id of a known model keeps its own.
+        let aliased = [normalise_model(id), canonical(id)].iter().any(|name| self.aliases.get(name).is_some_and(|(model, _)| *model == resolved.id));
+        if let Some(info) = self.models.get(&resolved.id).filter(|_| aliased).and_then(|p| p.info.as_ref()) {
+            return (info.name.clone(), info.provider.clone());
+        }
         (id.to_owned(), family(None, Some(id)))
     }
 
@@ -1062,6 +1069,46 @@ mod tests {
         assert_eq!(book.price_source("gemini-4-neon-control"), Some("own"));
         // Before its day the bundled row bills, soundly.
         assert!(book.rate_anomalies("gemini-4-neon-control", day("2026-11-30")).is_empty());
+    }
+
+    #[test]
+    fn the_neon_control_arm_muse_and_glm_5_3_are_priced_by_their_harness_names() {
+        let book = Book::bundled_only();
+        let d = day("2026-12-21");
+        // [name, model, provider, display, in, out, read]
+        let cases: [(&str, &str, &str, &str, f64, f64, f64); 9] = [
+            ("gemini-4-neon-c", "gemini-4-neon-control", "google", "Gemini 4 Neon Control", 3.0, 15.0, 0.15),
+            ("muse-wonder-1.0", "muse-wonder-1.0", "meta", "Muse Wonder 1.0", 4.0, 20.0, 0.20),
+            ("muse-wonder-1.0-contributor", "muse-wonder-1.0", "meta", "Muse Wonder 1.0", 4.0, 20.0, 0.20),
+            ("muse-spark-1.3", "muse-spark-1.3", "meta", "Muse Spark 1.3", 1.25, 4.25, 0.15),
+            ("muse-spark-1.3-contributor", "muse-spark-1.3", "meta", "Muse Spark 1.3", 1.25, 4.25, 0.15),
+            // No cache read of its own: billed as input.
+            ("muse-ember-1.1", "muse-ember-1.1", "meta", "Muse Ember 1.1", 0.07, 0.35, 0.07),
+            ("glm-5.3", "glm-5.3", "zhipu", "GLM 5.3", 1.40, 4.40, 0.26),
+            ("glm-5.3-flash", "glm-5.3-flash", "zhipu", "GLM 5.3 Flash", 0.15, 0.50, 0.03),
+            ("glm-5.3-flashx", "glm-5.3-flashx", "zhipu", "GLM 5.3 FlashX", 0.37, 1.25, 0.075),
+        ];
+        for (name, model, provider, display, usd_in, usd_out, usd_read) in cases {
+            let r = book.resolve(name);
+            assert_eq!((r.id.as_str(), r.priced, r.estimated_as.as_deref()), (model, true, None), "{name}");
+            // No separate cache-write fee: a write is billed as input.
+            rate_is(book.rate(name, 0, d).unwrap(), [usd_in, usd_out, usd_read, usd_in, usd_in]);
+            assert_eq!(book.info(name), (display.into(), provider.into()), "{name}");
+            assert_eq!(book.price_source(name), Some("bundled"), "{name}");
+            assert!(book.rate_anomalies(name, d).is_empty(), "{name}: {:?}", book.rate_anomalies(name, d));
+            assert_eq!(book.rated_id(name).as_deref(), Some(model), "{name}");
+        }
+        // The control arm stays apart from the model it is tested against.
+        assert_eq!(book.resolve("gemini-4-neon").id, "gemini-4-neon");
+        assert_eq!(book.resolve("ag/gemini-4-neon-c").id, "gemini-4-neon-control", "as Antigravity writes it");
+        // A snapshot keeps its own name with its model's provider; so does a
+        // dated id of a model, which is no alias.
+        let preview = book.resolve("muse-wonder-1.0-preview");
+        assert_eq!((preview.priced, preview.estimated_as.as_deref()), (true, Some("muse-wonder-1.0")));
+        assert_eq!(book.info("muse-wonder-1.0-preview"), ("muse-wonder-1.0-preview".into(), "meta".into()));
+        assert_eq!(book.info("claude-opus-5-5-20261221"), ("claude-opus-5-5-20261221".into(), "anthropic".into()));
+        // A name nothing prices is shown as written.
+        assert_eq!(book.info("muse-nova-9"), ("muse-nova-9".into(), "unknown".into()));
     }
 
     #[test]

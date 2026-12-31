@@ -962,6 +962,7 @@ impl Store {
                 subagent: None,
                 category: None, tool_id: None, visibility: None,
                 integration: None,
+                row_hint: None,
                 inner_tools: Vec::new(),
                 inner_calls: Vec::new(),
                 created_entities: Vec::new(), inner_past: 0, images: Vec::new(),

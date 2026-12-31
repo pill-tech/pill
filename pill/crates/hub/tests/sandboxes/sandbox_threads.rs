@@ -66,8 +66,8 @@ const CONSULTS: &[&str] = &[
 /// `refuse`: `create` fails with the code it holds; `create-wait`: the
 /// seconds `create` takes; every `create` asked is noted in `create-calls`
 /// and, while `create-gate` is there, waits for it to go; `never-runs`:
-/// its sandboxes never get past `starting`; `resume-fail`: `resume`
-/// fails with `unavailable`;
+/// its sandboxes never get past `starting`, or are in the state it holds
+/// from the first; `resume-fail`: `resume` fails with `unavailable`;
 /// `resume-paused`: `resume` fails with `provider_paused`, as Home
 /// Sandbox paused by its operator says;
 /// `resume-wait`: the seconds `resume` takes; `max-running`: `resume`
@@ -123,7 +123,7 @@ create)
     if [ -n "$mode" ] && ! grep -qx -- "$mode" "$here/inbound-modes"; then echo "{\"error\":{\"code\":\"invalid_input\",\"message\":\"unknown inbound mode $mode\"}}"; exit 2; fi
   fi
   n="sb-$$"; mkdir "$root/$n"
-  if [ -f "$here/never-runs" ]; then echo starting > "$root/$n/state"; else echo running > "$root/$n/state"; fi
+  if [ -f "$here/never-runs" ]; then s="$(cat "$here/never-runs")"; echo "${s:-starting}" > "$root/$n/state"; else echo running > "$root/$n/state"; fi
   echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
 status) shift; echo "$1" >> "$here/statuses"; [ -d "$root/$1" ] || gone; echo "{\"id\":\"$1\",\"state\":\"$(cat "$root/$1/state")\"}" ;;
 endpoint) shift; id="$1"; [ -d "$root/$id" ] || gone
@@ -1678,6 +1678,27 @@ async fn a_sandbox_that_never_runs_is_destroyed_first_and_a_failed_wake_never_mo
     assert_eq!(conn.sandbox, b.sandbox_id, "woken where it was");
 }
 
+/// A sandbox made that failed, and that its plugin could not delete, is said
+/// `starting` as it is made and `stopped` from then on: the next provider is
+/// tried within seconds, never after all the time a sandbox may take to run,
+/// and what is left there is destroyed once it can be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_sandbox_said_stopped_fails_over_at_once() {
+    let mut m = setup_many_with("sandbox-fresh-stopped", &[("Lab Sandbox", PRIVATE), ("Mock Cloud", CLOUD)], |config| config.sandbox_wake_ms = 600_000).await;
+    let first = m.provs[0].here.clone();
+    std::fs::write(first.join("never-runs"), "stopped").unwrap();
+    std::fs::write(first.join("destroy-fails"), "").unwrap();
+    let thread = thread_at(&mut m, "Stopped as it was made", "sandbox:auto");
+    let (_, conn) = ensure_at(&mut m, &thread, &[0, 1], EnsureOpts::default(), 1).await;
+    let left = boxes(&first);
+    assert_eq!((lines(&first.join("created-args")).len(), left.len()), (1, 1), "made there once, and not deleted yet");
+    let b = m.hub.sandbox_links.binding(&thread).unwrap();
+    assert_eq!((b.provider.clone(), b.sandbox_id.clone(), b.state), (m.provs[1].provider.id.clone(), conn.sandbox.clone(), BindingState::Running));
+    std::fs::remove_file(first.join("destroy-fails")).unwrap();
+    m.hub.sandbox_links.reap_now().await;
+    assert!(boxes(&first).is_empty(), "{left:?} is destroyed by the reaper");
+}
+
 /// #48008: a provider paused by its operator (Home Sandbox's
 /// `provider_paused`) is shown so in `places.targets` while `sandbox:auto`
 /// stays available; a new thread's sandbox is made at the next with no
@@ -1941,6 +1962,89 @@ async fn helps_over(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId) -> Re
         _ => None,
     })
     .await
+}
+
+/// What `conn`, holding the token of `helper`, is told of a run in it asked for
+/// in `parent`'s name.
+async fn checks_over(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId) -> Result<(), String> {
+    let id = format!("asker:{parent}:{helper}:{}", IdGen::new().id::<ThreadId>(now_ms()));
+    let asked = pill_proto::wire::AskerCheck { id: id.clone(), thread: helper.clone(), parent: parent.clone(), at: now_ms(), in_vm: None };
+    conn.send(&NodeFrame::AskerCheck(asked)).await;
+    conn.until("whether it may ask", |f| match f {
+        HubFrame::AskerChecked(said) if said.id == id => Some(if said.ok { Ok(()) } else { Err(said.reason.clone()) }),
+        _ => None,
+    })
+    .await
+}
+
+/// A sandbox's link that holds the tokens of all it runs is told yes for a run
+/// in a helper only where the thread that asks started that very helper, as for
+/// leave: not for one beside it, for the thread over it, or for one further
+/// down. Nor for a thread that is not on the link, or once the thread that asks
+/// has moved off it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_link_is_told_yes_only_for_the_askers_own_helper() {
+    const NOT_ITS_OWN: &str = "that thread was not started from the thread this sandbox runs";
+    let mut m = setup_many("sandbox-asker-check", &[("Mock Cloud", CLOUD)]).await;
+    let at = format!("sandbox:{}", m.provs[0].provider.id);
+    let root = thread_at(&mut m, "With helpers", &at);
+    m.member.done("thread.send", json!({ "thread": root, "text": "Start" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &root).await;
+    wait_for("the turn to be open", || m.hub.transcripts.view(&root).is_some_and(|v| v.turn_open && v.last_seq >= seq)).await;
+    let link = m.hub.sandbox_links.binding(&root).unwrap().link;
+    // Two helpers of its own, and one that the first started.
+    let mut ids = IdGen::new();
+    let [first, second, deeper]: [ThreadId; 3] = std::array::from_fn(|_| ids.id(now_ms()));
+    for (parent, helper) in [(&root, &first), (&root, &second), (&first, &deeper)] {
+        assert_eq!(helps_over(&mut conn, parent, helper).await, Ok(()));
+        conn.send(&NodeFrame::Entry(mark_piece(helper, 1, started()))).await;
+        wait_for("the helper's piece", || m.hub.transcripts.view(helper).is_some_and(|v| v.last_seq >= 1)).await;
+        assert_eq!(m.hub.transcripts.view(helper).unwrap().link, Some(link.clone()), "the premise: it runs on the link");
+    }
+
+    for (parent, helper) in [(&root, &first), (&root, &second), (&first, &deeper)] {
+        assert_eq!(checks_over(&mut conn, parent, helper).await, Ok(()), "its own helper");
+    }
+    for (what, parent, thread) in [
+        ("one beside it", &first, &second),
+        ("the thread over it", &first, &root),
+        ("the thread at the top", &deeper, &root),
+        ("its starter", &deeper, &first),
+        ("a helper's helper", &root, &deeper),
+    ] {
+        assert_eq!(checks_over(&mut conn, parent, thread).await, Err(NOT_ITS_OWN.to_owned()), "{what}");
+        assert_eq!(helps_over(&mut conn, parent, thread).await, Err(NOT_ITS_OWN.to_owned()), "{what}: as for leave");
+    }
+    assert_eq!(checks_over(&mut conn, &root, &root).await, Err("a thread is not its own helper".to_owned()));
+
+    // Not on the link: another of the workspace's, one the record has not, a
+    // helper of its own that never ran, and one a machine holds.
+    let other = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Not the sandbox's", "harness": "a-harness" }))).unwrap();
+    let unplaced = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Never ran", "harness": "a-harness", "parent": { "thread": root, "as": "helper" } }))).unwrap();
+    let unknown: ThreadId = ids.id(now_ms());
+    assert_eq!(checks_over(&mut conn, &root, &other).await, Err(NOT_ITS_OWN.to_owned()));
+    assert_eq!(checks_over(&mut conn, &root, &unknown).await, Err("that thread is not one the hub knows".to_owned()));
+    assert_eq!(checks_over(&mut conn, &root, &unplaced).await, Err("that thread does not run in this sandbox".to_owned()));
+    for thread in [&other, &unknown, &unplaced] {
+        assert_eq!(m.hub.transcripts.view(thread).and_then(|view| view.runner()), None, "nothing is noted of it");
+    }
+    let machine: NodeId = ids.id(now_ms());
+    m.hub.transcripts.set(&second, Meta::Node(machine.clone()));
+    assert_eq!(checks_over(&mut conn, &root, &second).await, Err("that thread lives on another machine".to_owned()));
+
+    // The thread that asks is on its way to a machine: the link asks for
+    // nothing in its name. Its helper, still there, asks for its own.
+    m.hub.transcripts.set(&root, Meta::Node(machine));
+    assert_eq!(checks_over(&mut conn, &root, &first).await, Err("a sandbox starts runs only from the thread it runs".to_owned()));
+    assert_eq!(checks_over(&mut conn, &first, &deeper).await, Ok(()));
+    // Gone from the link, it is not the link's to speak for: no answer at all.
+    m.hub.transcripts.set(&root, Meta::Link(None));
+    let before = m.hub.nodes.foreign_link_frames();
+    let asked = pill_proto::wire::AskerCheck { id: "gone".into(), thread: first.clone(), parent: root.clone(), at: now_ms(), in_vm: None };
+    conn.send(&NodeFrame::AskerCheck(asked)).await;
+    wait_for("the question, dropped", || m.hub.nodes.foreign_link_frames() > before).await;
+    assert_eq!(checks_over(&mut conn, &first, &deeper).await, Ok(()), "the next is answered");
 }
 
 /// A helper a sandbox's link ran, run on a machine since and then let go of
@@ -9013,8 +9117,9 @@ async fn a_threads_own_repository_that_could_never_be_seeded_is_said_before_any_
 
 /// A fresh sandbox the thread's own repository could not be seeded into
 /// for the sandbox's own doing (its workspace could not be made) is let go
-/// at once, never connected, and the next provider is tried; with none
-/// left, why each failed is said.
+/// at once and the next provider is tried; with none left, why each failed
+/// is said. Its server is started and reached while it is seeded, so it may
+/// have been dialled by then: it is never the thread's, nor given a turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fresh_sandbox_that_fails_its_seeding_is_let_go_and_the_next_provider_tried() {
     let mut m = setup_many("sandbox-seed-failover", &[("Lab Sandbox", CLOUD), ("Mock Cloud", CLOUD)]).await;
@@ -9029,10 +9134,21 @@ async fn a_fresh_sandbox_that_fails_its_seeding_is_let_go_and_the_next_provider_
     let why = m.hub.sandbox_links.ensure_ready(&thread, &providers, EnsureOpts { contact: false, project: Some(project), image: None }).await.expect_err("never made ready");
     assert!(why.contains("Lab Sandbox") && why.contains("Mock Cloud") && why.contains("its workspace could not be made"), "{why}");
     assert!(!why.contains("ghp_seedKeyNeverSaid9"), "{why}");
-    for p in &m.provs {
+    assert_eq!(why.matches("its workspace could not be made").count(), 2, "each says that, never that its server was not reached: {why}");
+    assert!(m.hub.sandbox_links.binding(&thread).is_none() && m.hub.sandbox_links.live(&thread).is_none(), "neither is the thread's");
+    for p in &mut m.provs {
         assert_eq!(lines(&p.here.join("created-args")).len(), 1, "{}: made once", p.provider.name);
         assert_eq!(lines(&p.here.join("destroyed")).len(), 1, "{}: let go at once", p.provider.name);
-        assert!(lines(&p.here.join("endpoints")).is_empty(), "{}: never connected", p.provider.name);
+        // One reached all the same was closed, with nothing asked of it.
+        while let Ok(mut conn) = p.sandboxd.conns.try_recv() {
+            let ended = loop {
+                match conn.next().await {
+                    Ok(frame) => assert!(!matches!(frame, HubFrame::CreateThread(_) | HubFrame::StartTurn(_)), "{}: given a turn", p.provider.name),
+                    Err(why) => break why,
+                }
+            };
+            assert!(ended.starts_with("closed"), "{}: {ended}", p.provider.name);
+        }
     }
 }
 

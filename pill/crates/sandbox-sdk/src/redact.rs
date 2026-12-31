@@ -128,6 +128,13 @@ fn base64_of(bytes: &[u8], url_safe: bool) -> Vec<u8> {
     out
 }
 
+/// `bytes` in standard base64, padded.
+pub(crate) fn base64(bytes: &[u8]) -> String {
+    let mut out = base64_of(bytes, false);
+    out.resize(out.len().div_ceil(4) * 4, b'=');
+    String::from_utf8(out).unwrap_or_default()
+}
+
 /// Every shape `secret` may be printed in: as is, percent-encoded, JSON
 /// `\uXXXX`-escaped, and base64 (standard and url-safe) at each of the 3
 /// byte alignments it can sit at inside a longer encoded value (as

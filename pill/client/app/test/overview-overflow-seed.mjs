@@ -131,8 +131,9 @@ export const SCREENS = (s, phone) => [
   { name: "home", go: { project: null, screen: { kind: phone ? "overview" : "none" } }, asks: 3, outcomes: 0 },
 ];
 
+/** Redesigned (`feat:project_overview_v2`), a project's has one list of now at a time, what waits first, and its outcomes in rows of their own. */
 export const DRAWN = (screen) =>
-  `(() => { const n = (q) => document.querySelectorAll('.app.r27 .gl ' + q).length; return n('[data-ask-id]') >= ${screen.asks} && n('.gl-do[data-long]') >= 1 && n('.gl-k') >= ${screen.asks} && n('.gl-a') >= 2 && n('.gl-oc') ${screen.outcomes ? `>= ${screen.outcomes} && n('.gl-st') >= 2` : "== 0"}; })()`;
+  `(() => { const n = (q) => document.querySelectorAll('.app.r27 .gl ' + q).length; if (document.querySelector('.po')) return n('[data-ask-id]') >= ${screen.asks} && n('.gl-do[data-long]') >= 1 && n('.led-go') >= ${screen.outcomes || 1e9} && n('.led-r .gl-st') >= 1 && !document.querySelector('.po .gl-d[data-known=no]'); return n('[data-ask-id]') >= ${screen.asks} && n('.gl-do[data-long]') >= 1 && n('.gl-k') >= ${screen.asks} && n('.gl-a') >= 2 && n('.gl-oc') ${screen.outcomes ? `>= ${screen.outcomes} && n('.gl-st') >= 2` : "== 0"}; })()`;
 
 /** The side a page's words start on, and the sidebar's width that leaves the pane `pane` wide (0: as it opens). */
 export const SHAPE = (dir, pane) =>
@@ -144,7 +145,8 @@ export const SHAPE = (dir, pane) =>
  * box's start edge, every element's edges against the pane's.
  */
 export const MEASURE = `(() => {
-  const gl = document.querySelector('.app.r27 .gl'), li = [...gl.querySelectorAll('.gl-r')];
+  const gl = document.querySelector('.app.r27 .gl'), li = [...gl.querySelectorAll('.gl-r, .led-r')];
+  const v2 = !!gl.closest('.po');
   const pane = gl.closest('.main, .th'), scroller = gl.closest('.pj-gl, .home-msgs');
   const scrollers = [...new Set([document.documentElement, pane, scroller, gl.closest('.home-msgs')].filter(Boolean))];
   const name = (e) => e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\\s+/).join('.') : '');
@@ -157,7 +159,7 @@ export const MEASURE = `(() => {
   // below): a row and its list are measured without it.
   const copy = [...gl.querySelectorAll('.cpr')];
   for (const c of copy) c.style.display = 'none';
-  widths([...gl.querySelectorAll('.gl-l'), ...li]);
+  widths([...gl.querySelectorAll('.gl-l, .led-l, .nb-seg'), ...li]);
   for (const c of copy) c.style.display = '';
   const pushed = [];
   for (const e of scrollers) for (const x of [9999, -9999]) { const was = e.scrollLeft; e.scrollLeft = x; if (Math.abs(e.scrollLeft) >= 1) pushed.push(name(e) + ' ' + e.scrollLeft); e.scrollLeft = was; }
@@ -174,8 +176,8 @@ export const MEASURE = `(() => {
   // Two cells of one row whose words run into each other.
   const met = [];
   for (const r of li) {
-    const cells = [...r.querySelectorAll('.gl-t, .gl-tag, .gl-of, .gl-st, .gl-e, .gl-a, .gl-k, .gl-d, .gl-do')].filter((e) => seen(e)).map((e) => {
-      const box = e.getBoundingClientRect(), w = e.matches('.gl-d, .gl-do') ? box : words(e), cut = getComputedStyle(e).overflowX !== 'visible';
+    const cells = [...r.querySelectorAll('.gl-t, .gl-tag, .gl-of, .gl-st, .gl-n, .gl-e, .gl-a, .gl-k, .gl-d, .gl-do, .led-t, .led-n, .led-grip, .led-c')].filter((e) => seen(e)).map((e) => {
+      const box = e.getBoundingClientRect(), w = e.matches('.gl-d, .gl-do, .led-t, .led-grip, .led-c') ? box : words(e), cut = getComputedStyle(e).overflowX !== 'visible';
       return { e, l: cut ? Math.max(w.left, box.left) : w.left, r: cut ? Math.min(w.right, box.right) : w.right, t: cut ? Math.max(w.top, box.top) : w.top, b: cut ? Math.min(w.bottom, box.bottom) : w.bottom };
     });
     cells.forEach((a, i) => cells.slice(i + 1).forEach((b) => {
@@ -191,12 +193,13 @@ export const MEASURE = `(() => {
     return { under: r.top >= w.bottom - 0.5, start: start(r), words: start(w), end: end(r), wordsEnd: end(w), cut: b.querySelector('.one').scrollWidth > b.querySelector('.one').clientWidth, more: x ? { cut: x.scrollWidth > Math.ceil(x.getBoundingClientRect().width), lines: Math.round(x.getBoundingClientRect().height / parseFloat(getComputedStyle(x).lineHeight)) } : null };
   });
   // A row's Copy ID stands clear of its words, whichever side they start on.
-  const copies = [...gl.querySelectorAll('.cpr')].filter(seen).map((c) => { const r = c.getBoundingClientRect(), row = c.closest('.gl-r'); return [...row.querySelectorAll('.gl-t, .gl-tag, .gl-d, .gl-of, .gl-st')].filter((e) => seen(e)).some((e) => { const w = e.matches('.gl-d') ? e.getBoundingClientRect() : words(e), b = e.getBoundingClientRect(); return Math.min(r.right, w.right, b.right) - Math.max(r.left, w.left, b.left) > 0.5 && Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > 0.5; }); });
+  const copies = [...gl.querySelectorAll('.cpr, ol.led-l .led-c')].filter(seen).map((c) => { const r = c.getBoundingClientRect(), row = c.closest('.gl-r, .led-r'); return [...row.querySelectorAll('.gl-t, .led-t, .led-n, .gl-tag, .gl-d, .gl-of, .gl-st')].filter((e) => seen(e)).some((e) => { const w = e.matches('.gl-d, .led-t') ? e.getBoundingClientRect() : words(e), b = e.getBoundingClientRect(); return Math.min(r.right, w.right, b.right) - Math.max(r.left, w.left, b.left) > 0.5 && Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) > 0.5; }); });
   // Room a row keeps at its end for a Copy ID it never shows (a phone's layout, a finger alone).
   const kept = [...gl.querySelectorAll('.gl-ro')].filter((r) => ![...r.querySelectorAll('.cpr')].some(seen) && (parseFloat(getComputedStyle(r.querySelector('.gl-oc')).paddingInlineEnd) > 8 || parseFloat(getComputedStyle(r.querySelector('.gl-on')).marginInlineEnd) > 0)).length;
   // What an outcome's row flags ends where every other row does; where titles wrap, a mark and a time stand on the first line.
   const endsAt = (e) => { const w = words(e); return Math.round(rtl ? w.left - from : to - w.right); };
-  const flags = [...gl.querySelectorAll('.gl-st')].filter(seen).map(endsAt);
+  // Redesigned, so it does on one line with no handle after it (a mouse's, 720 and wider); else it follows the count.
+  const flags = v2 && (matchMedia('(pointer:coarse)').matches || to - from < 720) ? [] : [...gl.querySelectorAll('.gl-st')].filter(seen).map(endsAt);
   const middle = (r) => (r.top + r.bottom) / 2;
   const low = [...gl.querySelectorAll('.gl-o')].flatMap((o) => { const first = document.createRange(); first.selectNodeContents(o.querySelector('.gl-t')); const y = middle(first.getClientRects()[0]); return [...o.querySelectorAll('.gl-m, .gl-a')].filter(seen).map((e) => Math.round(Math.abs(middle(e.matches('.gl-m') ? e.getBoundingClientRect() : words(e)) - y))); }).filter((d) => d > 1).length;
   // What waits on an ask ("2 behind") is always there to read, and starts a line where the words start. Its number stands
@@ -214,7 +217,7 @@ export const MEASURE = `(() => {
     const off = read.map(({ k }) => (rtl ? w.right - k.right : k.left - w.left));
     return { read: read.length, off: off[0] ?? null, torn: read.some((c) => c.torn) };
   });
-  return { pane: Math.round(pr.width), list: Math.round(to - from), hover: matchMedia('(any-hover:hover)').matches, coarse: matchMedia('(pointer:coarse)').matches, phone: !!gl.closest('.phn'), wide, pushed, out: out.slice(0, 12), met: met.slice(0, 12), answers, copies: copies.length, covered: copies.filter(Boolean).length, kept, counts, flags, low };
+  return { pane: Math.round(pr.width), list: Math.round(to - from), hover: matchMedia('(any-hover:hover)').matches, coarse: matchMedia('(pointer:coarse)').matches, phone: !!gl.closest('.phn'), v2, wide, pushed, out: out.slice(0, 12), met: met.slice(0, 12), answers, copies: copies.length, covered: copies.filter(Boolean).length, kept, counts, flags, low };
 })()`;
 
 /** What is wrong with one measure, in words; none when the overview holds. */

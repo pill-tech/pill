@@ -493,6 +493,219 @@ fn with_no_base_at_all_the_whole_history_counts_and_merged_history_is_rewritten_
     assert!(!why.contains("not on this branch's history") && !why.contains("not on origin"), "{why}");
     assert!(why.contains("from the branch's root commit") && why.contains("`git rebase -i --root`") && why.contains("`git rebase --root --exec"), "{why}");
     assert!(!why.contains("rebase -i this") && !why.contains("rebase -i origin's"), "{why}");
+    // The default branch heard, a wip one: `origin/HEAD` is another name for
+    // it, never a non-wip branch to measure from or to rewrite from.
+    w.git.ls_remote(&w.cache, &local(&w.bare), false, false).unwrap();
+    assert_eq!(w.git.cached_default_branch(&w.cache).as_deref(), Some("wip/someone-else"));
+    assert_eq!(w.push(&merge, "wip/feat-x").unwrap_err(), why);
+}
+
+/// origin holds wip branches alone, the one pushed to among them: what is
+/// up already is not blamed again, and the refusal says what it measured by.
+#[test]
+fn with_only_wip_branches_what_the_target_holds_is_up_and_the_rest_counts() {
+    let w = World::new("wip-only");
+    sh(&w.dev, &["checkout", "-q", "-b", "feat/x"]);
+    let old = commit(&w.dev, "a.txt", "feat: a\n\nGenerated-by: Gemini");
+    sh(&w.dev, &["push", "-q", "origin", "feat/x:wip/feat-x", "feat/x:wip/someone-else"]);
+    sh(&w.bare, &["symbolic-ref", "HEAD", "refs/heads/wip/someone-else"]);
+    sh(&w.bare, &["update-ref", "-d", "refs/heads/main"]);
+    let bad = commit(&w.dev, "b.txt", "feat: b\n\nCo-authored-by: Codex <codex@openai.com>");
+    w.sync();
+    w.take("feat/x");
+    let why = w.push(&bad, "wip/feat-x").unwrap_err();
+    assert!(why.contains("1 commit(s) for wip/feat-x not on origin's wip/feat-x (origin has no non-wip branch to measure from, so the rest of the branch's history counts) carry AI attribution"), "{why}");
+    assert!(why.contains(&format!("{} trailer: Co-authored-by: Codex", &bad[..12])) && !why.contains(&format!("{} trailer", &old[..12])), "{why}");
+    assert!(why.contains(&format!("`git rebase -i {}^`", &bad[..12])) && !why.contains("--root"), "{why}");
+    assert_eq!(w.on_origin("wip/feat-x").as_deref(), Some(old.as_str()), "nothing went up");
+}
+
+/// Makes origin's `main` its `master`, its default branch.
+fn master_not_main(w: &World) {
+    sh(&w.dev, &["push", "-q", "origin", "main:master"]);
+    sh(&w.bare, &["symbolic-ref", "HEAD", "refs/heads/master"]);
+    sh(&w.bare, &["update-ref", "-d", "refs/heads/main"]);
+    w.sync();
+}
+
+/// With no `main`, a push to a branch that is no wip one is not excused a
+/// commit for its being on some other branch (`develop`), as it is not where
+/// there is a `main`: whether the cache heard origin's default branch (as a
+/// symref, or the plain ref a repository joined to it holds) or never did.
+#[test]
+fn with_no_main_a_push_to_a_non_wip_branch_is_not_excused_by_another_branch() {
+    let w = World::new("master");
+    master_not_main(&w);
+    sh(&w.dev, &["checkout", "-q", "-b", "develop"]);
+    let bad = commit(&w.dev, "a.txt", "feat: a\n\nGenerated-by: Gemini");
+    sh(&w.dev, &["push", "-q", "origin", "develop"]);
+    let next = commit(&w.dev, "b.txt", "feat: b");
+    w.sync();
+    w.take("develop");
+    let refused = |branch: &str, base: &str| {
+        let why = w.push(&next, branch).unwrap_err();
+        assert!(why.contains(&format!("1 commit(s) for {branch} not on {base} carry AI attribution")) && why.contains(&format!("{} trailer", &bad[..12])), "{why}");
+        assert!(why.contains(&format!("`git rebase -i {}^`", &bad[..12])), "{why}");
+    };
+    // Never heard: by the branch pushed to alone.
+    assert_eq!(w.git.cached_default_branch(&w.cache), None);
+    refused("master", "origin/master");
+    // Heard: by the default branch, a branch origin lacks too.
+    w.git.ls_remote(&w.cache, &local(&w.bare), false, false).unwrap();
+    assert_eq!(w.git.cached_default_branch(&w.cache).as_deref(), Some("master"));
+    refused("master", "origin's default branch");
+    refused("review/x", "origin's default branch");
+    let master = sh(&w.cache, &["rev-parse", "refs/remotes/origin/master"]);
+    sh(&w.cache, &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+    sh(&w.cache, &["update-ref", "refs/remotes/origin/HEAD", &master]);
+    assert_eq!(w.git.cached_default_branch(&w.cache), None);
+    refused("master", "origin's default branch");
+    assert_eq!((w.on_origin("master"), w.on_origin("review/x")), (Some(master), None), "nothing went up");
+    // Onto develop, which holds it, and for a wip branch cut from develop,
+    // it is up already.
+    assert_eq!(w.push(&next, "wip/feat-x"), Ok(true));
+    assert_eq!(w.push(&next, "develop"), Ok(true));
+}
+
+/// With no `main`, a replaced branch's own tip is no base: the commits at
+/// fault it held are checked again, as they are where there is a `main`.
+#[test]
+fn with_no_main_a_replaced_feature_branch_is_not_its_own_base() {
+    let w = World::new("master-lease");
+    master_not_main(&w);
+    sh(&w.dev, &["checkout", "-q", "-b", "feat/x"]);
+    let bad = commit(&w.dev, "a.txt", "feat: a\n\nGenerated-by: Gemini");
+    let top = commit(&w.dev, "b.txt", "feat: b");
+    sh(&w.dev, &["push", "-q", "origin", "feat/x"]);
+    sh(&w.dev, &["commit", "-q", "--amend", "-m", "feat: b, reworded"]);
+    let rewrite = sh(&w.dev, &["rev-parse", "HEAD"]);
+    w.sync();
+    w.take("feat/x");
+    let unheard = w.git.no_ai_attribution_with(&w.cache, &rewrite, "feat/x", false).unwrap_err();
+    assert!(unheard.contains("not on origin's non-wip branches") && unheard.contains(&bad[..12]), "{unheard}");
+    let why = w.git.push_with_lease(&w.cache, &local(&w.bare), &rewrite, "feat/x", &top, PushOptions { no_ai_attribution: true }).unwrap_err();
+    assert!(why.contains("not on origin's default branch") && why.contains(&bad[..12]), "{why}");
+    assert_eq!(w.on_origin("feat/x").as_deref(), Some(top.as_str()), "nothing went up");
+}
+
+/// Of several bases, the rewrite starts at the nearest the branch left.
+#[test]
+fn merged_history_is_rewritten_from_the_nearest_of_several_bases() {
+    let w = World::new("nearest");
+    master_not_main(&w);
+    let master = sh(&w.dev, &["rev-parse", "HEAD"]);
+    sh(&w.dev, &["checkout", "-q", "-b", "develop"]);
+    let fork = commit(&w.dev, "dev.txt", "develop: on");
+    let (_, _, merge) = merged_pair(&w.dev);
+    sh(&w.dev, &["checkout", "-q", "develop"]);
+    commit(&w.dev, "dev2.txt", "develop: further on");
+    // Names on either side of develop's, so its place in the list is no matter.
+    sh(&w.dev, &["push", "-q", "origin", "develop", &format!("{master}:refs/heads/aaa"), &format!("{master}:refs/heads/zzz")]);
+    w.sync();
+    w.take("feat/x");
+    let why = w.push(&merge, "wip/feat-x").unwrap_err();
+    assert!(why.contains("2 commit(s)") && why.contains(&format!("from {}, where the branch left origin's non-wip branches", &fork[..12])), "{why}");
+    assert_eq!(reauthor_from(&why), fork[..12]);
+}
+
+/// A push cut from another non-wip branch (`develop`), merges in it, is
+/// rewritten from where it left that branch, whose commits are other
+/// people's, not from where that left the default one: with a `main` and
+/// with none. Never from a nearer branch that holds a commit at fault.
+#[test]
+fn merged_history_cut_from_another_branch_never_re_authors_that_branchs_commits() {
+    let w = World::new("cut-from-develop");
+    let other = ("Other Person", "other@pill.invalid");
+    sh(&w.dev, &["checkout", "-q", "-b", "develop"]);
+    let one = commit_as(other, other, &w.dev, "dev1.txt", "develop: one");
+    let fork = commit_as(other, other, &w.dev, "dev2.txt", "develop: two");
+    let (side, beside, merge) = merged_pair(&w.dev);
+    // `aaa` and `zzz` are nearer, and hold a commit at fault each.
+    sh(&w.dev, &["push", "-q", "origin", "develop", &format!("{side}:refs/heads/aaa"), &format!("{beside}:refs/heads/zzz")]);
+    w.sync();
+    w.take("feat/x");
+    let refused = |branch: &str, base: &str| {
+        let why = w.push(&merge, branch).unwrap_err();
+        assert!(why.contains(&format!("2 commit(s) for {branch} not on {base} carry AI attribution")) && why.contains(&side[..12]) && why.contains(&beside[..12]), "{why}");
+        assert!(why.contains(&format!("rewrite them from {}, where the branch left origin/develop", &fork[..12])), "{why}");
+        assert_eq!(reauthor_from(&why), fork[..12], "{why}");
+    };
+    for branch in ["review/x", "wip/feat-x", "main"] {
+        refused(branch, "origin/main");
+    }
+    master_not_main(&w);
+    w.git.ls_remote(&w.cache, &local(&w.bare), false, false).unwrap();
+    for branch in ["review/x", "master"] {
+        refused(branch, "origin's default branch");
+    }
+    // Followed: the branch's own commits re-authored, develop's as they were.
+    let dir = follower(&w, "follows");
+    sh(&dir, &["rebase", "-q", &fork[..12], "--exec", "git commit --amend --no-edit --reset-author"]);
+    assert_eq!(sh(&dir, &["rev-list", "--count", &format!("{fork}..HEAD")]), "2");
+    sh(&dir, &["merge-base", "--is-ancestor", &fork, "HEAD"]);
+    assert_eq!(sh(&dir, &["rev-list", "--count", "--author=Other Person", "HEAD"]), "2", "{one} and {fork}");
+}
+
+/// Cut from `develop`, `main` merged in since: whichever it is rewritten
+/// from, the other's commits are replayed, so the named commits alone are
+/// re-authored, from the one that replays the fewest.
+#[test]
+fn a_branch_that_left_two_of_origins_re_authors_the_named_commits_alone() {
+    let w = World::new("crossed");
+    let other = ("Other Person", "other@pill.invalid");
+    sh(&w.dev, &["checkout", "-q", "main"]);
+    let theirs = commit_as(other, other, &w.dev, "theirs.txt", "main: someone else's work");
+    sh(&w.dev, &["checkout", "-q", "-b", "develop", "main~1"]);
+    commit_as(other, other, &w.dev, "dev1.txt", "develop: one");
+    let fork = commit_as(other, other, &w.dev, "dev2.txt", "develop: two");
+    sh(&w.dev, &["checkout", "-q", "-b", "feat/x"]);
+    let bad = commit_as(("Claude Code", "x@pill.invalid"), OWNER, &w.dev, "bad.txt", "feat: bad");
+    sh(&w.dev, &["merge", "-q", "--no-ff", "-m", "merge main", "main"]);
+    let top = commit(&w.dev, "top.txt", "feat: top");
+    sh(&w.dev, &["push", "-q", "origin", "main", "develop"]);
+    w.sync();
+    w.take("feat/x");
+    let why = w.push(&top, "review/x").unwrap_err();
+    let from = &fork[..12];
+    assert!(why.contains(&format!("rewrite them from {from}, where the branch left origin/develop")) && !why.contains(&theirs[..12]), "{why}");
+    assert!(why.contains(&format!("`git rebase -i {from}`, mark each named commit `edit`")) && why.contains("them alone") && !why.contains("--exec"), "{why}");
+    // Followed as told.
+    let dir = follower(&w, "follows");
+    let editor = format!("sequence.editor=sed -i.bak 's/^pick {}/edit {}/'", &bad[..7], &bad[..7]);
+    sh(&dir, &["-c", &editor, "rebase", "-q", "-i", from]);
+    sh(&dir, &["commit", "-q", "--amend", "--no-edit", "--reset-author"]);
+    sh(&dir, &["rebase", "--continue"]);
+    for (subject, author) in [("feat: bad", "Pill Owner"), ("feat: top", "Pill Owner"), ("main: someone else's work", "Other Person"), ("develop: one", "Other Person"), ("develop: two", "Other Person")] {
+        assert_eq!(sh(&dir, &["log", "--format=%an", &format!("--grep=^{subject}$")]), author, "{subject}");
+    }
+    let fixed = sh(&dir, &["rev-parse", "HEAD"]);
+    sh(&w.cache, &["fetch", "-q", dir.to_str().unwrap(), "+refs/heads/feat/x:refs/pill/handoffs/feat/x"]);
+    assert_eq!(w.push(&fixed, "review/x"), Ok(true));
+}
+
+/// With no `main` and origin's default branch not yet heard, a tag is held
+/// to it all the same: the first refused as an identical second one is, and
+/// told what to do of a tag, not of a branch.
+#[test]
+fn a_tag_is_held_to_origins_default_branch_from_the_first() {
+    let w = World::new("tag-master");
+    master_not_main(&w);
+    let clean = sh(&w.dev, &["rev-parse", "main"]);
+    sh(&w.dev, &["checkout", "-q", "-b", "release/1.x"]);
+    let bad = commit(&w.dev, "a.txt", "fix: a\n\nGenerated-by: Gemini");
+    let top = commit(&w.dev, "b.txt", "fix: b");
+    sh(&w.dev, &["push", "-q", "origin", "release/1.x"]);
+    w.sync();
+    assert_eq!(w.git.cached_default_branch(&w.cache), None);
+    let tag = |tag: &str, at: &str| w.git.push_tag(&w.cache, &local(&w.bare), tag, at, None, PushOptions { no_ai_attribution: true });
+    let why = tag("snap-1", &top).unwrap_err();
+    assert!(why.contains("1 commit(s) for tag snap-1 not on origin's default branch carry AI attribution") && why.contains(&format!("{} trailer", &bad[..12])), "{why}");
+    assert!(why.contains("push the tag at it (`git_tag` with its `handoff_id`)") && why.contains(&format!("`git rebase -i {}^`", &bad[..12])), "{why}");
+    assert!(!why.contains("force_with_lease") && !why.contains("branch_push") && !why.contains("wip/<slug>"), "{why}");
+    assert_eq!(tag("snap-1", &top).unwrap_err(), why, "the same the second time");
+    assert_eq!(sh(&w.bare, &["tag", "--list"]), "", "nothing went up");
+    // On the default branch, it is up already.
+    assert!(tag("snap-1", &clean).is_ok());
 }
 
 /// A branch on a history its base never had (origin's `main` begun afresh,

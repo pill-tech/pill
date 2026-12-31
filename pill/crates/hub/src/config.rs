@@ -587,7 +587,7 @@ fn beside(name: &str) -> Option<PathBuf> {
 
 /// The program `name` in `dir`, by its file's name on this system
 /// (`pill-node.exe` on Windows), where it is a file.
-fn beside_in(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn beside_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let beside = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     beside.is_file().then_some(beside)
 }

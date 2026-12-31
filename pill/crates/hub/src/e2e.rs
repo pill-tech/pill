@@ -27,9 +27,10 @@
 //! soon put out when its place among all the screens not signed in is given
 //! away. One the feed knows (a device by its hello, a pairing screen by its
 //! link) or serves as a secret form, of which it takes few at once, holds no
-//! slot from then on, welcomed or not, and is never put out. One refused is waited for a moment as it leaves,
-//! so it hears why, with at most [`crate::relay::LEAVING_LIMIT`] others. A hub
-//! demoted by a move takes none.
+//! slot from then on, welcomed or not, and is never put out. Nor is a cloud
+//! sandbox screen's VNC, known by its ticket ([`crate::screen_vnc`]). One
+//! refused is waited for a moment as it leaves, so it hears why, with at most
+//! [`crate::relay::LEAVING_LIMIT`] others. A hub demoted by a move takes none.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Weak};
@@ -41,7 +42,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{watch, Semaphore};
 
 use crate::knocks::{Knocks, Place, Room, Turn};
-use crate::relay::{handshake_then_bridge, Bridging, Counts, Limits, LEAVING_LIMIT};
+use crate::relay::{handshake_then_bridge, Asked, Bridging, Counts, Limits, LEAVING_LIMIT};
 
 /// The path a screen opens a direct end-to-end stream on, exactly.
 pub const PATH: &str = "/e2e";
@@ -97,10 +98,11 @@ impl Direct {
     }
 
     /// Takes one connection whose head (still unread) asked to upgrade to
-    /// [`PATH`] from `peer`: the handshake, then the feed, through `serve`,
-    /// which is given what the feed holds until it knows the screen. `place`
-    /// is its place among the screens not signed in yet, kept for `turn`.
-    pub async fn serve(self: Arc<Self>, mut stream: TcpStream, peer: IpAddr, (place, mut turn): (Place, Turn), serve: impl FnOnce(DirectLine, Box<dyn pill_sync::Held>)) {
+    /// [`PATH`] from `peer`: the handshake, then the feed, or a screen's VNC,
+    /// whichever it asked for, through `serve`, which is given what either
+    /// holds until it knows the screen. `place` is its place among the screens
+    /// not signed in yet, kept for `turn`.
+    pub async fn serve(self: Arc<Self>, mut stream: TcpStream, peer: IpAddr, (place, mut turn): (Place, Turn), serve: impl FnOnce(DirectLine, Asked, Box<dyn pill_sync::Held>)) {
         if *self.demoted.borrow() {
             let _ = crate::front::take_head(&mut stream).await;
             return crate::front::respond(&mut stream, 404, "text/plain", &[], b"", false).await;
@@ -126,7 +128,7 @@ impl Direct {
             }
         });
         let bridging = Bridging { deadline, limits: self.limits, slot: Some(Box::new(slot)), over, counts: self.counts.clone(), leaving: self.leaving.clone(), socket: true };
-        handshake_then_bridge(accept_direct(stream, &self.identity, options), move |line| serve(line, held), bridging).await;
+        handshake_then_bridge(accept_direct(stream, &self.identity, options), move |line, asked| serve(line, asked, held), bridging).await;
     }
 }
 
@@ -180,7 +182,7 @@ mod tests {
             let (stream, _) = self.listener.accept().await.unwrap();
             let knock = self.screens.enter(from).expect("a place among the screens");
             let serve = self.serve.clone();
-            tokio::spawn(self.direct.clone().serve(stream, from, knock, move |line, held| drop(serve.send((line, held)))));
+            tokio::spawn(self.direct.clone().serve(stream, from, knock, move |line, _, held| drop(serve.send((line, held)))));
         }
 
         /// A connection that asks to upgrade and says nothing after, and what

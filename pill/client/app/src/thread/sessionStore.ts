@@ -6,11 +6,15 @@
 
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
-import { caughtUps, link, onIntegrationLiveUrl, onIntegrationPip, readIntegrationSession, status, stopIntegrationSession, the, useRowsLoaded } from "../sync";
+import { caughtUps, link, onIntegrationLiveUrl, onIntegrationPip, readIntegrationSession, status, stopIntegrationSession, takeOverIntegrationSession, the, useRowsLoaded } from "../sync";
+import { hasFeature } from "../features";
+// Asks for the window's keys as the page loads, ahead of the app's own listeners.
+import "./machineKeys";
 import { isForeground, onForegroundEvent } from "../platform/foreground";
 import { toast } from "../kit/Toast";
-import { STRIP_MOST, calmAfterPip, type Calm, capFrames, addGap, embedParams, freshRead, gapCovered, nextRefresh, refusedProvider, runCloudEmbedParams, shortGap, gapLimit, gapReadWait, goneIds, hasSeqGap, inReturn, lacksLiveView, liveRetryWait, staleEarly, EARLY_LIVE_MS, nextGapPace, nextLiveUrl, pageSignal, tailGap, readPlan, wakePlan, liveSessions, mergeFrames, nextPip, nextTick, pendingIds, safeLiveUrl, shownFrame } from "./liveSession";
+import { STRIP_MOST, calmAfterPip, type Calm, capFrames, addGap, embedParams, freshRead, gapCovered, nextRefresh, refusedProvider, runCloudEmbedParams, shortGap, gapLimit, gapReadWait, goneIds, hasSeqGap, inReturn, isSandboxScreen, lacksLiveView, liveRetryWait, staleEarly, EARLY_LIVE_MS, nextGapPace, nextLiveUrl, pageSignal, tailGap, readPlan, wakePlan, liveSessions, mergeFrames, nextPip, nextTick, pendingIds, safeLiveUrl, shownFrame } from "./liveSession";
 import type { AwayState, EmbedOpts, FreshRead, Gap, GapPace, LiveProvider, PageSignal, PipFrame, RefreshTally, SessionRow, ShownFrame } from "./liveSession";
+import type { VncSocket } from "./vnc/line";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/threadBoot";
 
@@ -25,6 +29,10 @@ export interface SessionFixture {
    * `liveEmbedUrl`, which takes the providers' own viewers alone.
    */
   embedUrls?: Record<string, string>;
+  /** A stand-in for a cloud sandbox's screen by VNC (`demo/fakeScreen.ts`), by session: each call opens it anew. */
+  screens?: Record<string, () => VncSocket>;
+  /** What the stand-in answers a take over and a hand back with: done, refused, or taken with the row never moving. */
+  takes?: Partial<Record<"human" | "agent", "yes" | "refused" | "silent">>;
 }
 const [fixture, setFixture] = createSignal<SessionFixture | null>(null, { ownedWrite: true });
 
@@ -41,11 +49,12 @@ export const sessionFixture = fixture;
 
 /**
  * The stand-in's live view: the demo's own pages on this origin alone, switched as the provider's viewer is: a cloud
- * browser's (`/__demo/live-browser`, Browser Use's switches) or a Run Cloud simulator's (`/__demo/live-device`,
- * `embed=1` alone).
+ * browser's (`/__demo/live-browser`, Browser Use's switches), a Run Cloud simulator's (`/__demo/live-device`,
+ * `embed=1` alone) or a cloud sandbox's (`/__demo/live-desktop`; `drive=1` stands for the address that takes input).
  */
 const HARNESS_EMBED_PATH = "/__demo/live-browser";
 const HARNESS_DEVICE_PATH = "/__demo/live-device";
+const HARNESS_DESKTOP_PATH = "/__demo/live-desktop";
 export function harnessEmbedUrl(raw: string | undefined, opts: EmbedOpts): string | null {
   if (!raw || typeof location === "undefined") return null;
   try {
@@ -53,6 +62,10 @@ export function harnessEmbedUrl(raw: string | undefined, opts: EmbedOpts): strin
     if (u.origin !== location.origin) return null;
     if (u.pathname === HARNESS_EMBED_PATH) return embedParams(u, opts);
     if (u.pathname === HARNESS_DEVICE_PATH) return runCloudEmbedParams(u);
+    if (u.pathname === HARNESS_DESKTOP_PATH) {
+      if (opts.interactive) u.searchParams.set("drive", "1");
+      return u.href;
+    }
     return null;
   } catch {
     return null;
@@ -66,7 +79,9 @@ export function useSessionRows(): Accessor<SessionRow[]> {
   hearFrames();
   createEffect(link, () => hearFrames());
   const { rows, loaded } = useRowsLoaded("integration_session", () => ({ kind: "integration_session" }));
-  const all = createMemo(() => fixture()?.rows ?? (rows() as unknown as SessionRow[]));
+  // A cloud sandbox's screen only where the hub offers them: from one that does not, its row says nothing here.
+  const offered = createMemo(() => hasFeature("sandbox_screens"));
+  const all = createMemo(() => fixture()?.rows ?? (offered() ? (rows() as unknown as SessionRow[]) : (rows() as unknown as SessionRow[]).filter((r) => !isSandboxScreen(r.kind))));
   // A session the hub let go (`Gone`) takes its frames with it: only once the rows have loaded, so a view of them
   // coming up (its first snapshot empty) never takes the frames another view shows.
   const ready = createMemo(() => !!fixture() || loaded());
@@ -163,6 +178,25 @@ export function stopSession(row: Pick<SessionRow, "id" | "kind" | "state">): voi
   } catch {
     done();
     couldNot(kind);
+  }
+}
+
+/**
+ * Takes a cloud sandbox's screen over (`human`), or hands it back to its agent: whether the hub took it. The row says who
+ * drives it then, up to a few seconds on, while the hub lets the agent's last input end.
+ */
+export async function giveScreen(session: string, to: "human" | "agent"): Promise<boolean> {
+  const f = untrack(fixture);
+  if (f) {
+    f.sent.push(["integration_session.takeover", { session_id: session, mode: to }]);
+    const answers = f.takes?.[to] ?? "yes";
+    if (answers === "yes") setFixture((was) => (was ? { ...was, rows: was.rows.map((r) => (r.id === session ? { ...r, controller: to, agent_paused: to === "human" } : r)) } : was));
+    return answers !== "refused";
+  }
+  try {
+    return (await takeOverIntegrationSession(session, to).answer).ok;
+  } catch {
+    return false;
   }
 }
 

@@ -342,6 +342,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
   };
   let words: HTMLTextAreaElement | undefined;
   let primary: HTMLButtonElement | undefined;
+  let bar: HTMLDivElement | undefined;
   let lastWords = "";
   /** Words to put back in the words' field when it is next drawn (Undo after an answer in words). */
   let wordsBack = "";
@@ -401,6 +402,18 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       if (pickedNow && !untrack(names).includes(pickedNow)) setPicked("");
     },
   );
+  // What the bar says went wrong is brought into view: on the phone, and beside a second secret, the bar stands in the
+  // flow, and its words push the button just pressed below the screen's foot. The words last, should the bar be the
+  // taller. In a card they come under that button: the words alone, clear of the composer (`scroll-margin-block`), so the
+  // thread moves no more than that.
+  createEffect(err, (said) => {
+    if (!said) return;
+    requestAnimationFrame(() => {
+      if (gone || !bar?.isConnected) return;
+      const line = bar.querySelector(".um-secret-err:not([hidden])");
+      for (const el of props.inline ? [line] : [bar, line]) el?.scrollIntoView({ block: "nearest" });
+    });
+  });
   // One picked and offered no more (deleted, out of reach, refused): let go, so what is sent is always what is drawn.
   createEffect(names, (now) => {
     if (pickedNow && !now.includes(pickedNow)) setPicked("");
@@ -520,10 +533,11 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     // Never once the question was left: nothing is written over that was not still being asked for.
     if (!got.ok && got.off && untrack(replacing)) return keep(v);
     if (!got.ok && got.why && untrack(replacing)) {
-      // Said on the part, as above, where the password was turned off meanwhile: its field is gone.
+      // Said on the part, as above, where the password was turned off meanwhile: its field is gone, and what was wrong with
+      // it would read there as said of the login's own password.
       if (!untrack(asksPassword)) {
         shutReplace();
-        return void setErr(got.why);
+        return void setErr(t("asks.secret.notReplaced"));
       }
       setProofWhy(got.why);
       return void proof?.focus();
@@ -563,7 +577,8 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     // The asked name now blocked: the part says so in place of the field; no second, nearly-same line in the bar (and
     // never "or paste a new one" beside a name nothing can be pasted under).
     if (r.block && name === s().name) return;
-    setErr(got.why || r.words);
+    // The question closed before the Vault password was refused: why is never said beside the login's own, as above.
+    setErr(got.why ? t("asks.secret.notReplaced") : r.words);
   };
 
   const sayWhy = () => {
@@ -785,6 +800,17 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     </p>
   );
 
+  // Why an answer was not taken, as the page's own bar says it (`Refused`, AskCard.tsx). Always there, so a screen reader
+  // hears its words as they come.
+  const errLine = () => (
+    <p class="um-secret-err" role="alert" hidden={!err()}>
+      <Show when={err()}>
+        <Ic i="i-fault" class="u-ic" />
+        <span>{err()}</span>
+      </Show>
+    </p>
+  );
+
   const openBar = () => (
     <>
       <div class="um-secret-acts">
@@ -810,9 +836,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       <p class="um-secret-why" id={`${id}-why`} role="status" hidden={!whyShown() || ready()}>
         {why()}
       </p>
-      <p class="um-secret-err" role="alert" hidden={!err()}>
-        {err()}
-      </p>
+      {errLine()}
       <Show when={props.words && !props.inline && phone()}>
         <div class="um-secret-lks">
           <button type="button" class="um-secret-lk" disabled={busy()} onClick={() => ((touched = true), setMode("words"), queueMicrotask(() => words?.focus()))}>
@@ -834,9 +858,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
         </Show>
         {props.trail}
       </div>
-      <p class="um-secret-err" role="alert" hidden={!err()}>
-        {err()}
-      </p>
+      {errLine()}
     </>
   );
 
@@ -857,6 +879,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       <p class="um-secret-alw" id={`${id}-pv`} hidden={guard()}>
         {t("asks.privateHint")}
       </p>
+      {errLine()}
       <div class="um-secret-acts" hidden={guard()}>
         <button type="button" class="u-btn pri" data-hold="" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={(e) => void sendWords(false, e)}>
           <span>{busy() ? SAY.sending : SAY.sendAnswer}</span>
@@ -867,9 +890,6 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
           </button>
         </Show>
       </div>
-      <p class="um-secret-err" role="alert" hidden={!err()}>
-        {err()}
-      </p>
       <div class="um-secret-guard" role="alert" hidden={!guard()}>
         <p>{looksLine(who())}</p>
         <div class="um-secret-acts">
@@ -1050,7 +1070,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
         </Show>
       </section>
       <Show when={sealed() || props.live}>
-        <div class="um-secret-bar" role="group" aria-label={SAY.yourAnswer}>
+        <div ref={(el) => (bar = el)} class="um-secret-bar" role="group" aria-label={SAY.yourAnswer}>
           <Show when={!sealed()} fallback={sealedBar()}>
             <Show when={mode() === "words"} fallback={blocked() ? blockedBar() : openBar()}>
               {wordsBar()}

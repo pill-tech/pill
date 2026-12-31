@@ -18,6 +18,8 @@ import type { ActionCategory, ActionVisibility } from "./actionLanguage";
 import { codeModeSource, isCodeModeCall, readCodeModeCalls, readCreatedEntities, readImages, readInnerCalls, readInnerPast, readInnerTools, readIntegration, stripScriptWrapper, unsettledError } from "./codeMode";
 import { creatingTool, kindOfId, madeKinds } from "../attach/entityIds";
 import type { CodeModeCall, CodeModeStep } from "./codeMode";
+import { readRowHint } from "./rowHint";
+import type { RowHint } from "./rowHint";
 import { stateWords } from "./lineage";
 import { t as say } from "../i18n/t";
 import "../i18n/catalogs/en/thread";
@@ -61,6 +63,8 @@ export interface WorkItem {
   visibility?: ActionVisibility;
   /** The integration it used (`cloudflare`, a custom plugin's `com.example.desk`), when the node said so: its icon. */
   integration?: string;
+  /** What its folded line says beside its words (whom or where, how many), when the node said so. */
+  rowHint?: RowHint;
   /**
    * A Code Mode script's own call (codeMode.ts): the tools it called inside (canonical ids, each once), a compact line
    * for each call, and the entities those calls made. Only where the node said them.
@@ -90,9 +94,9 @@ export interface WorkItem {
 export { readIntegration };
 
 /** What an action's entry may say of it besides its words and state: each kept only where the entry says it. */
-type ActionMeta = Pick<WorkItem, "category" | "toolId" | "visibility" | "integration" | "innerTools" | "innerCalls" | "createdEntities" | "innerPast" | "images">;
+type ActionMeta = Pick<WorkItem, "category" | "toolId" | "visibility" | "integration" | "rowHint" | "innerTools" | "innerCalls" | "createdEntities" | "innerPast" | "images">;
 /** Those facts by name: an action said again drops each before it takes what the node says of it now. */
-const ACTION_FACTS = ["category", "toolId", "visibility", "integration", "innerTools", "innerCalls", "createdEntities", "innerPast", "images"] as const;
+const ACTION_FACTS = ["category", "toolId", "visibility", "integration", "rowHint", "innerTools", "innerCalls", "createdEntities", "innerPast", "images"] as const;
 
 /** An action's kind, tool, visibility and integration, and a Code Mode script's inner calls, as its entry says them: only those it says. */
 export function actionMeta(e: Row): ActionMeta {
@@ -105,6 +109,8 @@ export function actionMeta(e: Row): ActionMeta {
   if (visibility) out.visibility = visibility;
   const integration = readIntegration(e.integration);
   if (integration) out.integration = integration;
+  const rowHint = readRowHint(e.row_hint);
+  if (rowHint) out.rowHint = rowHint;
   const innerTools = readInnerTools(e.inner_tools);
   if (innerTools.length) out.innerTools = innerTools;
   const innerCalls = readInnerCalls(e.inner_calls);
@@ -250,6 +256,12 @@ export type Turn = TurnSeq &
       files?: SentFile[];
       /** Whether `thread.send_attached` wrote it: false for an agent's plain `thread.send`, whose block is its words. */
       attached?: boolean;
+      /**
+       * On a queued row that holds several agents' messages, taken together by a turn: how many, and the threads that
+       * sent them, the first to write first (`coalesced_from`; "" for one this device may not know). `senderThread` is
+       * then only the first of them, never who the row is from.
+       */
+      batch?: { messages: number; from: string[] };
     }
   | {
       kind: "ag";
@@ -1094,6 +1106,7 @@ function scriptSteps(item: WorkItem): WorkItem[] {
     if (st.category) step.category = st.category;
     if (st.visibility) step.visibility = st.visibility;
     if (st.integration) step.integration = st.integration;
+    if (st.rowHint) step.rowHint = st.rowHint;
     if (st.path) step.stepPath = st.path;
     const ids = st.createdEntities?.length ? st.createdEntities : made[i];
     if (ids?.length) step.createdEntities = [...ids];

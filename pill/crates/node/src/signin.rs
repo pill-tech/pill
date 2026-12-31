@@ -1511,7 +1511,7 @@ mod tests {
         /// One thread, and those that may block, each heard.
         fn runtime(&self) -> tokio::runtime::Runtime {
             let heard = self.clone();
-            let hear = move || std::mem::forget(tracing::subscriber::set_default(heard.clone()));
+            let hear = move || std::mem::forget(crate::test_log::listen(heard.clone()));
             tokio::runtime::Builder::new_current_thread().enable_all().on_thread_start(hear).build().unwrap()
         }
     }
@@ -1547,7 +1547,7 @@ mod tests {
     fn a_carry_back_that_fails_is_told_or_logged_and_never_both() {
         const WHY: &str = "Muse's sign-in could not be kept";
         let heard = Heard::default();
-        let _here = tracing::subscriber::set_default(heard.clone());
+        let _here = crate::test_log::listen(heard.clone());
         let runtime = heard.runtime();
         // A folder where the clean root's login is: nothing to read back.
         let failing = |tag: &str| {
@@ -1698,7 +1698,7 @@ mod tests {
     fn a_heal_that_fails_is_told_or_logged_and_never_both() {
         const WHY: &str = "muse's settings file could not be brought up to date";
         let heard = Heard::default();
-        let _here = tracing::subscriber::set_default(heard.clone());
+        let _here = crate::test_log::listen(heard.clone());
         let runtime = heard.runtime();
         // A folder where the settings file is: nothing to read.
         let app = App::new("heal-fails");

@@ -26,14 +26,15 @@ export const nothing = (): JSX.Element => null;
  * `asks`: drawing it asks for its chunk; `host`'s wait to be asked for.
  *
  * The deliverables' adapters come with the first of them (`deliverables/ready.ts`): any of these screens may draw a file,
- * and none on the first screen does. So do the sheets only later screens are drawn by (`lateSheets`).
+ * and none on the first screen does. So do the sheets only later screens are drawn by (`lateSheets`). `alone`: a screen that
+ * draws no file and none of those sheets waits for neither, so a page opened at its address is drawn as its own chunk comes.
  */
-export function later<M extends Record<string, unknown>, K extends keyof M & string>(load: () => Promise<M>, name: K, wait: () => JSX.Element = () => <div class="main" />, asks = true): Later<M[K]> {
+export function later<M extends Record<string, unknown>, K extends keyof M & string>(load: () => Promise<M>, name: K, wait: () => JSX.Element = () => <div class="main" />, asks = true, alone = false): Later<M[K]> {
   let got: ((props: Record<string, unknown>) => JSX.Element) | undefined;
   let loading: Promise<unknown> | undefined;
   const [ready, setReady] = createSignal(false, { ownedWrite: true });
   const preload = (): Promise<unknown> =>
-    (loading ??= Promise.all([load(), adaptersReady(), lateSheets()]).then(
+    (loading ??= Promise.all(alone ? [load()] : [load(), adaptersReady(), lateSheets()]).then(
       ([m]) => {
         got = m[name] as typeof got;
         setReady(true);

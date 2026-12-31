@@ -161,8 +161,12 @@ impl Desk {
         self.w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: HowEnded::Failed, reason: Some("the provider is down".into()) })).unwrap();
     }
 
+    /// The digest as `caller` reads it; each section read alone says the
+    /// same ([`sections_agree`]), so none tells what the whole keeps back.
     fn read(&self, caller: Caller<'_>) -> (CheckInDigest, String) {
-        self.w.store.check_in_digest(&self.launch, self.w.now, caller, Some(&pill_record::ReadGate::open())).unwrap()
+        let read = self.w.store.check_in_digest(&self.launch, self.w.now, caller, Some(&pill_record::ReadGate::open())).unwrap();
+        sections_agree(&self.w, &self.launch, caller, &Default::default(), &read.0);
+        read
     }
 }
 

@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "./ts.mjs";
+import { HEvent, runBundle } from "./stock-view-harness.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../../crates/hub/stock_views/accounting");
@@ -28,6 +29,8 @@ const ROSTER = {
   bills_invoices: { title: "Bills & Invoices", contracts: ["accounting.ledger@1", "storage.table@1"] },
   cash_planner: { title: "Cash Planner", contracts: ["accounting.ledger@1", "storage.table@1"] },
 };
+/** The kit each is made for: those on kit 3 (wiki `stock-views-kit-3-retrofit`) are at 2.0.0, and run on the shared harness. */
+const KIT = { books: 2, reconcile: 2, close_board: 2, bills_invoices: 3, cash_planner: 2 };
 const KEYS = ["spec", "template_id", "template_version", "niche", "title", "icon", "scope", "layout", "kit", "contracts", "workflow_id", "summary"];
 
 const read = (slug, file) => readFileSync(join(ROOT, slug, file), "utf8");
@@ -43,10 +46,10 @@ const cents = (s) => {
 };
 const P = Object.fromEntries(Object.keys(ROSTER).map((s) => [s, pkg(s)]));
 
-test("accounting: exactly the five packages, each a manifest, an index.html and a sample.json", () => {
+test("accounting: exactly the five packages, each a manifest, an index.html and a sample.json (kit 3: its settings' ids too)", () => {
   const dirs = readdirSync(ROOT).filter((d) => statSync(join(ROOT, d)).isDirectory()).sort();
   assert.deepEqual(dirs, Object.keys(ROSTER).sort());
-  for (const d of dirs) assert.deepEqual(readdirSync(join(ROOT, d)).sort(), ["index.html", "manifest.json", "sample.json"], d);
+  for (const d of dirs) assert.deepEqual(readdirSync(join(ROOT, d)).sort(), [...(KIT[d] === 3 ? ["customize.ids.json"] : []), "index.html", "manifest.json", "sample.json"], d);
 });
 
 test("manifests: the closed spec-2 shape, project scope, frozen contracts, project-store fallback, curated icons", () => {
@@ -54,10 +57,10 @@ test("manifests: the closed spec-2 shape, project scope, frozen contracts, proje
     const m = P[slug].manifest;
     assert.deepEqual(Object.keys(m), KEYS, `${slug}: keys in order, nothing else`);
     assert.equal(m.spec, 2);
-    assert.equal(m.kit, 2);
+    assert.equal(m.kit, KIT[slug]);
     assert.equal(m.template_id, `accounting.${slug}`);
     assert.match(m.template_id, /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/);
-    assert.equal(m.template_version, "1.0.0");
+    assert.equal(m.template_version, KIT[slug] === 3 ? "2.0.0" : "1.0.0");
     assert.equal(m.niche, "accounting");
     assert.equal(m.title, want.title);
     assert.ok(m.title.length <= 24 && !/dashboard$/i.test(m.title), `${slug}: a sidebar label`);
@@ -86,18 +89,19 @@ test("manifests: the closed spec-2 shape, project scope, frozen contracts, proje
 test("bundles: pass the publish lint, stay in budget, carry no h1, hex, shadow, gradient, address or emoji", () => {
   for (const slug of Object.keys(ROSTER)) {
     const { html } = P[slug];
-    assert.deepEqual(lintPage(html), [], `${slug}: lint`);
+    assert.deepEqual(lintPage(html, { kit: KIT[slug] }), [], `${slug}: lint`);
     assert.ok(Buffer.byteLength(html) < 256 * 1024, `${slug}: bundle size`);
     assert.doesNotMatch(html, /<h1|box-shadow|gradient|#[0-9a-f]{3,8}\b|https?:|\/\/[a-z]/i, slug);
     assert.doesNotMatch(html, /\p{Extended_Pictographic}/u, `${slug}: emoji`);
-    assert.match(html, /^<main class="u-page ac[^"]*" id="ac" data-layout="full">/, `${slug}: one main page`);
+    assert.match(html, KIT[slug] === 3 ? /^<script type="application\/json" id="pill-customize">[^<]*<\/script>\n<main class="u-page u-wb sk ac[^"]*" id="ac" data-layout="full">/ : /^<main class="u-page ac[^"]*" id="ac" data-layout="full">/, `${slug}: one main page`);
   }
 });
 
 test("bundles: the embedded preview data is sample.json, and the script runs, reads only declared slots and hands off to Pill", () => {
   for (const slug of Object.keys(ROSTER)) {
     const { html, sample, manifest } = P[slug];
-    const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    // A kit 3 View's settings are a block of data, not a script.
+    const scripts = [...html.matchAll(/<script\b(?! type="application\/json")[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
     assert.equal(scripts.length, 1, `${slug}: one script`);
     const embedded = /var SAMPLE = \/\*sample:begin\*\/([\s\S]*?)\/\*sample:end\*\/;/.exec(scripts[0]);
     assert.ok(embedded, `${slug}: sample embedded between its markers`);
@@ -106,7 +110,7 @@ test("bundles: the embedded preview data is sample.json, and the script runs, re
     assert.match(scripts[0], /\{ key: freshKey\(\), expectedRev: rev \|\| "0" \}/, `${slug}: a fresh idempotency key per write`);
     assert.doesNotMatch(JSON.stringify(sample), /"(thr|out|prj|itm|del|spg)_[0-9A-HJKMNP-TV-Z]{26}"/, `${slug}: no baked record ids`);
     assert.doesNotThrow(() => new vm.Script(scripts[0], { filename: `${slug}/index.html` }), `${slug}: script parses`);
-    for (const call of ["pill.ready()", "pill.discuss(", "pill.contract.call(", "pill.contract.subscribe(", "record.rows", "pill.ui.filterBar(", "pill.ui.splitPane(", "u-insp-head", "u-insp-sec", "u-insp-kv"]) assert.ok(scripts[0].includes(call), `${slug}: ${call}`);
+    for (const call of ["pill.ready()", "pill.discuss(", "pill.contract.call(", "pill.contract.subscribe(", "record.rows", "pill.ui.splitPane(", ...(KIT[slug] === 3 ? ["sk-dl", "skDots(", "pill.ui.tabs(", "skSearch(", "skSec(", "skCall(", "skAttn(", "skMenu("] : ["u-insp-kv", "pill.ui.filterBar(", "u-insp-head", "u-insp-sec"])]) assert.ok(scripts[0].includes(call), `${slug}: ${call}`);
     const read = [...scripts[0].matchAll(/readSlot\("([a-z_]+)"\)/g)].map((m) => m[1]);
     const declared = manifest.contracts.map((c) => c.slot);
     assert.ok(read.length >= 1, `${slug}: reads a slot`);
@@ -318,10 +322,59 @@ class Doc {
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
 
 /**
- * Runs one View. `contract(slot, op, input, opts)` answers its contract calls (default: nothing bound); every call to
- * `pill` is kept in `calls`. `pick` answers `pill.select` (default its first option).
+ * A kit 3 View run on the shared harness (its own markup), read through the names the others are: `bar()` its tabs,
+ * `raw().onChange` a search and a tab as a person makes them, `text("ac-top")` what stands over the rows.
  */
-async function runView(slug, { contract = () => ({ ok: false, code: "unavailable" }), pick = (o) => o.options[0].id, narrow = false } = {}) {
+async function runKit3(slug, pill, narrow, timers) {
+  let bar = null;
+  const { doc, win, ui } = await runBundle(P[slug].html, pill, { narrow, width: narrow ? 390 : 1440, clock: { now: () => Date.now(), set: (f, ms) => timers.push(ms), clear() {} } });
+  win.crypto = globalThis.crypto;
+  const $ = (sel) => doc.querySelectorAll(sel);
+  // Words a space apart, as the stand-in DOM above says them.
+  const words = (n) => (n.nodeType === 3 ? n.data : n.childNodes.map(words).join(" "));
+  const text = (id) => (id === "ac-top" ? ["ac-side", "ac-ccy", "ac-src", "ac-figs"] : [id]).map((x) => words(doc.getElementById(x))).join(" ").replace(/\s+/g, " ").trim();
+  const [tabs] = ui.tabs;
+  bar = {
+    get tabs() { return tabs.opts.tabs; },
+    onChange({ query, tab }) {
+      const q = doc.getElementById("ac-q");
+      q.value = query;
+      q.dispatchEvent(new HEvent("input"));
+      if (tab && tab !== tabs.active) tabs.pick(tab);
+    },
+  };
+  return { doc, ui, $, text, raw: () => bar, bar: () => ({ tabs: JSON.parse(JSON.stringify(tabs.opts.tabs)) }) };
+}
+
+/**
+ * Runs one View. `contract(slot, op, input, opts)` answers its contract calls (default: nothing bound); every call to
+ * `pill` is kept in `calls`. `pick` answers `pill.select`, `menu` `pill.menu` (default its first option).
+ */
+async function runView(slug, { contract = () => ({ ok: false, code: "unavailable" }), pick = (o) => o.options[0].id, menu = null, narrow = false } = {}) {
+  const calls = [], subs = {}, timers = [];
+  let bar = null;
+  const said = (name, v) => (...a) => { calls.push([name, ...a]); return Promise.resolve(typeof v === "function" ? v(...a) : v); };
+  const pill = {
+    ready: () => calls.push(["ready"]), toast: (t) => calls.push(["toast", t]),
+    discuss: said("discuss", null), open: said("open", null), menu: said("menu", (items) => (menu ? menu(items) : items[0].id)), confirm: said("confirm", true), select: said("select", pick),
+    clipboard: { write: said("clip", true) }, export: { csv: said("csv", true) },
+    store: { get: said("store.get", null), set: said("store.set", true) },
+    call: said("call", (tool, args) => ({ tool, read: true, answer: { rows: args.collection === "threads" ? [{ id: "thr_1", title: "November close" }] : [{ id: "out_1", title: "Close November books" }], next_cursor: null } })),
+    contract: { call: (...a) => { calls.push(["contract", ...a]); return Promise.resolve(contract(...a)); }, subscribe: (slot, cb) => { calls.push(["subscribe", slot]); (subs[slot] ??= []).push(cb); return () => {}; } },
+    ui: {
+      timeline: (el, o) => { assert.ok(o.label && Array.isArray(o.events)); for (const e of o.events) assert.ok(e.id && e.title, "a timeline event has an id and a title"); },
+    },
+  };
+  /* What the View handed out, as plain values of this realm (its arrays are the vm's). */
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+  /* A slot's event, as the host sends one; the View's retries are recorded (`timers`), never left running. */
+  const fire = async (slot) => { for (const cb of subs[slot] || []) cb({ seq: 1, kind: "invalidate" }); await settle(); };
+  const kept = { fire, timers, settle, calls: new Proxy(calls, { get: (t, k) => (k === "filter" ? (f) => plain(t.filter(f)) : t[k]) }) };
+  if (KIT[slug] === 3) { const v = await runKit3(slug, pill, narrow, timers); await settle(); return { ...kept, ...v }; }
+  Object.assign(pill.ui, {
+    filterBar: (el, o) => { bar = o; return { update(x) { Object.assign(bar, x); }, focus() {}, destroy() {} }; },
+    splitPane: (el) => { if (narrow) el.setAttribute("data-stack", ""); return { show(w) { el.setAttribute("data-show", w); }, update() {}, focus() {}, destroy() {} }; },
+  });
   const html = P[slug].html;
   const script = /<script>\n([\s\S]*?)<\/script>/.exec(html)[1];
   const doc = new Doc();
@@ -335,32 +388,12 @@ async function runView(slug, { contract = () => ({ ok: false, code: "unavailable
   mk("div", "ac-filter", null, mk("div", null, "ac-tool", list));
   mk("ul", "ac-rows", "ac-rows", list);
   mk("aside", "ac-insp", "u-split-detail ac-insp", split);
-  const calls = [], subs = {}, timers = [];
-  let bar = null;
-  const said = (name, v) => (...a) => { calls.push([name, ...a]); return Promise.resolve(typeof v === "function" ? v(...a) : v); };
-  const pill = {
-    ready: () => calls.push(["ready"]), toast: (t) => calls.push(["toast", t]),
-    discuss: said("discuss", null), open: said("open", null), menu: said("menu", (items) => items[0].id), confirm: said("confirm", true), select: said("select", pick),
-    clipboard: { write: said("clip", true) }, export: { csv: said("csv", true) },
-    store: { get: said("store.get", null), set: said("store.set", true) },
-    call: said("call", (tool, args) => ({ tool, read: true, answer: { rows: args.collection === "threads" ? [{ id: "thr_1", title: "November close" }] : [{ id: "out_1", title: "Close November books" }], next_cursor: null } })),
-    contract: { call: (...a) => { calls.push(["contract", ...a]); return Promise.resolve(contract(...a)); }, subscribe: (slot, cb) => { calls.push(["subscribe", slot]); (subs[slot] ??= []).push(cb); return () => {}; } },
-    ui: {
-      filterBar: (el, o) => { bar = o; return { update(x) { Object.assign(bar, x); }, focus() {}, destroy() {} }; },
-      splitPane: (el) => { if (narrow) el.setAttribute("data-stack", ""); return { show(w) { el.setAttribute("data-show", w); }, update() {}, focus() {}, destroy() {} }; },
-      timeline: (el, o) => { assert.ok(o.label && Array.isArray(o.events)); for (const e of o.events) assert.ok(e.id && e.title, "a timeline event has an id and a title"); },
-    },
-  };
   const win = { document: doc, pill, innerWidth: narrow ? 390 : 1440, addEventListener() {}, setTimeout: (f, ms) => timers.push(ms), CSS: { escape: (v) => String(v) }, crypto: globalThis.crypto, Uint32Array, Date, Math, JSON, String, Number, Array, Promise, Object, RegExp, parseInt };
   win.window = win;
   vm.runInContext(script, vm.createContext(win), { filename: `${slug}/index.html` });
   await settle();
   const $ = (sel) => doc.querySelectorAll(sel);
-  /* What the View handed out, as plain values of this realm (its arrays are the vm's). */
-  const plain = (x) => JSON.parse(JSON.stringify(x));
-  /* A slot's event, as the host sends one; the View's retries are recorded (`timers`), never left running. */
-  const fire = async (slot) => { for (const cb of subs[slot] || []) cb({ seq: 1, kind: "invalidate" }); await settle(); };
-  return { fire, timers, doc, calls: new Proxy(calls, { get: (t, k) => (k === "filter" ? (f) => plain(t.filter(f)) : t[k]) }), $, bar: () => plain(bar), raw: () => bar, text: (id) => doc.getElementById(id).textContent.replace(/\s+/g, " "), settle };
+  return { ...kept, doc, $, bar: () => plain(bar), raw: () => bar, text: (id) => doc.getElementById(id).textContent.replace(/\s+/g, " ") };
 }
 
 /** A brief as the bridge holds it (`bridge.ts` `case "discuss"`): it refuses, never cuts. */
@@ -381,7 +414,8 @@ const briefFits = (b) => {
 /** Every row of every tab, under every choice of the strip's switches: its inspector's Discuss pressed. */
 async function discussEverything(slug) {
   const v = await runView(slug);
-  const segs = () => v.$(".ac-top .ac-seg");
+  // Its switches: a kit 3 View's are tabs of their own, pressed by their place.
+  const segs = () => (KIT[slug] === 3 ? v.ui.tabs.slice(1).map((t) => ({ children: t.opts.tabs.map(({ id }) => ({ click: () => t.pick(id) })) })) : v.$(".ac-top .ac-seg"));
   const combos = [[]];
   for (let g = 0; g < segs().length; g++) for (const c of combos.splice(0)) for (let b = 0; b < segs()[g].children.length; b++) combos.push([...c, b]);
   let rows = 0;
@@ -568,7 +602,9 @@ test("behaviour: Bills & Invoices and Cash Planner round-trip their scalar cells
   const b = await runView("bills_invoices", { contract: said, pick: (o) => o.options[1].id });
   assert.doesNotMatch(b.text("ac-rows"), /Quarry|Larkspur|Pellam/, "no sample item beside bound ones");
   assert.match(b.text("ac-rows"), /Fenwick Audio.*Disputed 160\.00/, "a dispute read back from its cells");
-  assert.match(b.text("ac-note"), /Control Bound ledger Ledger 1,200\.00 Open list 1,100\.00 Δ −100\.00/, "the control from the account the table names");
+  assert.match(b.text("ac-note"), /Control differs by −100\.00 Ledger 1,200\.00 · Open list 1,100\.00/, "the control from the account the table names");
+  b.$("#ac-note button")[0].click();
+  assert.deepEqual(b.calls.filter((c) => c[0] === "discuss").at(-1)[1].facts[0], ["Ledger", "1,200.00 EUR · Bound ledger"], "the brief still says whose figure it is");
   b.$('#ac-rows .ac-row[data-key="i2"]')[0].click();
   b.$("#ac-insp .ac-acts button").find((x) => x.textContent.trim() === "Dispute").click();
   await b.settle();
@@ -622,7 +658,7 @@ test("behaviour: a View goes live from its own slot, never from the project's sh
   for (const [slug, slot] of [["reconcile", "statement"], ["bills_invoices", "open_items"], ["cash_planner", "plan"]]) {
     const v = await runView(slug, { contract: pagedFrom({ ledger }) });
     assert.match(v.text("ac-top"), /Sample/, `${slug}: a bound ledger alone never makes it live`);
-    assert.doesNotMatch(v.text("ac-top"), /Bound/, `${slug}: no live token beside sample rows (${slot} unbound)`);
+    assert.doesNotMatch(v.text("ac-top"), KIT[slug] === 3 ? /Live/ : /Bound/, `${slug}: no live token beside sample rows (${slot} unbound)`);
   }
   const board = [
     { id: "c1", rev: "1", cells: { kind: "cell", step: "S-1", step_title: "Bank reconciliation", entity: "US", rev: 1, state: "open", task_id: "w2" } },
@@ -697,7 +733,7 @@ test("behaviour (polish): a picker's title and labels are clipped to the bridge'
   const long = "Q".repeat(400);
   const v = await runView("bills_invoices", { contract: pagedFrom({ open_items: [{ id: `i-${long}`, rev: "1", cells: { kind: "item", side: "invoice", party: long, currency: "USD", gross: "10.00", issued: "2026-11-01", due: "2026-11-05" } }] }) });
   v.$("#ac-rows .ac-row[data-key]")[0].click();
-  v.$("#ac-insp .ac-acts button").find((b) => b.textContent.trim() === "Follow-up").click();
+  v.$("#ac-insp .ac-acts button").find((b) => b.textContent.trim() === "Dispute").click();
   await v.settle();
   const asked = v.calls.filter((c) => c[0] === "select").map((c) => c[1]);
   assert.equal(asked.length, 1);
@@ -709,12 +745,13 @@ test("behaviour (polish): a picker's title and labels are clipped to the bridge'
 test("craft: state is a word (no fill, outline or dot), figures stay in ink, the one strong action is Discuss", async () => {
   const shared = (slug) => /<style>([\s\S]*?)<\/style>/.exec(P[slug].html)[1];
   for (const slug of Object.keys(ROSTER)) {
-    const css = shared(slug);
+    // The shared sheet has a test of its own (stock-views-kit3-shared.test.mjs): what the View adds is held here.
+    const css = shared(slug).replace(/\/\*sheet:begin\*\/[\s\S]*\/\*sheet:end\*\//, "");
     const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => [m[1].trim(), m[2]]);
     for (const [sel, body] of rules) {
       if (/\.ac-tok(?!.*::)/.test(sel)) assert.doesNotMatch(body, /background|border|padding/, `${slug}: ${sel} is plain type`);
       if (/--u-fault/.test(body)) assert.doesNotMatch(body, /background[^;]*--u-fault/, `${slug}: ${sel} never fills with the fault tone`);
-      if (/\.ac-(v|num|big)\b/.test(sel)) assert.doesNotMatch(body, /--u-fault/, `${slug}: ${sel} is a figure, in ink`);
+      if (/\.(ac-(v|num|big|sum)|sk-(sum|figs|big)|u-num)\b/.test(sel)) assert.doesNotMatch(body, /--u-fault/, `${slug}: ${sel} is a figure, in ink`);
     }
     const v = await runView(slug);
     assert.equal(v.$("#ac-insp .u-btn.pri").filter((b) => b.closest(".ac-acts")).length, 1, `${slug}: one strong action`);
@@ -734,6 +771,29 @@ const tracks = (v) => {
   return out.flatMap((t) => { const m = /^repeat\((\d+),\s*(.+)\)$/.exec(t); return m ? Array(Number(m[1])).fill(m[2]) : [t]; });
 };
 
+/** A kit 3 ledger's own columns: an icon, the name, then `--sk-cols`, said again at a phone's width. */
+async function fillsItsColumns(slug, contract) {
+  const css = /<style>([\s\S]*?)<\/style>/.exec(P[slug].html)[1];
+  const cols = [...css.matchAll(/--sk-cols: ([^;}]+)[;}]/g)].map((m) => 2 + tracks(m[1].trim()).length);
+  assert.equal(cols.length, 3, "a desk's columns, a phone's and a small one's");
+  for (const [mode, opts] of [["sample", {}], ["bound", { contract }]]) {
+    const v = await runView(slug, opts);
+    assert.match(v.text("ac-top"), mode === "sample" ? /Sample/ : /Live/, `${slug}: ${mode}`);
+    let rows = 0;
+    for (const tab of v.bar().tabs.map((t) => t.id)) {
+      v.raw().onChange({ query: "", tab });
+      for (const line of [...v.$("#ac-cols"), ...v.$(".sk-row")].filter((l) => !l.hidden)) {
+        rows++;
+        for (const [screen, want, hidden] of [["desk", cols[0], "sk-slim"], ["phone", cols[1], "sk-wide"], ["small phone", cols[2], "sk-wide"]]) {
+          const cells = line.children.filter((c) => !c.classList.contains(hidden)).length;
+          assert.equal(cells, want, `${slug} ${mode} ${tab} ${screen}: "${line.textContent.slice(0, 40)}" has ${cells} cells for ${want} columns`);
+        }
+      }
+    }
+    assert.ok(rows > 2, `${slug} ${mode}: ${rows} rows measured`);
+  }
+}
+
 test("layout: every row, head, line and total fills its grid's columns, in every tab, on the sample and bound, on a desk and a phone", async () => {
   assert.deepEqual(tracks("2.6em minmax(0, 1fr) repeat(2, 5em) minmax(7.6em, max-content)"), ["2.6em", "minmax(0, 1fr)", "5em", "5em", "minmax(7.6em, max-content)"]);
   const cell = (id, cells) => ({ id, rev: "1", cells });
@@ -745,6 +805,7 @@ test("layout: every row, head, line and total fills its grid's columns, in every
     cash_planner: { plan: [cell("p", { kind: "plan", start: "2027-01-04", weeks: 4, opening: "1000.00", reserve: "500.00", currency: "USD", scenario_name: "Slip" }), cell("f1", { kind: "flow", name: "Deposit", dir: "in", amount: "800.00", date: "2027-01-05", basis: "estimate", scenario_week: 3 }), cell("f2", { kind: "flow", name: "Payroll", dir: "out", amount: "900.00", date: "2027-01-12", basis: "estimate" })] },
   };
   for (const slug of Object.keys(ROSTER)) {
+    if (KIT[slug] === 3) { await fillsItsColumns(slug, pagedFrom(bound[slug])); continue; }
     for (const [mode, opts] of [["sample", {}], ["bound", { contract: pagedFrom(bound[slug]) }]]) {
       const v = await runView(slug, opts);
       assert.match(v.text("ac-top"), mode === "sample" ? /Sample/ : /Bound|Ledger/, `${slug}: ${mode}`);
@@ -765,4 +826,105 @@ test("layout: every row, head, line and total fills its grid's columns, in every
       assert.ok(rows > 2, `${slug} ${mode}: ${rows} rows measured`);
     }
   }
+});
+
+/* ---- Bills & Invoices on kit 3: a ledger ---- */
+
+test("Bills & Invoices, kit 3: Terms says nothing the detail already said: no age, no currency, and a proof only when it is there", async () => {
+  const v = await runView("bills_invoices");
+  const terms = (id) => {
+    v.$(`#ac-rows .ac-row[data-key="${id}"]`)[0].click();
+    return v.$("#ac-body .u-isec").find((s) => s.getAttribute("aria-label") === "Terms").querySelectorAll("dt").map((d) => d.textContent);
+  };
+  assert.deepEqual(terms("INV-2033"), ["Issued", "Due", "Bucket", "Next follow-up", "Reference"]);
+  assert.match(v.text("ac-body"), /Missing proof/, "a callout says that one");
+  assert.deepEqual(terms("INV-2040"), ["Issued", "Due", "Bucket", "Next follow-up", "Proof", "Reference"]);
+});
+
+test("Bills & Invoices, kit 3: a long amount widens its column by the type's own size, and the ageing goes to two columns", async () => {
+  const item = (gross) => ({ open_items: [{ id: "i1", rev: "1", cells: { kind: "item", side: "invoice", party: "Fenwick Audio", currency: "USD", gross, issued: "2026-10-01", due: "2026-10-31" } }] });
+  for (const [gross, factor, wide] of [["999999.00", "6.10", false], ["1234567.00", "7.32", true]]) {
+    const v = await runView("bills_invoices", { contract: pagedFrom(item(gross)) });
+    assert.equal(v.doc.getElementById("ac").style.props["--ac-fig"], `max(96px, calc(var(--u-fs) * ${factor}))`);
+    assert.equal(v.doc.getElementById("ac-figs").hasAttribute("data-wide"), wide, gross);
+  }
+});
+
+test("Bills & Invoices, kit 3: on one pane the first row is Tab's until one is opened, and Enter opens the row it is on", async () => {
+  const v = await runView("bills_invoices", { narrow: true });
+  const stops = () => v.$("#ac-rows .ac-row").filter((r) => r.tabIndex === 0).map((r) => r.getAttribute("data-key"));
+  assert.deepEqual([stops(), v.$('#ac-rows [aria-selected="true"]').length], [["INV-2033"], 0]);
+  const first = v.$("#ac-rows .ac-row")[0];
+  first.focus();
+  first.dispatchEvent(new HEvent("keydown", { key: "ArrowDown" }));
+  assert.deepEqual([stops(), v.ui.splitPanes[0].shown], [["INV-2039"], "list"], "the arrows walk on from it, and open nothing");
+  v.$("#ac-rows .ac-row")[1].dispatchEvent(new HEvent("keydown", { key: "Enter" }));
+  assert.deepEqual([v.ui.splitPanes[0].shown, v.doc.getElementById("ac-title").textContent], ["detail", "Fenwick Audio"]);
+});
+
+test("Bills & Invoices, kit 3: an item gone from its source while it is open on one pane goes back to the list, never a name over nothing", async () => {
+  const item = (id, party) => ({ id, rev: "1", cells: { kind: "item", side: "invoice", party, currency: "USD", gross: "10.00", issued: "2026-10-01", due: "2026-10-31" } });
+  const slots = { open_items: [item("i1", "Fenwick Audio"), item("i2", "Tessel Studio")] };
+  const v = await runView("bills_invoices", { contract: (...a) => pagedFrom(slots)(...a), narrow: true });
+  v.$('#ac-rows .ac-row[data-key="i2"]')[0].click();
+  v.doc.getElementById("ac-back").focus();
+  assert.deepEqual([v.ui.splitPanes[0].shown, v.doc.getElementById("ac-title").textContent], ["detail", "Tessel Studio"]);
+  slots.open_items = [item("i1", "Fenwick Audio")];
+  await v.fire("open_items");
+  assert.deepEqual([v.ui.splitPanes[0].shown, v.doc.getElementById("ac-title").textContent, v.doc.getElementById("ac-foot").hidden, v.doc.getElementById("ac-more").hidden], ["list", "Pick a row", true, true]);
+  assert.equal(v.doc.activeElement?.getAttribute("data-key"), "i1", "the keyboard was in the detail: it is on the list");
+  // One only left out by a tab is still there to read.
+  v.$('#ac-rows .ac-row[data-key="i1"]')[0].click();
+  v.raw().onChange({ query: "", tab: "settled" });
+  assert.deepEqual([v.ui.splitPanes[0].shown, v.doc.getElementById("ac-title").textContent], ["detail", "Fenwick Audio"]);
+});
+
+test("Bills & Invoices, kit 3: the ageing in figures, a zero quiet; each row its icon, its need in its tone, its figure in ink", async () => {
+  const v = await runView("bills_invoices");
+  assert.deepEqual(v.$("#ac-figs dt").map((d, i) => [d.textContent, v.$("#ac-figs dd")[i].textContent, v.$("#ac-figs dd")[i].hasAttribute("data-zero")]), [
+    ["Open", "26,300.00", false], ["Current", "17,300.00", false], ["1–30", "5,250.00", false], ["31–60", "3,750.00", false], ["61–90", "0.00", true], ["90+", "0.00", true],
+  ]);
+  const rows = () => v.$("#ac-rows .sk-row").map((r) => { const i = r.querySelector("pill-icon"); return [r.getAttribute("data-key"), i.getAttribute("name"), i.getAttribute("data-tone"), i.getAttribute("label"), r.querySelector(".u-num").textContent]; });
+  assert.deepEqual(rows(), [
+    ["INV-2033", "alert-circle", "fault", "No proof", "3,750.00"], ["INV-2039", "alert-triangle", "warn", "Disputed", "800.00"], ["INV-2040", "clock", "warn", "Overdue", "4,450.00"],
+    ["INV-2041", "clock", "muted", "Not due", "12,500.00"], ["INV-2042", "clock", "muted", "Not due", "4,800.00"],
+  ]);
+  assert.ok(v.$(".u-num").every((n) => !n.hasAttribute("data-tone")), "no hue on a figure");
+  // A disputed sum: the word has the tone, its figure none, in its own column and under the figure on a phone.
+  const said = v.$('#ac-rows .ac-row[data-key="INV-2039"] .sk-w').filter((w) => /Disputed/.test(w.textContent));
+  assert.deepEqual(said.map((w) => [w.textContent, w.hasAttribute("data-tone"), w.querySelectorAll("[data-tone]").map((t) => [t.textContent, t.getAttribute("data-tone")])]), Array(2).fill(["Disputed 160.00", false, [["Disputed", "warn"]]]));
+  assert.match(v.text("ac-sum"), /^Total open USD 26,300\.00$/);
+  assert.match(v.$("#ac-body .sk-lead")[0].textContent, /^INV-2033 · Invoice · 46 days late · Halden & Rowe Inc$/, "whose books, out of the header");
+  // The same need stands under the figure on a phone.
+  assert.deepEqual(v.$("#ac-rows .sk-row")[0].querySelectorAll(".sk-w").filter((w) => w.textContent === "No proof").map((w) => w.classList.contains("sk-slim")), [false, true]);
+  // The bills in USD differ from the ledger by the one duplicate, which Review opens.
+  assert.equal(v.doc.getElementById("ac-note").hidden, true);
+  v.ui.tabs[1].pick("bill");
+  assert.match(v.text("ac-note"), /^Control differs by \+1,640\.00 Ledger 6,400\.00 · Open list 8,040\.00 · Books Nov 2026$/);
+  v.$("#ac-note button")[0].click();
+  assert.match(v.text("ac-insp"), /Northgate Print.*Possible duplicate.*B-3309/);
+});
+
+test("Bills & Invoices, kit 3: a follow-up is chosen under its button, the one set checked; a settled item takes none", async () => {
+  const v = await runView("bills_invoices", { menu: () => "7" });
+  const act = (label) => v.$("#ac-acts button").find((b) => b.textContent.trim() === label);
+  act("Follow-up").click();
+  await v.settle();
+  const [menu] = v.ui.menus;
+  assert.equal(menu.anchor, act("Follow-up"));
+  assert.deepEqual(menu.items.map((i) => (i === "-" ? i : [i.label, i.hint ?? null, i.checked])), [["In 3 days", "Dec 3", false], ["In 7 days", "Dec 7", false], ["In 14 days", "Dec 14", false], "-", ["No follow-up", null, false]]);
+  assert.ok(v.calls.filter((c) => c[0] === "toast").some((c) => c[1] === "INV-2033 · follow up Dec 7"));
+  assert.match(v.text("ac-body"), /Next follow-up 2026-12-07/);
+  v.raw().onChange({ query: "", tab: "settled" });
+  assert.deepEqual(["Discuss", "Follow-up", "Dispute"].map((l) => !!act(l).disabled), [false, true, true]);
+});
+
+test("Bills & Invoices, kit 3: it opens on the member's tab, and Balance and Activity may be left out, Terms never", async () => {
+  const { html } = P.bills_invoices;
+  const pill = { ready() {}, toast() {}, store: { get: async () => null, set: async () => null } };
+  const { doc, ui } = await runBundle(html.replace('{"v":1,', '{"v":1,"values":{"start":"disputed","sections":[]},'), pill);
+  assert.equal(ui.tabs[0].active, "disputed");
+  assert.deepEqual(doc.querySelectorAll("#ac-rows .sk-row").map((r) => r.getAttribute("data-key")), ["INV-2039"]);
+  assert.deepEqual(doc.querySelectorAll("#ac-body .u-isec-t").map((t) => t.textContent), ["Terms"]);
+  assert.ok(doc.querySelector("#ac-body .sk-call"), "what waits on a decision is no section");
 });

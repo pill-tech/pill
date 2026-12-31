@@ -412,6 +412,63 @@ release's Mac leg passes only with code 0 **and** the smoke `pass`.
 `PILL_MATRIX_SKIP_SEATBELT_SMOKE=1` leaves the smoke out of the macOS script run
 by hand; with `--gate` it is ignored.
 
+## Live "Hi" on every harness (release gate)
+
+`release-os-harness-smoke.mjs` runs before a public release is published, once
+on each operating system it ships for, on the packaged programs themselves:
+
+```sh
+node pill/e2e/release-os-harness-smoke.mjs --hub <pill-hub> --node <pill-node> \
+  --pill <pill> --router <pill-router's address> --out report.json
+```
+
+It starts a throwaway hub with the node and gateway beside it, installs each
+harness at its pinned build in the run's own folder (`pill-node
+install-harness`), puts it on pill-router, and has each say HI in a live turn
+on a small model pill-router serves it now and the hub lets it run (one the hub
+refuses is in the turn's `refused`). A failed harness is tried once more on
+another model, for the report alone.
+
+It exits 0 only when all of this is so; `why` in the report lists what was not:
+
+- each harness asked for passed its first turn. Tries of it that failed before
+  the hub tried again are in `failed_tries`, and in the summary;
+- no turn is known to have run another model than the one asked;
+- neither the hub, its node nor its gateway crashed. The hub starts the other
+  two again by itself, so its output is read for it (`crashes`), and the hub
+  itself has to stop with code 0 (`hub_exit`);
+- no process of the run was still there 10 s after the hub stopped
+  (`leftovers`). Where processes cannot be listed the run fails;
+- the real-home guard saw no write.
+
+**What `model_verified` means.** The transcript's model (`models_noted`) is for
+most harnesses the one Pill asked for, said back, so it proves nothing. The
+evidence is the thread's usage (`usage.thread`, `models_used`): for a harness
+on the gateway, the model named in the requests it really sent; for
+Antigravity, which goes straight to its provider, the model in its own session
+file. Usage keeps no effort or date stamp, so those are not told apart. With no
+usage the turn is `not verified`: it does not fail for that, and is never said
+to have been proved. What pill-router or a provider answered with, behind the
+model it was asked for, is not checked.
+
+**The real-home guard.** `--guard strict` fails on any change to a real harness
+home, so nothing else may run there: the default, but on macOS. `--guard
+attributed`, the default on macOS, where a person's own agents write to those
+homes all the time, fails only on a change that names this run or one to a
+sign-in or settings file. A home of more than 400,000 entries is listed in part:
+the summary then says `PARTIAL (truncated: ...)`, and `--strict-isolation` fails
+the run for it.
+
+With `--harnesses` fewer than all, the report and the summary say `complete:
+false`: such a run is no release gate.
+
+- Name the programs where they were unpacked or installed: the gateway and the
+  helpers are found beside them.
+- Run it as an ordinary user: Claude Code takes no full access as root.
+- It needs Node.js 22.4 or newer, and nothing else installed.
+- `scripts/check-linux-packages.sh <bundle-dir> --install` checks the Linux
+  packages themselves.
+
 ## Report
 
 `report.json`: `runId`, `mode`, `startedAt`, `finishedAt`, `lanes[]` (each with
@@ -470,6 +527,8 @@ lib/workspace.mjs        the smallest working workspace
 lib/secrets.mjs          fixture slots, redaction
 lib/stats.mjs            percentiles, FPS, SLOs
 lib/report.mjs           report.json schema and report.html
+lib/release-smoke.mjs    the release "Hi" gate's arguments, models and verdicts
+lib/processes.mjs        which processes a run started, and which are left
 lib/stubs.mjs            stub pill-hub / node / rcsim / runcloud for tests
 lib/install.mjs          Lane 8: a signed fake mirror and the install scripts' cases
 lanes/lane1..8-*.mjs     the lanes

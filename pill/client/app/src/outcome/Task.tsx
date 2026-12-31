@@ -134,7 +134,7 @@ function Holder(props: { i: Row }): JSX.Element {
             <Pg harness={str(role()!.harness)} />
           </Show>
           <Show when={h().kind && h().kind !== "none"} fallback={<b>{t("outcomes.holder.nobody")}</b>}>
-            {name()}
+            <span class="hdn">{name()}</span>
           </Show>
           <Ic i="i-down" class="ic s" />
         </PopoverTrigger>

@@ -6,7 +6,7 @@
 
 import type { OutlineItem } from "../adapterContract";
 import { decodeText } from "../adapters/textEdit";
-import { codePointOffset, isRtlText, tableCellRangeOps } from "./officeOps";
+import { boxLine, cellSpanOps, codePointOffset, isRtlText, restretch, tableCellOps, tableCellRangeOps, type CellSpan } from "./officeOps";
 import type { DocBlock, DocTable, LinkSpan, OfficePatch, ParagraphFormat, RunFormat } from "./officeTypes";
 import { blockText, headingLevel, type EngineBlock } from "./sheetModel";
 import { symbolChar } from "./symbolFonts";
@@ -33,11 +33,19 @@ export interface EngineRunStyle {
   shd?: string;
 }
 
+/** A run's tracked change as the engine says it: its revision's own id and author; `mv`, one end of a move. */
+export interface EngineChange {
+  k: "ins" | "del";
+  id?: string;
+  author?: string;
+  mv?: boolean;
+}
+
 export interface EngineRun {
   t: string;
   text?: string;
   s?: EngineRunStyle;
-  tc?: { k: "ins" | "del" };
+  tc?: EngineChange;
   /** A link's target (`w:hyperlink`): outside, or `lk` a bookmark in the file. */
   href?: string;
   lk?: string;
@@ -69,7 +77,18 @@ export interface EngineDocBlock {
   ilvl?: number;
   /** A list item's marker as the file numbers it (its start, restarts, format, a style's list): what Pages prints too. */
   marker?: { text?: string; s?: EngineRunStyle; tab?: boolean };
-  rows?: { cells: { blocks: EngineDocBlock[] }[] }[];
+  /** `src`: the row and the cell (`w:tc`) of it in the file, which one that goes on a merge from above, left out here, still counts in. */
+  rows?: { cells: { blocks: EngineDocBlock[]; src?: number[] }[] }[];
+}
+
+/**
+ * The engine's cell for the file's `col` of a row that `crates/office` reads `cells` cells in (unsaid: not looked at);
+ * none for one that goes on a merge from above, which the engine leaves out, nor for any where it reads more cells.
+ */
+function engineCell(table: EngineDocBlock | null | undefined, row: number, col: number, cells?: number) {
+  const all = table?.rows?.[row]?.cells ?? [];
+  if (!all.some((c) => c.src)) return cells === undefined || all.length === cells ? all[col] : undefined;
+  return cells === undefined || all.every((c) => (c.src?.[1] ?? cells) < cells) ? all.find((c) => c.src?.[1] === col) : undefined;
 }
 
 /** Paragraphs looked ahead at when the engine's next one does not read as the block expected (a split, an extra). */
@@ -174,12 +193,12 @@ export function runCss(s: EngineRunStyle | undefined): string {
 }
 
 /**
- * A symbol drawn among a paragraph's words: its character, null for one no table knows (its place is marked). `ins`: put
- * in as a tracked change, as its own run says; the words round it do not tell.
+ * A symbol drawn among a paragraph's words: its character, null for one no table knows (its place is marked). `tc`: the
+ * tracked change its own run is in; the words round it do not tell.
  */
 export interface DrawnSymbol {
   char: string | null;
-  ins?: true;
+  tc?: EngineChange;
 }
 
 /** A run drawn. One that is a symbol (`sym`) has no text: the words' offsets, copies and Find never meet it. */
@@ -190,15 +209,60 @@ export interface DrawnRun {
 }
 
 /**
- * The runs drawn: text runs and symbols, a tracked deletion left out (it is not the document's text). A symbol takes its
- * run's look but not its font, a symbol font or one the page may not have: the stylesheet gives it the one that draws it.
+ * A run that is a symbol, as drawn; null for any other. It takes its run's look but not its font, a symbol font or one
+ * the page may not have: the stylesheet gives it the one that draws it.
  */
+const drawnSymbol = (r: EngineRun): DrawnRun | null =>
+  r.t === "ref" && r.sym ? { text: "", css: runCss(r.s && { ...r.s, font: undefined }), sym: { char: symbolChar(r.sym.font, r.sym.char), ...(r.tc ? { tc: r.tc } : {}) } } : null;
+
+/** The runs drawn: text runs and symbols, a tracked deletion left out (it is not the document's text). */
 export function shownRuns(b: EngineDocBlock | null | undefined): DrawnRun[] {
   return (b?.runs ?? []).flatMap((r): DrawnRun[] => {
     if (r.tc?.k === "del") return [];
-    if (r.t === "ref" && r.sym) return [{ text: "", css: runCss(r.s && { ...r.s, font: undefined }), sym: { char: symbolChar(r.sym.font, r.sym.char), ...(r.tc?.k === "ins" ? { ins: true as const } : {}) } }];
+    const symbol = drawnSymbol(r);
+    if (symbol) return [symbol];
     return r.t === "text" && r.text ? [{ text: r.text, css: runCss(r.s) }] : [];
   });
+}
+
+/** Words and symbols one tracked change struck, side by side. */
+export interface StruckRuns {
+  /** Where they stood in the paragraph's text (UTF-16), and how many of the symbols kept there are before them. */
+  at: number;
+  after: number;
+  tc: EngineChange;
+  runs: DrawnRun[];
+}
+
+/**
+ * What a paragraph's runs say of its changes that its text does not: what was struck, in order, and the symbols kept,
+ * each by where it stands. Nothing where the runs do not read as `text` (an edit is ahead of the engine).
+ */
+export function trackedRuns(b: EngineDocBlock | null | undefined, text: string): { struck: StruckRuns[]; symbols: { at: number; tc?: EngineChange }[] } {
+  const struck: StruckRuns[] = [];
+  const symbols: { at: number; tc?: EngineChange }[] = [];
+  let said = "";
+  let after = 0;
+  /** The stretch the last run was struck in: a run that is kept ends it. */
+  let open: StruckRuns | null = null;
+  for (const r of b?.runs ?? []) {
+    const run = drawnSymbol(r) ?? (r.t === "text" && r.text ? { text: r.text, css: runCss(r.s) } : null);
+    if (!run) continue;
+    if (r.tc?.k === "del") {
+      if (!open || open.tc.id !== r.tc.id || open.tc.author !== r.tc.author || !open.tc.mv !== !r.tc.mv) struck.push((open = { at: said.length, after, tc: r.tc, runs: [] }));
+      open.runs.push(run);
+      continue;
+    }
+    open = null;
+    if (run.sym) {
+      symbols.push({ at: said.length, ...(r.tc ? { tc: r.tc } : {}) });
+      after++;
+    } else {
+      said += run.text;
+      after = 0;
+    }
+  }
+  return said === text ? { struck, symbols } : { struck: [], symbols: [] };
 }
 
 /** Whether a paragraph holds a symbol that is the document's (one struck is not): with no words it is still not empty. */
@@ -212,15 +276,69 @@ export const keptSymbols = (runs: readonly DrawnRun[]): string | undefined => ru
 
 /**
  * A table cell's words with the symbols among them, by the cell's place; none where it holds no symbol, or where the
- * engine's cell does not read as `text` (a merged row's cells stand at other places, an open box is ahead of it). Its
- * words take no look of their own, as every cell's.
+ * engine's cell does not read as `text` (an open box is ahead of it). Its words take no look of their own, as every
+ * cell's.
  */
 export function cellSymbols(table: EngineDocBlock | null | undefined, row: number, col: number, cells: number, text: string): DrawnRun[] {
-  const r = table?.rows?.[row];
-  const paras = r?.cells.length === cells ? (r.cells[col]?.blocks ?? []) : [];
+  const paras = engineCell(table, row, col, cells)?.blocks ?? [];
   if (!paras.some((p) => p.runs?.some((x) => x.sym))) return [];
   const out = paras.flatMap((p, i) => [...(i ? [{ text: "\n", css: "" }] : []), ...shownRuns(p).map((x) => (x.sym ? x : { text: x.text, css: "" }))]);
   return out.map((x) => x.text).join("") === text ? out : [];
+}
+
+/**
+ * The stretches of words in a table cell that holds a symbol, cut at each symbol and at the end of each line: what
+ * `cellSpanOps` writes in place. Null for any other cell, written whole (`tableCellOps`). `text` is the cell as it reads
+ * now; a drawing still behind it says where its symbols were, and the words typed since fall round them as they were
+ * written (`restretch`). In a merged row (`cells` as `cellSymbols` has it) the drawing does not say which cell holds the
+ * symbol: the cell is one stretch.
+ */
+export function cellSpans(table: EngineDocBlock | null | undefined, row: number, col: number, cells: number, text: string): CellSpan[] | null {
+  const r = table?.rows?.[row];
+  const marked = (blocks: readonly EngineDocBlock[]) => blocks.some((p) => p.runs?.some((x) => x.sym));
+  if (!r) return null;
+  if (r.cells.length !== cells) return !text.includes("\n") && r.cells.some((c) => marked(c.blocks)) ? [{ para: 0, start: 0, text }] : null;
+  const paras = r.cells[col]?.blocks ?? [];
+  if (!marked(paras) || paras.some((p) => p.t !== "p")) return null;
+
+  // Each stretch as drawn, and what ends it: a symbol (nothing in the text), a line break, or its paragraph.
+  const drawn: { para: number; text: string; end: "" | "\n" | "\n\n" }[] = [];
+  paras.forEach((p, para) => {
+    let words = "";
+    const cut = (end: "" | "\n" | "\n\n") => {
+      drawn.push({ para, text: words, end });
+      words = "";
+    };
+    for (const x of p.runs ?? []) {
+      if (x.sym) cut("");
+      const lines = textOf({ t: "p", runs: [x] }).split("\n");
+      lines.forEach((line, i) => {
+        words += line;
+        if (i < lines.length - 1) cut("\n");
+      });
+    }
+    cut(para < paras.length - 1 ? "\n\n" : "");
+  });
+  const now = restretch(drawn.map((s) => s.text), boxLine(text));
+  if (drawn.map((s, i) => now[i] + s.end.slice(0, 1)).join("") !== text) return null;
+  let start = 0;
+  return drawn.map((s, i) => {
+    const span = { para: s.para, start, text: now[i]! };
+    start = s.end === "\n\n" ? 0 : start + [...span.text].length + s.end.length;
+    return span;
+  });
+}
+
+/**
+ * What writes `after` over a table cell that reads `before`: its whole text, or in place where it holds a symbol, which
+ * the engine never writes over (`cellSpans`, `cellSpanOps`). While changes are tracked a cell of one line is written
+ * whole all the same: struck and put in, the words go round a symbol by themselves, and only as one edit of the cell are
+ * your own words not accepted yet put right in their place (`planRedline`). Nothing where the cell already says it.
+ */
+export function cellEditOps(at: { block: number; row: number; col: number }, drawn: EngineDocBlock | null | undefined, cells: number, before: string, after: string, tracking: boolean): OfficePatch[] {
+  if (before === after) return [];
+  const spans = tracking && !before.includes("\n") ? null : cellSpans(drawn, at.row, at.col, cells, before);
+  return spans ? cellSpanOps(at.block, at.row, at.col, spans, after) : tableCellOps(at.block, at.row, at.col, before, after);
 }
 
 export interface SelectionFormat {
@@ -1592,9 +1710,9 @@ export interface CellPara {
  * `\n` is its one paragraph. Null where that cannot be told (a `\n` that may be a line break, a nested table, a cell
  * drawn otherwise): its matches are kept.
  */
-export function cellParas(table: EngineDocBlock | null | undefined, row: number, col: number, text: string): CellPara[] | null {
+export function cellParas(table: EngineDocBlock | null | undefined, row: number, col: number, text: string, cells?: number): CellPara[] | null {
   if (table === undefined) return text.includes("\n") ? null : [{ index: 0, text }];
-  const cell = table?.rows?.[row]?.cells?.[col];
+  const cell = engineCell(table, row, col, cells);
   const blocks = cell?.blocks ?? [];
   if (!cell || !blocks.length || blocks.some((p) => p.t !== "p")) return null;
   const paras = blocks.map((p, index) => ({ index, text: textOf(p), drawn: p }));

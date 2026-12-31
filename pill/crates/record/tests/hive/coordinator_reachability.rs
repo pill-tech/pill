@@ -233,7 +233,7 @@ fn a_job_under_way_keeps_the_coordinator() {
     run(&mut w, &worker);
     let job: JobId = made(&w.ok(
         w.member(),
-        Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "make test".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None }),
+        Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "make test".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None, if_allowed: false }),
     ));
     let set = |state, exit_code| Command::HubJobState(JobStateSet { job: job.clone(), state, exit_code, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false });
     w.hub(set(JobState::Running, None)).unwrap();
@@ -258,7 +258,7 @@ fn a_coordinators_own_job_keeps_it() {
     let l = launch(&mut w);
     w.ok(
         w.member(),
-        Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: l.coord.clone(), command: "make test".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None }),
+        Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: l.coord.clone(), command: "make test".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None, if_allowed: false }),
     );
     let ended = end(&mut w, &l.coord, HowEnded::Completed);
     assert!(archived_why(&ended.events, &l.coord).is_none(), "{:?}", ended.events);

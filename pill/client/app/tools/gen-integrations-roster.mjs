@@ -274,7 +274,7 @@ function trim(m, folder) {
   const out = pick(m, ["id", "name", "display_name", "summary", "about", "instead", "aliases", "tags", "category", "subcategory", "tier", "license", "upstream_repo", "binary_name", "setup_note", "setup_url", "setup_label", "setup_steps", "tips"]);
   out.folder = folder;
   out.runtime = pick(rt, ["mode", "command", "remote_mcp_url", "os_support", "execution_locality", "capability_tiers", "per_machine", "proxy_allowed", "proxy_opt_in", "proxy_max_tier"]);
-  // Whether its machine's sandbox holds it, by the hub's own rule (`unconfined`, crates/hub/src/integrations.rs).
+  // Whether its machine's sandbox holds it, by the hub's own rule (`unconfined`, crates/hub/src/integrations/mcp_bridge.rs).
   const may = m.permissions ?? {};
   if (rt.mode !== "remote_mcp" && (["local_host_only", "macos_node_only"].includes(rt.execution_locality) || may.files?.length || may.os_permissions?.length)) out.runtime.unconfined = true;
   // How the program gets onto a machine, by its strategy alone: what "Version" says of it (`versionSays`).

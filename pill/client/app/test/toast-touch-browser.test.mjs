@@ -676,3 +676,105 @@ test("390x844 (a finger), Ink and Paper: Notice Focus with a toast that has no a
     await app.close();
   }
 });
+
+// ------------------------------------------------------------------ 5. swiped up on every screen, every pointer
+
+// A toast swiped up goes on every screen and with every pointer the screen has (itm_01MAESRC2W0KKSCG05QFDC3GS5): a
+// mouse on the desktop, a finger and a pen on the iPad upright and on its side, a finger on the phone. A drag down never
+// takes it down, nor does a drag that starts on its Details' words, which scroll under a finger instead.
+const SWIPES = [
+  { name: "desktop", width: 1440, height: 900, finger: false, pointers: ["mouse"] },
+  { name: "tablet", width: 834, height: 1194, finger: true, pointers: ["touch", "pen"] },
+  { name: "ipad-landscape", width: 1194, height: 834, finger: true, pointers: ["touch", "pen"] },
+  { name: "phone", width: 390, height: 844, finger: true, pointers: ["touch"] },
+];
+const CODE = Array.from({ length: 24 }, (_, i) => `  at frame${i} (node/upload.rs:${400 + i})`).join("\n");
+const SWIPE_FAULT = { id: "tt-swipe-fault", text: "Couldn't upload report.pdf", subtitle: "The machine went away.", tone: "fault", icon: "i-fault", duration: LONG, details: { code: `E_UPLOAD_TIMEOUT\n${CODE}` } };
+const SWIPE_PLAIN = { id: "tt-swipe", text: "Dismissed “Ship the toast deck”", icon: "i-ask", duration: LONG };
+const centre = (sel) => `(() => { const e = document.querySelector(${J(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(r.height / 2, 12)) }; })()`;
+
+/** A drag from `from` by `dy` (and a little `dx`), in steps, with a real pointer of `kind`, through the browser's own input. */
+async function drag(app, kind, from, dy, dx = 2, pause = 16) {
+  const steps = 8;
+  const at = (i) => ({ x: from.x + Math.round((dx * i) / steps), y: from.y + Math.round((dy * i) / steps) });
+  if (kind === "touch") {
+    await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...from, id: 1 }] });
+    for (let i = 1; i <= steps; i++) {
+      await app.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ ...at(i), id: 1 }] });
+      if (pause) await sleep(pause);
+    }
+    await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    return;
+  }
+  const base = { button: "left", pointerType: kind, clickCount: 1 };
+  await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...from, pointerType: kind });
+  await app.send("Input.dispatchMouseEvent", { type: "mousePressed", ...from, ...base, buttons: 1 });
+  for (let i = 1; i <= steps; i++) {
+    await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at(i), ...base, buttons: 1 });
+    if (pause) await sleep(pause);
+  }
+  await app.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at(steps), ...base, buttons: 0 });
+}
+
+for (const v of SWIPES) {
+  test(`${v.name} ${v.width}x${v.height} (${v.pointers.join(", ")}): a toast swiped up goes, down stays, its Details' words scroll`, { timeout: 300_000 }, async (t) => {
+    const app = await openApp({ width: v.width, height: v.height, hover: !v.finger, scale: 1, signal: t.signal });
+    try {
+      if (v.finger) await finger(app, v.width, v.height);
+      await ready(app);
+      await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+      await sleep(600);
+      await app.run(`(window.__pt = [], document.addEventListener('pointerdown', (e) => window.__pt.push(e.pointerType), true), true)`);
+      await app.run(raise(SWIPE_PLAIN));
+      await app.until(STILL, 10_000);
+      const ta = await app.run(`getComputedStyle(document.querySelector('.u-toast-item[data-toast="tt-swipe"]')).touchAction`);
+      assert.equal(ta, "none", `${v.name}: the card takes every touch, never the page's scroll`);
+      await app.run(CLEAR);
+      await app.until(NONE, 5_000);
+      for (const kind of v.pointers) {
+        const tag = `${v.name} ${kind}`;
+        for (const m of ["ink", "paper"]) {
+          await mode(app, m);
+          step(`${tag} ${m}: down stays`);
+          await app.run(raise(SWIPE_PLAIN));
+          await app.until(STILL, 10_000);
+          await drag(app, kind, await app.run(centre('.u-toast-item[data-toast="tt-swipe"] .u-toast-body')), 90);
+          await sleep(500);
+          assert.ok(await app.run(`!!document.querySelector('.u-toast-item[data-toast="tt-swipe"]:not([data-leaving])')`), `${tag}: a drag down never takes it down`);
+          await shoot(app, `toast-swipe-${v.name}-${kind}-${m}-rest`);
+          step(`${tag} ${m}: up goes`);
+          await app.run(`(window.__pt = [], true)`);
+          // Up as far as the screen's top allows (the card sits near it), quickly: past 42px, or a flick.
+          const from = await app.run(centre('.u-toast-item[data-toast="tt-swipe"] .u-toast-body'));
+          console.log(`  ${tag} ${m} from ${J(from)}`);
+          await drag(app, kind, from, -Math.max(24, Math.min(90, from.y - 1)), 2, 0);
+          await app.until(NONE, 5_000).catch(() => {});
+          const pts = await app.run(`window.__pt`);
+          assert.ok(pts.includes(kind), `${tag}: pressed with a ${kind}: ${J(pts)}`);
+          assert.ok(await app.run(NONE), `${tag}: swiped up, it goes`);
+        }
+      }
+      // The Details' words: a drag on them is theirs (they scroll under a finger), never the card's.
+      step(`${v.name}: Details' words`);
+      await app.run(raise(SWIPE_FAULT, true));
+      await app.until(STILL, 10_000);
+      await app.until(`!!document.querySelector('.u-toast-item[data-toast="tt-swipe-fault"][data-open] .u-toast-details-code')`, 5_000);
+      await sleep(300);
+      const code = '.u-toast-item[data-toast="tt-swipe-fault"] .u-toast-details-code';
+      const before = await app.run(`(() => { const e = document.querySelector(${J(code)}); return { ta: getComputedStyle(e).touchAction, top: e.scrollTop, over: e.scrollHeight > e.clientHeight }; })()`);
+      assert.equal(before.ta, "pan-y", `${v.name}: the words scroll under a finger`);
+      assert.ok(before.over, `${v.name}: the words overflow their box`);
+      await drag(app, v.pointers[0], await app.run(centre(code)), -60, 0);
+      await sleep(500);
+      const after = await app.run(`(() => { const e = document.querySelector(${J(code)}); return { top: e.scrollTop, up: !!document.querySelector('.u-toast-item[data-toast="tt-swipe-fault"]:not([data-leaving])') }; })()`);
+      console.log(`  details ${J({ before, after })}`);
+      assert.ok(after.up, `${v.name}: a drag on the Details' words leaves the toast up`);
+      if (v.finger) assert.ok(after.top > before.top, `${v.name}: the words scrolled under the finger: ${J({ before, after })}`);
+      await shoot(app, `toast-swipe-${v.name}-details`);
+      await app.run(CLEAR);
+      await app.until(NONE, 5_000);
+    } finally {
+      await app.close();
+    }
+  });
+}

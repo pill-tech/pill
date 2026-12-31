@@ -128,6 +128,7 @@ fn own_job(w: &mut World, thread: &ThreadId) -> JobId {
         notify_on_end: None,
         node: None,
         folder: None,
+        if_allowed: false,
     });
     let job: JobId = made(&w.ok(World::agent(thread), start));
     assert!(!w.store.find::<Job>(job.as_str()).unwrap().unwrap().state.ended(), "the premise: the job is live");

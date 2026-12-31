@@ -141,6 +141,15 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
   const [why, setWhy] = createSignal("");
   const [done, setDone] = createSignal<Checked | null>(null);
   let field: HTMLInputElement | HTMLTextAreaElement | undefined;
+  /** The newest check asked for: an older one's answer, or one of a path or machine changed since, is left out. */
+  let checkGen = 0;
+  /** Another path or machine: what was said of the last goes, and a check of it still out is no longer waited for. */
+  const changed = () => {
+    checkGen++;
+    setChecking(false);
+    setError("");
+    setDone(null);
+  };
 
   const check = async () => {
     if (checking()) return;
@@ -154,15 +163,18 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
     }
     setError("");
     setChecking(true);
+    const my = ++checkGen;
     // Just after the app opens no machine has been heard from yet: waited for, never said to be none.
     const heard = () => machinesHeard(machines(), machines.loaded());
     const node = await hostSoon(host, heard);
+    if (my !== checkGen) return;
     if (!node) {
       setChecking(false);
       setError(heard() ? t("settings.addPlugin.connectMachineFirst") : asSentence(t("settingsInline.api.stillLoading")));
       return field?.focus();
     }
     const a = await pluginCheck(file, node);
+    if (my !== checkGen) return;
     setChecking(false);
     if (!a.ok && a.reason === PLUGINS_NOT_HERE) return props.notHere();
     if (!a.ok) {
@@ -221,8 +233,7 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
           ref={(el) => (field = el)}
           onInput={(v) => {
             setPath(v);
-            setError("");
-            setDone(null);
+            changed();
           }}
         />
         {/* The machine only when more than one can run it. */}
@@ -234,7 +245,7 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
               options={hosts().map((m) => ({ value: m.id, name: m.name }))}
               onChange={(v) => {
                 setPicked(v);
-                setDone(null);
+                changed();
                 return true;
               }}
             />

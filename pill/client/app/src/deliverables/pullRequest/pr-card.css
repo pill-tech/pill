@@ -442,7 +442,7 @@ a.fpr-chip:focus-visible{background:color-mix(in srgb,var(--u-text) 8%,var(--at)
 .dlc[data-pr=true]>.dlc-head>.dlc-act>.u-ic{flex:none;width:16px;height:16px}
 .dlc[data-pr=true]>.dlc-head>.dlc-act.dlc-act:focus-visible{background:var(--u-step);color:var(--u-text)}
 @media (hover:hover){
-  .dlc[data-pr=true]>.dlc-head>.dlc-act.dlc-act:hover{background:var(--u-step);color:var(--u-text)}
+  .dlc[data-pr=true]>.dlc-head>.dlc-act.dlc-act:hover{--u-wash:transparent;background:var(--u-step);color:var(--u-text)}
 }
 .dlc[data-pr=true]:not(:has(>.dlc-head>:is(.dlc-notes,.dlc-rev))){--fpr-end:24px}
 .dlc[data-pr=true]:not(:has(>.dlc-head>:is(.dlc-notes,.dlc-rev)))>.dlc-head{position:absolute;z-index:1;inset-block-start:12px;inset-inline-end:8px;min-height:0;padding:0}

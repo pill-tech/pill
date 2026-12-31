@@ -339,10 +339,13 @@ export function setActiveSplitPane(role: PaneRole): void {
   if (untrack(activePane) !== role) setActivePaneRaw(role);
 }
 
-/** Where the keyboard lands in a pane, first found first: its composer's words, then the picker's search, then its title. */
-const PANE_FOCUS = ['.cmp [contenteditable="true"]', ".cmp textarea", ".sp-pick-q", ".thh .th-title-btn"];
+/**
+ * Where the keyboard lands in a pane, first found first: the file or the lineage over it (the rest is inert then), its
+ * composer's words, then the picker's search, then its title.
+ */
+const PANE_FOCUS = [":scope > .dlp[tabindex]", ':scope > .lnp[data-mode="over"] .lnp-t', '.cmp [contenteditable="true"]', ".cmp textarea", ".sp-pick-q", ".thh .th-title-btn"];
 
-/** ⌘⌥[ / ⌘⌥]: the keyboard moves to the other pane, into its composer where it has one. */
+/** ⌘⌥[ / ⌘⌥]: the keyboard moves to the other pane, into what is over it, else its composer where it has one. */
 export function focusOtherSplitPane(): void {
   if (!untrack(splitShown)) return;
   const next: PaneRole = untrack(activePane) === "primary" ? "secondary" : "primary";
@@ -353,7 +356,7 @@ export function focusOtherSplitPane(): void {
     if (!pane) return;
     for (const sel of PANE_FOCUS) {
       const to = pane.querySelector<HTMLElement>(sel);
-      if (to) return void to.focus({ preventScroll: true });
+      if (to && !to.closest("[inert]")) return void to.focus({ preventScroll: true });
     }
   });
 }

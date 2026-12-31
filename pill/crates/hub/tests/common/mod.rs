@@ -431,6 +431,9 @@ impl HubProcess {
             .env("PILL_HUB_NODES", "127.0.0.1:0")
             .env("PILL_HUB_GATEWAY", "off")
             .env("PILL_HUB_HARNESSES", "off")
+            // No node of the hub's own, unless the test names its program (see
+            // `start_again`).
+            .env("PILL_HUB_LOCAL_NODE", "off")
             // Never asks releases.pill.dev, unless the test says otherwise.
             .env("PILL_HUB_RELEASE_CHECK_MS", "0")
             // Nor models.dev, unless the test names a stand-in: nothing answers here.
@@ -480,6 +483,11 @@ impl HubProcess {
             // Sandbox plugins from the PATH alone: a `pill-sandbox-boat` the
             // workspace built beside `pill-hub` is not this test's.
             .env("PILL_HUB_SANDBOX_BESIDE", "off")
+            // No node of the hub's own, unless the test names its program: left
+            // unset, the hub starts a `pill-node` the workspace built beside
+            // `pill-hub`, which takes work meant for a test's stand-in. `off`,
+            // not `0`: any other value is a program's path.
+            .env("PILL_HUB_LOCAL_NODE", "off")
             // Never asks releases.pill.dev for a release, unless the test
             // names a check (and, with it, a mirror of its own).
             .env("PILL_HUB_RELEASE_CHECK_MS", "0")

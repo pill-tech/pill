@@ -189,7 +189,8 @@ my-channel/
   shows (joiners and variation selectors are fine inside a name, never the
   whole of it). A plugin whose own name breaks this is refused when it is
   attached, unless it is given another name there, held to the same rule.
-- **id**: reverse-DNS. **version**: `MAJOR.MINOR.PATCH`, then optionally a
+- **id**: reverse-DNS, at most 128 bytes.
+  **version**: `MAJOR.MINOR.PATCH`, then optionally a
   pre-release (`-rc.1`) and a build (`+build.5`), each of dotted parts of
   letters, digits and `-`, none of them empty; at most 128 characters in all.
   **kind**: `channel`.
@@ -760,7 +761,8 @@ fallback wait.
   `provider_error` the refused host is named in `reason` after its own words;
   with any other, such as `rate_limited`, nothing is changed.
   `auth_failed` with a host refused only between two checks reads as
-  `plugin_failed` once, then as it is until the plugin works again.
+  `plugin_failed` once, then as it is until the plugin works again, in
+  `health_changed` as in the answer to `health`.
   An approved host refused because its name led to a private address (said as
   that, not as a missing permission), or because a tunnel opened for another
   host named it in its TLS, counts only until the next `health` that is

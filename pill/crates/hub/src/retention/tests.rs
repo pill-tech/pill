@@ -159,7 +159,7 @@ fn an_integration_exec_run_as_a_node_keeps_it_is_matched() {
 fn the_stampable_commands_are_the_record_writes_a_thread_makes() {
     for name in [
         "board.task_create", "board.task_plan", "board.task_complete", "board.task_fail", "board.task_block", "board.task_move", "board.schedule", "wiki.write", "board.post", "decision.record",
-        "ask.raise", "ask.edit", "ask.update", "ask.answer", "ask.answer_many", "ask.withdraw", "item.file", "item.hold", "item.stuck", "item.close", "item.reopen", "item.drop", "item.batch",
+        "ask.raise", "ask.edit", "ask.update", "ask.answer", "ask.answer_many", "ask.withdraw", "item.file", "item.hold", "item.stuck", "item.update", "item.close", "item.reopen", "item.drop", "item.batch",
         "page.create", "page.add_version", "note.add", "note.address", "ask.combine", "ask.escalate", "wait.add", "hold.set",
     ] {
         let spec = pill_proto::command::registry().into_iter().find(|spec| spec.name == name).unwrap_or_else(|| panic!("{name}"));
@@ -174,6 +174,7 @@ fn the_stampable_commands_are_the_record_writes_a_thread_makes() {
         Command::AskWithdraw(pill_proto::command::AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: tag.clone(), ask: ids.id(1), note: String::new() }),
         Command::AskUpdate(pill_proto::command::AskUpdate { retention_sources: tag.clone(), kept_media: Vec::new(), ask: ids.id(6), reason: "changed".into(), title: None, brief: None, blocks: None, add_parts: Vec::new(), replace_parts: Vec::new(), remove_parts: Vec::new() }),
         Command::ItemDrop(pill_proto::command::ItemNote { retention_sources: tag.clone(), item: ids.id(2), note: "moot".into() }),
+        Command::ItemUpdate(pill_proto::command::ItemUpdate { retention_sources: tag.clone(), item: ids.id(11), title: None, body: Some("the spec".into()), epoch: None }),
         Command::ItemReopen(pill_proto::command::ItemNote { retention_sources: tag.clone(), item: ids.id(3), note: "again".into() }),
         Command::PageAddVersion(pill_proto::command::PageAddVersion { retention_sources: tag.clone(), page: ids.id(4), content: None, blob: String::new() }),
         Command::NoteAddress(pill_proto::command::NoteAddress { retention_sources: tag.clone(), note: ids.id(5), version: None, how: String::new(), outcome: Default::default() }),
@@ -1371,6 +1372,28 @@ fn a_profiles_matcher_takes_a_script_whose_runs_it_cannot_tell_apart() {
     }
 }
 
+/// A run whose arguments are in a string of a script that can be read is told
+/// by what the string says: a profile that is `null` there is none named.
+#[test]
+fn a_profiles_matcher_reads_a_null_profile_in_a_string_as_none_named() {
+    let acme = entry("acme", &[], bound());
+    let catalog = Catalog::of([acme.clone()]);
+    let work = Matcher::new(&acme, Some(&profile("work")), false, &catalog);
+    let bare = Matcher::new(&acme, Some(&profile("default")), true, &catalog);
+    for (value, of_work, of_bare) in [("null", false, true), (r#""default""#, false, true), (r#""work""#, true, false), (r#""home""#, false, false)] {
+        let parsed = format!(r#"integration_exec(JSON.parse('{{"integration":"acme","profile":{value}}}'))"#);
+        let call = format!(r#"{{"tool":"integration_exec","integration":"acme","profile":{value}}}"#);
+        let handed = format!(r#"run("{}")"#, call.replace('"', r#"\""#));
+        for code in [parsed, handed] {
+            assert!(script::Script::read(&code).is_some(), "{code}");
+            assert_eq!(takes_script([&work, &bare], &code), [of_work, of_bare], "{code}");
+        }
+    }
+    // One of them `null` is not all: a sibling's run stays.
+    let code = r#"integration_exec(JSON.parse('{"integration":"acme","profile":"home"}')); log({ profile: null })"#;
+    assert_eq!(takes_script([&work, &bare], code), [false, false], "{code}");
+}
+
 /// A script is read in time that grows with its length alone, whatever it
 /// holds: one whose brackets go deeper than any person's is left to its
 /// words, and never missed for it.
@@ -2001,6 +2024,7 @@ async fn late_call(purging: &Purging, thread: &ThreadId, n: u64) {
             tool_id: Some(tool.into()),
             visibility: None,
             integration: None,
+            row_hint: None,
             inner_tools: Vec::new(),
             inner_calls: Vec::new(),
             created_entities: Vec::new(),

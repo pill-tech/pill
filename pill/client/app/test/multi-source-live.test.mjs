@@ -18,6 +18,7 @@ import { openAppWithRoom as openApp } from "./browser.mjs";
 import { LAYER, signedOpenCode } from "./account-layer.mjs";
 import { MP, chipOf, closePicker, isOpen, openPicker, search, setEffort, settle } from "./model-picker-ui.mjs";
 import { FULL, SONNET, seedSources, startRouter } from "./multi-source-seed.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -238,6 +239,7 @@ test("a new project's roles are made on the sources picked for them", async (t) 
   try {
     await app.run(`location.hash = '#/settings/projects/add'`);
     const hive = `document.querySelector('.np-role[data-role=hive] .u-mp-chip')`;
+    await app.until(`${TEAM} && !!${hive}`, 20_000);
     await openPicker(app, hive, 20_000);
     await pickSource(app, "OpenRouter");
     await shut(app);
@@ -444,7 +446,7 @@ test("a picker opened before the accounts are in, the rest of the catalogue ther
         await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${hash}` });
         await app.until(`typeof __pill !== 'undefined' && !!window.__letGo && __pill.the().status.caughtUp`, 30_000);
         if (hash === "#/") await app.run(`(__pill.go({ project: null, screen: { kind: "new" } }), true)`);
-        await app.until(`!!${chip} && ${come("harness", "name")} && ${come("model", "name")} && ${come("workspace")} && __held() > 0`, 20_000);
+        await app.until(`${TEAM} && !!${chip} && ${come("harness", "name")} && ${come("model", "name")} && ${come("workspace")} && __held() > 0`, 20_000);
         await openPicker(app, chip);
         await wait(300);
         const early = await app.run(`[...document.querySelectorAll('${MP} .u-mp-row')].map((r) => r.innerText.replace(/\\s+/g, ' '))`);

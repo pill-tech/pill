@@ -12,7 +12,7 @@
 .slw-a{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 0}
 /* Said to run next: the same button, quiet and inert, so focus stays where it was. Its words 12px inside, as before. */
 .slw-a .btn.slw-nx{background:none;color:var(--text-2);cursor:default}
-.slw-a .btn.slw-nx:hover{opacity:1}
+.slw-a .btn.slw-nx:hover{--u-wash:transparent}
 .slw-a .btn.slw-nx:active{transform:none}
 .slw-w{margin:4px 0 0;font:var(--t-ui);color:var(--fault)}
 @media (pointer:coarse){.slw-a .btn{height:44px}}

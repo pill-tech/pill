@@ -4641,6 +4641,24 @@ mod tests {
         assert_eq!(claude_token(&paths).as_deref(), Some("other"));
     }
 
+    /// A desktop node's turn is not numbered: one that waited on its thread's
+    /// line as its grant was taken back writes it all the same, and it stays
+    /// until the hub takes it back again, as it does before every turn off a
+    /// grant on a node it ever granted the harness (`pill-hub`'s
+    /// `Grants::take_back_once`), of any account and at version 0.
+    #[test]
+    fn a_grant_written_behind_its_take_back_goes_at_the_next() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        assert!(!apply(&paths, &settings, &taken_back(6, "Claude Max")).unwrap(), "nothing held yet");
+        assert_eq!(take_turn_reporting_drift_at(&paths, &settings, "claude-code", Some(&turn_with(grant(5, vec![claude("late")]))), None).outcome, Ok(RunAuth::Account));
+        assert_eq!(claude_token(&paths).as_deref(), Some("late"), "written behind the take-back");
+        assert!(apply(&paths, &settings, &taken_back(0, "")).unwrap(), "taken back");
+        assert_eq!(claude_token(&paths), None);
+        assert!(!held_path(&paths, "claude-code").unwrap().exists());
+        assert!(!apply(&paths, &settings, &taken_back(0, "")).unwrap(), "nothing left of it");
+    }
+
     /// A sign-in the hub keeps is numbered by token refreshes alone: on one
     /// connection, Account (v5), then taken back (v6) for a turn on an API
     /// provider, then Account again carries the very same v5, and a turn

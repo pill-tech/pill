@@ -20,9 +20,40 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{IntegrationProfileId, IntegrationSessionId, Millis, NodeId, ProjectId, ThreadId};
+use crate::ids::{IntegrationProfileId, IntegrationSessionId, Millis, NodeId, ProjectId, SandboxProviderId, ThreadId};
 use crate::rows::Revision;
 use crate::sandbox_jobs::SandboxOs;
+
+/// The `integration_id` of every cloud sandbox's screen: no integration of
+/// the catalog's, but the hub's own ([`IntegrationSessionRow::sandbox_provider`]
+/// says whose sandbox it is).
+pub const SANDBOX_SCREENS: &str = "sandbox-screens";
+
+/// `integration_session.takeover` ([`IntegrationSessionTakeover`]): a cloud
+/// sandbox's screen taken over by the member, or handed back to the agent.
+/// The hub's own command, never a record's: it asks the provider first.
+pub const SESSION_TAKEOVER_COMMAND: &str = "integration_session.takeover";
+
+/// The hub's own commands of a running session, on the way in beside
+/// [`crate::integrations_exec::UNRECORDED_INTEGRATION_COMMANDS`]' others.
+pub const UNRECORDED_SESSION_COMMANDS: [&str; 1] = [SESSION_TAKEOVER_COMMAND];
+
+/// The app's read of a ticket to a screen's VNC: `{ session_id }`. The
+/// ticket opens one WebSocket at [`session_vnc_path`], once, soon.
+pub const SESSION_VNC_TICKET_READ: &str = "integration_session.vnc_ticket";
+
+/// The subprotocol a screen's VNC WebSocket is opened with, beside its
+/// ticket's ([`SESSION_VNC_TICKET_PREFIX`]), and the one the hub picks.
+pub const SESSION_VNC_PROTOCOL: &str = "pill.vnc.v1";
+
+/// What comes before the ticket in the subprotocol that carries it: a page
+/// sets no header of a WebSocket, and an address is logged.
+pub const SESSION_VNC_TICKET_PREFIX: &str = "pill.ticket.";
+
+/// The path a screen's VNC is carried on.
+pub fn session_vnc_path(session: &IntegrationSessionId) -> String {
+    format!("/api/integration-sessions/{session}/vnc")
+}
 
 /// The most frames a session's strip keeps, and a read gives.
 pub const INTEGRATION_SESSION_FRAMES_MOST: u16 = 40;
@@ -63,6 +94,12 @@ pub enum IntegrationSessionKind {
 }
 
 impl IntegrationSessionKind {
+    /// Whether it is a cloud sandbox's screen: started and driven through
+    /// the hub's own tools, and taken over with [`SESSION_TAKEOVER_COMMAND`].
+    pub fn sandbox_screen(&self) -> bool {
+        matches!(self, IntegrationSessionKind::SandboxDesktop | IntegrationSessionKind::SandboxAndroid)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             IntegrationSessionKind::RunCloudIos => "run_cloud_ios",
@@ -268,6 +305,14 @@ pub struct IntegrationSessionRow {
     /// Whether the agent's input is held back while a person drives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_paused: Option<bool>,
+    /// The sandbox provider whose sandbox it is
+    /// (`provider_session_id` names the sandbox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_provider: Option<SandboxProviderId>,
+    /// The sandbox was made for this screen: destroyed as the session ends.
+    /// Left out, it was there before, and outlives the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_made: Option<bool>,
     pub created_rev: Revision,
     pub rev: Revision,
 }
@@ -436,6 +481,10 @@ pub struct IntegrationSessionUpsert {
     pub controller: Option<ScreenController>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_paused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_provider: Option<SandboxProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_made: Option<bool>,
 }
 
 /// `hub.integration_session_heartbeat`: something was done with a session.
@@ -471,6 +520,41 @@ pub struct IntegrationVaultLock {
     pub session_id: Option<IntegrationSessionId>,
     #[serde(default)]
     pub reason: Option<IntegrationSessionStopReason>,
+}
+
+/// `integration_session.takeover`: who drives a cloud sandbox's screen from
+/// now on. Asked again as it stands, nothing changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IntegrationSessionTakeover {
+    pub session_id: IntegrationSessionId,
+    /// `human` takes it over; `agent` hands it back.
+    pub mode: ScreenController,
+}
+
+/// What [`SESSION_VNC_TICKET_READ`] takes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionVncTicketArgs {
+    pub session_id: IntegrationSessionId,
+}
+
+/// The first message of an end-to-end stream (`/e2e`, or through a relay)
+/// that is a screen's VNC, not the feed's: what the path and subprotocols
+/// say on a WebSocket of its own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionVncHello {
+    pub t: SessionVncHelloTag,
+    pub session_id: IntegrationSessionId,
+    pub ticket: String,
+}
+
+/// [`SessionVncHello`]'s `t`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionVncHelloTag {
+    #[serde(rename = "session_vnc")]
+    SessionVnc,
 }
 
 // ---------------------------------------------------------------- checks
@@ -657,6 +741,30 @@ pub fn browser_use_whole_viewer_url(text: &str) -> Option<String> {
         }
     };
     whole.then_some(url)
+}
+
+/// The one host whose viewer of a cloud sandbox's screen may be shown in a
+/// frame of Pill's: instabox.sh's.
+pub const SANDBOX_VIEWER_HOST: &str = "dashboard.instabox.sh";
+
+/// A cloud sandbox's screen in its provider's own viewer, as it may be
+/// framed: exactly `https://dashboard.instabox.sh/desktop/<id>`, with
+/// `#token=<token>` and nothing else (a query, a port, a sign-in, another
+/// switch of its fragment and a path past the id are each refused, never
+/// dropped). The token is a credential: the whole address is kept in memory
+/// alone.
+pub fn sandbox_viewer_url(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.len() > INTEGRATION_SESSION_URL_MOST {
+        return None;
+    }
+    let rest = text.strip_prefix("https://")?.strip_prefix(SANDBOX_VIEWER_HOST)?.strip_prefix("/desktop/")?;
+    let (id, token) = rest.split_once("#token=")?;
+    let plain = |s: &str, more: &[u8]| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || more.contains(&b));
+    // Letters, digits and what a base64, a JWT or a percent escape has: no
+    // `&`, `#`, space or quote.
+    let ok = id.len() <= INTEGRATION_SESSION_PROVIDER_ID_MOST && plain(id, b"-_") && plain(token, b"-_.~+/=%");
+    ok.then(|| text.to_owned())
 }
 
 /// The host of an address [`live_embed_url`] gave.
@@ -1092,6 +1200,39 @@ mod tests {
         assert_eq!(arrow, "see →https://x.example/p");
     }
 
+    /// Only instabox.sh's own viewer of one sandbox, with its token and
+    /// nothing else, is ever framed.
+    #[test]
+    fn a_sandboxs_viewer_is_one_address_exactly() {
+        for ok in ["https://dashboard.instabox.sh/desktop/m_1#token=abc.DEF-1_2~", " https://dashboard.instabox.sh/desktop/m-9Zz#token=a%2Fb+c= "] {
+            assert_eq!(sandbox_viewer_url(ok).as_deref(), Some(ok.trim()), "{ok}");
+        }
+        for not in [
+            "http://dashboard.instabox.sh/desktop/m_1#token=t",
+            "https://dashboard.instabox.sh:443/desktop/m_1#token=t",
+            "https://x@dashboard.instabox.sh/desktop/m_1#token=t",
+            "https://dashboard.instabox.sh.evil.example/desktop/m_1#token=t",
+            "https://evil.dashboard.instabox.sh/desktop/m_1#token=t",
+            "https://instabox.sh/desktop/m_1#token=t",
+            "https://DASHBOARD.instabox.sh/desktop/m_1#token=t",
+            "https://dashboard.instabox.sh/desktop/#token=t",
+            "https://dashboard.instabox.sh/desktop/../api-keys#token=t",
+            "https://dashboard.instabox.sh/desktop/m_1/x#token=t",
+            "https://dashboard.instabox.sh/desktop/m_1?view=1#token=t",
+            "https://dashboard.instabox.sh/desktop/m%2F1#token=t",
+            "https://dashboard.instabox.sh/desktop/m_1",
+            "https://dashboard.instabox.sh/desktop/m_1#token=",
+            "https://dashboard.instabox.sh/desktop/m_1#token=t&view=0",
+            "https://dashboard.instabox.sh/desktop/m_1#a=1&token=t",
+            "https://dashboard.instabox.sh/desktop/m_1#token=t#x",
+            "https://dashboard.instabox.sh/desktop/m_1#token=t\"onload",
+            "https://dashboard.instabox.sh\\desktop\\m_1#token=t",
+        ] {
+            assert_eq!(sandbox_viewer_url(not), None, "{not}");
+        }
+        assert_eq!(live_embed_url("https://dashboard.instabox.sh/desktop/m_1#token=t"), None, "never taken for another kind's");
+    }
+
     #[test]
     fn integration_session_due_at_is_the_first_of_idle_and_hard() {
         let row = IntegrationSessionRow {
@@ -1120,6 +1261,8 @@ mod tests {
             height: None,
             controller: None,
             agent_paused: None,
+            sandbox_provider: None,
+            sandbox_made: None,
             created_rev: Revision(1),
             rev: Revision(1),
         };

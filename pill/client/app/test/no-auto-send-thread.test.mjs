@@ -83,8 +83,8 @@ describe("Quick Capture (tray/TrayPopover.tsx) never sends a thread on its own",
   const body = (name) => block(new RegExp(`const ${name} = (?:async )?\\([^)]*\\) => \\{`), 0, name);
   const capture = body("capture");
   const onKey = body("onComposerKey");
-  /** onComposerKey's Enter branch: `if (e.key === "Enter" && !e.shiftKey …) {`. */
-  const onEnter = block(/if \(e\.key === "Enter" && !e\.shiftKey[^)]*\) \{/, onKey.start, "the Enter branch");
+  /** onComposerKey's Enter branch: `if (e.key === "Enter" && !e.shiftKey …) {`, whose `…` may call (`!isImeComposing(e)`). */
+  const onEnter = block(/if \(e\.key === "Enter" && !e\.shiftKey(?:[^(){}]|\([^(){}]*\))*\) \{/, onKey.start, "the Enter branch");
 
   test("`thread.create` is sent once, inside capture()", () => {
     const at = [...src.matchAll(/["'`]thread\.create["'`]/g)].map((m) => m.index);
@@ -404,7 +404,7 @@ describe("every Start thread opens the composer, nothing sent", () => {
     const v = code(read("thread/Versions.tsx"));
     assert.match(v, /hiddenTail\?: string;/);
     assert.match(v, /setDraft\(words\(\)\.text\);/, "the edit's field opens with the drawn words only");
-    assert.match(v, /const signed = resigned\(text, words\(\)\.dictated\);\s*const a = await send\("thread\.edit", \{ thread: props\.thread, message: props\.seq, text: props\.hiddenTail \? `\$\{signed\}\$\{props\.hiddenTail\}` : signed, version: props\.version \}\)/);
+    assert.match(v, /const signed = resigned\(props\.allowPastes !== false \? editToSend\(text, props\.text\) : text, words\(\)\.dictated\);\s*const a = await send\("thread\.edit", \{ thread: props\.thread, message: props\.seq, text: props\.hiddenTail \? `\$\{signed\}\$\{props\.hiddenTail\}` : signed, version: props\.version \}\)/);
     assert.match(code(read("thread/brief.ts")), /export function splitBrief\(full: string\): \{ words: string; own: string; head: string; body: string \} \| null \{\s*const \{ text, block: attached \} = splitAttached\(stripBriefContext\(full\)\.shown\);/);
     // The bubble drawn as sent, before the hub's copy takes its place, is cut the same way.
     // (A new thread's first message sent with what it carries draws `shown`, its chips over the words: UI Perf Wave E.)
@@ -424,11 +424,11 @@ describe("every Start thread opens the composer, nothing sent", () => {
     assert.doesNotMatch(c, /title=\{str\(m\(\)\.text\)\}|>\s*\{str\(m\(\)\.text\)\}\s*</, "no row draws its raw text");
     // Edited: the field opens with the cut words; the hub gets them with what went unseen, as it was queued.
     // One that may carry no signature (`mayCarryDictated`, #44299 M2) keeps it as its words, never dictated.
-    assert.match(c, /const shownText = mayCarryBrief\(m\) \? stripBriefContext\(str\(m\.text\)\)\.shown : str\(m\.text\);\s*const read = mayCarryDictated\(m\) \? queuedParts\(shownText\) : \{ words: shownText, dictated: false, tail: "" \};\s*const words = `\$\{read\.words\}\$\{read\.tail\}`;\s*editBriefed = !!read\.tail;/);
+    assert.match(c, /const shownText = mayCarryBrief\(m\) \? stripBriefContext\(str\(m\.text\)\)\.shown : str\(m\.text\);\s*const read = mayCarryDictated\(m\) \? queuedParts\(shownText\) : \{ words: shownText, dictated: false, tail: "" \};\s*editPastes = mayCarryInline\(m\);\s*const chips = editPastes \? sentPastesAsTokens\(`\$\{read\.words\}\$\{read\.tail\}`\) : \{ text: `\$\{read\.words\}\$\{read\.tail\}`, pastes: \[\] \};\s*const words = holdSentPastes\(chips\.text, chips\.pastes, true\);\s*editBriefed = !!read\.tail;/);
     // Read before its brief, a dictated edit is signed again there (`resigned`), never after the brief.
-    assert.match(c, /const signed = editing\(\) && editBriefed \? resigned\(going, spoken\) : signedIf\(going, spoken\);/);
+    assert.match(c, /const signed = editing\(\) && editBriefed \? resigned\(marked, spoken\) : signedIf\(marked, spoken\);/);
     assert.match(c, /function dictatedText\(text: string, allowBrief = true, allowAttached = true, allowDictated = true\): boolean \{\s*if \(!allowDictated\) return false;\s*const shown = allowBrief \? stripBriefContext\(text\)\.shown : text;\s*return queuedParts\(\(allowAttached \? readAttached\(shown\)\?\.words : undefined\) \?\? shown\)\.dictated;/);
-    assert.match(c, /const q = \(\(props\.row\?\.queued as Row\[\] \| undefined\) \?\? \[\]\)\.find\(\(q\) => str\(q\.id\) === was\);\s*const tail = q && mayCarryBrief\(q\) \? stripBriefContext\(str\(q\.text\)\)\.tail : "";\s*send(?:Said)?\("thread\.queued_edit", \{ thread: props\.thread, message: was, text: plainNoticeChips\(`\$\{words\}\$\{tail\}`\)/);
+    assert.match(c, /const q = \(\(props\.row\?\.queued as Row\[\] \| undefined\) \?\? \[\]\)\.find\(\(q\) => str\(q\.id\) === was\);\s*const tail = q && mayCarryBrief\(q\) \? stripBriefContext\(str\(q\.text\)\)\.tail : "";\s*send(?:Said)?\("thread\.queued_edit", \{ thread: props\.thread, message: was, text: plainViewChips\(plainNoticeChips\(`\$\{words\}\$\{tail\}`\)\)/);
   });
 
   test("the bridge keeps only the steer of a thread that exists", () => {
@@ -858,7 +858,7 @@ describe("brief-context isolation (#39137)", () => {
     assert.match(pending, /<Show\s+when=\{briefed\(\) && splitBrief\(raw\(\)\)\}\s+fallback=\{\s*<Said\s+text=\{pBriefable\(\) \? stripBriefContext\(raw\(\)\)\.shown : raw\(\)\}/);
     assert.match(pending, /<BriefedWords\s+brief=\{b\(\)\}\s+target=\{briefDeliverable\(raw\(\)\)\}[^>]*onOpen=\{openBriefDeliverable\}\s*\/>/);
     // Its dictated mark in its bubble, as its copy's (Versions.tsx MeDictated); its row under the bubble, a typed one's.
-    assert.match(pending, /const sentDictated = \(\) => dictatedMessage\(raw\(\), briefed\(\), pAttachable\(\), pDictatable\(\)\);[\s\S]*?<div class="me-b" data-dict=\{sentDictated\(\) \? "" : undefined\}>[\s\S]*?<MeDictated when=\{sentDictated\(\)\} \/>\s*<\/div>[\s\S]*?<span class="me-tl">/);
+    assert.match(pending, /const sentDictated = \(\) => dictatedMessage\(raw\(\), briefed\(\), pAttachable\(\), pDictatable\(\)\);[\s\S]*?<div class="me-b" data-dict=\{sentDictated\(\) \? "" : undefined\} lang=\{bodyLang\(raw\(\)\)\}[\s\S]*?<MeDictated when=\{sentDictated\(\)\} \/>\s*<\/div>[\s\S]*?<span class="me-tl">/);
     assert.doesNotMatch(t, /MeFoot|me-foot/, "no foot of its own: the mark is in the bubble");
     assert.doesNotMatch(pending, /dictatedMessage\([^)]*, true\)/, "never read past a brief it may not carry");
     assert.equal(t.match(/<BriefedWords\b/g)?.length, 2, "the settled and the pending bubble, one renderer");
@@ -866,7 +866,7 @@ describe("brief-context isolation (#39137)", () => {
 
   test("Thread.tsx (N2): Copy takes what is drawn", () => {
     const t = code(read("thread/Thread.tsx"));
-    assert.match(t, /copy=\{messageWords\(meShown\(\), \{ stripBrief: false, stripAttached: meAttachable\(\) \}\) \|\| undefined\}/);
+    assert.match(t, /copy=\{messageWords\(meShown\(\), \{ stripBrief: false, stripAttached: meAttachable\(\), stripPastes: meInline\(\) \}\) \|\| undefined\}/);
     assert.doesNotMatch(t, /messageWords\(meText\(\)\)/);
   });
 

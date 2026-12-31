@@ -884,3 +884,160 @@ async fn thread_find_sits_beside_threads_search_which_answers_as_before() {
     assert!(hits(&found).iter().all(|hit| hit["message_kind"] == "message"), "{found}");
     w.hub.stop().await;
 }
+
+/// The titles `thread.find` matches of the asks and pages shown in a thread
+/// are held to what the caller sees: an ask the thread that raised it, one a
+/// draft of whose was merged into it, or one that owes an item it names
+/// keeps behind a sealed wall, one whose sign-in names a sealed project's
+/// account, and a page of a thread or project behind it, are never found by
+/// a thread outside, though it reads the thread that shows them; nor are
+/// they once that thread is removed. What names nothing kept from it is
+/// found as ever, and the member finds them all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thread_find_never_matches_the_title_of_an_ask_or_a_page_kept_from_its_caller() {
+    let mut w = world("thread-find-kept").await;
+    let (hive, launch, vault) = (w.t("hive"), w.p("launch"), w.p("vault"));
+    let me = w.me();
+    let side = ThreadId::parse(&w.member.created("thread.create", json!({ "project": launch, "title": "Side helper", "harness": "a-harness", "parent": { "thread": hive, "as": "helper" } }))).unwrap();
+    let raise = |client: &mut Client, args: Value| -> String {
+        let done = client.done("ask.raise", args);
+        done["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("no ask: {done}")).to_owned()
+    };
+    let owed = |w: &mut World, title: &str| -> String {
+        let done = w.member.done("item.file", json!({ "project": launch, "thread": side, "title": title, "holder": { "kind": "member", "member": w.owner } }));
+        done["output"]["item"].as_str().unwrap_or_else(|| panic!("no item: {done}")).to_owned()
+    };
+    let question = json!([{ "id": "p1", "kind": "text", "question": "Which day?" }]);
+    let draft = |to: &str| json!({ "kind": "draft", "recipient": to, "text": "See you at six.", "required": true });
+    let on_hive = |title: &str, parts: Value| json!({ "thread": hive, "title": title, "context": "A test fixture.", "blocking": false, "parts": parts });
+
+    let mut asks = Vec::new();
+    asks.push(raise(&mut w.member, on_hive("Kittiwake plain", question.clone())));
+    let mut helping = connect_thread(&w.hub, &side, T0);
+    asks.push(raise(&mut helping, on_hive("Kittiwake raised", question.clone())));
+    let merged = raise(&mut w.member, on_hive("Kittiwake merged", json!([draft("Robin")])));
+    let again = raise(&mut w.member, json!({ "thread": side, "title": "Kittiwake merged", "context": "A test fixture.", "blocking": false, "parts": [draft("Robin")] }));
+    assert_eq!(merged, again, "the premise: one ask of two drafts");
+    asks.push(merged);
+    let mut about = on_hive("Kittiwake owed", question.clone());
+    about["item"] = json!(owed(&mut w, "Thank the warden"));
+    asks.push(raise(&mut w.member, about));
+    let mut closing = draft("Dana");
+    closing["then"] = json!(owed(&mut w, "Thank the caterer"));
+    asks.push(raise(&mut w.member, on_hive("Kittiwake closing", json!([closing]))));
+    let key: Command = serde_json::from_value(json!({ "name": "account.add", "args": { "name": "Side key", "provider": "a provider", "kind": "key", "plan": "", "format": "messages", "address": "https://models.example", "credential": "the key of the side" } })).unwrap();
+    apply(&w.hub, "key", me.clone(), key).await;
+    let studio = ProjectId::parse(&w.member.created("project.create", json!({ "name": "Studio" }))).unwrap();
+    let only = Reach { projects: ProjectReach::Only { projects: vec![studio.clone()] }, ..Reach::nowhere() };
+    apply(&w.hub, "reach", me.clone(), Command::ReachSet(ReachSet { target: ReachTarget::Account { account: "Side key".into() }, reach: Some(only), force: true, inherit: false })).await;
+    asks.push(raise(&mut w.member, on_hive("Kittiwake sign-in", json!([{ "kind": "connect", "account": "Side key", "required": true }]))));
+    let mut page = |args: Value| PageId::parse(&w.member.created("page.create", args)).unwrap();
+    let pages = [
+        page(json!({ "project": launch, "thread": hive, "title": "Kittiwake open page", "content": "a map" })),
+        page(json!({ "project": launch, "thread": side, "title": "Kittiwake side page", "content": "a map" })),
+        page(json!({ "project": studio, "title": "Kittiwake studio page", "content": "a map" })),
+    ];
+    for ask in &asks {
+        w.say_entry(&hive, EntryBody::Ask { ask: AskId::parse(ask).unwrap() }).await;
+    }
+    for page in &pages {
+        w.say_entry(&hive, EntryBody::Page { page: page.clone() }).await;
+    }
+    w.flush().await;
+
+    let titles = |found: &Value| -> Vec<String> {
+        assert_eq!(found["total_matches"].as_u64(), Some(hits(found).len() as u64), "its count tells of no more than it gives: {found}");
+        let mut titles: Vec<String> = hits(found).iter().map(|hit| hit["snippet"].as_str().unwrap().replace(['[', ']'], "")).collect();
+        titles.sort();
+        titles
+    };
+    let find = json!({ "thread": hive, "query": "kittiwake" });
+    let every = ["Kittiwake closing", "Kittiwake merged", "Kittiwake open page", "Kittiwake owed", "Kittiwake plain", "Kittiwake raised", "Kittiwake side page", "Kittiwake sign-in", "Kittiwake studio page"];
+    let task = Actor::Thread { thread: w.t("task") };
+    assert_eq!(titles(&w.finds(&me, find.clone()).await), every, "the member");
+    assert_eq!(titles(&w.finds(&task, find.clone()).await), every, "the premise: before the wall");
+
+    w.member.done("thread.move", json!({ "thread": side, "project": vault }));
+    let compartment = w.member.created("compartment.create", json!({ "name": "Studio's", "sealed": true }));
+    w.member.done("project.set_compartment", json!({ "project": studio, "compartment": compartment }));
+    for gone in [false, true] {
+        if gone {
+            w.member.done("thread.remove", json!({ "thread": side }));
+        }
+        assert_eq!(titles(&w.finds(&task, find.clone()).await), ["Kittiwake open page", "Kittiwake plain"], "a thread outside the wall (removed: {gone})");
+        // Found in a thread linked to the one asked of: the same.
+        let linked = w.finds(&task, json!({ "thread": w.t("task"), "query": "kittiwake", "extra_threads": [hive] })).await;
+        assert_eq!(titles(&linked), ["Kittiwake open page", "Kittiwake plain"], "through another thread (removed: {gone})");
+        assert_eq!(titles(&w.finds(&me, find.clone()).await), every, "the member (removed: {gone})");
+    }
+    w.hub.stop().await;
+}
+
+/// Nor the title of an ask that names a thread the owner's assistant holds
+/// since (one a draft of whose was merged into it, or one that owes an item
+/// it names), or whose change is to a setting of a project sealed since:
+/// each found by a thread of its project before, by none after, the thread
+/// there or removed; and by the member always.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thread_find_never_matches_an_ask_the_assistant_holds_or_of_a_sealed_projects_setting() {
+    let mut w = world("thread-find-held").await;
+    let (hive, launch, owners) = (w.t("hive"), w.p("launch"), w.t("owners"));
+    let me = w.me();
+    let side = ThreadId::parse(&w.member.created("thread.create", json!({ "project": launch, "title": "Side helper", "harness": "a-harness", "parent": { "thread": owners, "as": "helper" } }))).unwrap();
+    let raise = |client: &mut Client, args: Value| -> String {
+        let done = client.done("ask.raise", args);
+        done["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("no ask: {done}")).to_owned()
+    };
+    let on = |thread: &ThreadId, title: &str, parts: Value| json!({ "thread": thread, "title": title, "context": "A test fixture.", "blocking": false, "parts": parts });
+    let question = json!([{ "id": "p1", "kind": "text", "question": "Which day?" }]);
+    let draft = json!([{ "kind": "draft", "recipient": "Robin", "text": "See you at six.", "required": true }]);
+
+    let mut asks = vec![raise(&mut w.member, on(&hive, "Kittiwake plain", question.clone()))];
+    let merged = raise(&mut w.member, on(&hive, "Kittiwake merged", draft.clone()));
+    assert_eq!(merged, raise(&mut w.member, on(&side, "Kittiwake merged", draft)), "the premise: one ask of two drafts");
+    asks.push(merged);
+    let filed = w.member.done("item.file", json!({ "project": launch, "thread": side, "title": "Thank the warden", "holder": { "kind": "member", "member": w.owner } }));
+    let mut owed = on(&hive, "Kittiwake owed", question);
+    owed["item"] = json!(filed["output"]["item"].as_str().unwrap_or_else(|| panic!("no item: {filed}")));
+    asks.push(raise(&mut w.member, owed));
+    // A setting's ask is titled by the hub, by the project it is of.
+    let colony = ProjectId::parse(&w.member.created("project.create", json!({ "name": "Kittiwake colony" }))).unwrap();
+    let filters = Command::ProjectSetMemoryFilters(ProjectSetMemoryFilters { project: colony.clone(), default_excluded: Some(true), interests: None });
+    let changed = apply(&w.hub, "filters", Actor::Thread { thread: hive.clone() }, filters).await;
+    let Output::Raised { ask: setting } = &changed.output else { panic!("the premise: the member is asked: {:?}", changed.output) };
+    assert!(setting.title.contains("Kittiwake colony") && setting.parts.iter().any(|p| matches!(&p.spec, PartSpec::Change { of: Some(ChangeOf::Setting { .. }), .. })), "the premise: a setting's change: {setting:?}");
+    asks.push(setting.id.to_string());
+    for ask in &asks {
+        w.say_entry(&hive, EntryBody::Ask { ask: AskId::parse(ask).unwrap() }).await;
+    }
+    w.flush().await;
+
+    let titles = |found: &Value| -> Vec<String> {
+        assert_eq!(found["total_matches"].as_u64(), Some(hits(found).len() as u64), "its count tells of no more than it gives: {found}");
+        let mut titles: Vec<String> = hits(found).iter().map(|hit| hit["snippet"].as_str().unwrap().replace(['[', ']'], "")).collect();
+        titles.sort();
+        titles
+    };
+    let find = json!({ "thread": hive, "query": "kittiwake" });
+    let mut every = vec!["Kittiwake merged".to_owned(), "Kittiwake owed".into(), "Kittiwake plain".into(), setting.title.clone()];
+    every.sort();
+    let task = Actor::Thread { thread: w.t("task") };
+    assert_eq!(titles(&w.finds(&me, find.clone()).await), every, "the member");
+    assert_eq!(titles(&w.finds(&task, find.clone()).await), every, "the premise: before either is kept");
+
+    // Each kept apart from the other, so neither hides for both.
+    w.member.done("thread.move", json!({ "thread": side, "project": null }));
+    let mut left = vec!["Kittiwake plain".to_owned(), setting.title.clone()];
+    left.sort();
+    assert_eq!(titles(&w.finds(&task, find.clone()).await), left, "held by the assistant");
+    let compartment = w.member.created("compartment.create", json!({ "name": "Colony's", "sealed": true }));
+    w.member.done("project.set_compartment", json!({ "project": colony, "compartment": compartment }));
+    for gone in [false, true] {
+        if gone {
+            w.member.done("thread.remove", json!({ "thread": side }));
+        }
+        assert_eq!(titles(&w.finds(&task, find.clone()).await), ["Kittiwake plain"], "and its project sealed (removed: {gone})");
+        assert_eq!(titles(&w.finds(&me, find.clone()).await), every, "the member (removed: {gone})");
+    }
+    w.hub.stop().await;
+}

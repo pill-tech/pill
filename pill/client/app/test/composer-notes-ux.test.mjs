@@ -493,6 +493,8 @@ const middle = (expr) => `(() => { const r = (${expr}).getBoundingClientRect(); 
 /** A blank corner of the transcript, clear of the cite box and of anything a tap would press. */
 const BLANK = `(() => { const r = document.querySelector('.msgs').getBoundingClientRect(); const b = document.querySelector('.slm').getBoundingClientRect(); for (let y = r.top + 6; y < Math.min(r.bottom, visualViewport.height) - 6; y += 12) for (const x of [r.left + 5, r.right - 24]) { if (x > b.left - 8 && x < b.right + 8 && y > b.top - 8 && y < b.bottom + 8) continue; const e = document.elementFromPoint(x, y); if (e?.closest('.msgs') && !e.closest('a, button, summary, p, li, input, textarea, [role=button]')) return { x, y }; } return null; })()`;
 const CITE = `document.querySelector('.slm.cit')`;
+/** The keys as the focus has them (up for a field, gone with none), and nothing still sliding for them (viewport.ts). */
+const KEYS_AT_REST = `document.documentElement.hasAttribute('data-u-kb') === !!document.activeElement?.matches(':read-write') && !document.getAnimations().some((a) => a.id === 'pill-kb' && a.playState === 'running')`;
 /** Words on two lines or more that take another in a field `by` px narrower than it is now, short of where it scrolls. */
 const wrapsNarrower = (by) => `(() => {
   const t = document.querySelector('.slm.cit textarea');
@@ -776,12 +778,17 @@ for (const device of CITE_DEVICES)
         // One begun with the box open already lifts it as well, and lets it down.
         await stage(app, `document.querySelector('.th>.cmp')`, "recording");
         await app.until(`!!document.querySelector('.th>.cmp .comp-rec') && document.querySelector('.slm.cit').style.getPropertyValue('--slm-lift') !== '0px'`, 5_000);
+        // Its bar takes the focus, and the keys are taken for gone a moment later: back in the comment, they are up.
+        await app.run(`(document.querySelector('.slm.cit textarea').focus(), true)`);
+        await app.until(`document.documentElement.hasAttribute('data-u-kb') && ${KEYS_AT_REST}`, 5_000);
         await sleep(300);
         await over("over a composer that begins to record under it");
         await stepsAside(".th>.cmp .comp-rec", "and steps aside again");
 
         // Attached over the keys: the quote lands in the words, the composer back in sight.
+        // Its bar had the focus: gone with it, the keys are taken for gone a moment later, and the box slides down.
         await app.run(typeComment(THREE_LINES));
+        await app.until(KEYS_AT_REST, 5_000);
         await holds("before it is attached");
         await tapAt(app, await app.run(middle(`document.querySelector('.slm [aria-label=Attach]')`)), touch);
         await app.until(`!document.querySelector('.slm') && document.querySelectorAll('#msg .ich[data-type=quote]').length === 1`, 5_000);
@@ -1003,6 +1010,59 @@ for (const device of MID_DEVICES)
       await app.close();
     }
   });
+
+/** Rows over the thread's words that the keys leave no room for beside a comment that records (a terminal in the thread, a
+ *  notice): the room the fold makes for the bar must not undo the fold (waves/active #88110). `rows` in px. */
+const TALL_ROWS = [
+  { ...CITE_DEVICES.find((d) => d.name === "phone"), seen: 407, rows: [208, 224, 240] },
+  { ...CITE_DEVICES.find((d) => d.name === "tablet-landscape"), seen: 400, rows: [208, 224, 240] },
+];
+for (const device of TALL_ROWS)
+  test(`browser: folded for the recording's bar under tall rows and a line in the background, it stays folded (${device.name})`, async (t) => {
+    const app = await openApp({ width: device.width, height: device.height, threads: 1, hover: false, signal: t.signal });
+    try {
+      await openOn(app, device);
+      await recordNote(app);
+      const bad = [];
+      for (const h of device.rows) {
+        await app.run(`(document.querySelector('.th>.msgs').insertAdjacentHTML('beforebegin', '<div id="rows" style="flex:none;height:${h}px"></div>'), ${lineOver(45)}, true)`);
+        await app.run(keysUp(device.seen));
+        await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+        await sleep(500);
+        const turns = await foldTurns(app), folded = await app.run(FOLDED), o = await app.run(OVER_RECORDER);
+        if (turns || !folded || !o.cancel || !o.done) bad.push(`${h}px of rows: ${J({ turns, folded, cancel: o.cancel, done: o.done, at: o.at })}`);
+        // The rows gone, the message box has its room again, and keeps it.
+        await app.run(`(document.querySelector('#rows').remove(), true)`);
+        await sleep(300);
+        if ((await app.run(FOLDED)) || (await foldTurns(app))) bad.push(`${h}px of rows, gone: still folded, or in turns`);
+        await app.run(`(${LINE_GONE}, true)`);
+        await app.run(keysDown);
+        await app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+        await sleep(350);
+      }
+      assert.deepEqual(bad, []);
+    } finally {
+      await app.close();
+    }
+  });
+
+test("browser: a touch laptop's keys over its mouse: the recording's Done keeps its whole 32, no finger's room taken out of it", async (t) => {
+  const device = CITE_DEVICES.find((d) => d.name === "desktop");
+  const app = await openApp({ width: device.width, height: device.height, threads: 1, hover: true, signal: t.signal });
+  try {
+    await openOn(app, device);
+    // A touchscreen beside the mouse: the shell reads the on-screen keys, the main pointer stays fine.
+    await app.run(`(Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 }), true)`);
+    await recordNote(app);
+    await app.run(keysUp(500));
+    await app.until(`document.documentElement.hasAttribute('data-u-kb') && !!document.querySelector('.th[data-citing]')`, 5_000);
+    await sleep(400);
+    assert.ok(await app.run(`matchMedia('(pointer:fine)').matches && !document.querySelector('.app.phn')`), "a mouse, in a wide window");
+    assert.deepEqual(await app.run(NOTE_CARD), { toned: false, drawn: 32, hit: 32 }, "Done as large as it is pressed");
+  } finally {
+    await app.close();
+  }
+});
 
 test("browser: the note editor's actions fit on one row on a narrow phone, a quote's popover as far in as the composer", async (t) => {
   const app = await openApp({ width: 390, height: 844, threads: 1, signal: t.signal });

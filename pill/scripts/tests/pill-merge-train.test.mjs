@@ -27,6 +27,8 @@ import {
   mobileTestReads,
   ICONS_PATH,
   PILL_DEPLOY_SURFACE,
+  SIGN_MACOS_SURFACE,
+  SIGN_MACOS_TEST,
   PILL_DEPLOY_TEST,
   OFFICE_WASM_SOURCES,
   OFFICE_WASM_SOURCES_TEST,
@@ -79,6 +81,7 @@ import {
   treeFs,
   crateOf,
   makeGit,
+  mergedRepo,
   mergeTree,
   messagesOf,
   packageName,
@@ -131,8 +134,10 @@ import {
   hubCallOf,
   neverCompiledIn,
   COMPILED_IN_DIRS,
+  CLIENT_VECTORS,
   COMPILED_IN_ELSEWHERE,
   COMPILED_IN_FILES,
+  EXCLUDED_CRATES,
   COMPILED_IN_GUARD,
   compiledInBy,
   FRAME_TEST,
@@ -319,8 +324,8 @@ class MockBoard {
     this.closed.push({ item, note });
     return { ok: true };
   }
-  checkWatchPaths(paths, commit) {
-    this.watched.push({ paths, commit });
+  checkWatchPaths(paths, commit, repo) {
+    this.watched.push({ paths, commit, ...(repo ? { repo } : {}) });
     return { ok: true };
   }
   labels(seq) {
@@ -909,6 +914,29 @@ test("planVerification: a change to pill-deploy, macos-sign.sh, boat-rust-env.sh
   assert.deepEqual(planVerification(["pill/scripts/pill-deploy"], fakeFs(noSuite)), [], "a tree without the suite plans nothing for it");
 });
 
+test("planVerification: pill-dictation-worker's entitlements, or macos-sign.sh, run the signing scripts' test, once, and no crate's", () => {
+  const plist = "pill/crates/dictation-worker/pill-dictation-worker.entitlements";
+  const tree = {
+    [SIGN_MACOS_TEST]: "",
+    [plist]: "",
+    "pill/scripts/macos-sign.sh": "",
+    "pill/scripts/sign-macos-tarballs.sh": "",
+    "pill/Cargo.toml": "[workspace]\n",
+    "pill/crates/dictation-worker/Cargo.toml": '[package]\nname = "pill-dictation-worker"\n',
+  };
+  const fs = fakeFs(tree);
+  assert.deepEqual([...SIGN_MACOS_SURFACE], [plist, "pill/scripts/macos-sign.sh"]);
+  for (const files of [[plist], ["pill/scripts/macos-sign.sh"], [plist, "pill/scripts/macos-sign.sh", "pill/scripts/sign-macos-tarballs.sh"]]) {
+    const steps = planVerification(files, fs);
+    assert.deepEqual(steps.map((s) => [s.name, s.cmd, s.cwd]), [["pill/scripts: sign-macos-tarballs.sh", "bash pill/scripts/tests/sign-macos-tarballs.sh", "."]], files.join(" "));
+    assert.deepEqual(steps[0].keys, ["scripts:sign-macos-tarballs"]);
+  }
+  const { [SIGN_MACOS_TEST]: _t, ...noTest } = tree;
+  assert.deepEqual(planVerification([plist], fakeFs(noTest)), [], "a tree without the test plans nothing for it");
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  for (const file of [SIGN_MACOS_TEST, ...SIGN_MACOS_SURFACE]) assert.ok(existsSync(resolve(root, file)), file);
+});
+
 test("planVerification: the desktop's Chinese alone runs the phones' check of it, and never beside all of theirs", () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   const tree = { [`${MOBILE_PKG}/package.json`]: JSON.stringify({ scripts: { test: "node --test scripts/*.test.mjs" } }), [`${MOBILE_PKG}/${NATIVE_I18N.test}`]: "" };
@@ -1272,6 +1300,12 @@ test("locks: compare-and-set acquire, contention, holder-checked release", () =>
 // ---------------------------------------------------------------------------
 // Batches
 
+test("the repository of a batch is the one every candidate names, or none", () => {
+  const of = (...repos) => mergedRepo(repos.map((repo) => ({ cand: { labels: { repo } } })));
+  assert.equal(of("pill-tech/pill", "Pill-Tech/Pill "), "pill-tech/pill");
+  for (const none of [of(), of(undefined), of("pill-tech/pill", undefined), of("pill-tech/pill", "acme/web"), of("pill"), of("https://KEY@github.com/acme/web")]) assert.equal(none, undefined);
+});
+
 test("happy path: stacks clean branches, pushes main fast-forward, labels merged, closes items, frees locks", (t) => {
   const fx = fixture(t);
   const a = fx.branch("fix/a", { "a.txt": "a\n" });
@@ -1280,7 +1314,8 @@ test("happy path: stacks clean branches, pushes main fast-forward, labels merged
   // The runner shares objects with dev for the local-only branch, as the shared checkout does.
   sh(fx.runner, "fetch", "--quiet", fx.dev, "+refs/heads/fix/c:refs/heads/fix/c");
   const before = fx.originMain();
-  const board = new MockBoard([post(101, "fix/a", a), post(103, "fix/c", c, { priority: "p1" }), post(102, "fix/b", b)]);
+  const repo = "pill-tech/pill";
+  const board = new MockBoard([post(101, "fix/a", a, { repo }), post(103, "fix/c", c, { priority: "p1", repo }), post(102, "fix/b", b, { repo })]);
   const d = deps(fx, board);
   const s = runBatch(opts(fx), d);
 
@@ -1302,6 +1337,7 @@ test("happy path: stacks clean branches, pushes main fast-forward, labels merged
   assert.equal(board.replies.length, 3);
   assert.deepEqual(board.watched[0].paths, ["a.txt", "b.txt", "c.txt"]);
   assert.equal(board.watched[0].commit, head);
+  assert.equal(board.watched[0].repo, repo);
   assert.deepEqual(board.labels(LOCKS.A), { kind: "merge-lock", lock: "free", head });
   assert.deepEqual(board.labels(LOCKS["main-push"]), { kind: "merge-lock", lock: "free", head });
   assert.equal(d.verify.calls.length, 1, "one green verification, no bisect");
@@ -2688,6 +2724,8 @@ test("P2-3 / M7 CliBoard: --fields seq,labels, every page to the oldest, --as-th
   assert.deepEqual(JSON.parse(close[2]), { item: "itm_1", proof: { kind: "manual", note: "merged" } });
   board.checkWatchPaths(["a.txt"], "abc");
   assert.deepEqual(JSON.parse(hub.calls().pop()[2]), { paths: ["a.txt"], commit: "abc", project: "prj_X" });
+  board.checkWatchPaths(["a.txt"], "abc", "pill-tech/pill");
+  assert.deepEqual(JSON.parse(hub.calls().pop()[2]), { paths: ["a.txt"], commit: "abc", repo: "pill-tech/pill", project: "prj_X" });
 });
 
 test("P2-4 node_modules: stamped with the lockfile hash; another lockfile (a bisect prefix) installs again", (t) => {
@@ -4928,9 +4966,65 @@ test("#74653 each pill-link vectors file on its own plans the crypto crate's cli
     "pill/vendor/pill-link/crates/crypto/Cargo.toml": '[package]\nname = "pill-link-crypto"\n',
     "pill/scripts/boat-rust-env.sh": "",
   });
-  for (const file of ["vectors.json", "vectors-v2.json"]) {
+  for (const file of ["vectors.json", "vectors-v2.json", "vectors-v3.json"]) {
     const plan = planVerification([`pill/vendor/pill-link/web/test/${file}`], fs);
     assert.deepEqual(plan.map((s) => s.name), ["rust: clippy pill-link-crypto", "rust: tests pill-link-crypto"], file);
+  }
+});
+
+test("each pill-link vectors file plans the client tests that read it, on every lane, and no others", () => {
+  const web = "vendor/pill-link/web/test";
+  const [sync, app] = ["pill/client/sync", "pill/client/app"];
+  const fs = fakeFs({
+    [`${sync}/package.json`]: JSON.stringify({ scripts: { build: "tsc -p ." } }),
+    [`${sync}/test/v1.test.ts`]: `readFileSync(resolve(PILL, "${web}/vectors.json"))`,
+    [`${sync}/test/v2.test.ts`]: `readFileSync(resolve(PILL, "${web}/vectors-v2.json"))`,
+    [`${sync}/test/v3.test.ts`]: `readFileSync(resolve(PILL, "${web}/vectors-v3.json")); readFileSync(resolve(PILL, "${web}/vectors-v2.json"))`,
+    [`${sync}/test/none.test.ts`]: 'import "../src/feed.js";',
+    [`${sync}/test/helper.ts`]: `"${web}/vectors-v2.json"`,
+    [`${app}/package.json`]: JSON.stringify({ scripts: { build: "vite build" } }),
+    [`${app}/tsconfig.json`]: JSON.stringify({ compilerOptions: { paths: { "@pill/sync": ["../sync/src/index.ts"] } } }),
+    [`${app}/test/join.test.mjs`]: `new URL("../../../${web}/vectors.json", import.meta.url)`,
+    [`${app}/test/widget.test.mjs`]: '"../../../mobile/test-vectors/widget-vectors.json"',
+  });
+  const step = (pkg, n) => `${pkg}: tests that read pill-link's vectors (${n})`;
+  const ran = (plan, pkg) => (plan.find((s) => s.name.startsWith(`${pkg}: tests that read`))?.cmd.match(/\S+\.test\.m?js/g)) ?? [];
+  for (const [file, inSync, inApp] of [
+    ["vectors.json", ["dist/test/v1.test.js"], ["test/join.test.mjs"]],
+    ["vectors-v2.json", ["dist/test/v2.test.js", "dist/test/v3.test.js"], []],
+    ["vectors-v3.json", ["dist/test/v3.test.js"], []],
+  ]) {
+    for (const lane of ["A", "B", "C", "C-leaf"]) {
+      const plan = planVerification([`pill/${web}/${file}`], fs, { lane });
+      // Built first: the sync tests run from dist/. The app's need no build of it.
+      const want = [...(inApp.length ? [step(app, inApp.length)] : []), `${sync}: build`, step(sync, inSync.length)];
+      assert.deepEqual(plan.map((s) => s.name), want, `${file} ${lane}`);
+      assert.deepEqual(ran(plan, sync), inSync, file);
+      assert.deepEqual(ran(plan, app), inApp, file);
+      for (const s of plan) assert.deepEqual([s.cwd, s.pkg, s.keys], s.name.startsWith(app) ? [app, app, [`js:${app}`]] : [sync, sync, [`js:${sync}`]], s.name);
+      if (inApp.length) assert.deepEqual(plan[0].prepPkgs, [sync, app], "its sibling's node_modules too");
+    }
+  }
+  // Beside a change to the package itself: one build, before the tests.
+  assert.deepEqual(planVerification([`pill/${web}/vectors-v3.json`, `${sync}/src/relay.ts`], fs).map((s) => s.name), [`${sync}: build`, step(sync, 1)]);
+  assert.deepEqual(planVerification([`pill/${web}/other.json`, "pill/vendor/pill-link/docs/protocol.md"], fs), []);
+});
+
+test("the client tests that read pill-link's vectors, in this tree: each version's, with those that start a real hub left out by name", () => {
+  const fs = checkoutFs();
+  const cmds = (file) => planVerification([`pill/vendor/pill-link/web/test/${file}`], fs, { lane: "A" }).filter((s) => s.name.includes("tests that read pill-link's vectors")).map((s) => s.cmd).join("\n");
+  assert.match(cmds("vectors-v3.json"), /dist\/test\/relay-early\.test\.js/);
+  assert.match(cmds("vectors-v2.json"), /dist\/test\/pill-link-v2-vectors\.test\.js/);
+  assert.match(cmds("vectors-v2.json"), /dist\/test\/relay-early\.test\.js/, "it reads version 2's reply too");
+  const v1 = cmds("vectors.json");
+  assert.match(v1, /dist\/test\/relay\.test\.js/);
+  assert.match(v1, / test\/hub-config\.test\.mjs/);
+  // No Rust is built for them: a planned sync test that starts the real hub must say so in its name, or it fails for want of one.
+  for (const [, name] of v1.matchAll(/dist\/test\/(\S+)\.test\.js/g)) {
+    const text = fs.readText(`pill/client/sync/test/${name}.test.ts`);
+    for (const body of text.split(/^(?=test\()/m).slice(1)) {
+      if (/\bRealHub\.start\(/.test(body)) assert.ok(body.split("\n", 1)[0].includes(CLIENT_VECTORS.skip), `${name}.test.ts: ${body.split("\n", 1)[0]}`);
+    }
   }
 });
 
@@ -5040,6 +5134,61 @@ test(GUARD_TITLE, () => {
   // And each reader runs where it is planned: a target its Cargo.toml has, its module declared (#33453 R1-M-b).
   const problems = [...new Set(RUNTIME_READS.flatMap(([, srcs]) => srcs))].map((src) => readerTargetProblem(src, tree)).filter(Boolean);
   assert.deepEqual(problems, [], "fix runtimeReadTarget, or the reader's entry in RUNTIME_READS");
+});
+
+test("#74862 a change to the vendored keepass, which its workspace excludes, plans pill-vault-sync's clippy and tests, not its own", () => {
+  const vaultSync = ["rust: clippy pill-vault-sync", "rust: tests pill-vault-sync"];
+  const fs = fakeFs({
+    "pill/Cargo.toml": '[workspace]\nmembers = ["crates/vault-sync"]\nexclude = ["vendor/keepass"]\n',
+    "pill/crates/vault-sync/Cargo.toml": '[package]\nname = "pill-vault-sync"\n',
+    "pill/vendor/keepass/Cargo.toml": '[package]\nname = "keepass"\n',
+    "pill/vendor/keepass-other/Cargo.toml": '[package]\nname = "keepass-other"\n',
+  });
+  const rust = (files, lane, tree = fs) => planVerification(files, tree, { lane }).filter((s) => /^rust: (clippy|tests) /.test(s.name));
+  const names = (...args) => rust(...args).map((s) => s.name);
+  for (const lane of [undefined, "A", "B", "C", "C-leaf"]) {
+    for (const file of ["src/format/xml_db/entry.rs", "src/lib.rs", "Cargo.toml", "README.md"]) {
+      const steps = rust([`pill/vendor/keepass/${file}`], lane);
+      assert.deepEqual(steps.map((s) => s.name), vaultSync, `${file}, lane ${lane}`);
+      // From pill/, where pill-vault-sync is a member, and its whole suite, lane C-leaf's too.
+      assert.match(steps[0].cmd, /^cd pill && cargo clippy --locked -p pill-vault-sync --all-targets /);
+      assert.match(steps[1].cmd, /^cd pill && .*cargo nextest run --locked -p pill-vault-sync --no-tests=pass; else cargo test --locked -p pill-vault-sync; fi$/);
+      for (const { cmd } of steps) assert.doesNotMatch(cmd, /keepass/);
+    }
+    assert.deepEqual(names(["pill/vendor/keepass/PILL.md"], lane), [], "its notes are compiled into nothing");
+    assert.deepEqual(names(["pill/vendor/keepass/src/lib.rs", "pill/crates/vault-sync/src/lib.rs"], lane), vaultSync, "both changed: once");
+    assert.deepEqual(names(["pill/vendor/keepass-other/src/lib.rs"], lane), ["rust: clippy keepass-other", "rust: tests keepass-other"], "a folder's name, whole");
+  }
+
+  // The tree's own: the same, and pill-node, which links it through pill-vault-sync, is still checked off lane A.
+  const tree = checkoutFs();
+  if (!tree.exists("pill/vendor/keepass/Cargo.toml")) return; // not run from a pill checkout, or upstream has the fix
+  for (const lane of ["A", "C"]) {
+    const plan = planVerification(["pill/vendor/keepass/src/lib.rs"], tree, { lane }).map((s) => s.name);
+    assert.deepEqual(plan.filter((n) => /^rust: (clippy|tests) /.test(n)), vaultSync, `lane ${lane}`);
+    assert.equal(plan.includes(`rust: cargo check ${NODE_WORKSPACE}`), lane !== "A", `lane ${lane}`);
+  }
+});
+
+test("#74862 drift guard: EXCLUDED_CRATES is each crate a workspace excludes that is none of its own, by the member that builds it by path", () => {
+  const fs = checkoutFs();
+  if (!fs.exists("pill/crates/hub/Cargo.toml")) return; // not run from a pill checkout
+  const excludes = (manifest) => {
+    const list = /^exclude\s*=\s*\[([^\]]*)\]/m.exec(fs.readText(manifest).replace(/#.*$/gm, ""))?.[1] || "";
+    return [...list.matchAll(/"([^"]+)"/g)].map((m) => normPath(`${dirname(manifest)}/${m[1]}`));
+  };
+  const excluded = workspacesUnder(".", fs).flatMap(excludes);
+  assert.ok(excluded.length > 0, "no workspace excludes any: is it reading the tree?");
+  const text = (dir) => fs.readText(`${dir}/Cargo.toml`) || "";
+  const bare = excluded.filter((dir) => packageName(text(dir)) && !/^\[workspace\]/m.test(text(dir)));
+  assert.deepEqual(EXCLUDED_CRATES.map(([dir]) => dir).sort(), bare.sort(), "EXCLUDED_CRATES in pill-merge-train.mjs");
+  for (const [dir, testedBy] of EXCLUDED_CRATES) {
+    const paths = [...text(testedBy).matchAll(/\bpath\s*=\s*"([^"]+)"/g)].map((m) => normPath(`${testedBy}/${m[1]}`));
+    assert.ok(paths.includes(dir), `${testedBy} builds ${dir} by path`);
+    const { workspace } = crateOf(`${testedBy}/Cargo.toml`, fs);
+    assert.ok(workspaceMembers(workspace, fs).includes(packageName(text(testedBy))), `${testedBy} is a member of ${workspace}`);
+    assert.ok(!excluded.includes(testedBy), `${testedBy} is not excluded itself`);
+  }
 });
 
 test("#33453 M1 COMPILED_IN_GUARD.pattern names exactly one test of this file, the drift guard", () => {
@@ -5597,7 +5746,8 @@ test("#33453 Step 4 P2-1 lane A compiles no Rust: a runtime-read file plans the 
     "pill/crates/hub/src/lib.rs": "",
     "pill/crates/hub/src/sidebar_page_smoke.rs": "",
     "pill/crates/hub/src/custom_plugins.rs": "",
-    "pill/crates/hub/src/integrations.rs": "",
+    "pill/crates/hub/src/integrations/tests/planning.rs": "",
+    "pill/crates/hub/src/integrations/tests/tools.rs": "",
     "pill/crates/hub/tests/integrations/main.rs": "",
     "pill/crates/hub/tests/integrations/integrations_proxy.rs": "",
     "pill/crates/plugin/Cargo.toml": '[package]\nname = "pill-plugin"\n',
@@ -5616,7 +5766,7 @@ test("#33453 Step 4 P2-1 lane A compiles no Rust: a runtime-read file plans the 
   assert.deepEqual(names(perplexity, "A"), ["integrations: offline audit", "pill/scripts: compiled-in drift guard"]);
   for (const lane of ["B", "C", "C-leaf", undefined]) {
     assert.deepEqual(rust(route, lane), ["rust: reads pill-hub (--lib sidebar_page_smoke::)"], String(lane));
-    assert.deepEqual(rust(perplexity, lane), ["rust: reads pill-hub (--test integrations)", "rust: reads pill-hub (--lib custom_plugins:: integrations::)", "rust: reads pill-plugin (--test schema_validation)"], String(lane));
+    assert.deepEqual(rust(perplexity, lane), ["rust: reads pill-hub (--test integrations)", "rust: reads pill-hub (--lib custom_plugins:: integrations::tests::planning:: integrations::tests::tools::)", "rust: reads pill-plugin (--test schema_validation)"], String(lane));
     assert.ok(names(route, lane).includes("pill/scripts: compiled-in drift guard"), String(lane));
   }
   // Its own Rust still plans on lane A (a .rs change is no runtime read): only RUNTIME_READS' steps are off.
@@ -5925,7 +6075,8 @@ test("#33453 R1-M1 a file another crate's tests read at run time plans just the 
     "pill/crates/hub/src/lib.rs": "",
     "pill/crates/hub/src/sidebar_page_smoke.rs": "",
     "pill/crates/hub/src/custom_plugins.rs": "",
-    "pill/crates/hub/src/integrations.rs": "",
+    "pill/crates/hub/src/integrations/tests/planning.rs": "",
+    "pill/crates/hub/src/integrations/tests/tools.rs": "",
     "pill/crates/hub/tests/integrations/main.rs": "",
     "pill/crates/hub/tests/integrations/integrations_proxy.rs": "",
     "pill/crates/hub/tests/channels/main.rs": "",
@@ -5956,10 +6107,10 @@ test("#33453 R1-M1 a file another crate's tests read at run time plans just the 
   const perplexity = plan(["pill/plugins/integrations/perplexity/pill-plugin.json"]);
   assert.deepEqual(perplexity.map((s) => s.name).filter((n) => n.startsWith("rust:")), [
     "rust: reads pill-hub (--test integrations)",
-    "rust: reads pill-hub (--lib custom_plugins:: integrations::)",
+    "rust: reads pill-hub (--lib custom_plugins:: integrations::tests::planning:: integrations::tests::tools::)",
     "rust: reads pill-plugin (--test schema_validation)",
   ]);
-  assert.match(perplexity.find((s) => s.name.includes("--lib")).cmd, /cargo nextest run --locked -p pill-hub --lib custom_plugins:: integrations:: --no-tests=pass; else cargo test --locked -p pill-hub --lib -- custom_plugins:: integrations::; fi$/);
+  assert.match(perplexity.find((s) => s.name.includes("--lib")).cmd, /cargo nextest run --locked -p pill-hub --lib custom_plugins:: integrations::tests::planning:: integrations::tests::tools:: --no-tests=pass; else cargo test --locked -p pill-hub --lib -- custom_plugins:: integrations::tests::planning:: integrations::tests::tools::; fi$/);
   // A bin reads its plugin's folder.
   assert.deepEqual(names(["pill/plugins/linq/pill-plugin.json"]).filter((n) => n.startsWith("rust:")), ["rust: reads pill-plugin (--bin pill-linq)"]);
   assert.match(plan(["pill/plugins/linq/icon.svg"]).at(-1).cmd, /cargo nextest run --locked -p pill-plugin --bin pill-linq --no-tests=pass; else cargo test --locked -p pill-plugin --bin pill-linq; fi$/);

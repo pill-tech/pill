@@ -201,17 +201,17 @@ export function screenDisplayName(name: string, projectName?: string | null): st
 }
 
 /**
- * Whether a place (null: Home) has a screen to go to: a project's wiki, roles and agent discussions are its own, and
+ * Whether a place (null: Home) has a screen to go to: a project's Overview, wiki, roles and agent discussions are its own, and
  * Files and the Terminal belong to no project, so they are offered once, from Home.
  */
 export function offered(screen: Screen, project: string | null): boolean {
-  return !((screen.kind === "wiki" || screen.kind === "roles" || screen.kind === "agent-discussions") && project === null) && !((screen.kind === "files" || screen.kind === "terminal") && project !== null);
+  return !((screen.kind === "overview" || screen.kind === "wiki" || screen.kind === "roles" || screen.kind === "agent-discussions") && project === null) && !((screen.kind === "files" || screen.kind === "terminal") && project !== null);
 }
 
 /** What "Go to" reads to match the words: the screens it names, where the member is, and the projects held here. */
 export interface GoToFrom<S> {
-  /** `english`: its English name, where `name` is in another language. The words find it by either. */
-  screens: ReadonlyArray<{ key: string; name: string; english?: string | undefined; screen: S }>;
+  /** `english`: its English name, where `name` is in another language. The words find it by either, or by what it holds (`also`). */
+  screens: ReadonlyArray<{ key: string; name: string; english?: string | undefined; also?: readonly string[] | undefined; screen: S }>;
   /** The project shown, or null on Home. */
   here: string | null;
   projects: ReadonlyArray<{ id: string; name: string; archived: boolean }>;
@@ -251,8 +251,8 @@ export function goToMatches<S>(words: string, from: GoToFrom<S>): GoToMatch<S>[]
     if (!lead || !q.startsWith(lead) || !/^(?: |\p{Script=Han})/u.test(rest) || (p.id !== here && (p.archived || !from.within(p.id)))) return [];
     return [{ id: p.id, name: p.name, rest: rest.trim() }];
   });
-  return from.screens.flatMap(({ key, name, english, screen }) => {
-    const starts = (w: string) => name.toLowerCase().startsWith(w) || !!english?.toLowerCase().startsWith(w);
+  return from.screens.flatMap(({ key, name, english, also, screen }) => {
+    const starts = (w: string) => [name, english ?? "", ...(also ?? [])].some((said) => said.toLowerCase().startsWith(w));
     const places = new Map<string | null, string | undefined>();
     if (starts(q)) {
       if (here) places.set(here, hereName);

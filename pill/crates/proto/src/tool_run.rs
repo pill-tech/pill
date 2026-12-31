@@ -124,6 +124,11 @@ pub const HUB_OWN_TOOLS: &[&str] = &[
     "git_remote_refs",
     "git_fetch",
     "git_tag",
+    // A cloud sandbox's screen, started, driven and stopped (`pill-hub`'s
+    // `sandbox_screens`).
+    "sandbox_screen_start",
+    "sandbox_screen_action",
+    "sandbox_screen_stop",
     // `harness_sign_in` is served under `harness.sign_in`'s own name.
     "harness_updates",
     "sidebar_page_auth",
@@ -566,6 +571,28 @@ pub fn args_under<'v>(arguments: &'v mut Value, path: &[&str]) -> Option<&'v mut
     path.iter().try_fold(arguments, |level, key| level.get_mut(*key))?.as_object_mut()
 }
 
+/// The calls a View's bridge carries for a thread that the hub may hold past
+/// a short one, each by its command's or read's name and its tool's: a
+/// message naming a file where the thread runs, a dataset read from there,
+/// and a board read that waits. Every other call the bridge carries is
+/// answered at once, and one it refuses a thread is refused at once. The hub
+/// checks in its tests that this is all of them (its `sidebar_page_bridge`).
+const HELD_THROUGH_A_VIEW: [(&str, &str); 3] =
+    [("board.read", "board_read"), ("sidebar_page.dataset_put", "sidebar_page_dataset_put"), ("thread.send", "thread_send")];
+
+/// The call a `sidebar_page_call` carries, as the tool and arguments the
+/// hub runs, where the hub may hold it ([`HELD_THROUGH_A_VIEW`]); none for
+/// any other call. The hub lets such a call in, and the node waits for it
+/// and sends it again, as the call it carries.
+pub fn through_view<'a>(tool: &str, arguments: &'a Value) -> Option<(&'static str, Cow<'a, Value>)> {
+    if tool != "sidebar_page_call" {
+        return None;
+    }
+    let named = arguments.get("tool")?.as_str()?.trim();
+    let (_, carried) = HELD_THROUGH_A_VIEW.into_iter().find(|(command, tool)| named == *command || named == *tool)?;
+    Some((carried, as_read(arguments.get("args")?)))
+}
+
 /// Whether the hub reads (or writes) a file where the thread runs for a call
 /// of `tool` with `arguments`, a piece at a time. The hub lets such a call in
 /// as a long one (its `tools::long_poll`) and the node waits longer for it
@@ -579,25 +606,40 @@ pub fn args_under<'v>(arguments: &'v mut Value, path: &[&str]) -> Option<&'v mut
 /// `deliverable`, read a machine's file again to keep what it holds (the
 /// hub's `deliverables::warm_node_snapshot`); and a `thread_send_attached`
 /// file with a `node` may be on the thread's own sandbox.
+///
+/// A `thread_send` or `thread_steer` naming a file in its words
+/// (`[[pill:file:…]]`) is one: the hub makes it the `thread_send_attached`
+/// it means and reads the file as that one's.
+///
+/// A `sidebar_page_call` is one when the call it carries is
+/// ([`through_view`]): of those a View's bridge carries for a thread,
+/// `sidebar_page.dataset_put` and `thread.send` may read its folder.
 pub fn reads_from_folder(tool: &str, arguments: &Value) -> bool {
     let named = |field: &str| arguments.get(field).is_some_and(is_named);
     // `field` of the object at `within`.
     let named_in = |within: &str, field: &str| arguments.get(within).is_some_and(|value| as_read(value).get(field).is_some_and(is_named));
     let shows = |within: &[&str]| within.iter().any(|field| arguments.get(field).is_some_and(shows_a_file));
+    // A file named in the words themselves, outside code.
+    let words_name_one = || {
+        let inline = |text: &str| crate::attach::inline_chips(text).iter().any(|inline| matches!(inline.chip, crate::attach::Chip::File { .. }));
+        arguments.get("text").and_then(Value::as_str).is_some_and(inline)
+    };
     match tool {
         "wiki_asset_upload" => named("path"),
         "media_render_update" => named("output_file_path"),
         "sidebar_page_upsert" => named("path") || named_in("custom_icon", "path"),
         "sidebar_page_update_meta" => named_in("custom_icon", "path"),
+        "sidebar_page_dataset_put" => named("path"),
+        "sidebar_page_call" => through_view(tool, arguments).is_some_and(|(tool, arguments)| reads_from_folder(tool, &arguments)),
         "deliverable_commit" => named("file_path") || named("deliverable"),
         "deliverable_register" => named("deliverable") || named_in("source", "path"),
         "deliverable_commit_revision" | "deliverable_patch" => true,
         "thread_send_attached" => {
             let file = |file: &Value| as_read(file).get("path").is_some_and(is_named);
             let listed = arguments.get("files").is_some_and(|files| as_read(files).as_array().is_some_and(|files| files.iter().any(file)));
-            let inline = |text: &str| crate::attach::inline_chips(text).iter().any(|inline| matches!(inline.chip, crate::attach::Chip::File { .. }));
-            listed || arguments.get("text").and_then(Value::as_str).is_some_and(inline)
+            listed || words_name_one()
         }
+        "thread_send" | "thread_steer" => words_name_one(),
         "ask_raise" => shows(&["blocks", "parts", "attachments"]),
         "ask_update" => shows(&["blocks", "add_parts", "replace_parts"]),
         _ => false,
@@ -1066,6 +1108,13 @@ mod tests {
             ("thread_send_attached", json!({ "thread": "thr_1", "text": format!("See [[pill:att:{kept}:a.png]]"), "files": [], "attachments": [kept] }), false),
             ("thread_send_attached", json!({ "thread": "thr_1", "text": "hi", "files": null }), false),
             ("thread_send_attached", json!({ "thread": "thr_1", "text": "hi", "files": [{ "path": "" }] }), false),
+            ("thread_send", json!({ "thread": "thr_1", "text": format!("See [[pill:file::{file}]]") }), true),
+            ("thread_send", json!({ "thread": "thr_1", "text": format!("See [[pill:file:{node}:{file}]]") }), true),
+            ("thread_send", json!({ "thread": "thr_1", "text": format!("See [[pill:att:{kept}:a.png]]") }), false),
+            ("thread_send", json!({ "thread": "thr_1", "text": format!("Write `[[pill:file::{file}]]` to name one") }), false),
+            ("thread_send", json!({ "thread": "thr_1", "text": format!("See {file}") }), false),
+            ("thread_steer", json!({ "thread": "thr_1", "text": format!("See [[pill:file::{file}]]") }), true),
+            ("thread_steer", json!({ "thread": "thr_1", "text": "hi" }), false),
             ("ask_raise", json!({ "title": "t", "blocks": [media(file)] }), true),
             ("ask_raise", json!({ "title": "t", "blocks": json!([media(file)]).to_string() }), true),
             ("ask_raise", json!({ "title": "t", "blocks": [{ "kind": "gallery", "items": [media("https://pill.dev/a.png"), media(file)] }] }), true),
@@ -1094,6 +1143,24 @@ mod tests {
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "picture", "at": "sha256:00" } }), false),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices", "custom_icon": null }), false),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "title": "Prices" }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "path": "out/prs.json" }), true),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": { "path": "out/prs.json" } }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": [1], "path": null }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "attachment": kept, "path": " " }), false),
+            ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "error": "timed out", "path": "" }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page.dataset_put", "args": { "page": "spg_1", "name": "prs", "path": "out/prs.json" } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": " sidebar_page_dataset_put ", "args": { "page": "spg_1", "name": "prs", "path": "out/prs.json" } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": json!({ "name": "prs", "path": "out/prs.json" }).to_string() }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": { "name": "prs", "data": [1], "path": " " } }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": { "name": "prs", "attachment": kept } }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "path": "out/prs.json", "args": null }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "thread.send", "args": { "thread": "thr_1", "text": format!("See [[pill:file::{file}]]") } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "thread_send", "args": { "thread": "thr_1", "text": format!("See [[pill:file::{file}]]") } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "thread_send", "args": { "thread": "thr_1", "text": format!("See [[pill:att:{kept}:a.png]]") } }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "thread_steer", "args": { "thread": "thr_1", "text": format!("See [[pill:file::{file}]]") } }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "board.read", "args": { "wait": 60 } }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "files_read_from_node", "args": { "path": file } }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1" }), false),
             ("deliverable_pin", json!({ "path": file }), false),
         ]
     }
@@ -1105,6 +1172,21 @@ mod tests {
     fn a_call_reads_from_the_folder_when_it_names_a_file_there() {
         for (tool, args, reads) in folder_reads() {
             assert_eq!(reads_from_folder(tool, &args), reads, "{tool} {args}");
+        }
+    }
+
+    /// A View's call is read as the one it carries, by either of its names;
+    /// one the hub never holds, and any other tool's, is none.
+    #[test]
+    fn a_views_call_is_read_as_the_held_call_it_carries() {
+        let args = json!({ "channel": "ops/", "wait": 60 });
+        for said in ["board.read", "board_read", " board_read "] {
+            let call = json!({ "page": "spg_1", "tool": said, "args": args });
+            assert_eq!(through_view("sidebar_page_call", &call), Some(("board_read", Cow::Borrowed(&args))), "{said}");
+            assert_eq!(through_view("sidebar_page_action_run", &call), None, "{said}");
+        }
+        for call in [json!({ "tool": "board_task_claim", "args": { "wait": 60 } }), json!({ "tool": "board_read" }), json!({ "args": { "wait": 60 } }), json!({ "tool": 3, "args": {} }), json!(null)] {
+            assert_eq!(through_view("sidebar_page_call", &call), None, "{call}");
         }
     }
 }

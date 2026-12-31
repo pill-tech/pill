@@ -239,6 +239,151 @@ async fn a_hive_reads_its_check_in_state_and_keeps_its_ledger_within_its_compart
     assert!(hive.cmd("hub.check_in_scored", scored).is_err());
 }
 
+/// Past a thread's page cap a state leaves off its lists and ledger rows
+/// and says which `section` reads them: each section read alone is whole,
+/// its own fields and nothing else, however much the rest of the state
+/// holds, and held to the same walls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_section_read_alone_is_whole_past_the_page_cap() {
+    const PAGE: usize = 3_800;
+    let scratch = Scratch::new("check-in-sections");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+
+    let launch = member.created("project.create", json!({ "name": "Spring launch" }));
+    let sealed_project = member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": sealed_project, "compartment": sealed }));
+    let talk = ThreadId::parse(&member.created("thread.create", json!({ "project": launch, "title": "Hive" }))).unwrap();
+    let workhorse = {
+        let launch = ProjectId::parse(&launch).unwrap();
+        hub.record
+            .read(move |store| Ok(store.all::<Role>()?.into_iter().find(|r| r.project_role == Some(ProjectRole::Workhorse) && r.scope == Scope::Project { project: launch.clone() }).unwrap().id))
+            .await
+            .unwrap()
+    };
+    let mut file = |title: String| -> String {
+        let filed = member.done("item.file", json!({ "project": launch, "title": title, "holder": { "kind": "agent", "role": workhorse }, "auto_dispatch": false }));
+        filed["output"]["item"].as_str().unwrap_or_else(|| panic!("filed: {filed}")).to_owned()
+    };
+    let held: Vec<String> = (0..3).map(|n| file(format!("Held kit {n}"))).collect();
+    let mut lapsed: Vec<String> = (0..5).map(|n| file(format!("Lapsed kit {n}"))).collect();
+    let mut hive = connect_thread(&hub, &talk, t0);
+    let worker = ThreadId::parse(&hive.created("thread.create", json!({ "project": launch, "title": "Lapser", "role": workhorse }))).unwrap();
+    let mut worker = connect_thread(&hub, &worker, t0);
+    for item in &lapsed {
+        worker.done("item.claim", json!({ "item": item, "lease": 5 * MINUTE }));
+    }
+    clock.advance(6 * MINUTE);
+    // Each claim lapses, and what the hub opened to place an item is let go
+    // of, so that every one is the check-in's.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let recovery = read(&mut hive, "project.check_in_state", json!({ "section": "needs_recovery" })).unwrap();
+        let ready = read(&mut hive, "project.check_in_state", json!({ "section": "ready" })).unwrap();
+        if recovery["needs_recovery_count"] == 5 && ready["ready_count"] == 8 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never the check-in's: {recovery} {ready}");
+        for item in held.iter().chain(&lapsed) {
+            let row = read(&mut member, "record.rows", json!({ "collection": "items", "id": item, "view": "full" })).unwrap()["rows"][0].clone();
+            if let Some(placing) = row["placing"].as_str() {
+                let _ = member.cmd("thread.archive", json!({ "thread": placing }));
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let words = |what: &str, n: usize, most: usize| -> String { format!("{what} {n} {}", "x".repeat(most)).chars().take(most).collect() };
+    let commitments: Vec<String> = (0..16).map(|n| words("commitment", n, 200)).collect();
+    let mut asks = Vec::new();
+    for n in 0..4 {
+        asks.push(raised(&apply(&hub, &format!("ask-{n}"), Actor::Thread { thread: talk.clone() }, ask_about(&talk, None, &format!("May we print kit {n}?"))).await));
+    }
+    let holds: Vec<Value> = held.iter().enumerate().map(|(n, item)| json!({ "item": item, "reason": words("reason", n, 240), "recheck_condition": words("recheck", n, 240) })).collect();
+    let pending: Vec<Value> = asks.iter().enumerate().map(|(n, ask)| json!({ "ask": ask, "note": words("note", n, 160) })).collect();
+    let marks: Vec<Value> = (0..8).map(|n| json!({ "key": format!("queue-{n}"), "status": "investigating", "note": words("mark", n, 120) })).collect();
+    hive.done("project.set_check_in_ledger", json!({ "commitments": commitments, "upsert_holds": holds, "pending_asks": pending, "efficiency_marks": marks }));
+
+    // The whole state: held to the page, it leaves off the items to recover
+    // and most of the ledger, and says where each is read.
+    let size = |answer: &Value| serde_json::to_vec(answer).unwrap().len();
+    let keys = |answer: &Value| -> Vec<String> {
+        let mut keys: Vec<String> = answer.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    };
+    let state = read(&mut hive, "project.check_in_state", json!({})).unwrap();
+    assert!(size(&state) <= PAGE, "{} B", size(&state));
+    assert_eq!(state["more"]["digest.needs_recovery"], 5, "{state}");
+    assert!(state["digest"]["needs_recovery"].as_array().is_none_or(Vec::is_empty) && state["digest"]["needs_recovery_count"] == 5, "{state}");
+    assert!(state["more"]["ledger.commitments"].as_u64() > Some(0), "{state}");
+    let note = state["note"].as_str().unwrap();
+    assert!(note.contains("never write them back whole; call with section: \"ledger\" for the full ledger"), "{note}");
+    assert!(note.ends_with("; use section (ledger|needs_recovery|stalled|ready|roles) for full lists"), "{note}");
+
+    // The ledger alone: every row, no word cut. The paging arguments mean
+    // nothing to it, not even a role there is none of.
+    let ledger = read(&mut hive, "project.check_in_state", json!({ "section": "ledger", "role": "nobody", "actionable_only": true, "ready_limit": 5, "ready_offset": 9 })).unwrap();
+    assert_eq!(keys(&ledger), ["ledger", "project"], "{ledger}");
+    assert!(size(&ledger) > PAGE, "past the page: {} B", size(&ledger));
+    assert_eq!((&ledger["project"], &ledger["ledger"]["commitments"]), (&json!(launch), &json!(commitments)));
+    for (list, of, key, sent) in [("holds", "item", "reason", &holds), ("holds", "item", "recheck_condition", &holds), ("pending_asks", "ask", "note", &pending), ("efficiency_marks", "key", "note", &marks)] {
+        let told: Vec<(&Value, &Value)> = ledger["ledger"][list].as_array().unwrap().iter().map(|row| (&row[of], &row[key])).collect();
+        assert_eq!(told, sent.iter().map(|row| (&row[of], &row[key])).collect::<Vec<_>>(), "{list}");
+    }
+    assert_eq!(read(&mut member, "project.check_in_state", json!({ "project": launch, "section": "ledger" })).unwrap(), ledger, "the member is told the same");
+
+    let recovery = read(&mut hive, "project.check_in_state", json!({ "section": "needs_recovery" })).unwrap();
+    assert_eq!(keys(&recovery), ["needs_recovery", "needs_recovery_count", "project"], "{recovery}");
+    let mut named: Vec<String> = recovery["needs_recovery"].as_array().unwrap().iter().map(|row| row["item"].as_str().unwrap().to_owned()).collect();
+    named.sort();
+    lapsed.sort();
+    assert_eq!((&named, &recovery["needs_recovery_count"]), (&lapsed, &json!(5)), "{recovery}");
+
+    let stalled = read(&mut hive, "project.check_in_state", json!({ "section": "stalled" })).unwrap();
+    assert_eq!(keys(&stalled), ["failed_count", "nudge_after_ms", "project", "stalled", "stalled_count", "stuck", "stuck_count"], "{stalled}");
+    let roles = read(&mut hive, "project.check_in_state", json!({ "section": "roles" })).unwrap();
+    assert_eq!(keys(&roles), ["free_slots", "lanes", "project", "roles"], "{roles}");
+    let room = roles["roles"].as_array().unwrap().iter().find(|role| role["role"] == json!(workhorse)).unwrap_or_else(|| panic!("the workhorse's room: {roles}"));
+    assert_eq!((&room["ready"], &room["actionable"]), (&json!(8), &json!(5)), "three are held: {roles}");
+
+    // The ready items alone, paged as asked: 24 unless told.
+    let mut ready_of = |mut asked: Value| {
+        asked["section"] = json!("ready");
+        read(&mut hive, "project.check_in_state", asked)
+    };
+    let ready = ready_of(json!({})).unwrap();
+    assert_eq!(
+        keys(&ready),
+        ["project", "ready", "ready_actionable_count", "ready_conflicted_count", "ready_count", "ready_has_more", "ready_held_count", "ready_limit", "ready_noted_count", "ready_offset", "ready_total_matching"],
+        "{ready}"
+    );
+    let page = |answer: &Value| ["ready_total_matching", "ready_offset", "ready_limit"].map(|key| answer[key].as_u64().unwrap());
+    assert_eq!((ready["ready"].as_array().unwrap().len(), page(&ready), &ready["ready_has_more"]), (8, [8, 0, 24], &json!(false)), "{ready}");
+    assert_eq!((&ready["ready_actionable_count"], &ready["ready_held_count"]), (&json!(5), &json!(3)), "{ready}");
+    let ready = ready_of(json!({ "role": "workhorse", "actionable_only": true, "ready_limit": 2, "ready_offset": 1 })).unwrap();
+    assert_eq!((ready["ready"].as_array().unwrap().len(), page(&ready), &ready["ready_has_more"]), (2, [5, 1, 2], &json!(true)), "{ready}");
+    assert_eq!(ready["ready_count"], 8, "every other count is of them all: {ready}");
+    let unknown = ready_of(json!({ "role": "nobody" })).expect_err("a role the project does not have");
+    assert!(unknown.to_string().contains("no role `nobody` in this project; its roles: "), "{unknown}");
+
+    // A word that names no section is refused; so is a sealed project's.
+    let unknown = read(&mut hive, "project.check_in_state", json!({ "section": "scorecards" })).expect_err("no such section");
+    assert!(unknown.to_string().contains("section") && unknown.to_string().contains("needs_recovery"), "{unknown}");
+    for section in ["ledger", "needs_recovery", "stalled", "ready", "roles"] {
+        let unseen = read(&mut hive, "project.check_in_state", json!({ "project": sealed_project, "section": section })).expect_err("a sealed project's section was read");
+        assert!(unseen.to_string().contains("there is no such thing this caller may see"), "{section}: {unseen}");
+    }
+}
+
 fn result_of(frame: &HubFrame) -> Option<ToolResult> {
     match frame {
         HubFrame::ToolResult(result) => Some(result.clone()),

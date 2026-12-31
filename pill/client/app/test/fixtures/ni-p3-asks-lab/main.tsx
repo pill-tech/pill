@@ -424,7 +424,8 @@ const Card = () => (
   </section>
 );
 
-render(() => <Shell>{surface === "card" ? <Card /> : <InboxPage />}</Shell>, document.getElementById("root")!);
+// `__nipLeave()` takes it off the page, as the member leaving the screen does.
+(globalThis as { __nipLeave?: unknown }).__nipLeave = render(() => <Shell>{surface === "card" ? <Card /> : <InboxPage />}</Shell>, document.getElementById("root")!);
 
 /** The member's edit, made as they make it: an attachment taken off, a recipient added, the subject changed. */
 async function edit() {

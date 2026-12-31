@@ -1514,6 +1514,24 @@ test("excluded: through a local module that needs a browser or hub; kept through
   );
 });
 
+test("a test beside its code in src/, at any depth, is one too; one a file in test/ imports runs there alone", () => {
+  withFixture(
+    {
+      "browser.mjs": "",
+      "src/a.test.mjs": "",
+      "src/deep/er/b.test.mjs": "import '../../../browser.mjs';\n",
+      "src/deep/c.test.mjs": "",
+      "src/deep/c.mjs": "",
+      "test/c.test.mjs": "import '../src/deep/c.test.mjs';\n",
+    },
+    (root) => {
+      const { unit, excluded } = classify(join(root, "test"), root);
+      assert.deepEqual(unit, ["src/a.test.mjs", "test/c.test.mjs"]);
+      assert.deepEqual(excluded, [{ file: "src/deep/er/b.test.mjs", reasons: ["imports ../../../browser.mjs"] }]);
+    },
+  );
+});
+
 test("an import cycle never makes the answer depend on which file was asked first", () => {
   // m -> n, m -> p, n -> m, p -> browser.mjs: both tests reach the browser, whichever sorts first.
   withFixture(

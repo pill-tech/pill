@@ -161,6 +161,8 @@ checkout() { # <dir>: a stand-in checkout; its fixed link is this test's own
   (cd "$repo" && "$gtar" -cf - LICENSE NOTICE THIRD_PARTY_NOTICES.md pill/README.md pill/packaging pill/plugins pill/desktop/icons) | "$gtar" -xf - -C "$1"
   for f in package.sh make-macos-node-app.sh macos-sign.sh check-macos-app.sh check-macos-signatures.sh; do cp "$here/$f" "$p/scripts/"; done
   for f in pill-node.entitlements vm/krun/pill-vm-krun.entitlements vm/darwin/pill-vm-darwin.entitlements; do cp "$here/../crates/node/$f" "$p/crates/node/$f"; done
+  mkdir -p "$p/crates/dictation-worker"
+  cp "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" "$p/crates/dictation-worker/"
   sed "s#/tmp/pill-release-src#$tmp/link#" "$here/build-release.sh" >"$p/scripts/build-release.sh"
   cat >"$p/scripts/sync-cua-driver.sh" <<'FAKE'
 while [ "$#" -gt 0 ]; do case "$1" in --target) t="$2"; shift ;; --out-dir) o="$2"; shift ;; esac; shift; done
@@ -352,6 +354,12 @@ checked "another team's" aarch64 "lib/libkrun.1.dylib is not signed as PillNode.
 checked "no hardened runtime" aarch64 "pill-vm-krun has no hardened runtime" codesign --timestamp --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no secure timestamp" aarch64 "pill-vm-krun has no secure timestamp" codesign --options runtime --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no entitlement" aarch64 "pill-vm-krun is missing the entitlement com.apple.security.hypervisor" codesign --options runtime --timestamp --sign "$devid" pill-vm-krun
+checked "the dictation worker without its entitlement" universal "pill-dictation-worker (arm64) is missing the entitlement com.apple.security.cs.disable-library-validation" codesign --options runtime --timestamp --sign "$devid" pill-dictation-worker
+checked "the dictation worker's entitlement on the hub" aarch64 "pill-hub holds the entitlement com.apple.security.cs.disable-library-validation, which is pill-dictation-worker's alone" codesign --options runtime --timestamp --entitlements "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" --sign "$devid" pill-hub
+# The one at the top alone, whatever else has its name.
+stray_worker() { cp pill-dictation-worker "$1" && codesign --options runtime --timestamp --entitlements "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" --sign "$devid" "$1"; }
+checked "a copy of the dictation worker in PillNode.app, with its entitlement" aarch64 "PillNode.app/Contents/MacOS/pill-dictation-worker holds the entitlement com.apple.security.cs.disable-library-validation" stray_worker PillNode.app/Contents/MacOS/pill-dictation-worker
+checked "a copy of it in another folder" aarch64 "plugins/pill-dictation-worker holds the entitlement com.apple.security.cs.disable-library-validation" stray_worker plugins/pill-dictation-worker
 checked "changed since it was signed" aarch64 "pill-vm-net does not verify" sh -c 'printf "x\n" >>pill-vm-net'
 checked "a program of no name it knows" aarch64 "plugins/new-helper does not verify" macho plugins/new-helper "a new helper"
 # Inside PillNode.app: the app itself still verifies.
@@ -373,6 +381,31 @@ is "  ... and nothing else wrong" "$(grep -c '^check-macos-signatures.sh: ' "$tm
 checked "no PillNode.app" aarch64 "has no PillNode.app" rm -rf PillNode.app
 exits "check-macos-signatures.sh: an ad hoc build's tarball" 1 env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" "$tmp/o-whole/dist/pill-v$version-macos-aarch64.tar.gz"
 has "  ... saying why" "$tmp/err" "PillNode.app is not signed with a Developer ID"
+
+# --app: Pill.app and all in it, the same (its main program is PillNode.app's
+# here, as the stand-in codesign has it).
+app_audit() { # <name> <code> <text> <command given the app's folder>...
+  local name="$1" code="$2" text="$3" t="pill-v$version-macos-universal"; shift 3
+  rm -rf "$tmp/one"; mkdir -p "$tmp/one"
+  "$gtar" -xpzf "$tmp/o-devid/dist/$t.tar.gz" -C "$tmp/one"
+  local a="$tmp/one/$t/PillNode.app"
+  mv "$a" "$tmp/one/Pill.app"
+  a="$tmp/one/Pill.app"
+  cp "$tmp/one/$t/pill-hub" "$tmp/one/$t/pill-dictation-worker" "$a/Contents/MacOS/"
+  (cd "$a" && export PATH="$fake:$PATH" && "$@" && { [ "$1" = codesign_app ] || codesign_app "$devid"; })
+  exits "check-macos-signatures.sh --app: $name" "$code" env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" --app "$a"
+  if [ "$code" = 0 ]; then has "  ... saying so" "$tmp/out" "$text"; else has "  ... saying why" "$tmp/err" "Pill.app: $text"; fi
+}
+codesign_app() { codesign --options runtime --timestamp --identifier dev.pill.desktop --sign "$1" "$PWD"; }
+macos=Contents/MacOS worker_plist="$here/../crates/dictation-worker/pill-dictation-worker.entitlements" anylib=com.apple.security.cs.disable-library-validation
+app_audit "signed throughout" 0 "programs and libraries in it, each signed as it is ($devid" true
+app_audit "the dictation worker without its entitlement, in each arch" 1 "$macos/pill-dictation-worker (x86_64) is missing the entitlement $anylib" codesign --options runtime --timestamp --sign "$devid" "$macos/pill-dictation-worker"
+app_audit "the dictation worker's entitlement on the hub, in each arch" 1 "$macos/pill-hub (arm64) holds the entitlement $anylib, which is pill-dictation-worker's alone" codesign --options runtime --timestamp --entitlements "$worker_plist" --sign "$devid" "$macos/pill-hub"
+app_audit "no dictation worker" 1 "has no $macos/pill-dictation-worker" rm "$macos/pill-dictation-worker"
+app_audit "a program of another team's" 1 "$macos/pill-hub (x86_64) is not signed as Pill.app is" codesign --options runtime --timestamp --sign "$other" "$macos/pill-hub"
+app_audit "an ad hoc app" 1 "Pill.app is not signed with a Developer ID" codesign_app -
+exits "check-macos-signatures.sh --app: no app" 1 env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" --app "$tmp/none.app"
+exits "check-macos-signatures.sh --app: two of them" 2 env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" --app "$tmp/one" "$tmp/one"
 
 # ------------------------------------------------ what stops the join
 refused() { # <name> <parts> <text>

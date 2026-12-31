@@ -1158,15 +1158,15 @@ const sub = (row: Row | undefined, field: string) => (row?.[field] ?? undefined)
 
 test("member notification choices: a category off, quiet hours on and off (never start == end), back to every default", () => {
   const copy = new Copy([["member", MEMBER, ME]]);
-  copy.send("cmd_np_1", "member.set_notification_prefs", { categories: { thread_done: false } });
-  assert.deepEqual(copy.read("member", MEMBER)!.notification_prefs, { enabled: true, categories: { thread_done: false }, suppress_when_focused_elsewhere: true });
+  copy.send("cmd_np_1", "member.set_notification_prefs", { categories: { agent_pings: false } });
+  assert.deepEqual(copy.read("member", MEMBER)!.notification_prefs, { enabled: true, categories: { agent_pings: false }, suppress_when_focused_elsewhere: true });
   copy.send("cmd_np_2", "member.set_notification_prefs", { quiet_hours: { enabled: true, start_minute: 1320, end_minute: 420, timezone: "Asia/Dubai", allow_blocking_asks: true } });
   assert.deepEqual(sub(sub(copy.read("member", MEMBER), "notification_prefs"), "quiet_hours"), { enabled: true, start_minute: 1320, end_minute: 420, timezone: "Asia/Dubai", allow_blocking_asks: true });
   // Off: let go, the hours never written as all day.
   copy.send("cmd_np_3", "member.set_notification_prefs", { quiet_hours: { enabled: false, start_minute: 1320, end_minute: 420, allow_blocking_asks: false } });
   assert.equal(has(sub(copy.read("member", MEMBER), "notification_prefs"), "quiet_hours"), false);
   // The category back at its default: nothing but defaults left, so the row holds no choices at all.
-  copy.send("cmd_np_4", "member.set_notification_prefs", { categories: { thread_done: true } });
+  copy.send("cmd_np_4", "member.set_notification_prefs", { categories: { agent_pings: true } });
   assert.equal(has(copy.read("member", MEMBER), "notification_prefs"), false);
   // Task done is off by default: turning it on is kept.
   copy.send("cmd_np_5", "member.set_notification_prefs", { categories: { task_done: true }, enabled: false });
@@ -1180,8 +1180,11 @@ test("member notification defaults: other asks, Agent activity and tasks are kep
   const copy = new Copy([["member", MEMBER, ME]]);
   copy.send("cmd_nd_1", "member.set_notification_prefs", { categories: { agent_activity: true, inbox_asks_nonblocking: true } });
   assert.deepEqual(copy.read("member", MEMBER)!.notification_prefs, { enabled: true, categories: { agent_activity: true, inbox_asks_nonblocking: true }, suppress_when_focused_elsewhere: true });
-  copy.send("cmd_nd_2", "member.set_notification_prefs", { categories: { agent_activity: false, inbox_asks_nonblocking: false, discussion_done: true, agent_pings: true } });
+  copy.send("cmd_nd_2", "member.set_notification_prefs", { categories: { agent_activity: false, inbox_asks_nonblocking: false, inbox_asks_blocking: true, agent_pings: true } });
   assert.equal(has(copy.read("member", MEMBER), "notification_prefs"), false, "every one back at its default");
+  // On as a push by default but not in the app: a shared switch on is kept, so it reaches the app too.
+  copy.send("cmd_nd_2b", "member.set_notification_prefs", { categories: { discussion_done: true } });
+  assert.deepEqual(copy.read("member", MEMBER)!.notification_prefs, { enabled: true, categories: { discussion_done: true }, suppress_when_focused_elsewhere: true });
   copy.send("cmd_nd_3", "member.set_notification_prefs", { categories: { discussion_done: false } });
   assert.deepEqual(copy.read("member", MEMBER)!.notification_prefs, { enabled: true, categories: { discussion_done: false }, suppress_when_focused_elsewhere: true });
   copy.send("cmd_nd_4", "member.set_notification_prefs", { project_overrides: { prj_a: { categories: { agent_activity: true } } } });
@@ -1239,6 +1242,17 @@ test("isUnsafe is the record's `routine::is_unsafe`, code point for code point, 
   assert.deepEqual(differ, [], "code points the record and the predictor judge differently");
 });
 
+test("a shared switch reaches both ways: one whose push and in-app defaults differ is kept, one each way's default let go", () => {
+  const copy = new Copy([["member", MEMBER, ME]]);
+  copy.send("cmd_sb_1", "member.set_notification_prefs", { categories: { thread_done: true } });
+  assert.deepEqual(copy.read("member", MEMBER)!.notification_prefs, { enabled: true, categories: { thread_done: true }, suppress_when_focused_elsewhere: true }, "off in the app by default: kept");
+  copy.send("cmd_sb_2", "member.set_notification_prefs", { categories: { task_done: false } });
+  assert.deepEqual(sub(sub(copy.read("member", MEMBER), "notification_prefs"), "categories"), { thread_done: true }, "off both ways by default: let go");
+  copy.send("cmd_sb_3", "member.set_notification_prefs", { categories: { task_done: true } });
+  copy.send("cmd_sb_4", "member.set_notification_prefs", { categories: { task_done: false } });
+  assert.deepEqual(sub(sub(copy.read("member", MEMBER), "notification_prefs"), "categories"), { thread_done: true });
+});
+
 test("member notification defaults: predict.ts names the record's categories, each on or off by default as the record's `on_by_default`", () => {
   // Read from the sources (dist/test -> pill/): a third copy of the defaults, kept to the record's by this check.
   const pill = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -1276,8 +1290,43 @@ test("member notification overrides: a device's and a project's kept whole, null
   assert.equal(has(copy.read("member", MEMBER), "notification_prefs"), false);
   const get = (kind: string, key: string) => (kind === "member" && key === MEMBER ? ME : undefined);
   const predict = (args: Json) => PREDICT["member.set_notification_prefs"]!(args, { id: "cmd_nx", member: MEMBER, now: 1, all: () => [], get });
-  for (const bad of [{}, { categories: { nope: true } }, { enabled: "yes" }, { quiet_hours: { start_minute: 1440, end_minute: 0 } }, { device_overrides: { d: { enabled: true, extra: 1 } } }, { categories: { thread_done: true } }]) {
+  for (const bad of [{}, { categories: { nope: true } }, { enabled: "yes" }, { quiet_hours: { start_minute: 1440, end_minute: 0 } }, { device_overrides: { d: { enabled: true, extra: 1 } } }, { categories: { agent_pings: true } }]) {
     assert.deepEqual(predict(bad as Json), [], JSON.stringify(bad));
+  }
+});
+
+test("in-app and push apart: each channel merged, null lets one go, a device's kept whole, Off a device's switch alone; what the hub refuses draws nothing", () => {
+  const copy = new Copy([["member", MEMBER, ME]]);
+  const prefs = () => sub(copy.read("member", MEMBER), "notification_prefs");
+  copy.send("cmd_ch_1", "member.set_notification_prefs", { in_app: { categories: { inbox_asks_blocking: true, agent_pings: false } }, push: { categories: { inbox_asks_nonblocking: true } } });
+  assert.deepEqual(prefs(), { enabled: true, suppress_when_focused_elsewhere: true, in_app: { categories: { inbox_asks_blocking: true, agent_pings: false } }, push: { categories: { inbox_asks_nonblocking: true } } });
+  // Merged: one let go by null, the switch set; then the switch let go too.
+  copy.send("cmd_ch_2", "member.set_notification_prefs", { in_app: { enabled: false, categories: { agent_pings: null } } });
+  assert.deepEqual(sub(prefs(), "in_app"), { enabled: false, categories: { inbox_asks_blocking: true } });
+  copy.send("cmd_ch_3", "member.set_notification_prefs", { in_app: { enabled: null } });
+  assert.deepEqual(sub(prefs(), "in_app"), { categories: { inbox_asks_blocking: true } });
+  // A device's channels, whole; empty blocks kept as none; the Off preset its switch alone.
+  copy.send("cmd_ch_4", "member.set_notification_prefs", { device_overrides: { dev_a: { badge_source: "inbox_only", in_app: { enabled: false }, push: { categories: { task_done: true, thread_done: null } } } } });
+  assert.deepEqual(sub(prefs(), "device_overrides"), { dev_a: { badge_source: "inbox_only", in_app: { enabled: false }, push: { categories: { task_done: true } } } });
+  copy.send("cmd_ch_5", "member.set_notification_prefs", { device_overrides: { dev_a: { in_app: {}, push: null } } });
+  assert.equal(has(prefs(), "device_overrides"), false, "nothing left for the device");
+  copy.send("cmd_ch_6", "member.set_notification_prefs", { device_overrides: { dev_b: { enabled: false } } });
+  assert.deepEqual(sub(prefs(), "device_overrides"), { dev_b: { enabled: false } });
+  // Every block let go: back to none.
+  copy.send("cmd_ch_7", "member.set_notification_prefs", { in_app: null, push: { categories: { inbox_asks_nonblocking: null } }, device_overrides: { dev_b: null } });
+  assert.equal(has(copy.read("member", MEMBER), "notification_prefs"), false);
+  const get = (kind: string, key: string) => (kind === "member" && key === MEMBER ? ME : undefined);
+  const predict = (args: Json) => PREDICT["member.set_notification_prefs"]!(args, { id: "cmd_chx", member: MEMBER, now: 1, all: () => [], get });
+  for (const bad of [
+    { in_app: { enabld: false } },
+    { push: { categories: { calendar: true } } },
+    { push: { categories: { task_done: "yes" } } },
+    { in_app: { enabled: "no" } },
+    { push: [] },
+    { device_overrides: { d: { in_app: { style: "banner" } } } },
+    { device_overrides: { d: { pushes: { enabled: false } } } },
+  ] as unknown as Json[]) {
+    assert.deepEqual(predict(bad), [], JSON.stringify(bad));
   }
 });
 

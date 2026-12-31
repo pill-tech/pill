@@ -287,7 +287,8 @@ test("a relaunch with a close kept on the device: the read waits for it as for o
   try {
     void engine.start();
     const hub = await on(1);
-    assert.ok(engine.copy.get("item", A), "the copy came back with the task");
+    // The line is dialled while the device's tasks are still being read: it may open first.
+    await until(() => engine.copy.get("item", A) !== undefined, 5_000, "the copy back with the task");
     assert.equal(engine.read("item", A), undefined, "and the close still draws it gone");
     ask(1);
     assert.deepEqual(upOf(hub.said), ["c1"], "the kept close went; the read waits");

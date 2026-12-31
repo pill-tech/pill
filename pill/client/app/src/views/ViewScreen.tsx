@@ -38,6 +38,7 @@ import { hasFeature } from "../features";
 import { mode } from "../theme";
 import { Ic, str } from "../ui";
 import { holdReload } from "../shell/unsaved";
+import { LEFT } from "../shell/frameGuard";
 import { kitCss, mountPage, BundleCache, idbStore, createHostAuth } from "../sidebar-pages";
 import type { AuthClient } from "../sidebar-pages/auth-sheet";
 import type { Fault, PageMount, ThemeState } from "../sidebar-pages";
@@ -45,6 +46,7 @@ import type { OpenTarget } from "../sidebar-pages/types";
 import { KIT_VERSION } from "../sidebar-pages/types";
 import { viewDiscussion } from "./discuss";
 import { ICON_NAMES } from "../sidebar-pages/icons";
+import { makeLeaveReport } from "./leaveReport";
 import { ViewIcon, viewBadges } from "./ViewIcon";
 import { makeHost, notApproved, readOnlyHost } from "./viewHost";
 import { ApprovalBar, useApprovers } from "./ApprovalBar";
@@ -205,6 +207,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   let unhold: (() => void) | null = null;
   // Left: a read still under way when the member went elsewhere mounts nothing, hears nothing and reports nothing.
   let gone = false;
+  // A View's own `leave`, told against it only once the app's window is seen to stay.
+  const leaveReport = makeLeaveReport({ ear: window });
   // The View's Data Contract slots under the lease for the mounted version (F2).
   let contracts: Contracts | null = null;
   // Data sources, and everything the View's slots do (`contracts.ts`): only on a hub that offers them.
@@ -460,12 +464,17 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           const errs = f.kind === "navigation" ? [] : f.errors;
           const last = errs[errs.length - 1];
           // Told against the version that failed, whatever is shown next.
-          void reportError(untrack(v).id, failed, {
+          const page = untrack(v).id;
+          const told: Parameters<typeof reportError>[2] = {
             source: f.kind === "timeout" ? "ready_timeout" : "runtime",
             message: f.kind === "navigation" ? f.detail : last?.message || (f.kind === "timeout" ? "pill.ready() was not called within 5 s" : "the view stopped"),
             ...(last?.stack ? { stack: last.stack } : {}),
             console: errs.map((e) => e.message),
-          });
+          };
+          const report = () => void reportError(page, failed, told);
+          // A `leave` may be the app's own window going, heard first: told once the app is seen to stay.
+          if (f.kind === "navigation" && f.detail === LEFT) leaveReport.schedule(report);
+          else report();
           // Failed before `pill.ready()` with a version that worked to show instead: never the one shown already, never
           // again from a fallback, and never for a View with Data Contract slots (the hub leases them for the live
           // version alone: Roll back brings the good one back whole).
@@ -608,6 +617,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
 
   onCleanup(() => {
     gone = true;
+    leaveReport.stop();
     authGone.abort();
     mount?.destroy();
     mount = null;

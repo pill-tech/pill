@@ -8152,6 +8152,10 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         // One that waited for a cloud sandbox's room may run elsewhere now.
         | E::SandboxProviderRemoved
         | E::HubNodeSet => ctx.room = true,
+        // A model pill-router serves again, or routes otherwise (a
+        // subscription back behind it): a turn held as its harness could
+        // not run it may start. A look like the last makes no room.
+        E::PillRouterSynced if ["available_again", "routing_changed"].iter().any(|key| event.detail[*key].as_array().is_some_and(|models| !models.is_empty())) => ctx.room = true,
         _ => {}
     }
     claim_over(ctx, event)
@@ -9604,7 +9608,7 @@ fn tell_owner(ctx: &mut Ctx, owner: &Thread, item: &ItemId, lines: &[&str]) -> R
             }
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
         }
-        None => push_told(ctx, &mut row, format!("What happened:\n{}\n- {OWNER_REACT_LINE}", fresh.join("\n")), &[], None, None)?,
+        None => push_told(ctx, &mut row, format!("{TOLD_HEAD}\n{}\n- {OWNER_REACT_LINE}", fresh.join("\n")), &[], None, None)?,
     }
     if matches!(row.state, ThreadState::Warm | ThreadState::Asleep) {
         reserve_for_owner(ctx, item, &row.id)?;
@@ -10013,6 +10017,96 @@ fn scope_worker(ctx: &Ctx, project: &ProjectId, scope: &ReactionScope, why: &str
 /// The id of a message the hub queues on a Hive thread for what it is told.
 pub const TOLD: &str = "told:";
 
+/// How the text of what a thread is told begins, a line for each thing.
+pub(crate) const TOLD_HEAD: &str = "What happened:";
+
+/// What a job or a setting refused as its yes was weighed again is told its
+/// thread by (`setting::setting_refused`), before and after the command it
+/// names: the hub's own message, with no [`TOLD_HEAD`] over it.
+pub(crate) const JOB_NOT_STARTED: [&str; 2] = ["The job you asked for (`", "`) did not start: "];
+pub(crate) const CHANGE_NOT_MADE: [&str; 2] = ["Your change (`", "`) was not made: "];
+
+/// How the ids of the hub's messages that say what a thread is for, or what
+/// it set itself to be woken by, begin. Any other id with a stem is of a
+/// message that tells a thread something ([`hub_tells`]).
+const SAYS_WHAT_FOR: [&str; 6] = [DISPATCHED, crate::reduce::PROJECT_SETUP_OPENING, crate::reduce::wiki::REVIEW_MESSAGE, crate::reduce::board::BOARD_WAKE, THREAD_WAKE, JOB_ENDED_MSG];
+
+/// Whether `message` tells its thread what happened elsewhere (an answer to
+/// its ask, a helper's end, a setting's ask that lapsed), told now or put
+/// back after its turn. Its words are that thread's alone: they may quote
+/// what a sealed wall keeps from others later, so they never stand where
+/// other threads read of it (its registration, its name).
+///
+/// One put back (`folded-`, `failed-`) is taken for one whoever it is from:
+/// what the hub told is joined with a member's late words in one message of
+/// the member's. A stem not known here is taken for one too, the safe side.
+/// A bare id is `thread.send`'s or a notice's of the hub's own (a discussion
+/// it opens, a deliverable, a card, a consult's answer, stale work): none
+/// quotes an ask, unless its text reads as told.
+pub(crate) fn hub_tells(message: &QueuedMessage) -> bool {
+    use crate::reduce::run::{FAILED, FOLDED};
+    let id = message.id.as_str();
+    let put_back = id.starts_with(FOLDED) || id.starts_with(FAILED);
+    let stem_of_another = id.contains(':') && !SAYS_WHAT_FOR.iter().any(|stem| id.starts_with(stem));
+    put_back || (matches!(message.by, Actor::Hub) && (stem_of_another || message.text.trim_start().starts_with(TOLD_HEAD)))
+}
+
+/// Whether `text`, as a registration or a name keeps it (on one line, cut),
+/// reads as what the hub tells a thread: [`TOLD_HEAD`] and the first of its
+/// lines, or a job or a setting not done ([`JOB_NOT_STARTED`],
+/// [`CHANGE_NOT_MADE`]). A person's "What happened: the press jammed" does
+/// not.
+pub(crate) fn reads_told(text: &str) -> bool {
+    let listed = text.trim_start().strip_prefix(TOLD_HEAD).map(str::trim_start).is_some_and(|rest| rest == "-" || rest.starts_with("- "));
+    listed || [JOB_NOT_STARTED, CHANGE_NOT_MADE].iter().any(|[head, tail]| text.strip_prefix(head).is_some_and(|rest| rest.contains(tail)))
+}
+
+/// What a worker's opening says before the answered asks that approved its
+/// item's gates, each with its title and note ([`handoff_text`]).
+pub(crate) const APPROVED_HEAD: &str = "Approved (its gated action may go ahead, within any note):";
+
+/// `text` up to the answered asks a worker's opening quotes, if it does.
+pub(crate) fn before_approved(text: &str) -> &str {
+    text.find(APPROVED_HEAD).map_or(text, |at| text[..at].trim_end())
+}
+
+/// What of `message` may stand where other threads read of its thread: all
+/// of it, but of the hub's own openings what they quote of asks. A worker's
+/// is read up to the ones that approved its item's gates, a wiki review's
+/// ([`crate::reduce::wiki::REVIEW_MESSAGE`]) by its first line, before the
+/// pages and the record's snapshot under it.
+pub(crate) fn said_to_all(message: &QueuedMessage) -> &str {
+    if !matches!(message.by, Actor::Hub) {
+        return &message.text;
+    }
+    let text = before_approved(&message.text);
+    match message.id.starts_with(crate::reduce::wiki::REVIEW_MESSAGE) {
+        true => text.trim_start().lines().next().unwrap_or_default(),
+        false => text,
+    }
+}
+
+/// The words a thread with `message` first in its queue may be named from,
+/// by its first words or by the model Naming runs on: other threads read its
+/// name. None for what the hub tells it ([`hub_tells`]), nor for a worker's
+/// opening ([`DISPATCHED`]), whose name is its item's title. Of any other,
+/// what may stand there ([`said_to_all`]), without the standing approvals
+/// the hub added to it.
+pub fn words_to_name(message: &QueuedMessage) -> Option<std::borrow::Cow<'_, str>> {
+    if hub_tells(message) || message.id.starts_with(DISPATCHED) {
+        return None;
+    }
+    let text = said_to_all(message);
+    // As a registration reads them (`registry::auto_fields`): the note may
+    // stand after a brief's unseen context, which goes first. One of no
+    // words of its own is named by the list of what it carries.
+    let words = pill_proto::attach::unsigned_member_words(text);
+    Some(match words.trim().is_empty() {
+        true => crate::said::without_approvals(text),
+        false => crate::said::without_approvals(&words).into_owned().into(),
+    })
+}
+
 /// How a line Hive is told starts when another agent has a question for
 /// it: such a turn is an agent calling on Hive, not project maintenance.
 pub const QUESTION_FROM: &str = "A question from ";
@@ -10138,7 +10232,7 @@ pub(crate) fn notify_lease_lapsed(ctx: &mut Ctx, item: &Item, thread: &ThreadId)
         crate::check_in::cut(&item.title, crate::check_in_ops::TITLE_CHARS)
     );
     let id = format!("{TOLD}{}", ctx.ids.ulid(ctx.now));
-    let text = format!("What happened:\n- {line}");
+    let text = format!("{TOLD_HEAD}\n- {line}");
     crate::reduce::run::steer_running(ctx, &row, &id, &text, &Actor::Hub, json!({ "ephemeral": true }))?;
     Ok(())
 }
@@ -10638,7 +10732,7 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
         return Ok(());
     }
     let lines: String = whys.iter().map(|why| format!("\n- {why}")).collect();
-    let text = format!("What happened:{lines}");
+    let text = format!("{TOLD_HEAD}{lines}");
     // Steered into the running turn, unless something it was told before
     // still waits in its queue: it then joins that, in order, never
     // overtaking it. (A told message still queued may be the one the
@@ -14281,9 +14375,9 @@ fn waits_to_be_told_for(ctx: &Ctx, thread: &ThreadId, line: &str, mark: Option<&
 /// an open wait is not Hive's to act on: when that wait resolves, Hive is
 /// woken then (`resolve_waits`, `fire_wake_into`).
 ///
-/// The running or waiting threads `beside` names are left out: a check-in
-/// never counts a Wiki review under way as its work, nor a Wiki review a
-/// check-in, so neither keeps the other going.
+/// The running or waiting threads `beside` names are left out: neither a
+/// periodic check-in nor a Wiki review counts a hidden check-in or a Wiki
+/// review under way as its work, so none keeps another going.
 pub(crate) fn has_open_work_beside(ctx: &Ctx, project: &ProjectId, beside: &dyn Fn(&Thread) -> bool) -> R<bool> {
     let of = [Sql::Text(project.to_string())];
     // A claimed item owed by no thread is always seen, and one said to be
@@ -14720,15 +14814,16 @@ pub(crate) fn outcome_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Opt
 }
 
 /// Whether a project with its check-in due is active enough to be woken
-/// (`hive_check_in_skip_when_inactive`): open work (a Wiki review under
-/// way aside), or since the last check-in real routine activity
-/// ([`routine_activity_since`]: clean gate skips, gates still checking and
-/// infra-only failures aside), a discussion ran, or an outcome came ready
-/// to close. Reads only, so a
+/// (`hive_check_in_skip_when_inactive`): open work (the hub's own hidden
+/// check-ins and workers, [`is_check_in`], and Wiki reviews under way
+/// aside: what one of them files or starts is open work itself), or since
+/// the last check-in real routine activity ([`routine_activity_since`]:
+/// clean gate skips, gates still checking and infra-only failures aside),
+/// a discussion ran, or an outcome came ready to close. Reads only, so a
 /// project passed over costs nothing.
 fn active_since(ctx: &Ctx, project: &Project, since: Millis) -> R<bool> {
     let wiki_last = ctx.get::<WikiReviewSchedule>(project.id.as_str())?.and_then(|s| s.last_thread);
-    Ok(has_open_work_beside(ctx, &project.id, &|t| is_wiki_review(t, wiki_last.as_ref()))?
+    Ok(has_open_work_beside(ctx, &project.id, &|t| is_check_in(t) || is_wiki_review(t, wiki_last.as_ref()))?
         || routine_activity_since(ctx, &project.id, since)?
         || discussion_activity_since(ctx, &project.id, since, wiki_last.as_ref())?
         || outcome_ready_since(ctx, &project.id, project.last_check_in_rev)?)
@@ -17719,6 +17814,11 @@ fn start_as_hub(ctx: &mut Ctx, create: &pill_proto::command::ThreadCreate, text:
         }
     }
     let mut row: Thread = ctx.need(thread.as_str())?;
+    // Named by its item: a title given, never one to be bettered from its
+    // opening, which quotes the asks that approved the work.
+    if !row.title.trim().is_empty() {
+        row.named_by = NamedBy::Hive;
+    }
     let message = QueuedMessage {
         id: format!("{DISPATCHED}{}", ctx.ids.ulid(ctx.now)),
         text,
@@ -18323,7 +18423,7 @@ pub(crate) fn handoff_text(ctx: &Ctx, item: &Item, role: &Role, how: &WorkerStar
     // terms, so the worker goes ahead within them.
     let approvals = approvals_of(ctx, item)?;
     if !approvals.is_empty() {
-        out.push_str(&format!("\nApproved (its gated action may go ahead, within any note):\n{}", approvals.join("\n")));
+        out.push_str(&format!("\n{APPROVED_HEAD}\n{}", approvals.join("\n")));
     }
     // Its structured handoff, as data: a board message read again now, and
     // told only while it is there and this role may read it.

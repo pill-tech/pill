@@ -4153,7 +4153,7 @@ mod tests {
         #[cfg(unix)]
         let heard = Heard::default();
         #[cfg(unix)]
-        let _here = tracing::subscriber::set_default(heard.clone());
+        let _here = crate::test_log::listen(heard.clone());
         for name in ["one", "two", "three"] {
             assert!(!looks.look_sync(&data, &store, &none, never, &at(name)), "which are kept in one does not read");
             assert!(looks.thread_in_a_vm(&gone) && looks.thread_in_a_vm(&three.thread));
@@ -4180,7 +4180,7 @@ mod tests {
         #[cfg(unix)]
         let heard = Heard::default();
         #[cfg(unix)]
-        let _here = tracing::subscriber::set_default(heard.clone());
+        let _here = crate::test_log::listen(heard.clone());
         let mut looks = VmLooks::default();
         for _ in 0..3 {
             assert_eq!(looks.reach(&node, &place.work()).await, Reach::Protected);
@@ -4271,7 +4271,7 @@ mod tests {
         node.shared.vm.keep_in(walled.thread.as_str()).unwrap();
 
         let heard = Heard::default();
-        let _here = tracing::subscriber::set_default(heard.clone());
+        let _here = crate::test_log::listen(heard.clone());
         let told = || heard.take().into_iter().filter(|line| line.contains("whether an Isolated VM writes there")).collect::<Vec<_>>();
         assert_eq!(sweep_orphans(&node).await, 0);
         let said = told();

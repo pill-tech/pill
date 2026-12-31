@@ -14,7 +14,8 @@
 //!    already handing on is in too: a burst held at the cutover is in the
 //!    copy. The debounce stays open.
 //! 3. The folder is copied into a private folder beside `<folder>`, each
-//!    SQLite database with `VACUUM INTO` (a consistent copy, WAL included),
+//!    SQLite database with `VACUUM INTO` (a consistent copy, WAL included;
+//!    page for page where only Memory's search index is damaged),
 //!    with a manifest of every file's SHA-256 and a fresh `export_id`. The
 //!    node on this machine (`local-node/`: its id, its key, its harness
 //!    homes) is never copied: a node stays on its machine.
@@ -108,14 +109,16 @@ pub(crate) fn remove_retired(data: &Path) -> std::io::Result<bool> {
 /// whatever its first bytes say, and whatever its name (a sender's
 /// `Cargo.lock`, `manifest.json` or `homes` is theirs, not the hub's).
 /// Only the hub's own half-written files there stay behind
-/// ([`content_partial`]). A member's `.sqlite` upload travels as sent, and
-/// a file that only starts like a database never stops the snapshot.
+/// ([`content_partial`], [`upload_copying`]). A member's `.sqlite` upload
+/// travels as sent, and a file that only starts like a database never stops
+/// the snapshot.
 const BYTE_FOR_BYTE_DIRS: &[&str] = &["skill_blobs", "uploads", "quarantine", "wiki_assets", "pictures", "pages"];
 
 /// The content folders the hub writes into itself, beside its own
 /// half-written files (`.<name>.partial`, renamed into place once whole).
 /// Uploads and held files are named for their senders instead, and are
-/// written elsewhere first (`.staging`, `.incoming`).
+/// written elsewhere first (`.staging`, `.incoming`), or where a drive
+/// cannot link them into place, copied beside it ([`upload_copying`]).
 const HUB_WRITTEN_DIRS: &[&str] = &["skill_blobs", "wiki_assets", "pictures", "pages"];
 
 /// Whether this system holds two names that differ by case alone for one
@@ -156,6 +159,15 @@ fn byte_for_byte(under: &Path) -> bool {
 /// a dot, then `.partial` at its end. Never carried.
 fn content_partial(under: &Path, name: &str) -> bool {
     first_part(under).is_some_and(|first| HUB_WRITTEN_DIRS.contains(&first)) && name.starts_with('.') && name.ends_with(".partial")
+}
+
+/// Whether a file named `name` in the folder `under` is an upload or a held
+/// file still being copied into place, or what a crash left of one
+/// ([`pill_files::ingest::is_copy_part`]): it may be gone by the time it is
+/// read. Left out when a snapshot is made; one that carries it (made
+/// before) is still taken, so [`never_carried`] does not name it.
+fn upload_copying(under: &Path, name: &str) -> bool {
+    first_part(under).is_some_and(|first| first == "uploads" || first == "quarantine") && pill_files::ingest::is_copy_part(name)
 }
 
 /// Files a snapshot never carries: what a running hub writes of itself.
@@ -212,7 +224,7 @@ fn left_out(rel: &Path, dir: bool, any_case: bool) -> bool {
     let under = at.parent().unwrap_or(Path::new(""));
     let Some(name) = at.file_name().and_then(|name| name.to_str()) else { return false };
     if !dir {
-        return if byte_for_byte(under) { content_partial(under, name) } else { skipped(name) };
+        return if byte_for_byte(under) { content_partial(under, name) || upload_copying(under, name) } else { skipped(name) };
     }
     // Uploads still being put together (`uploads/.staging`) or
     // stored (`uploads/.incoming`, `quarantine/.incoming`) are not
@@ -542,7 +554,9 @@ fn copy_tree(from: &Path, to: &Path, under: &Path, out: &mut Vec<(String, String
             let conn = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
                 .map_err(|err| format!("{}: {err}", path.display()))?;
             conn.busy_timeout(Duration::from_secs(10)).map_err(|err| err.to_string())?;
-            conn.execute("VACUUM INTO ?1", [target.to_string_lossy().as_ref()]).map_err(|err| format!("{} was not copied: {err}", path.display()))?;
+            // Past a damaged table of the record's search index that SQLite
+            // can neither read nor drop, or the hub could never move.
+            pill_record::copy_database(&conn, &target).map_err(|err| format!("{} was not copied: {err}", path.display()))?;
         } else {
             std::fs::copy(&path, &target).map_err(|err| format!("{} was not copied: {err}", path.display()))?;
         }
@@ -1335,6 +1349,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A record with a damaged table of Memory's index left in it for good,
+    /// which SQLite can neither drop nor copy, still moves: its export is
+    /// staged and taken as any other, the hub's locks kept. With its history
+    /// damaged besides, the export says so and what to do.
+    #[test]
+    fn a_record_with_damage_left_in_its_index_still_moves() {
+        use crate::fleet::tests::probe_from_another_process;
+        let dir = scratch("export-damaged");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let db = data.join("record.db");
+        crate::record::init(&db, "A workspace", "Its owner", &crate::ManualClock::at(1_900_000_000_000)).unwrap();
+        let damage = |name: &str| {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch("UPDATE curated_state SET dirty = 1").unwrap();
+            let number = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap() as usize;
+            let (page, size) = (number(&format!("SELECT rootpage FROM sqlite_master WHERE name = '{name}'")), number("PRAGMA page_size"));
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+            drop(conn);
+            let mut bytes = std::fs::read(&db).unwrap();
+            bytes[(page - 1) * size..page * size].fill(0);
+            std::fs::write(&db, bytes).unwrap();
+        };
+        damage("curated_fts_content");
+        let store = pill_record::SqliteStore::open(&db).unwrap();
+        assert!(store.curated_health().set_aside_tables > Some(0), "the premise");
+        let looked = rusqlite::Connection::open(&db).unwrap();
+        let said = looked.execute("VACUUM INTO ?1", [dir.join("vacuumed.db").to_string_lossy().as_ref()]).unwrap_err();
+        assert_eq!(said.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt), "the premise");
+        let events = |conn: &rusqlite::Connection| -> i64 { conn.query_row("SELECT count(*) FROM events", [], |row| row.get(0)).unwrap() };
+        let had = events(&looked);
+
+        let (to, taken) = (dir.join("to"), dir.join("taken"));
+        make_snapshot(&data, &dir.join(".staging"), &to, "a new machine", "e-damaged").unwrap();
+        assert_eq!(probe_from_another_process(&db, true).0, "rdlck", "the hub's lock holds through the export");
+        verify(&to).unwrap();
+        import(&to, &taken, "hm_x", Mode::Standalone).unwrap();
+        let there = pill_record::SqliteStore::open(taken.join("record.db")).unwrap();
+        assert_eq!(there.curated_health(), store.curated_health(), "in use there too");
+        drop(there);
+        assert_eq!(events(&rusqlite::Connection::open(taken.join("record.db")).unwrap()), had);
+        drop((looked, store));
+
+        damage("events");
+        let why = stage_snapshot(&data, &dir.join(".staging-2"), &dir.join("to-2"), "a new machine", "e-damaged-2").unwrap_err();
+        assert!(why.contains("record.db was not copied") && why.contains("events") && why.contains("put back a copy"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// What an export takes for a database: a file with SQLite's header
     /// alone, whose descriptor alone is kept; a file shorter than a header
     /// is not one; a file that cannot be read is said, never copied as it is.
@@ -1502,6 +1565,45 @@ mod tests {
         assert!(!never_carried(Path::new("uploads/aa/aabb/clip.mp4.part")));
         assert!(!never_carried(Path::new("uploads/.incoming/leftover.part")));
         assert!(!never_carried(Path::new("uploads/.staging/up-1.part")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An upload or a held file still being copied into place, or what a
+    /// crash left of one (`.copy-*.part` beside it), never travels; a
+    /// sender's file of a like name does, and so does a file so named
+    /// in the hub's other content folders.
+    #[test]
+    fn a_snapshot_carries_no_upload_still_being_copied_into_place() {
+        let dir = scratch("copying");
+        let (from, to, data) = (dir.join("from"), dir.join("to"), dir.join("data"));
+        let part = ".copy-4242-7-1798700000000000000.part";
+        let kept = ["uploads/ab/abcd/kept.pdf", "uploads/ab/abcd/copy-1-2-3.part", "uploads/ab/abcd/.copy-notes.txt", "quarantine/cd/cdef/held.bin", "pages/.copy-1-2-3.part"];
+        let left = [format!("uploads/ab/abcd/{part}"), format!("uploads/ef/efab/{part}"), format!("quarantine/cd/cdef/{part}")];
+        for at in kept.iter().copied().chain(left.iter().map(String::as_str)) {
+            std::fs::create_dir_all(from.join(at).parent().unwrap()).unwrap();
+            std::fs::write(from.join(at), at).unwrap();
+        }
+        std::fs::write(from.join("record.db"), b"a record").unwrap();
+        let (files, _) = make_snapshot(&from, &dir.join(".snap-staging"), &to, "a new machine", "e1").unwrap();
+        assert_eq!(files, kept.len() + 1, "the kept files and the record alone");
+        for at in kept {
+            assert_eq!(std::fs::read_to_string(to.join(at)).unwrap(), at);
+        }
+        for at in &left {
+            assert!(!to.join(at).exists(), "{at} stays");
+            assert!(left_out(Path::new(at), false, false) && left_out(Path::new(at), false, true), "{at}");
+        }
+        assert_eq!(verify(&to).unwrap().len(), files);
+
+        // One made before, carrying them, is still taken.
+        let older = dir.join("older");
+        std::fs::create_dir_all(older.join("uploads/ab/abcd")).unwrap();
+        std::fs::write(older.join("record.db"), b"a record").unwrap();
+        std::fs::write(older.join(&left[0]), b"half").unwrap();
+        let listed: Vec<_> = ["record.db", left[0].as_str()].into_iter().map(|at| (at.to_owned(), sum_of(&older.join(at)).unwrap(), std::fs::metadata(older.join(at)).unwrap().len())).collect();
+        std::fs::write(older.join(MANIFEST), manifest_of(&listed, "a new machine", "e0").unwrap().to_string()).unwrap();
+        import(&older, &data, "hm_test", Mode::Standalone).unwrap();
+        assert_eq!(std::fs::read(data.join(&left[0])).unwrap(), b"half");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2043,7 +2145,7 @@ mod tests {
     const LEFT_IN_ANY_CASE: &[&str] = &[
         "Local-Node/x", "RUN/x", "Homes/claude/x", "Releases/x", "BACKUPS/x", "Upgrade/x", "Seeding/x", "SEEDING-CACHE/x", "Craft/sheets/x", "sub/Homes/x", "Uploads/.STAGING/x", "UPLOADS/.Incoming/x", "Quarantine/.INCOMING/x", "Dictation/Runners/x", "DICTATION/STREAMS/x", "NODE.KEY",
         "sub/Node.Key", "foo.LOCK", "hub.PID", "hub.Addr", "hub.SOCK", "record.db-WAL", "record.db-Shm", "record.db-JOURNAL", "MOVE.JSON", "Pending-Export.json", "MANIFEST.json", "Standalone", "Existing-Node", "MASTER.KEY", "Relay-Identity.KEY", "Gateway.LOG", "GATEWAY.json", "model.PARTIAL",
-        "PAGES/.x.PARTIAL", "Skill_Blobs/.x.Partial",
+        "PAGES/.x.PARTIAL", "Skill_Blobs/.x.Partial", "UPLOADS/ab/.Copy-1.PART", "Quarantine/cd/.COPY-1.Part",
     ];
 
     /// Carried whatever their case: a sender's names, and the hub's state.
@@ -2086,7 +2188,7 @@ mod tests {
     /// dropped, in any case or as spelled.
     #[test]
     fn whatever_an_export_carries_is_taken_where_it_goes() {
-        let names: Vec<String> = SKIPPED_DIRS.iter().chain(BYTE_FOR_BYTE_DIRS).copied().chain(["dictation", "runners", "streams", ".staging", ".incoming", "node.key", "manifest.json", "x.lock", ".x.partial", "refs", "a"]).flat_map(|name| [name.to_owned(), name.to_uppercase()]).collect();
+        let names: Vec<String> = SKIPPED_DIRS.iter().chain(BYTE_FOR_BYTE_DIRS).copied().chain(["dictation", "runners", "streams", ".staging", ".incoming", "node.key", "manifest.json", "x.lock", ".x.partial", ".copy-1.part", "refs", "a"]).flat_map(|name| [name.to_owned(), name.to_uppercase()]).collect();
         let (mut paths, mut last) = (Vec::new(), vec![String::new()]);
         for _ in 0..3 {
             last = last.iter().flat_map(|under| names.iter().map(move |name| if under.is_empty() { name.clone() } else { format!("{under}/{name}") })).collect();

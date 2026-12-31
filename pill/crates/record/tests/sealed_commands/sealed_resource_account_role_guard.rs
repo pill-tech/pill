@@ -229,7 +229,7 @@ fn walls(w: &mut World) -> Walls {
 
 /// A job of `thread`, started by the member.
 fn job_of(w: &mut World, thread: &ThreadId) -> JobId {
-    made(&w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, secrets: Default::default(), notify_on_end: None, node: None, folder: None })))
+    made(&w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, secrets: Default::default(), notify_on_end: None, node: None, folder: None, if_allowed: false })))
 }
 
 /// A routine of `scope` that runs now.

@@ -66,14 +66,14 @@ test("a maker's harness runs its own family alone; OpenCode, Pi and a member's h
   for (const harness of ["opencode", "pi", "hermes"]) for (const f of ["claude", "codex", "gemini", "muse", null]) assert.ok(F.runsFamily(harness, f), `${harness} ${f}`);
 });
 
-test("a shared router never offers another maker's model under Codex or Muse Code; OpenCode and Pi keep them all", () => {
-  for (const name of ["claude-opus-5-5", "gemini-4-neon", "house-large"]) assert.deepEqual(runsIn(name), ["opencode", "pi"], name);
-  assert.deepEqual(runsIn("gpt-6-sol"), ["codex", "opencode", "pi"]);
+test("a shared router never offers another maker's model under Codex; Muse Code on it, OpenCode and Pi keep them all", () => {
+  for (const name of ["claude-opus-5-5", "gemini-4-neon", "house-large"]) assert.deepEqual(runsIn(name), ["muse", "opencode", "pi"], name);
+  assert.deepEqual(runsIn("gpt-6-sol"), ["codex", "muse", "opencode", "pi"]);
   assert.deepEqual(runsIn("muse-spark-1.3"), ["muse", "opencode", "pi"]);
   assert.deepEqual(runsIn("glm-5.3"), ["codex", "muse", "opencode", "pi"]);
   const rows = M.pickerRows(["claude-opus-5-5", "glm-5.3", "gpt-6-sol", "muse-spark-1.3"].map((n) => model(n)), added, [shared], authOf([shared]));
   assert.deepEqual(rows.filter((r) => r.harness === "codex").map((r) => r.model.name).sort(), ["glm-5.3", "gpt-6-sol"]);
-  assert.deepEqual(rows.filter((r) => r.harness === "muse").map((r) => r.model.name).sort(), ["glm-5.3", "muse-spark-1.3"], "listed by the router: Meta's and no maker's");
+  assert.deepEqual(rows.filter((r) => r.harness === "muse").map((r) => r.model.name).sort(), ["claude-opus-5-5", "glm-5.3", "gpt-6-sol", "muse-spark-1.3"], "all the router lists");
   assert.deepEqual(M.cleanupModels([model("claude-opus-5-5")], ["codex"], [shared], authOf([shared])), []);
 });
 

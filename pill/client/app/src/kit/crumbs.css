@@ -26,6 +26,14 @@
 .u-cr[data-shape="stacked"] {
   max-width: 100%;
 }
+/* On the title's row the two are one line in one size: the name is its last word, told by its weight and its tone alone. Said
+   by the tokens a header's title is set in, so each header's sheet keeps its rule and a title with no trail its size. (A
+   Settings area hosted in a tab has its trail over the whole page, headers and all: settings/areaPage.tsx.) */
+[data-trail="inline"]:not(.uap-host) {
+  --u-t-title: var(--u-t-name);
+  --u-t-bar: var(--u-t-name);
+  --t-title: var(--u-t-name);
+}
 /* One with nothing to give way (`…`, names never cut) is as wide as it is: squeezed, it would lie over the title. */
 .u-cr[data-shape="inline"][data-firm] {
   flex: none;

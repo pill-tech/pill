@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { LAYER, signedOpenCode } from "./account-layer.mjs";
 import { FULL, SONNET, SONNET_WORDS, seedSources, startRouter } from "./multi-source-seed.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -488,7 +489,7 @@ try {
       check(`picker-chip ${tag}`, [["the chip names the source", await app.run(`document.querySelector('.comp .u-mp-chip-src')?.textContent.trim() === 'pill-router'`)]]);
 
       await app.run(`location.hash = '#/settings/projects/add'`);
-      await app.until(`!!document.querySelector('.np-role .u-mp-chip')`, 10_000);
+      await app.until(`${TEAM} && !!document.querySelector('.np-role .u-mp-chip')`, 10_000);
       await wait(500);
       await app.run(`document.querySelector('.np-role .u-mp-chip').click()`);
       await app.until(`!!document.querySelector('.u-mp-q')`, 8000);

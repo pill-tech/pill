@@ -174,6 +174,22 @@ pub(crate) fn says_nothing(words: &str) -> bool {
     words.chars().all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
 }
 
+/// Whether the app draws nothing for a message of the assistant's: words
+/// that say nothing ([`says_nothing`]), no file and no card. A card's
+/// preview is its title, which may be empty: the card is drawn all the same.
+/// One kept with no words beside its id is not known to be blank, so it is
+/// not.
+fn is_blank(id: &str, words: Option<&str>) -> bool {
+    file_of(id).is_none() && card_of(id).is_none() && words.is_some_and(says_nothing)
+}
+
+/// Whether the app draws nothing for all of an In-app delivery (its
+/// `channel.in_app_delivered`), so nothing of it is told of either.
+pub(crate) fn delivers_nothing(detail: &Value) -> bool {
+    let ids = detail["ids"].as_array().map(Vec::as_slice).unwrap_or_default();
+    !ids.is_empty() && ids.iter().enumerate().all(|(n, id)| is_blank(id.as_str().unwrap_or_default(), detail["previews"][n].as_str()))
+}
+
 /// How many of the assistant's messages in `history` (the chat row's
 /// `channel.in_app_delivered`, `channel.edited` and `channel.unsent`, on
 /// `channel`) came after `read_at` and were not taken back, nor are blank:
@@ -202,10 +218,7 @@ pub(crate) fn unread_in(history: &[Event], channel: &str, read_at: Option<Millis
         }
         let ids = event.detail["ids"].as_array().map(Vec::as_slice).unwrap_or_default();
         let previews = event.detail["previews"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let counted = ids.iter().enumerate().filter_map(|(n, id)| Some((id.as_str()?, previews.get(n).and_then(Value::as_str)))).filter(|(id, _)| !unsent.contains(id)).filter(|(id, preview)| {
-            let blank = file_of(id).is_none() && card_of(id).is_none() && edits.get(id).copied().or(*preview).is_some_and(says_nothing);
-            !blank
-        });
+        let counted = ids.iter().enumerate().filter_map(|(n, id)| Some((id.as_str()?, previews.get(n).and_then(Value::as_str)))).filter(|(id, _)| !unsent.contains(id)).filter(|(id, preview)| !is_blank(id, edits.get(id).copied().or(*preview)));
         unread = unread.saturating_add(counted.count() as u32);
     }
     unread
@@ -217,18 +230,45 @@ fn members_channel<'a>(channels: &'a [Channel], member: Option<&MemberId>) -> Op
     channels.iter().filter(|c| c.is_in_app()).find(|c| member.is_none_or(|m| c.member.as_ref().is_none_or(|of| of == m)))
 }
 
+/// What a member's unread count is read from.
+struct Kept {
+    channel: String,
+    read_at: Millis,
+    thread: pill_proto::ThreadId,
+    history: Vec<Event>,
+}
+
+/// `member`'s In-app chat as his unread count reads it; none before his
+/// first delivery set his mark, or with no chat.
+fn kept(store: &SqliteStore, member: &MemberId) -> Result<Option<Kept>, pill_record::StoreError> {
+    let Some(read_at) = store.find::<Member>(member.as_str())?.and_then(|row| row.in_app_read_at) else { return Ok(None) };
+    let channels = store.all::<Channel>()?;
+    let Some(channel) = members_channel(&channels, Some(member)) else { return Ok(None) };
+    let Some(thread) = store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread) else { return Ok(None) };
+    let row = RowRef::new(RowKind::Thread, thread.to_string());
+    let history = store.events_of_kinds(&row, &[EventKind::ChannelInAppDelivered, EventKind::ChannelEdited, EventKind::ChannelUnsent])?;
+    Ok(Some(Kept { channel: channel.name.clone(), read_at, thread, history }))
+}
+
 /// How many of the assistant's In-app messages `member` has not read, as
 /// the chat says it (`unread_count`): what his badge counts of the chat.
 /// With them, the assistant's thread, when it was read to count them
 /// (whose `in_app:` notification a read takes off).
 pub(crate) fn unread(store: &SqliteStore, member: &MemberId) -> Result<(u32, Option<pill_proto::ThreadId>), pill_record::StoreError> {
-    let Some(read_at) = store.find::<Member>(member.as_str())?.and_then(|row| row.in_app_read_at) else { return Ok((0, None)) };
-    let channels = store.all::<Channel>()?;
-    let Some(channel) = members_channel(&channels, Some(member)) else { return Ok((0, None)) };
-    let Some(thread) = store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread) else { return Ok((0, None)) };
-    let row = RowRef::new(RowKind::Thread, thread.to_string());
-    let history = store.events_of_kinds(&row, &[EventKind::ChannelInAppDelivered, EventKind::ChannelEdited, EventKind::ChannelUnsent])?;
-    Ok((unread_in(&history, &channel.name, Some(read_at)), Some(thread)))
+    let Some(kept) = kept(store, member)? else { return Ok((0, None)) };
+    Ok((unread_in(&kept.history, &kept.channel, Some(kept.read_at)), Some(kept.thread)))
+}
+
+/// `member`'s unread count just before the event `seq` of the chat (an
+/// edit or an unsend) and just after it, both past his mark as it is now:
+/// apart only when that event moved it.
+pub(crate) fn unread_across(store: &SqliteStore, member: &MemberId, seq: u64) -> Result<(u32, u32), pill_record::StoreError> {
+    let Some(kept) = kept(store, member)? else { return Ok((0, 0)) };
+    // Oldest first: what came before it, then it.
+    let before = kept.history.partition_point(|event| event.seq < seq);
+    let after = kept.history.partition_point(|event| event.seq <= seq);
+    let count = |upto: usize| unread_in(&kept.history[..upto], &kept.channel, Some(kept.read_at));
+    Ok((count(before), count(after)))
 }
 
 /// Whether one of the channel's own switches (`notifications`,
@@ -244,10 +284,10 @@ pub fn notification_link(assistant: Option<&pill_proto::ThreadId>, thread: &str)
     assistant.filter(|own| own.as_str() == thread).map(|own| format!("pill://thread/{own}"))
 }
 
-/// What a notification of an In-app delivery says: its words, a message each,
-/// and a file by its name. A blank line between them, which the notification
-/// leaves out: each is markdown of its own, so a mark in one never pairs with
-/// one in the next.
+/// What a notification of an In-app delivery says: its words, a message each
+/// (none for a message the app draws nothing for), and a file by its name. A
+/// blank line between them, which the notification leaves out: each is
+/// markdown of its own, so a mark in one never pairs with one in the next.
 pub fn notification_body(detail: &Value) -> String {
     let ids: Vec<&str> = detail["ids"].as_array().map(|all| all.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let previews: Vec<&str> = detail["previews"].as_array().map(|all| all.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
@@ -255,7 +295,7 @@ pub fn notification_body(detail: &Value) -> String {
         .iter()
         .enumerate()
         .filter_map(|(n, id)| {
-            let said = previews.get(n).map(|p| p.trim()).filter(|p| !p.is_empty());
+            let said = previews.get(n).map(|p| p.trim()).filter(|p| !p.is_empty() && !says_nothing(p));
             match (file_of(id), said) {
                 (Some(_), Some(name)) => Some(name.to_owned()),
                 (Some(_), None) => Some("Attachment".to_owned()),
@@ -936,6 +976,26 @@ mod tests {
         let detail = json!({ "ids": ids, "previews": ["Here you go", "menu.pdf"] });
         assert_eq!(notification_body(&detail), "Here you go\n\nmenu.pdf");
         assert_eq!(notification_body(&json!({ "ids": [], "previews": [] })), "New message");
+        let two = sent_ids("cmd", 2, &[]);
+        assert_eq!(notification_body(&json!({ "ids": two, "previews": ["\u{feff}", "Words"] })), "Words", "no line for one the chat draws nothing for");
+    }
+
+    /// M2: a delivery is told of nowhere only when the chat draws nothing
+    /// for all of it: any words, any file, any card (titled or not), or one
+    /// kept with no words beside its id, and it is.
+    #[test]
+    fn a_delivery_of_nothing_is_only_blank_words_and_no_file_or_card() {
+        let file = AttachmentId::parse("att_01J00000000000000000000000").unwrap();
+        let nothing = |messages: usize, files: &[AttachmentId], previews: Value| delivers_nothing(&json!({ "ids": sent_ids("cmd", messages, files), "previews": previews }));
+        assert!(nothing(1, &[], json!(["\u{feff}"])));
+        assert!(nothing(2, &[], json!(["\u{feff}", " \n"])));
+        assert!(!nothing(2, &[], json!(["\u{feff}", "Words"])));
+        assert!(!nothing(1, std::slice::from_ref(&file), json!(["\u{feff}", ""])), "a file is drawn");
+        let card = sent_ids_with("cmd", 1, &["crd_01J00000000000000000000001".to_owned()]);
+        assert!(!delivers_nothing(&json!({ "ids": card, "previews": ["\u{feff}", ""] })), "a card with no title is drawn");
+        assert!(!nothing(1, &[], json!([])), "not known to be blank");
+        assert!(!delivers_nothing(&json!({ "ids": [], "previews": [] })));
+        assert!(!delivers_nothing(&json!({})));
     }
 
     #[test]

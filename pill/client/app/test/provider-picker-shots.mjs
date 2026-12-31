@@ -43,7 +43,7 @@ const ok = (what, yes) => {
 
 const stand = await standIns();
 
-/** A hub that offers `features`, its page, and what is done to both. */
+/** A hub that offers its track's features and `features` over them (`-<id>` takes one off), its page, and what is done to both. */
 async function world(features, run) {
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features, PILL_MODELS_DEV_URL: stand.dev });
   const app = await openApp({ bare: true, width: 1440, height: 900, hover: true, scale: 2, webgl: true, quiet: true, listen: true });
@@ -594,7 +594,7 @@ const PARTS = {
 
   // A hub that does not offer the picker: models are named in the form, and nothing is searched for.
   older: () =>
-    world("", async (w) => {
+    world("-provider_model_picker", async (w) => {
       await w.frame(FULL[0]);
       const read = stand.searched.length;
       await guide(w);

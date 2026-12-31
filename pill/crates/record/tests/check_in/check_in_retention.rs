@@ -211,7 +211,7 @@ fn heavy_provider(w: &mut World) {
 
 /// A check-in starts a job of its own in a sandbox, as an agent does.
 fn starts_job(w: &mut World, thread: &ThreadId, notify_on_end: Option<bool>) -> JobId {
-    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None });
+    let start = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None, if_allowed: false });
     made(&w.ok(World::agent(thread), start))
 }
 

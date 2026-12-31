@@ -108,7 +108,6 @@
 :where(.s10h) .btn,.btn:where(.s10h){flex:none;height:var(--tap);padding:0 12px;border:0;border-radius:999px;white-space:nowrap}
 .scr :where(.s10h) .btn.pri,.scr .btn.pri:where(.s10h){background:var(--button);color:var(--on-button)}
 .scr :where(.s10h) .btn.ton,.scr .btn.ton:where(.s10h){background:var(--ctl);color:var(--text)}
-:where(.s10h) .btn.pri:hover,.btn.pri:hover:where(.s10h),:where(.s10h) .btn.ton:hover,.btn.ton:hover:where(.s10h),:where(.s10h) .chip:hover,.chip:hover:where(.s10h),:where(.s10h) .add:hover,.add:hover:where(.s10h),:where(.s10h) .sel:hover,.sel:hover:where(.s10h){opacity:.84}
 :where(.s10h) .btn:active,.btn:active:where(.s10h){transform:translateY(1px)}
 
 :where(.s10h) .comp,.comp:where(.s10h){margin:0;padding:8px;border-radius:12px;background:var(--panel)}
@@ -129,7 +128,6 @@
 :where(.s10h) .ib:hover,.ib:hover:where(.s10h){background:var(--ctl)}
 .scr :where(.s10h) .ib.fil,.scr .ib.fil:where(.s10h){background:var(--button);color:var(--on-button)}
 .scr :where(.s10h) .comp:has(textarea:placeholder-shown) .ib.fil,.scr .comp:has(textarea:placeholder-shown):where(.s10h) .ib.fil,.scr .comp:has(textarea:placeholder-shown) :where(.s10h) .ib.fil,.scr .comp:has(textarea:placeholder-shown) .ib.fil:where(.s10h){background:var(--ctl);color:var(--text-2)}
-.scr :where(.s10h) .ib.fil:hover,.scr .ib.fil:hover:where(.s10h){opacity:.84}
 
 .app>.main:where(.s10h),.app>.th:where(.s10h){grid-area:main;margin-inline-start:20px}
 
@@ -415,7 +413,6 @@
 :where(.s10h) .ich,.ich:where(.s10h){position:relative;display:inline-block;margin:0 1px;padding:0 7px;border:0;border-radius:999px;background:var(--ctl);color:var(--text);font:var(--t-ui);white-space:nowrap;cursor:pointer}
 :where(.s10h) .ich::after,.ich:where(.s10h)::after{content:"";position:absolute;inset:calc((20px - var(--tap))/2) 0}
 :where(.s10h) .ich>:is(.thm,.pi),.ich:where(.s10h)>:is(.thm,.pi),.ich>:is(.thm,.pi):where(.s10h){display:inline-block;width:14px;height:14px;margin:0 5px 0 -3px;border-radius:22.5%;vertical-align:-2px}
-:where(.s10h) .ich:hover,.ich:hover:where(.s10h){opacity:.84}
 :where(.s10h) .ich:is(.me :where(.ich)),.me .ich:where(.s10h){background:var(--sub)}
 
 :where(.s10h) .url,.url:where(.s10h){overflow-wrap:anywhere}
@@ -758,7 +755,6 @@
 
 :where(.s10e) .btn,.btn:where(.s10e){display:inline-grid;place-items:center;flex:none;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--step);color:var(--text);font:var(--t-ui);white-space:nowrap}
 .scr :where(.s10e) .btn.pri,.scr .btn.pri:where(.s10e),.scr :where(.s10e) .btn[aria-pressed=true],.scr .btn[aria-pressed=true]:where(.s10e){background:var(--button);color:var(--on-button)}
-:where(.s10e) .btn:hover,.btn:hover:where(.s10e),:where(.s10e) .chip:hover,.chip:hover:where(.s10e){opacity:.84}
 :where(.s10e) .btn:active,.btn:active:where(.s10e),:where(.s10e) .chip:active,.chip:active:where(.s10e),:where(.s10e) .ib:active,.ib:active:where(.s10e){transform:translateY(1px)}
 :where(.s10e) .ib,.ib:where(.s10e){display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2)}
 :where(.s10e) .ib:hover,.ib:hover:where(.s10e),:where(.s10e) .ib[aria-expanded=true],.ib[aria-expanded=true]:where(.s10e){background:var(--step);color:var(--text)}
@@ -1019,7 +1015,6 @@
 
 :where(.s10e) .sel,.sel:where(.s10e){position:relative;display:inline-flex;max-width:100%}
 :where(.s10e) select:is(.sel :where(select)){min-width:0;max-width:calc(100% + 8px);height:32px;margin:0 -4px;padding:0 22px 0 8px;border:4px solid transparent;border-radius:999px;background:var(--step) padding-box;color:var(--text);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
-:where(.s10e) select:hover:is(.sel :where(select)){opacity:.84}
 :where(.s10e) .ic:is(.sel :where(.ic)),.sel .ic:where(.s10e){position:absolute;top:9px;right:6px;pointer-events:none;color:var(--text-2)}
 
 :where(.s10e) .fl,.fl:where(.s10e){columns:328px;column-gap:16px}
@@ -1067,7 +1062,6 @@
 .scr :where(.s10e) .add:is(.cr :where(.add)),.scr .cr .add:where(.s10e),.scr :where(.s10e) .add:is(.ws :where(.add)),.scr .ws .add:where(.s10e){flex:none;border:4px solid transparent;background:var(--step) padding-box;color:var(--text)}
 .scr :where(.s10e) .add:is(.cr :where(.add)),.scr .cr .add:where(.s10e){margin:0 -4px}
 .scr :where(.s10e) .add:is(.ws :where(.add)),.scr .ws .add:where(.s10e){margin:-6px -4px -6px 0}
-:where(.s10e) .add:hover:is(.cr :where(.add)),.cr .add:hover:where(.s10e),:where(.s10e) .add:hover:is(.ws :where(.add)),.ws .add:hover:where(.s10e){opacity:.84}
 :where(.s10e) .tag:is(.cr :where(.tag)),.cr .tag:where(.s10e){margin-block:4px}
 :where(.s10e) .seg:is(.fd :where(.seg)),.fd .seg:where(.s10e){justify-self:start;margin:4px 0}
 :where(.s10e) .ms,.ms:where(.s10e){display:grid;flex:1 0 100%;padding-bottom:6px}
@@ -1128,7 +1122,7 @@
 :where(.s10e) .tools,.tools:where(.s10e){display:none}
 :where(.s10e) .chips,.chips:where(.s10e){display:none;gap:4px;min-width:0}
 :where(.s10e) .sendc,.sendc:where(.s10e){display:inline-flex;align-items:center;gap:8px;margin-left:auto}
-.scr :where(.s10e) .cmp:has(textarea:not(:placeholder-shown)) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)):where(.s10e) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)) :where(.s10e) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)) .snd:where(.s10e){background:var(--button);color:var(--on-button)}
+.scr :where(.s10e) .cmp:has(textarea:not(:placeholder-shown)) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)):where(.s10e) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)) :where(.s10e) .snd,.scr .cmp:has(textarea:not(:placeholder-shown)) .snd:where(.s10e){background:var(--button);color:var(--on-button);--u-wash:var(--u-wash-pri)}
 @container (min-width:640px){:where(.s10e) .tools,.tools:where(.s10e){display:inline-flex}:where(.s10e) .chips,.chips:where(.s10e){display:flex}}
 .phn :where(.s10e) textarea:is(.cmp :where(textarea)){height:44px;padding:11px 0}
 
@@ -1655,7 +1649,6 @@
 :where(.s10g) .btn,.btn:where(.s10g){flex:none;height:32px;padding:0 12px;border:0;border-radius:999px;white-space:nowrap}
 .scr :where(.s10g) .btn.pri,.scr .btn.pri:where(.s10g){background:var(--button);color:var(--on-button)}
 .scr :where(.s10g) .btn.ton,.scr .btn.ton:where(.s10g){background:var(--ctl);color:var(--text)}
-:where(.s10g) .btn:hover,.btn:hover:where(.s10g),:where(.s10g) .add:hover,.add:hover:where(.s10g){opacity:.84}
 :where(.s10g) .btn:active,.btn:active:where(.s10g){transform:translateY(1px)}
 :where(.s10g) .ib,.ib:where(.s10g){display:grid;place-items:center;flex:none;width:32px;height:32px;border:0;border-radius:999px;background:none}
 :where(.s10g) .ib:hover,.ib:hover:where(.s10g){background:var(--ctl)}
@@ -1775,7 +1768,6 @@
 :where(.s10g) .pk,.pk:where(.s10g){position:relative;gap:2px;padding-right:6px}
 :where(.s10g) .ic:is(.pk :where(.ic)),.pk .ic:where(.s10g){color:var(--text-2);transform:rotate(90deg)}
 :where(.s10g) .pk::before,.pk:where(.s10g)::before{content:"";position:absolute;inset:-4px 0}
-:where(.s10g) .pk:hover,.pk:hover:where(.s10g){opacity:.84}
 
 :where(.s10g) .sl>li,.sl:where(.s10g)>li{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px;padding:6px 0}
 :where(.s10g) .sl>li+li,.sl:where(.s10g)>li+li{border-top:1px solid var(--line)}

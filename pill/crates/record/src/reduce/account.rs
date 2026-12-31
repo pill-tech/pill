@@ -4703,9 +4703,16 @@ fn toggled_model(id: &str, source: &str, model: &str, enabled: bool, accounts: &
             };
             let there = if there.trim().is_empty() { model.to_owned() } else { there };
             if enabled {
-                let runs = match row {
-                    Some(row) if !api => pill_proto::api::model_runs_in(row, id, accounts),
-                    _ => pill_proto::api::provider_model_runs_in(id, model, &there, rows, accounts),
+                // On its own sign-in it is held to its names or its family,
+                // a row or none: what a provider may give it is an API
+                // provider's alone.
+                let runs = if api {
+                    pill_proto::api::provider_model_runs_in(id, model, &there, rows, accounts)
+                } else {
+                    match row {
+                        Some(row) => pill_proto::api::model_runs_in(row, id, accounts),
+                        None => pill_proto::api::runs_family(id, pill_proto::catalog::model_family(model).or_else(|| pill_proto::catalog::model_family(&there))),
+                    }
                 };
                 if !runs {
                     return invalid(format!("`{id}` cannot run `{}` (another maker's model, or one its names leave out)", shown()));
@@ -5318,8 +5325,10 @@ fn models_available_again(
 
 /// The models `next` serves (on and available) that were served at the last
 /// look too, and are now routed otherwise: to other harnesses, by other
-/// aliases or in other wires. In id order, and whatever order each list
-/// came in. One served anew is [`models_available_again`]'s.
+/// aliases, in other wires or on other tiers (a subscription gone or back,
+/// which is what has a model on for Muse Code by default). In id order, and
+/// whatever order each list came in. One served anew is
+/// [`models_available_again`]'s.
 fn models_routed_otherwise(prev: &BTreeMap<String, PillRouterModel>, next: &BTreeMap<String, PillRouterModel>) -> Vec<String> {
     fn moved<T: Ord>(before: &[T], now: &[T]) -> bool {
         before.iter().collect::<BTreeSet<_>>() != now.iter().collect::<BTreeSet<_>>()
@@ -5330,7 +5339,9 @@ fn models_routed_otherwise(prev: &BTreeMap<String, PillRouterModel>, next: &BTre
         .filter(|m| {
             prev.get(&m.id)
                 .filter(served)
-                .is_some_and(|before| moved(&before.harnesses, &m.harnesses) || moved(&before.aliases, &m.aliases) || moved(&before.wires, &m.wires))
+                .is_some_and(|before| {
+                    moved(&before.harnesses, &m.harnesses) || moved(&before.aliases, &m.aliases) || moved(&before.wires, &m.wires) || moved(&before.tier_kinds, &m.tier_kinds)
+                })
         })
         .map(|m| m.id.clone())
         .collect()
@@ -5423,8 +5434,9 @@ pub(crate) fn hub_pill_router_synced(ctx: &mut Ctx, a: &HubPillRouterSynced) -> 
     // so what threads are given of it is worked out again.
     // `capabilities_gained`, only where so: it says what it serves now, and
     // did not at its last answer. `routing_changed`, only where any: the
-    // models it served then and serves now by other harnesses, aliases or
-    // wires. Either may lift a turn refused for what it said before.
+    // models it served then and serves now by other harnesses, aliases,
+    // wires or tiers. Either may lift a turn refused for what it said
+    // before.
     let mut detail = json!({ "ok": a.status.ok, "was_ok": was_ok, "recovered": a.status.ok && !was_ok, "models": pr.models.len(), "available_again": available_again });
     if sound_changed {
         detail["sound_changed"] = json!(true);

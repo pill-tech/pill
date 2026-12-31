@@ -260,15 +260,15 @@ fn what_is_ill_formed_is_refused_before_anything_is_asked() {
 }
 
 /// A member's drafts set no routine off, nor does a device or a
-/// machine coming and going: one that would run on them is refused up front, made, proposed or
+/// machine coming and going, nor a metered session's use: one that would run on them is refused up front, made, proposed or
 /// changed, never kept and not run.
 #[test]
-fn no_routine_runs_on_a_members_drafts_or_on_a_device_or_a_machine_seen() {
+fn no_routine_runs_on_a_members_drafts_a_device_or_a_machine_seen_or_a_session_used() {
     let mut w = World::new();
     let ops = w.project("Ops");
     let hive = w.hive(&ops);
     let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create(in_project(&ops), "Fine", on_event("item.closed", 1_000, true), turn("Look."), None))));
-    for event in [EventKind::ComposerDraftKept, EventKind::ComposerDraftCleared, EventKind::DeviceSeen, EventKind::NodeSeen] {
+    for event in [EventKind::ComposerDraftKept, EventKind::ComposerDraftCleared, EventKind::DeviceSeen, EventKind::NodeSeen, EventKind::IntegrationSessionUpdated] {
         for name in [event.as_str().to_owned(), format!(" {} ", event.as_str())] {
             let when = on_event(&name, 1_000, true);
             for (who, command) in [

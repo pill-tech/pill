@@ -1419,7 +1419,7 @@ fn a_withdrawn_ask_is_never_told_to_a_claimer_of_an_archived_project_or_across_a
 }
 
 fn a_job(w: &mut World, thread: &ThreadId, notify: Option<bool>) -> JobId {
-    made(&w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: None, notify_on_end: notify, node: None, folder: None })))
+    made(&w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: None, notify_on_end: notify, node: None, folder: None, if_allowed: false })))
 }
 
 fn job_done(w: &mut World, job: &JobId) -> Applied {

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Model lists lab</title>
+    <style>
+      html, body { height: 100%; margin: 0; overflow: hidden; font: 14px/20px sans-serif; }
+      .main { height: 100%; overflow: hidden auto; }
+      /* What folds by the width of the pane it is in: WebKit then lays the page out before it has styled what is new in it. */
+      .main { container: pane / inline-size; }
+      @container pane (min-width: 1px) { li { color: inherit; } }
+      /* As a page may have between its scroll and its list: a box that hides what sticks out of it, a little of which does. */
+      .cut { position: relative; overflow: hidden; }
+      .cut > i { position: absolute; bottom: -5px; width: 1px; height: 10px; }
+      header { height: 316px; }
+      footer { height: 160px; }
+      ul { display: grid; margin: 0; padding: 4px 0 6px; list-style: none; }
+      li { box-sizing: border-box; overflow: hidden; border-top: 1px solid #8884; }
+      .acx-vpad { border: 0; overflow-anchor: none; }
+      .acx-addrow { height: 64px; }
+    </style>
+  </head>
+  <body>
+    <div class="main"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>

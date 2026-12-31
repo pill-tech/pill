@@ -8,7 +8,7 @@
 // hub runs no local node of its own), so `hubIsHere` holds and the extension's rows run from the page as they do there.
 //
 // The extension's steps and reads are first held to Track 1's hub preconditions (`owners_profile` and `pair_node`,
-// hub/src/integrations.rs; waves/active #14327), against the stand-in's own copy of the record: the rows `record`
+// hub/src/integrations/extension_pair.rs; waves/active #14327), against the stand-in's own copy of the record: the rows `record`
 // seeds (what the test made on the hub before the page loaded, `recordOf`), then each connection and profile the page
 // makes, moves or removes, as the hub answers it. So a step that names no profile while 2+ browsers exist is refused,
 // as is one with neither a named profile nor a connection machine, and one on a machine that is away (`__wbAway`) or

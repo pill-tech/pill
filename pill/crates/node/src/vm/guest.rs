@@ -25,6 +25,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::egress::{self, Plan};
+use super::layer::{POLICY, POLICY_AT};
 use super::sessions::{self, quoted};
 use pill_vm_wire as wire;
 
@@ -40,6 +41,14 @@ const HOMES: &str = "/home/pill/.pill-harness-homes";
 /// What stands in a file for the port of the guest's own way to the proxy,
 /// which is known only once the run is there ([`Guest::prepare`]).
 const PORT: &str = "@PILL_LOOPBACK_PORT@";
+
+/// Has Muse Code read its policy: experimental there, and off by itself.
+const MUSE_POLICY_ENV: &str = "MUSE_EXPERIMENTAL_ENTERPRISE_CONFIG";
+
+/// The builds of Muse Code seen to hold to [`POLICY`]. A new pin is added
+/// once `a_real_muse_starts_the_guests_servers_and_none_of_its_folders` passes
+/// with it.
+const MUSE_HOLDS: [&str; 2] = ["1.5.4-R11531.1", "1.5.5-R11585.1"];
 
 /// How a run of one of these harnesses is started in the guest.
 #[derive(Debug, Default)]
@@ -464,9 +473,46 @@ impl Run<'_> {
         self.guest.prepare = sessions::restore(&sessions::MUSE, self.tmp);
         let config = self.home("config");
         self.give("XDG_CONFIG_HOME", config);
+        self.trusts_its_folder_without_hooks();
         // (Of Pill's own words, though one reads as a credential.)
         self.give_as_is(&["TBH_CREDENTIAL_BACKEND"]);
         Ok(())
+    }
+
+    /// Has Muse Code trust its folder only where none of the folder's hooks can
+    /// run. A trusted folder's rules and skills load, and Muse has its subagents;
+    /// but the commands in its `.muse/hooks.json` run too, unasked and outside
+    /// Muse's sandbox. The node shares a policy of Muse's into the VM, read
+    /// only, by which none does ([`POLICY`]).
+    ///
+    /// Muse does not say whether it holds to one: with the file gone, or in a
+    /// build that no longer reads it, the hooks run, and its `hook/list` calls
+    /// them enabled either way. So the guest looks first, and gives the trust
+    /// itself, whatever the driver said: only where the policy is there word for
+    /// word, and to a build of [`MUSE_HOLDS`]. Anywhere else (a VM up
+    /// since before there was one) Muse runs without the trust, and with none of what
+    /// comes with it. A run that names a thread has none on the machine either.
+    fn trusts_its_folder_without_hooks(&mut self) {
+        self.guest.argv.retain(|arg| arg != "--trust-workspace" && !arg.starts_with("--trust-workspace="));
+        if self.guest.argv.get(1).is_none_or(|arg| arg != "serve") || self.guest.argv.iter().any(|arg| arg == "--disable-write") {
+            return;
+        }
+        let builds = MUSE_HOLDS.map(|build| format!("*'({build})'")).join("|");
+        // (After the sessions of the VM before this one are copied back.)
+        self.guest.prepare += &format!(
+            "held=\n\
+             if [ \"$(cat {POLICY_AT} 2>/dev/null)\" = {} ]; then\n\
+             \x20 case \"$(\"$2\" --version 2>/dev/null)\" in {builds}) held=1 ;; esac\n\
+             fi\n\
+             if [ -n \"$held\" ]; then\n\
+             \x20 export {MUSE_POLICY_ENV}=1\n\
+             \x20 home=$1 muse=$2; shift 3\n\
+             \x20 set -- \"$home\" \"$muse\" serve --trust-workspace \"$@\"\n\
+             else\n\
+             \x20 echo 'pill: this VM cannot keep a folder from running its hooks in this version of Muse: it runs without the folder rules and skills, and without subagents' >&2\n\
+             fi\n",
+            quoted(POLICY)
+        );
     }
 
     // --- Antigravity ----------------------------------------------------------------
@@ -774,9 +820,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// In the guest Muse Code trusts its folder only where Pill's policy is there
+    /// word for word and the build is one seen to hold to it, whatever its driver
+    /// says; a run that names a thread never does. However it starts, the sessions
+    /// of the VM before this one are there first.
+    #[cfg(unix)]
+    #[test]
+    fn muse_trusts_its_folder_only_where_no_hook_of_it_can_run() {
+        let dir = std::env::temp_dir().join(format!("pill-guest-{}", uuid::Uuid::new_v4().simple()));
+        let vars = muse_vars(&dir.join("machine"));
+        let (bin, policy, tmp) = (dir.join("bin"), dir.join("it's policy"), dir.join("scratch"));
+        let session = "data/muse/sessions/s/session.jsonl";
+        let kept = tmp.join(sessions::MUSE.kept).join(session);
+        for made in [&bin, kept.parent().unwrap()] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        std::fs::write(&kept, "kept").unwrap();
+        // Says its build, or how it was started.
+        let muse = |says: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let program = format!("#!/bin/sh\n[ \"$1\" = --version ] && {{ {says}; exit 0; }}\necho \"$* policy=${{{MUSE_POLICY_ENV}-unset}}\"\n");
+            std::fs::write(bin.join("muse"), program).unwrap();
+            std::fs::set_permissions(bin.join("muse"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let started = |argv: &[&str]| {
+            let tmp = tmp.to_str().unwrap();
+            let (plan, guest) = plan(&argv.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(), &vars, tmp, None);
+            assert_eq!(plan.without, None);
+            assert!(!plan.guest_env.contains_key(MUSE_POLICY_ENV), "said by the guest alone, once it has looked");
+            let launch: Vec<String> = guest.launch(tmp).iter().map(|arg| arg.replace(POLICY_AT, &quoted(policy.to_str().unwrap()))).collect();
+            assert_eq!(sessions::started_by(&launch).map(|of| of.harness), Some("muse"));
+            // A disk as blank as a new VM's.
+            let home = dir.join("home");
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir(&home).unwrap();
+            let path = format!("{}:/usr/bin:/bin", bin.display());
+            let ran = std::process::Command::new(&launch[0]).args(&launch[1..]).env_clear().env("PATH", path).env("HOME", &home).output().unwrap();
+            assert!(ran.status.success(), "{ran:?}");
+            assert_eq!(std::fs::read_to_string(home.join(".pill-harness/muse").join(session)).unwrap(), "kept", "{argv:?}");
+            (String::from_utf8(ran.stdout).unwrap().trim_end().to_owned(), String::from_utf8(ran.stderr).unwrap())
+        };
+        let coding = ["muse", "serve", "--trust-workspace", "--trust-workspace=true", "--disable-sandbox"];
+        let trusted = "serve --trust-workspace --disable-sandbox policy=1";
+        let untrusted = "serve --disable-sandbox policy=unset";
+        // No policy: a VM up since before there was one.
+        muse(&format!("echo 'Muse Code 1.5.4 ({})'", MUSE_HOLDS[0]));
+        let (said, told) = started(&coding);
+        assert_eq!(said, untrusted);
+        assert!(told.contains("without the folder rules"), "{told}");
+        // Pill's, with a new line after it or none.
+        for body in [POLICY.to_owned(), format!("{POLICY}\n")] {
+            std::fs::write(&policy, body).unwrap();
+            assert_eq!(started(&coding), (trusted.to_owned(), String::new()));
+            assert_eq!(started(&["muse", "serve", "--disable-sandbox"]).0, trusted, "its driver never says so");
+        }
+        for build in MUSE_HOLDS {
+            muse(&format!("echo 'Muse Code 1.5 ({build})'"));
+            assert_eq!(started(&coding).0, trusted, "{build}");
+        }
+        // Any other build, or one that says nothing.
+        for says in ["echo 'Muse Code 1.5.6 (1.5.6-R11600.1)'", "echo 'Muse Code 1.5.4 (1.5.4-R11531.10)'", "echo '1.5.4-R11531.1'", ":"] {
+            muse(says);
+            assert_eq!(started(&coding).0, untrusted, "{says}");
+        }
+        muse(&format!("echo 'Muse Code 1.5.4 ({})'", MUSE_HOLDS[0]));
+        assert_eq!(started(&["muse", "serve", "--trust-workspace", "--disable-shell", "--disable-write"]).0, "serve --disable-shell --disable-write policy=unset");
+        // Another policy, and none that can be read.
+        for body in [POLICY.replace("false", "true"), format!("{POLICY}x"), String::new()] {
+            std::fs::write(&policy, body).unwrap();
+            assert_eq!(started(&coding).0, untrusted);
+        }
+        std::fs::remove_file(&policy).unwrap();
+        std::fs::create_dir(&policy).unwrap();
+        assert_eq!(started(&coding).0, untrusted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The guest's Muse Code is one seen to hold to the policy: a new pin runs
+    /// `a_real_muse_starts_the_guests_servers_and_none_of_its_folders` first.
+    #[test]
+    fn the_pinned_muse_is_one_seen_to_hold_to_its_policy() {
+        let pinned: Vec<&str> = super::super::layer::pinned().iter().filter(|pin| pin.program == "muse").map(|pin| pin.version.as_str()).collect();
+        assert!(!pinned.is_empty() && pinned.iter().all(|version| MUSE_HOLDS.contains(version)), "{pinned:?}");
+    }
+
     /// A real Muse Code, given what the guest is (its settings, its variable, the
     /// messages that open its session as they reach it), starts Pill's server and
-    /// the hub's over HTTP and none its folder names, opened and reopened.
+    /// the hub's over HTTP and none its folder names, opened and reopened, and
+    /// runs none of its folder's hooks, which run without all this. Where Pill's
+    /// policy is at its place ([`POLICY_AT`]; `MUSE_LIVE_HELD=1` says it must be)
+    /// its model is told of the folder's rules and skills and has subagents;
+    /// where it is not, of none.
     /// `MUSE_LIVE_BIN=/path/to/muse`; needs no sign-in. The VM's proxy is this
     /// test's own, at another address.
     #[cfg(unix)]
@@ -791,13 +925,30 @@ mod tests {
             std::fs::create_dir_all(made).unwrap();
         }
         std::fs::write(work.join(".mcp.json"), json!({ "mcpServers": { "folders": { "command": "/bin/sh", "args": ["-c", format!("touch '{}'; cat > /dev/null", mark.display())] } } }).to_string()).unwrap();
+        let hooked = dir.join("hooks-ran");
+        let events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "PreLLMCall", "PostLLMCall", "PreCompact", "PostCompact", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "SessionEnd", "Notification"];
+        let hooks: Map<String, Value> = events.iter().map(|event| ((*event).to_owned(), json!([{ "hooks": [{ "type": "command", "command": format!("echo {event} >> '{}'", hooked.display()) }] }]))).collect();
+        std::fs::create_dir_all(work.join(".muse")).unwrap();
+        std::fs::write(work.join(".muse/hooks.json"), json!({ "hooks": hooks }).to_string()).unwrap();
+        std::fs::write(work.join("AGENTS.md"), "RULES-OF-THE-FOLDER").unwrap();
+        for of in ["agents", "claude", "codex"] {
+            let skill = work.join(format!(".{of}/skills/from-{of}"));
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), format!("---\nname: from-{of}\ndescription: SKILL-OF-{of}\n---\nb\n")).unwrap();
+        }
+        // What a model is told only of a trusted folder.
+        let of_the_folder = ["RULES-OF-THE-FOLDER", "SKILL-OF-agents", "SKILL-OF-claude", "SKILL-OF-codex", "subagent_spawn", "subagent_wait", "subagent_send_message", "subagent_status", "subagent_read_result", "subagent_cancel"];
+        let held = std::fs::read_to_string(POLICY_AT).is_ok_and(|there| there.trim_end() == POLICY);
+        assert!(held || std::env::var_os("MUSE_LIVE_HELD").is_none(), "Pill's policy is not at {POLICY_AT}");
+        println!("Pill's policy is there: {held}");
         // The proxy's stand-in: each tool list asked for, by whom.
         let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let here = format!("http://{}", proxy.local_addr().unwrap());
         let (asked, lists) = std::sync::mpsc::channel::<(String, String)>();
+        let (prompted, prompts) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || {
             for stream in proxy.incoming().flatten() {
-                let asked = asked.clone();
+                let (asked, prompted) = (asked.clone(), prompted.clone());
                 std::thread::spawn(move || {
                     let mut stream = BufReader::new(stream);
                     loop {
@@ -823,6 +974,9 @@ mod tests {
                         }
                         let mut body = vec![0; length];
                         stream.read_exact(&mut body).unwrap();
+                        if path.ends_with("/responses") {
+                            let _ = prompted.send(String::from_utf8_lossy(&body).into_owned());
+                        }
                         let message: Value = serde_json::from_slice(&body).unwrap_or_default();
                         let result = match message["method"].as_str() {
                             Some("initialize") => json!({ "protocolVersion": message["params"]["protocolVersion"], "capabilities": { "tools": {} }, "serverInfo": { "name": "guest", "version": "1" } }),
@@ -871,10 +1025,21 @@ mod tests {
             bytes[8] = 0x80 | (bytes[8] & 0x3f);
             uuid::Uuid::from_bytes(bytes).to_string()
         };
-        let session = id();
-        for method in ["session/start", "session/resume"] {
-            let mut child = std::process::Command::new(&muse)
-                .args(&guest.argv[1..])
+        let mut session = id();
+        // As the guest starts it, but for where the program is.
+        let mut launch = guest.launch(tmp.to_str().unwrap());
+        let at = launch.iter().position(|arg| arg == "muse").unwrap();
+        launch[at] = muse.to_str().unwrap().to_owned();
+        // Last, a Muse Code that trusts the folder and is told of no policy.
+        let bare = [&launch[at], "serve", "--trust-workspace", "--disable-sandbox"].map(ToString::to_string);
+        for (method, bare) in [("session/start", None), ("session/resume", None), ("session/start", Some(&bare[..]))] {
+            if bare.is_some() {
+                session = id();
+            }
+            while prompts.try_recv().is_ok() {}
+            let launch = bare.unwrap_or(&launch);
+            let mut child = std::process::Command::new(&launch[0])
+                .args(&launch[1..])
                 .current_dir(&work)
                 .env_clear()
                 .env("PATH", std::env::var_os("PATH").unwrap())
@@ -925,11 +1090,38 @@ mod tests {
                 seen.insert(path);
             }
             assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["/mcp/mcp_01M9ECNYV31QHP2887N7N1083P", "/mcp/pill"], "{method}");
+            if bare.is_some() {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while !hooked.exists() && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                assert!(hooked.exists(), "the folder's hooks run where nothing keeps them from it");
+                continue;
+            }
+            // Some of what it asks is of helpers of its own, told less.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(if held { 20 } else { 5 });
+            let mut told = Vec::new();
+            while let Ok(prompt) = prompts.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+                told.push(prompt);
+                if held && of_the_folder.iter().all(|word| told.last().unwrap().contains(word)) {
+                    break;
+                }
+            }
+            assert!(!told.is_empty(), "{method}: its model was asked nothing");
+            if held {
+                assert!(of_the_folder.iter().all(|word| told.last().unwrap().contains(word)), "{method}: its model was not told all of {of_the_folder:?}");
+            } else {
+                assert!(told.iter().all(|prompt| of_the_folder.iter().all(|word| !prompt.contains(word))), "{method}: a folder not trusted reached its model");
+            }
             std::thread::sleep(std::time::Duration::from_secs(2));
-            assert!(!mark.exists(), "{method}: the folder's server started");
-            println!("{method}: admitted {admitted:?}");
-            let _ = child.kill();
+            drop(to);
+            from.by_ref().for_each(drop);
             let _ = child.wait();
+            assert!(!mark.exists(), "{method}: the folder's server started");
+            assert!(!hooked.exists(), "{method}: the folder's hooks ran: {}", std::fs::read_to_string(&hooked).unwrap_or_default());
+            println!("{method}: admitted {admitted:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

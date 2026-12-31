@@ -318,7 +318,8 @@
       "sanity dataset list --project-id <id>"
     ],
     "safety_notes": [
-      "Document deletes, dataset deletes and `deploy` change live content: confirm first.", "`deploy` finds the studio from its sanity.cli.ts in the working folder, which is a fresh, empty folder deleted when the call ends, so it stops with ProjectRootNotFoundError (8.40.1, even given the studio folder as [SOURCEDIR]): deploy runs in the member's own terminal for now. `dataset export <name> /absolute/path/<name>.tar.gz` takes its destination by absolute path, on the machine that keeps it.",
+      "Document deletes, dataset deletes and `deploy` change live content: confirm first.",
+      "`deploy` finds the studio from its sanity.cli.ts in the working folder, which is a fresh, empty folder deleted when the call ends, so it stops with ProjectRootNotFoundError (8.40.1, even given the studio folder as [SOURCEDIR]): deploy runs in the member's own terminal for now. `dataset export <name> /absolute/path/<name>.tar.gz` takes its destination by absolute path, on the machine that keeps it.",
       "Webhook (`hook`/`hooks`) commands are blocked: pill never sets up webhooks.",
       "`mcp`, `skills` and `init` (which write other agents' config) and `exec`, `install`, `new` and `codemod` (which run scripts or package managers) are blocked."
     ]

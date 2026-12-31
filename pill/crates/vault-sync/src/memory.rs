@@ -28,9 +28,9 @@ pub struct MemoryVault {
     /// (VS-1R3): what a test checks was carried.
     pub push_vaults: Vec<Option<String>>,
     pub jit_vaults: Vec<Option<String>>,
-    /// What each write-back was told of the urls Pill had, in order
-    /// ([`PushRequest::urls_given`]).
-    pub push_urls_given: Vec<Option<BTreeSet<String>>>,
+    /// What each write-back was told of the urls Pill had, by its source, in
+    /// order ([`PushRequest::urls_given`]).
+    pub push_urls_given: Vec<(String, Option<BTreeSet<String>>)>,
     /// Each batch of write-backs asked for, by its source and how many it
     /// held (VS-4R1).
     pub batches: Vec<(String, usize)>,
@@ -248,7 +248,7 @@ impl VaultSyncAdapter for MemoryAdapter {
         }
         vault.pushes += 1;
         vault.push_vaults.push(req.item.vault.clone());
-        vault.push_urls_given.push(req.urls_given.clone());
+        vault.push_urls_given.push((req.source_id.clone(), req.urls_given.clone()));
         let id = req.item.external_id.clone();
         if let Some(upstream) = vault.items.get(&id) {
             if req.base_revision.as_deref() != Some(upstream.external_hash.as_str()) {

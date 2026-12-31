@@ -233,6 +233,8 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "integration",
     "item.batch",
     "item.claim",
+    // A cloud sandbox's screen taken over or handed back: a person's press.
+    "integration_session",
     "item.decide_overlap",
     "item.drop",
     "item.hold",
@@ -242,6 +244,7 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "item.resume",
     "item.set_scope",
     "item.stuck",
+    "item.update",
     "item.wait",
     "job",
     "mcp_server",
@@ -286,6 +289,9 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "settings",
     "sidebar_page.action_approve",
     "sidebar_page.archive",
+    // Its own settings are chosen by whoever may change the View, and read
+    // by it: never chosen by its own code.
+    "sidebar_page.customize",
     "sidebar_page.delete",
     "sidebar_page.ready_ack",
     "sidebar_page.report_error",
@@ -350,6 +356,7 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "wiki.archive",
     "wiki.asset_upload",
     "wiki.check_watch_paths",
+    "wiki.clear_review",
     "wiki.move",
     "wiki.pin",
     "wiki.review_schedule_set",
@@ -413,6 +420,9 @@ pub const BLOCKED_READS: &[&str] = &[
     "items",
     "job",
     "lifecycle",
+    // A cloud sandbox screen's VNC ticket: the owner's app's alone, which
+    // drives a machine with it.
+    "integration_session",
     // Metered media renders (NI-W7): the app's own reads.
     "media_renders",
     "memory",
@@ -966,9 +976,13 @@ async fn hold(record: &Record, page: &SidebarPage, sight: &Sight, member: &Membe
         Scope::OwnPage => {
             // A dataset a Page pushes is sent whole, never named by a hash
             // the hub would look up for it: no Page learns which blobs any
-            // page keeps.
+            // page keeps. Nor by a kept file's id or a path: the call goes
+            // as the member, whose files a Page never reads so.
             if name == "sidebar_page.dataset_put" && ["data_sha256", "data_bytes"].iter().any(|key| given(args, key)) {
                 return Err("a page sends its dataset's `data` itself: `data_sha256` and `data_bytes` are the hub's to fill".into());
+            }
+            if name == "sidebar_page.dataset_put" && ["path", "attachment"].iter().any(|key| given(args, key)) {
+                return Err("a page sends its dataset's `data` itself: `path` and `attachment` are an agent's to name".into());
             }
             match id_of::<pill_proto::SidebarPageId>(args, "page") {
                 Some(named) if named == page.id => Ok(()),
@@ -1736,6 +1750,21 @@ mod tests {
             assert_eq!(command_scope(name), None, "{name}");
             assert!(BLOCKED_COMMANDS.contains(&name), "{name} is refused by name");
         }
+    }
+
+    /// A View reads what was chosen for it and never chooses: refused by
+    /// name, by either name a View may write it, in neither list of what a
+    /// View sends, and carried for no thread.
+    #[test]
+    fn a_page_never_changes_its_own_settings() {
+        const NAME: &str = "sidebar_page.customize";
+        assert!(BLOCKED_COMMANDS.contains(&NAME), "refused by name");
+        assert_eq!(command_scope(NAME), None);
+        assert!(!pill_proto::SIDEBAR_PAGE_SENDS.contains(&NAME));
+        for said in [NAME, "sidebar_page_customize"] {
+            assert_eq!(resolve(said), Some((NAME, false)), "{said}");
+        }
+        assert!(!carried_for_a_thread(NAME));
     }
 
     #[test]

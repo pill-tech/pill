@@ -14,7 +14,7 @@ Audit record for the built-in `dev.pill.samtools` manifest ([pill-plugin.json](p
 
 ## Provenance and install
 
-Strategy `brew_fallback`: Homebrew installs formula `samtools`, and Pill refuses it unless the installed version is `1.25`. There is no checksum pin of Pill's own; Homebrew checks its bottles and source against the formula's SHA-256. Upstream ships source only (`samtools-1.25.tar.bz2`), with no prebuilt binaries for `github_release`.
+Strategy `brew_fallback`: Homebrew installs formula `samtools`, and at Connect Pill refuses a version older than `1.25` (`1.25` or later is taken, as Homebrew installs its formula's current release). On a machine without Homebrew, a `samtools` already on the `PATH` is taken as it is, its version not checked. There is no checksum pin of Pill's own; Homebrew checks its bottles and source against the formula's SHA-256. Upstream ships source only (`samtools-1.25.tar.bz2`), with no prebuilt binaries for `github_release`.
 
 - **Homebrew** (`formulae.brew.sh/api/formula/samtools.json`, read in a clean cloud sandbox): stable `1.25`, not deprecated, depends on `htslib` (`1.25`, which depends on `libdeflate` and `xz`). Bottles exist for `arm64_golden_gate`, `arm64_tahoe`, `arm64_sequoia`, `arm64_linux` and `x86_64_linux`; Intel Macs build from source, as `setup_note` says.
 - **Upstream source** (for the audit below): `samtools-1.25.tar.bz2` from the GitHub release, SHA-256 `8bbd2b3cb447953149a74ab0b00e3ec4e88a789a27b8373a31fa6b5b2dee02b1`, recomputed in a clean cloud sandbox and equal to GitHub's asset digest. It was built there (`./configure && make`, with libcurl, S3, GCS, libdeflate, lzma, bzip2 and curses) to read the program's own help.

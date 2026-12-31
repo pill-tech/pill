@@ -321,7 +321,7 @@ fn presentation_words_are_no_topic() {
 fn a_viewport_size_is_no_shared_value() {
     let project = project();
     let t = ids(6);
-    let share = candidate(&t[1], &project, "Native share sheet redesign", "Redesign the share sheet", &["Desktop 1440 (Light).png", "Checked at 1440×900, 834 × 1194 and Phone 390/844"], true);
+    let share = candidate(&t[1], &project, "Native share sheet redesign", "Redesign the share sheet", &["Desktop 1440 (Light).png", "Checked at 1440×900, 834 × 1194 and Phone 390/844", "Share sheet redesign 1440×900.png", "desktop-1440.png", "Share sheet at 1440px and 390px", "Share sheet (1440, 900)"], true);
     let relay = candidate(&t[2], &project, "Relay listener", "Relay listens on port 1440, 900 tickets left", &[], true);
     let all = vec![
         share.clone(),
@@ -333,7 +333,8 @@ fn a_viewport_size_is_no_shared_value() {
     let stats = TermStats::of(&all);
     let c = ctx(&project, &[]);
     let deliverable = |title: &str| StaleSourceEvent::DeliverableChanged { id: "del_01SHOT".into(), path: None, title: title.into(), source_thread: Some(t[0].clone()), rev: 1 };
-    for title in ["Action sheet polish - Desktop 1440 (Dark).png", "Action sheet polish 1440×900.png", "action-sheet-polish-1440×900-dark.png", "Action sheet polish 834 x 1194", "Action sheet polish, phone 390"] {
+    for title in ["Action sheet polish - Desktop 1440 (Dark).png", "Action sheet polish 1440×900.png", "action-sheet-polish-1440×900-dark.png", "Action sheet polish 834 x 1194", "Action sheet polish, phone 390",
+        "Action sheet polish 1440x900.png", "Action sheet polish 1440 ×900", "Action sheet polish 1440× 900", "Action sheet polish desktop-1440.png", "Action sheet polish at 1440px", "Action sheet polish at 834px", "Action sheet polish 1440 px wide", "Action sheet polish (1440, 900)"] {
         let found = classify(&c, &deliverable(title), &share, &stats);
         assert_eq!(found.tier, MatchTier::Ignore, "{title}: {found:?}");
         let plan = StaleWorkPlanner::plan(&c, &deliverable(title), &all, &StaleDispatchGuard::new());
@@ -347,9 +348,11 @@ fn a_viewport_size_is_no_shared_value() {
     }
 
     let numbers = |text: &str| terms_of(text).values.into_iter().map(|v| format!("{}{}", v.kind, v.value)).collect::<Vec<_>>();
-    for size in ["1440×900", "1440 × 900", "1440 x 900", "1234×567", "1440×900px", "1440/900", "Desktop 1440", "Desktop (1440)", "iPad at 834", "Phones: 390/844", "390/834/1440 dark", "share-sheet-desktop 1440", "1440 wide"] {
+    for size in ["1440×900", "1440 × 900", "1440 x 900", "1234×567", "1440×900px", "1440/900", "Desktop 1440", "Desktop (1440)", "iPad at 834", "Phones: 390/844", "390/834/1440 dark", "share-sheet-desktop 1440", "1440 wide",
+        "1440 ×900", "1440× 900", "1440px × 900px", "1440px x 900px", "at 1440px", "at 1440 px", "1440 px wide", "1440px", "at 1440px, 834px and 390px", "(1440, 900)", "[1440,900]", "(1440px, 900px)",
+        "1440×900.png", "1440x900.png", "desktop-1440.png", "mobile_390.webp"] {
         assert!(numbers(size).is_empty(), "{size}: {:?}", numbers(size));
-        assert!(!terms_of(size).identifiers.iter().any(|id| id.starts_with("1440")), "{size}: {:?}", terms_of(size).identifiers);
+        assert!(!terms_of(size).identifiers.iter().any(|id| id.contains("1440") || id.contains("390")), "{size}: {:?}", terms_of(size).identifiers);
     }
     for (text, value) in [
         ("port 1440", "#1440"),
@@ -363,8 +366,30 @@ fn a_viewport_size_is_no_shared_value() {
         ("port 1440, 900 tickets", "#1440"),
         ("Works on desktop, 900 tickets", "#900"),
         ("30× faster on desktop", "#30"),
+        ("Link overhead is ×1.334", "#1.334"),
+        ("Batches of ×100", "#100"),
+        ("2 ×1.334", "#1.334"),
+        ("Screenshots: 900", "#900"),
+        ("screenshots (≤320 KB", "#320"),
+        ("2 x 1440 workers", "#1440"),
+        ("2 × 1440 workers", "#1440"),
+        ("Sidebar is 320px", "px320"),
+        ("at 1440px and 900 tickets", "#900"),
+        ("Counts (1440, 512)", "#1440"),
     ] {
         assert!(numbers(text).contains(&value.to_owned()), "{text}: {:?}", numbers(text));
+    }
+
+    // A multiplier's value is shared as any other.
+    let link = candidate(&t[1], &project, "Cut the link base64 cost (×1.334)", "Base64 on the wire", &[], true);
+    let mut with_link = all.clone();
+    with_link[0] = link.clone();
+    let found = classify(&c, &deliverable("Link overhead is ×1.334"), &link, &TermStats::of(&with_link));
+    assert_eq!(found.tier, MatchTier::Medium, "{found:?}");
+
+    // A file or an id that says more than a size is still one two texts share.
+    for id in ["share-sheet-1440.png", "issue-1440", "step-900.log"] {
+        assert!(terms_of(id).identifiers.contains(id), "{id}: {:?}", terms_of(id).identifiers);
     }
 
     // A hex literal is no size.

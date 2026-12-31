@@ -683,6 +683,8 @@ fn a_pages_store_is_compare_and_set_and_its_datasets_keep_their_last_good() {
             page: id.clone(),
             name: "prs".into(),
             data: None,
+            path: None,
+            attachment: None,
             data_sha256: sha.map(blob).unwrap_or_default(),
             data_bytes: if sha.is_some() { 120 } else { 0 },
             error: error.map(String::from),
@@ -700,14 +702,62 @@ fn a_pages_store_is_compare_and_set_and_its_datasets_keep_their_last_good() {
     // Neither data nor an error, or both: refused; and the bytes are the hub's.
     assert!(matches!(w.refused(worker.clone(), put(None, None)), Rejected::Invalid { .. }));
     assert!(matches!(w.refused(worker.clone(), put(Some(8), Some("x"))), Rejected::Invalid { .. }));
-    let with_bytes = Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: Some(json!([1])), data_sha256: String::new(), data_bytes: 0, error: None, stale_after_ms: None });
+    let with_bytes = Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: Some(json!([1])), path: None, attachment: None, data_sha256: String::new(), data_bytes: 0, error: None, stale_after_ms: None });
     assert!(matches!(w.refused(worker.clone(), with_bytes), Rejected::Invalid { .. }));
+    // A file or a kept one to read it from is the hub's to read, never the
+    // record's to keep, whatever else is said beside it.
+    for (path, attachment) in [(Some("out/prs.json"), None), (None, Some("att_01JD0000000000000000000001"))] {
+        for (data_sha256, error) in [(blob(8), None), (String::new(), Some("x".to_owned()))] {
+            let named = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, path: path.map(String::from), attachment: attachment.map(|id| id.parse().unwrap()), data_sha256, data_bytes: 0, error, stale_after_ms: None };
+            let why = w.refused(worker.clone(), Command::SidebarPageDatasetPut(named));
+            assert!(matches!(&why, Rejected::Invalid { reason } if reason.contains("`path` and `attachment` are read by the hub")), "{why:?}");
+        }
+    }
     // Filled again, then stale once its time is past.
     w.ok(worker.clone(), put(Some(9), None));
     let at = w.store.all::<SidebarPageEntry>().unwrap().into_iter().find(|e| e.key == "prs").unwrap();
     let good_at = at.dataset.as_ref().unwrap().last_good.as_ref().unwrap().at;
     let later = w.store.sidebar_page_read(&worker, &SidebarPageReadArgs { page: Some(id.clone()), ..Default::default() }, good_at + 120_000).unwrap().0;
     assert_eq!(later["datasets"][0]["state"], "stale");
+}
+
+/// What the hub asks before it reads a file for a dataset
+/// (`sidebar_page_dataset_target`): the page's project (none: Home's) to one
+/// who may fill it, and to any other the very refusal the put itself gets.
+#[test]
+fn a_datasets_target_is_told_only_to_who_may_fill_it() {
+    let mut w = World::new();
+    let (open, other, vaulted) = (w.project("Spring launch"), w.project("Autumn launch"), w.project("Client A"));
+    let member = w.member();
+    let vault: CompartmentId = made(&w.ok(member.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Vault".into(), sealed: true })));
+    w.ok(member.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vaulted.clone(), compartment: Some(vault) }));
+    let mut publish_on = |project: Option<&ProjectId>, slug: &str, n: u64| page_of(&w.ok(w.member(), Command::SidebarPageUpsert(publish(project, slug, n)))).0;
+    let (open_page, sealed_page, home_page) = (publish_on(Some(&open), "board", 1), publish_on(Some(&vaulted), "client", 2), publish_on(None, "portfolio", 3));
+    let forecast = deliverable(&mut w, Some(&open), "Forecast.xlsx", SHEET);
+    let pinned = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin(Some(&open), &forecast)))).0;
+    let missing: SidebarPageId = "spg_01M9A5T4XQ0S44Q5BAK8ENDVZC".parse().unwrap();
+    let [worker, stranger, insider] = [&open, &other, &vaulted].map(|project| World::agent(&w.thread(Some(project), "Fills it")));
+
+    for (actor, page, project) in [
+        (&worker, &open_page, Some(&open)),
+        (&worker, &home_page, None),
+        (&insider, &sealed_page, Some(&vaulted)),
+        (&member, &open_page, Some(&open)),
+        (&member, &sealed_page, Some(&vaulted)),
+        (&member, &home_page, None),
+        (&Actor::Hub, &open_page, Some(&open)),
+    ] {
+        assert_eq!(w.store.sidebar_page_dataset_target(actor, page).unwrap().as_ref(), project, "{actor:?} on {page}");
+    }
+    let put = |page: &SidebarPageId| Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: page.clone(), name: "prs".into(), data: None, path: None, attachment: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None });
+    for (actor, page, there) in [(&stranger, &open_page, false), (&worker, &sealed_page, false), (&insider, &open_page, false), (&insider, &home_page, false), (&worker, &missing, false), (&member, &missing, false), (&worker, &pinned, true), (&member, &pinned, true)] {
+        let asked = match w.store.sidebar_page_dataset_target(actor, page) {
+            Err(pill_record::StoreError::Refused(why)) => *why,
+            other => panic!("{actor:?} on {page}: {other:?}"),
+        };
+        assert_eq!(asked, w.refused(actor.clone(), put(page)), "{actor:?} on {page}: as the put itself");
+        assert_eq!(not_found(&asked, RowKind::SidebarPage), !there, "{asked:?}");
+    }
 }
 
 #[test]
@@ -1881,7 +1931,7 @@ fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagn
     let dataset = |w: &World| w.store.sidebar_page_dataset_entry(&id, "prs").unwrap().unwrap().dataset.unwrap();
     assert_eq!(dataset(&w).state_at(w.now), SidebarPageDatasetState::Refreshing);
     // A good answer: fresh, and the refresh over.
-    let good = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None };
+    let good = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, path: None, attachment: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None };
     w.hub(Command::SidebarPageDatasetPut(good)).unwrap();
     let now = dataset(&w);
     assert_eq!((now.state_at(w.now), now.refreshing_since, now.waiting.clone()), (SidebarPageDatasetState::Fresh, None, None));
@@ -1906,7 +1956,7 @@ fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagn
     w.hub(bound(Some(of(Vec::new())), false)).unwrap();
     // A failure never replaces the last good content, and its stderr's
     // tail is kept in the page's diagnostics.
-    let failed = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, data_sha256: String::new(), data_bytes: 0, error: Some("it exited 3".into()), stale_after_ms: None };
+    let failed = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, path: None, attachment: None, data_sha256: String::new(), data_bytes: 0, error: Some("it exited 3".into()), stale_after_ms: None };
     w.hub(Command::SidebarPageDatasetPut(failed)).unwrap();
     let after = dataset(&w);
     assert_eq!(after.state, SidebarPageDatasetState::Failed);
@@ -3304,7 +3354,7 @@ fn a_pin_refuses_every_verb_of_an_html_view_and_runs_nothing() {
         w.refused(member.clone(), Command::SidebarPageReportError(SidebarPageReportError { page: on(), version: 1, source: SidebarPageErrorSource::Runtime, message: "x".into(), stack: None, console: Vec::new(), action: None })),
         w.refused(member.clone(), Command::SidebarPageStoreSet(SidebarPageStoreSet { page: on(), key: "k".into(), value: json!(1), expected_rev: None, scope: SidebarPageStoreScope::Page })),
         w.refused(member.clone(), Command::SidebarPageStoreSet(SidebarPageStoreSet { page: on(), key: "k".into(), value: json!(1), expected_rev: None, scope: SidebarPageStoreScope::Member })),
-        w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: on(), name: "prs".into(), data: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None })).unwrap_err(),
+        w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: on(), name: "prs".into(), data: None, path: None, attachment: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None })).unwrap_err(),
         w.refused(member.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove::of(on(), &SidebarPageAction { name: "prs".into(), ..Default::default() }))),
         w.hub(Command::HubSidebarPageRefresh(SidebarPageRefreshMark { page: on(), name: "prs".into(), waiting: None, waiting_for: None, over: false, failed: None, ran: None })).unwrap_err(),
     ] {
@@ -3932,7 +3982,7 @@ fn a_wiki_doc_pin_is_walled_as_its_project_and_an_archived_doc_is_never_pinned_b
         w.refused(member.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: on(), version: Some(1) })),
         w.refused(member.clone(), Command::SidebarPageReadyAck(SidebarPageReadyAck { page: on(), version: 1 })),
         w.refused(member.clone(), Command::SidebarPageStoreSet(SidebarPageStoreSet { page: on(), key: "k".into(), value: json!(1), expected_rev: None, scope: SidebarPageStoreScope::Page })),
-        w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: on(), name: "prs".into(), data: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None })).unwrap_err(),
+        w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: on(), name: "prs".into(), data: None, path: None, attachment: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None })).unwrap_err(),
         w.refused(member.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove::of(on(), &SidebarPageAction { name: "prs".into(), ..Default::default() }))),
     ] {
         assert!(says(&refused, "a pinned wiki doc does not support"), "{refused:?}");
@@ -4324,6 +4374,169 @@ fn a_badge_is_its_own_views_and_never_a_pins() {
     let forecast = deliverable(&mut w, Some(&launch), "Forecast.xlsx", SHEET);
     let (pinned, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin(Some(&launch), &forecast))));
     assert!(says(&w.refused(member, set_badge(&pinned, Some(count(3)))), "does not support a badge"));
+}
+
+// ---- Settings of a page's own ----
+
+fn customize(page: &SidebarPageId, set: serde_json::Value) -> SidebarPageCustomize {
+    SidebarPageCustomize { page: page.clone(), set: serde_json::from_value(set).unwrap(), clear: false, expected_rev: None }
+}
+
+/// The values chosen for a page's settings, and their revision.
+fn chosen(w: &World, id: &SidebarPageId) -> (serde_json::Value, u64) {
+    let page = page(w, id);
+    let rev = page.customized_rev();
+    if let Some(custom) = &page.custom {
+        assert_eq!((custom.rev, page.custom_rev), (rev, rev), "one revision, said alike");
+    }
+    (page.custom.map_or(json!({}), |custom| json!(custom.values)), rev)
+}
+
+#[test]
+fn a_views_settings_are_changed_key_by_key_and_nothing_else_of_it_changes() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Builds");
+    let me = World::agent(&worker);
+    let (id, ..) = page_of(&w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 1))));
+    let made = page(&w, &id);
+    assert_eq!(made.custom, None);
+
+    w.now += 60_000;
+    let set = w.ok(me.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "proof", "owners": ["Ana"], "stale_days": 7 }))));
+    let told = events_of(&set.events, EventKind::SidebarPageCustomized);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].detail, json!({ "page": id, "project": launch, "rev": 1, "set": ["owners", "stale_days", "start"], "removed": [], "by": me }), "their ids alone, never a value");
+    let now = page(&w, &id);
+    let custom = now.custom.clone().unwrap();
+    assert_eq!((json!(custom.values), &custom.by, custom.at, custom.rev), (json!({ "owners": ["Ana"], "stale_days": 7, "start": "proof" }), &me, w.now, 1));
+    // No edit of the View: its version, bundle, history, author and when it
+    // was last updated stay.
+    assert_eq!(SidebarPage { custom: None, custom_rev: 0, rev: made.rev, ..now.clone() }, made);
+
+    // By key: the rest stay. `null` puts one back.
+    let member = w.member();
+    let set = w.ok(member.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "all", "owners": null, "never_set": null }))));
+    let told = &events_of(&set.events, EventKind::SidebarPageCustomized)[0].detail;
+    assert_eq!((&told["set"], &told["removed"], &told["rev"]), (&json!(["start"]), &json!(["owners"]), &json!(2)));
+    assert_eq!(chosen(&w, &id), (json!({ "stale_days": 7, "start": "all" }), 2));
+    assert_eq!(page(&w, &id).custom.unwrap().by, member);
+
+    // The same again: nothing written, nobody told.
+    let (rev, same) = (page(&w, &id).rev, w.ok(me.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "start": "all", "owners": null })))));
+    assert!(same.events.is_empty() && page(&w, &id).rev == rev);
+
+    // A new version, a revert and a move keep what was chosen.
+    let kept = chosen(&w, &id);
+    w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 2)));
+    assert_eq!((chosen(&w, &id), page(&w, &id).version), (kept.clone(), 2));
+    w.ok(me.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(1) }));
+    assert_eq!((chosen(&w, &id), page(&w, &id).version, page(&w, &id).versions.len()), (kept.clone(), 3, 3));
+    w.ok(member.clone(), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { home: true, ..meta(&id) }));
+    assert_eq!(chosen(&w, &id), kept);
+
+    // `clear` puts all back first, then sets; with nothing left the row says none.
+    w.ok(member.clone(), Command::SidebarPageCustomize(SidebarPageCustomize { clear: true, ..customize(&id, json!({ "compact": true })) }));
+    assert_eq!(chosen(&w, &id), (json!({ "compact": true }), 3));
+    let gone = w.ok(member.clone(), Command::SidebarPageCustomize(SidebarPageCustomize { clear: true, ..customize(&id, json!({})) }));
+    let told = &events_of(&gone.events, EventKind::SidebarPageCustomized)[0].detail;
+    assert_eq!((&told["rev"], &told["removed"]), (&json!(4), &json!(["compact"])));
+    assert_eq!((page(&w, &id).custom, chosen(&w, &id).1), (None, 4), "none chosen, and its revision goes on");
+    // Nothing to put back: nothing written, and no revision of it.
+    for nothing in [SidebarPageCustomize { clear: true, ..customize(&id, json!({})) }, customize(&id, json!({ "compact": null }))] {
+        assert!(w.ok(member.clone(), Command::SidebarPageCustomize(nothing)).events.is_empty());
+    }
+    assert_eq!(chosen(&w, &id), (json!({}), 4));
+}
+
+/// A change made from what was read before a reset is refused after it: the
+/// revision of a View's settings goes on through one, never back to what
+/// somebody read (`expected_rev`).
+#[test]
+fn a_change_read_before_a_reset_never_passes_for_one_read_after_it() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let stale = |refused: Rejected, at: u64, said: u64| assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains(&format!("at revision {at}, not {said}"))), "{refused:?}");
+    let resets = |id: &SidebarPageId| [SidebarPageCustomize { clear: true, ..customize(id, json!({})) }, customize(id, json!({ "start": null }))];
+    for n in 0..2 {
+        let (id, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), &format!("prs-{n}"), 1))));
+        let at = |rev: u64, set: serde_json::Value| Command::SidebarPageCustomize(SidebarPageCustomize { expected_rev: Some(rev), ..customize(&id, set) });
+        w.ok(member.clone(), at(0, json!({ "start": "all" })));
+        assert_eq!(chosen(&w, &id), (json!({ "start": "all" }), 1));
+        w.ok(member.clone(), Command::SidebarPageCustomize(resets(&id)[n].clone()));
+        assert_eq!((page(&w, &id).custom, chosen(&w, &id)), (None, (json!({}), 2)));
+        // Read when nothing was ever chosen, and read before the reset.
+        stale(w.refused(member.clone(), at(0, json!({ "start": "proof" }))), 2, 0);
+        stale(w.refused(member.clone(), at(1, json!({ "start": "proof" }))), 2, 1);
+        // Read after it.
+        w.ok(member.clone(), at(2, json!({ "start": "proof" })));
+        assert_eq!(chosen(&w, &id), (json!({ "start": "proof" }), 3));
+        stale(w.refused(member.clone(), at(1, json!({ "start": "all" }))), 3, 1);
+        stale(w.refused(member.clone(), at(2, json!({ "start": "all" }))), 3, 2);
+        // An update keeps it, chosen or not.
+        w.ok(member.clone(), Command::SidebarPageCustomize(resets(&id)[n].clone()));
+        w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), &format!("prs-{n}"), 2)));
+        assert_eq!(chosen(&w, &id), (json!({}), 4));
+    }
+}
+
+#[test]
+fn a_change_of_settings_says_the_revision_it_read_and_is_held_to_its_size_and_shape() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let member = w.member();
+    let (id, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "prs", 1))));
+    let at = |rev: u64, set: serde_json::Value| Command::SidebarPageCustomize(SidebarPageCustomize { expected_rev: Some(rev), ..customize(&id, set) });
+
+    assert!(matches!(w.refused(member.clone(), at(1, json!({ "start": "all" }))), Rejected::Conflict { reason } if reason.contains("at revision 0, not 1")));
+    w.ok(member.clone(), at(0, json!({ "start": "all" })));
+    assert!(matches!(w.refused(member.clone(), at(0, json!({ "start": "proof" }))), Rejected::Conflict { reason } if reason.contains("at revision 1, not 0")));
+    w.ok(member.clone(), at(1, json!({ "start": "proof" })));
+    let kept = (json!({ "start": "proof" }), 2);
+    assert_eq!(chosen(&w, &id), kept);
+
+    for (bad, why) in [
+        (json!({ "Start": "all" }), "a setting's id is lowercase"),
+        (json!({ "a".repeat(33): "all" }), "a setting's id is lowercase"),
+        (json!({ "Start": null }), "a setting's id is lowercase"),
+        (json!({ "start": { "of": "it" } }), "a yes or no, a number, text, or a list of texts"),
+        (json!({ "start": [1] }), "a yes or no, a number, text, or a list of texts"),
+        (json!({}), "say what to change"),
+        (json!({ "note": "x".repeat(SIDEBAR_PAGE_CUSTOM_MOST) }), "at most 8 KiB in all"),
+    ] {
+        assert!(says(&w.refused(member.clone(), Command::SidebarPageCustomize(customize(&id, bad.clone()))), why), "{bad}");
+    }
+    assert_eq!(chosen(&w, &id), kept, "nothing of a refused change is kept");
+    // Counted together, to the byte: `{"note":"…","start":"proof"}`.
+    let room = SIDEBAR_PAGE_CUSTOM_MOST - json!({ "note": "", "start": "proof" }).to_string().len();
+    assert!(says(&w.refused(member.clone(), Command::SidebarPageCustomize(customize(&id, json!({ "note": "x".repeat(room + 1) })))), "at most 8 KiB in all"));
+    w.ok(member, Command::SidebarPageCustomize(customize(&id, json!({ "note": "x".repeat(room) }))));
+}
+
+/// Settings are changed by whoever may rename the View: never across a
+/// wall, never by the View itself, and a pin has none.
+#[test]
+fn a_views_settings_are_changed_by_who_may_rename_it_and_never_by_itself() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let other = w.project("Other");
+    let member = w.member();
+    let (ours, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "ours", 1))));
+    let change = |page: &SidebarPageId| Command::SidebarPageCustomize(customize(page, json!({ "start": "all" })));
+
+    let elsewhere = w.thread(Some(&other), "Elsewhere");
+    let why = w.refused(World::agent(&elsewhere), change(&ours));
+    assert!(not_found(&why, RowKind::SidebarPage));
+    assert_eq!(why, w.refused(World::agent(&elsewhere), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { title: Some("Mine".into()), ..meta(&ours) })), "as its rename is");
+
+    let view = Actor::Page { page: ours.clone(), member: w.owner.clone() };
+    assert!(matches!(w.refused(view, change(&ours)), Rejected::NotAllowed { .. }));
+    assert_eq!(page(&w, &ours).custom, None);
+
+    let forecast = deliverable(&mut w, Some(&launch), "Forecast.xlsx", SHEET);
+    let (pinned, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin(Some(&launch), &forecast))));
+    assert!(says(&w.refused(member, change(&pinned)), "does not support settings"));
 }
 
 #[test]

@@ -33,6 +33,8 @@ const GROUPS = [
   { name: "boot", tags: ["$initial" as const], test: (id: string) => id !== resolve(SRC, "main.tsx") && !/\.(?:css|html)(?:$|\?)/.test(id) },
   // The bundled integrations, as data: a third of the thread's pane, and the same until one is added.
   { name: "integrations", test: oneOf("settings/integrations/roster.gen.ts", "settings/integrations/icons.gen.ts") },
+  // A project's own page: the first screen of a page opened at a project, so never in a file with screens it does not need.
+  { name: "overview", test: oneOf("project/ProjectOverview.tsx") },
   // The thread pane, and what draws a file in it.
   { name: "thread", test: oneOf("shell/SplitWorkspace.tsx", "deliverables/boot.ts") },
   // Pill's AppImage followed: a few KB its own shell alone asks for as the app starts, never all of the frame for them.
@@ -182,6 +184,8 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     ],
   },
   { name: "base", sheets: "BASE" },
+  // An outcome's and a task's page; what the first screen has of it is the last of `BASE`.
+  { name: "ledger", sheets: ["design/outcome-ledger.css"] },
   // Settings' snooze times and the Assistant's own screens.
   { name: "assistant", sheets: ["design/r5a-settings.css", "design/r5a-assistant.css"] },
   { name: "core", sheets: { from: ["design/r5a-core.css", "design/slot-wait.css"] } },
@@ -221,6 +225,7 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
       "design/peer-consult.css",
       "design/thread-unified.css",
       "thread/discussions.css",
+      "thread/actionUi/action-ui.css",
       "hive/legibility.css",
       "textglide/styles.css",
       "deliverables/pdf/pdf-editor.css",
@@ -274,6 +279,9 @@ export const AFTER: readonly string[] = [
   "design/terminal.css",
   "design/usage2.css",
   "kit/crumbs.css",
+  // A project's Overview, and the outcomes in it.
+  "outcome/ledger.css",
+  "project/overview.css",
   // The `pill.link/secret` form's own page.
   "secret-form/standalone.css",
   "shell/MobileOtaModal.css",

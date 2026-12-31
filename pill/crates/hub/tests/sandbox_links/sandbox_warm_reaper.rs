@@ -955,7 +955,7 @@ async fn warm_trial(w: &mut WarmWorld<'_>, rng: &mut Rng, reached: &mut WarmReac
                 w.trace.step("the base gave a sandbox that would not run".into());
             }
             2 => {
-                w.warm.forget(&p);
+                w.warm.forget(&p, BASE);
                 w.m.ready = false;
                 w.trace.step("the base did not boot: forgotten".into());
             }

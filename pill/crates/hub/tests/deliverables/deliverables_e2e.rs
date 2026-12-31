@@ -1449,8 +1449,8 @@ async fn a_cloud_thread_commits_a_report_inline_pins_each_round_on_its_ask_and_b
 
 /// Binary bytes as base64 (a PNG, wrapped across lines, its padding left
 /// out) round-trip to the byte; a type that can run script is kept and
-/// only ever saved. Base64 that holds more than 16 MiB is refused before
-/// it is decoded, text over 16 MiB too, and anything that is not base64,
+/// only ever saved. Base64 over 8 MiB as sent is refused before it is
+/// decoded, text over 8 MiB as sent too, and anything that is not base64,
 /// or not exactly one content: nothing kept, nothing registered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn binary_bytes_round_trip_and_oversized_or_invalid_content_is_refused_before_anything_is_kept() {
@@ -1693,7 +1693,7 @@ fn asked_of(machine: &Arc<Mutex<Machine>>) -> (usize, usize, usize, usize) {
 /// connected (none bound, or its link away), nothing is read anywhere;
 /// a path outside its workspace (`/etc/passwd`, `..`, not in full, a
 /// secret, the owner's folder it names) is refused before the sandbox is
-/// asked; a file over 16 MiB is `too_large`, nothing kept. A machine's
+/// asked; a file over 64 MiB is `too_large`, nothing kept. A machine's
 /// file is never written from it (`write_refused`), and is proposed with
 /// its bytes kept on the hub, the machine untouched.
 #[cfg(unix)]
@@ -1807,10 +1807,11 @@ async fn a_cloud_sandbox_thread_commits_a_large_file_from_its_workspace_and_the_
     }
     assert_eq!(sandbox.lock().unwrap().reads.len(), reads, "nothing asked of the sandbox for a path refused");
 
-    // Over 16 MiB: its first piece says so, and nothing is kept.
+    // Over 64 MiB: its first piece says so, and nothing is kept.
     sandbox.lock().unwrap().file = pdf(pill_hub::deliverables::COMMIT_BYTES_MOST + 1, 3);
     let huge = w.call(&boxed, "deliverable_commit", json!({ "name": "huge.pdf", "media_type": "application/pdf", "file_path": format!("{WORKSPACE}/huge.pdf"), "summary": "Huge" })).await.unwrap_err();
-    assert_eq!(huge["code"], "too_large", "{huge}");
+    assert_eq!((&huge["code"], &huge["most_bytes"]), (&json!("too_large"), &json!(64 * MIB)), "{huge}");
+    assert!(huge["message"].as_str().unwrap().contains("(64 MiB)"), "{huge}");
     let huge_next = w.call(&boxed, "deliverable_commit", json!({ "deliverable": id, "file_path": format!("{WORKSPACE}/huge.pdf"), "parents": [r2], "summary": "Huge" })).await.unwrap_err();
     assert_eq!(huge_next["code"], "too_large", "{huge_next}");
     assert_eq!(sandbox.lock().unwrap().reads.len(), reads + 2, "one piece each, never read whole");

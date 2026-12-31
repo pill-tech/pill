@@ -50,6 +50,7 @@ export const secretForm: Translated<typeof en> = {
   "fault.cancelled": "已取消",
   "fault.otherHub": "連結不屬於此中樞",
   "fault.refused": "連結遭拒絕",
+  "fault.notRead": "無法載入此請求",
   "fault.none": "沒有連結",
   "fault.incomplete": "連結不完整",
   "fault.malformed": "連結格式錯誤",
@@ -235,6 +236,7 @@ export const secretForm: Translated<typeof en> = {
   "share.link.none": "無",
   "share.refusal.changed": "此請求已變更，請查看後重新回答。",
   "share.refusal.notSent": "未傳送，請再試一次。",
+  "share.refusal.answerNotSent": "「{answer}」未傳送，請再試一次。",
   // What a shared card is.
   "card.miniApp": "小程式",
 };

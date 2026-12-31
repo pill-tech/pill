@@ -1012,3 +1012,72 @@ test("a reply parked a little past the screen stays where it is, to the pixel, a
     await app.close();
   }
 });
+
+/**
+ * What in the page reads how the thread is laid out while its last child is not the one marked last (`data-last`,
+ * thread/paneMarks.ts), from here on, in `window.__late`: a row is laid out by the mark, so such a read is of a page
+ * never drawn, and may clamp the scroll for good.
+ */
+const LATE_ON = `(() => {
+  const late = (window.__late = []);
+  const look = (el, what) => {
+    const s = ${MSGS};
+    if (!s || !(el === s || s.contains(el))) return;
+    let n = s.lastElementChild;
+    while (n?.classList.contains('sr')) n = n.previousElementSibling;
+    if (n && !n.hasAttribute('data-last') && late.length < 40) late.push(what + ' ' + (new Error().stack ?? '').split('\\n').slice(3, 7).map((l) => l.trim().replace(/^at /, '').replace(/https?:.*assets/, '')).join(' < '));
+  };
+  for (const [proto, names] of [[Element.prototype, ['scrollTop', 'scrollHeight', 'clientHeight']], [HTMLElement.prototype, ['offsetTop', 'offsetHeight']]])
+    for (const name of names) {
+      const was = Object.getOwnPropertyDescriptor(proto, name);
+      Object.defineProperty(proto, name, { ...was, get() { look(this, name); return was.get.call(this); } });
+    }
+  const box = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function () { look(this, 'getBoundingClientRect'); return box.call(this); };
+  return true;
+})()`;
+
+for (const vp of [
+  { name: "desktop", width: 1440, height: 900, finger: false },
+  { name: "tablet", width: 834, height: 1194, finger: true },
+  { name: "phone", width: 390, height: 844, finger: true },
+]) {
+  test(`a message taller than the screen is put at the top as any is, none of the reply before it in sight; the thread is never read with another child marked its last (${vp.name} ${vp.width}x${vp.height}${vp.finger ? " touch" : ""})`, { timeout: 300_000 }, async (t) => {
+    const app = await openApp({ width: vp.width, height: vp.height, hover: !vp.finger, signal: t.signal });
+    try {
+      if (vp.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      const id = await longThread(app, "A long message");
+      assert.equal(await app.run(`matchMedia('(any-hover: hover)').matches`), !vp.finger, "the pointer this size has");
+      await app.run(LATE_ON);
+      const mark = `${STREAM_ASK} 600`;
+      const tall = [mark, ...Array.from({ length: 60 }, (_, i) => `Point ${i + 1}: what changed in this part, why it changed, and what is still to be decided about it.`)].join("\n\n");
+      await app.until(`!!document.querySelector('.th #msg')?.__api`, 10_000);
+      await app.run(`(() => { const m = document.querySelector('.th #msg'); m.focus(); m.__api.focus(); return true; })()`);
+      await app.send("Input.insertText", { text: tall });
+      await app.until(`document.querySelector('.th #msg').textContent.includes('Point 60')`, 5_000);
+      await app.run(FRAMES_ON("Point 60"));
+      await pressSend(app);
+      await app.until(`!document.querySelector('.th #msg').textContent.includes('Point 60')`, 5_000);
+      await app.until(`window.__pf.some((f) => f.anchor === 'parked')`, 20_000).catch(() => {});
+      if (SHOTS) {
+        const g = await app.send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(join(SHOTS, `${vp.name}-tall-message.png`), Buffer.from(g.data, "base64"));
+      }
+      await sleep(600);
+      const frames = await app.run(FRAMES_OFF);
+      const size = await app.run(`(() => { const s = ${MSGS}, me = [...s.querySelectorAll(':scope > article.me')].filter((a) => a.textContent.includes('Point 60')).pop(); return { tall: me.getBoundingClientRect().height > s.clientHeight, inset: Math.round(parseFloat(getComputedStyle(s).paddingTop)) }; })()`);
+      // Where it is put, by the frame it is first drawn parked in (taller than the screen, it is parked at once).
+      const i = frames.findIndex((f) => f.anchor === "parked");
+      const put = frames[i];
+      const moved = frames.findIndex((f, n) => i >= 0 && n > i && Math.abs(f.top - put.top) > 2);
+      step(`${vp.name}: ${J({ put, size, moved: moved < 0 ? null : frames.slice(Math.max(i, moved - 2), moved + 2) })}`);
+      assert.ok(size.tall, `taller than the screen: ${J(size)}`);
+      assert.ok(put && Math.abs(put.meTop - size.inset - 8) <= 1, `at the top, where a short one is put (8px under the thread's own inset): ${J({ put, size, last: frames.at(-1) })}`);
+      await rest(app.hub, id);
+      await sleep(800);
+      assert.deepEqual(await app.run(`window.__late`), [], "from Send to the end of its turn");
+    } finally {
+      await app.close();
+    }
+  });
+}

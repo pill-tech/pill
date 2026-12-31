@@ -1301,7 +1301,7 @@ mod tests {
     fn sandboxes_tried_in_order_place_a_thread_in_one_of_its_own_and_never_on_a_machine() {
         let boat = provider("sbx_01JD0000000000000000000003", "boat.dev", false);
         let mut lab = provider("sbx_01JD0000000000000000000004", "Lab Sandbox", false);
-        lab.capabilities = pill_proto::SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false };
+        lab.capabilities = pill_proto::SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() };
         let jobs = provider("sbx_01JD0000000000000000000005", "Jobs", false);
         let none = |_: &NodeId| false;
         let mut p = placing("sandbox:auto", vec![node(A, "MacBook Pro")]);
@@ -1595,7 +1595,7 @@ mod tests {
         // A provider that runs threads, whose plugin the hub cannot run,
         // takes no thread either, and says why.
         let mut cloud = provider("sbx_01JD0000000000000000000005", "Cloud", false);
-        cloud.capabilities = pill_proto::SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false };
+        cloud.capabilities = pill_proto::SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() };
         let with_cloud = vec![boat.clone(), lab.clone(), cloud.clone()];
         let view2 = Places { providers: &with_cloud, nodes: &nodes, places: &[], local: None, hub_running: true, online: &all };
         let cloud_id = cloud.id.clone();
@@ -1626,7 +1626,7 @@ mod tests {
     /// never the paused one. With none paused, nothing changes.
     #[test]
     fn a_provider_paused_by_its_operator_is_shown_unavailable_while_auto_stays_available() {
-        let threads = pill_proto::SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false };
+        let threads = pill_proto::SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() };
         let mut home = provider("sbx_01JD0000000000000000000004", "Home Sandbox", false);
         home.capabilities = threads.clone();
         let mut boat = provider("sbx_01JD0000000000000000000003", "boat.dev", true);

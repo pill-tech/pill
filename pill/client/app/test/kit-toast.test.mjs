@@ -438,7 +438,8 @@ test("owner's amendment: Details above the footer, full width, one recessed pane
   assert.match(src, /\{t\(\)\.open \? "Hide details" : "Details"\}/);
   assert.match(src, /<Ic i="i-down" class="u-toast-chev" \/>/, "Details ⌄, and turned, Hide details ⌃");
   assert.match(src, /class="u-toast-details-clip" inert=\{!t\(\)\.open\} aria-hidden=\{t\(\)\.open \? undefined : "true"\}/, "closed: its Copy is not focusable, pressable or heard");
-  assert.match(rules(".u-toast-details-box"), /margin: 0 12px 10px;\s*padding: 10px 11px;\s*border: 1px solid var\(--u-rule\);\s*border-radius: 9px;\s*background: var\(--u-step\);/);
+  assert.match(rules(".u-toast-details-box"), /margin: 0 12px 10px;\s*padding: 10px 12px;\s*border: 0;\s*border-radius: var\(--u-r-panel\);\s*background: var\(--u-step\);/, "a tone step, no edge");
+  assert.match(rules(".u-toast-details-copy"), /border: 0;\s*border-radius: var\(--u-r-pill\);\s*background: var\(--u-toast-btn\);/, "Copy is a pill");
   assert.ok(!/48px/.test(rules(".u-toast-details-box") + rules(".u-toast-details-summary")), "no 48px indent");
   assert.match(rules(".u-toast-details-summary + .u-toast-details-code-wrap"), /border-top: 1px solid var\(--u-rule\);/);
   assert.match(rules(".u-toast-details-code"), /background: transparent;/, "no box in a box");
@@ -448,6 +449,17 @@ test("owner's amendment: Details above the footer, full width, one recessed pane
   assert.match(toggle, /margin-left: auto;/);
   assert.match(toggle, /background: transparent;/);
   assert.match(toggle, /height: 26px;/);
+  assert.match(toggle, /border-radius: var\(--u-r-pill\);/);
+});
+
+test("a held card is whole: opaque, over every other card, a deeper shadow; the phone's come from the top edge and go back over it", () => {
+  assert.match(rules(".u-toast-item[data-dragging]"), /z-index: 60;\s*transition: none;\s*cursor: grabbing;/);
+  assert.match(rules(".u-toast-item[data-dragging] .u-toast-card"), /box-shadow: var\(--u-toast-shadow-held\);/);
+  assert.doesNotMatch(read("kit/toastSwipe.ts"), /setProperty\("--u-toast-o"/, "a drag never fades it");
+  // `rules` reads a selector list by its commas, so this one (with `:is(...)`) is read from the sheet itself.
+  assert.match(css, /\.u-toast-stack\[data-expanded="0"\] \.u-toast-item:not\(\[data-index="0"\]\):not\(\[data-leaving\]\):not\(\[data-dragging\]\) :is\(\.u-toast-main, \.u-toast-details, \.u-toast-foot\) \{\s*opacity: 0;\s*\}/, "at rest a card behind is blank: a lifted front card never shows half its words");
+  assert.match(rules('html[data-u-at="phone"] .u-toast-item[data-entering]'), /transform: translate3d\(0, calc\(var\(--u-toast-y, 0px\) - 32px\), 0\) scale\(0\.98\);/);
+  assert.match(rules('html[data-u-at="phone"] .u-toast-item[data-leaving]'), /var\(--u-toast-exit-x, 0px\), calc\(var\(--u-toast-y, 0px\) \+ var\(--u-toast-exit-y, -48px\)\)/);
 });
 
 test("owner's cut: no timer drawn on any card, no bottom stripe; one uniform 1px edge all round", () => {

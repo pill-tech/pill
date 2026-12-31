@@ -96,16 +96,50 @@
   font-weight: 500;
 }
 
-/* Who starts on it. */
+/* Who starts on it: one line that says their model, which opens to both roles. */
 .np-team {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 .np-h {
+  flex: none;
   margin: 0;
   color: var(--u-text-2);
   font: var(--u-t-head);
+}
+/* Its words start on the form's edge, as the icon over them does; the chevron ends the line. */
+.np-fold > .u-fold-t > .u-ic {
+  order: 1;
+}
+.np-fold > .u-fold-t > span:not([class]) {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+.np-sum {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Open, each role's own chip says it. */
+.np-fold > .u-fold-t[aria-expanded="true"] .np-sum {
+  visibility: hidden;
+}
+.np-sum-i + .np-sum-i::before {
+  content: "·";
+  margin-inline: 6px;
+  color: var(--u-text-2);
+}
+.np-fold > .u-fold-b {
+  padding: 0;
 }
 .np-roles {
   display: grid;
@@ -167,21 +201,15 @@
   font: var(--u-t-ui);
   text-wrap: balance;
 }
-/* The model and the limit side by side on one line; where they cannot be (the phone), the limit goes under the model. */
+/* The model and the limit side by side on one line, at every width. */
 .np-role-c {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
   padding-top: 10px;
 }
-/* On the desktop and the tablet the line never breaks: a flex line wraps a long chip whole before it would shrink it,
-   so there the chip gives way instead (its name's ellipsis) and the limit stays beside it. */
-html:not([data-u-at="phone"]) .np-role-c {
-  flex-wrap: nowrap;
-}
-/* A long model name ends in an ellipsis inside its chip: the chip never passes its column. */
+/* The line never breaks: a long model name ends in an ellipsis inside its chip, and the limit stays beside it. */
 .np-role-c > .u-mp-chip {
   min-width: 0;
   max-width: 100%;
@@ -193,12 +221,9 @@ html:not([data-u-at="phone"]) .np-role-c {
   white-space: nowrap;
 }
 /* Under a finger (an iPad's, a phone's) the model's chip paints the stepper's 36 inside the same 44 that takes the tap:
-   a clear 4px border above and below, its fill kept off it (stepper.css, #19458). Wrapped, 4 between the two boxes is
-   12 between their paint. The stepper's "at once" sits close to its +, which is a 44 square round a 14px glyph. */
+   a clear 4px border above and below, its fill kept off it (stepper.css, #19458). The stepper's "at once" sits
+   close to its +, which is a 44 square round a 14px glyph. */
 @media (pointer: coarse) {
-  .np-sh .np-role-c {
-    row-gap: 4px;
-  }
   .np-sh .np-role-c > .u-btn.u-mp-chip {
     box-sizing: border-box;
     height: 44px;
@@ -410,6 +435,28 @@ html:not([data-u-at="phone"]) .np-sh.u-sheet[data-wide].u-sheet-in {
   margin-inline-end: auto;
 }
 
+/* The capsules to choose from (craft.css) are the sheet's slack: they give up their height, down to 96, before its body
+   scrolls. Not with a phone's keys up, where craft.css sizes them. */
+html:not([data-u-at="phone"][data-u-kb]) .np-sh {
+  .u-sheet-b:has(.cft-ring) {
+    display: flex;
+    flex-direction: column;
+  }
+  .np-form:has(> .cft-ring) {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .np-form > :not(.cft-ring) {
+    flex: none;
+  }
+  .np-form > .cft-ring {
+    flex: 0 1 auto;
+    min-height: 96px;
+  }
+}
+
 /* ── The phone ─────────────────────────────────────────────────────────────────────────────────────────────── */
 html[data-u-at="phone"] {
   .np-form {
@@ -417,13 +464,22 @@ html[data-u-at="phone"] {
     gap: 24px;
     padding-bottom: 16px;
   }
+  /* A role's name and what it is for on one line, its controls under both. */
+  .np-sh .np-role-b {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    column-gap: 8px;
+  }
   .np-sh .np-role-c {
-    row-gap: 4px;
+    grid-column: 1 / -1;
+    padding-top: 4px;
   }
   .np-sh .np-role-c > .u-btn.u-mp-chip {
     box-sizing: border-box;
     height: 44px;
     min-height: 44px;
+    padding-inline: 12px 8px;
     border-block: 4px solid transparent;
     border-radius: 18px/22px;
     background-clip: padding-box;
@@ -448,6 +504,10 @@ html[data-u-at="phone"] {
   .np-sh .u-sheet-f > .np-agent {
     margin-inline-end: 0;
   }
+}
+/* Lower, the ones at the back would lose their tops to the canvas's edge. */
+html[data-u-at="phone"]:not([data-u-kb]) .np-sh .np-form > .cft-ring {
+  margin-top: -8px;
 }
 /* A short window with the keys up: where the kit's foot is a row of its own (unified.css; an upright Android phone
    whose keys shrink its window), the other way in keeps the start edge again and the one primary action the end, as

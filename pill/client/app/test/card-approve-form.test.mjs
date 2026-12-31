@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { load } from "./ts.mjs";
+import ts from "typescript";
+import { load, loadMany } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const code = (p) => readFileSync(resolve(SRC, p), "utf8").replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -59,6 +60,126 @@ test("a refusal is said in the page's words, never the hub's", () => {
   assert.equal(W.shareRefusal("a card's password is at least 6 characters"), "At least 6 characters");
   assert.equal(W.shareRefusal("this part was updated while you were answering: review the new wording and answer again"), "This request changed. Check it and answer again");
   assert.equal(W.shareRefusal("<b>anything</b>"), "Not sent. Try again");
+});
+
+test("not read by the hub: the form stays, and names the answer that was not taken", async () => {
+  const { say } = await load("secret-form/say");
+  const lines = ["Allow once", "Always in project", "Keep in-app", "Decline"].map((label) => say("share.refusal.answerNotSent", { answer: W.optionWord(label) }));
+  assert.deepEqual(lines, ["“Allow once” not sent. Try again", "“Always in project” not sent. Try again", "“Keep in-app” not sent. Try again", "“Decline” not sent. Try again"]);
+  const form = code("secret-form/CardApproveForm.tsx");
+  assert.ok(!form.includes("vf-err"), "no line under the answers, which would move them");
+  const unread = form.indexOf('no.why === "unread"');
+  assert.ok(unread > 0 && unread < form.indexOf("if (!e.spec?.card)"), "before a reply with no form ends the link");
+});
+
+/**
+ * The form with no page: its own code, over the real words and errors, its password's field a stand-in. `replies` are what
+ * the hub says to each answer in turn, a refusal thrown. `now()` is what it shows at that moment.
+ */
+async function formOf({ card: first, replies }) {
+  const names = ["secret-form/cardShareWords", "secret-form/say", "secret-form/vaultWords", "secret-form/words", "secret-form/assistant", "../../sync/src/secretIntake"];
+  const [cardShareWords, say, vaultWords, words, assistant, intake] = await loadMany(names);
+  const signal = (value) => [() => value, (next) => void (value = next)];
+  const modules = {
+    "solid-js": { For: "For", Show: "Show", createSignal: signal, onCleanup: () => {} },
+    "@pill/sync/secretIntake": intake,
+    "./assistant": assistant,
+    "./bits": { Ic: "Ic" },
+    "./VaultPassword": { CoveredLine: "CoveredLine", Why: "Why", wipeOf: (el) => void (el.value = "") },
+    "./cardShareWords": cardShareWords,
+    "./say": say,
+    "./vaultWords": vaultWords,
+    "./words": words,
+  };
+  // Drawn when asked, not once: with no page, nothing else draws it again.
+  const from = 'return (\n    <section class="vf-card cs u-on-panel" data-state="form"';
+  const source = readFileSync(resolve(SRC, "secret-form/CardApproveForm.tsx"), "utf8");
+  assert.equal(source.split(from).length, 2, "the form's own drawing");
+  const js = ts.transpileModule(source.replace(from, from.replace("return (", "return () => (")), { fileName: "CardApproveForm.tsx", compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: "h" } }).outputText;
+  const h = (tag, props, ...kids) => {
+    if (tag === "Show") return props.when ? kids.map((k) => (typeof k === "function" ? k(() => props.when) : k)) : [];
+    if (tag === "For") return props.each.map((x) => kids[0](() => x));
+    return { tag, props: props ?? {}, kids };
+  };
+  const exports = {};
+  new Function("exports", "require", "h", "requestAnimationFrame", js)(exports, (name) => modules[name] ?? assert.fail(name), h, () => {});
+  const sent = [];
+  const field = { value: "", focused: 0, focus: () => void field.focused++ };
+  const send = async (answer) => {
+    const reply = replies[sent.push(answer) - 1];
+    if (reply.error) throw new intake.SecretIntakeError(reply.error, true, reply.spec);
+    return reply.kept;
+  };
+  const draw = exports.CardApproveForm({ spec: { expires_at: Date.now() + 600_000, requester: "" }, card: first, now: Date.now(), send, onDone: () => {}, onOver: () => assert.fail("the form was shut") });
+  const all = (node, is) => (Array.isArray(node) ? node.flatMap((n) => all(n, is)) : node?.kids ? [...(is(node) ? [node] : []), ...all(node.kids, is)] : []);
+  const text = (node) => (Array.isArray(node) ? node.map(text).join("") : node?.kids ? text(node.kids) : typeof node === "string" ? node : "");
+  const one = (is) => all(draw(), is)[0];
+  one((n) => n.tag === "CoveredLine").props.ref(field);
+  return {
+    sent,
+    field,
+    press: async (choice) => {
+      const button = one((n) => n.props["data-choice"] === choice);
+      if (button.props.onClick) button.props.onClick();
+      else one((n) => n.tag === "form").props.onSubmit({ preventDefault: () => {} });
+      await new Promise((done) => setTimeout(done));
+    },
+    now: () => ({ title: text(one((n) => n.tag === "h1")), line: one((n) => n.tag === "Why").props.why, red: one((n) => n.tag === "CoveredLine").props.fault }),
+  };
+}
+const ANSWERS = ["allow_once", "always", "in_app_only", "decline"].map((id, i) => ({ id, label: ["Allow once", "Always in project", "Keep in-app", "Decline"][i] }));
+const UNREAD = { error: /const UNREAD: &str = "([^"]+)"/.exec(readFileSync(resolve(SRC, "../../../crates/hub/src/secret_intake.rs"), "utf8"))[1] };
+
+test("an answer not read is named on the line over the answers, and its password's field is not marked wrong", async () => {
+  for (const { id, label } of ANSWERS) {
+    const form = await formOf({ card: card({ options: ANSWERS }), replies: [UNREAD] });
+    await form.press(id);
+    assert.deepEqual(form.now(), { title: "Share “Payroll” as a public link?", line: `“${label}” not sent. Try again`, red: false }, id);
+  }
+});
+
+test("terms that come with an answer not read are the form's from then on", async () => {
+  // It takes *Always* no more, which is still what was pressed.
+  const now = card({ already_public: true, options: ANSWERS.filter((o) => o.id !== "always") });
+  const form = await formOf({ card: card({ options: ANSWERS }), replies: [{ ...UNREAD, spec: { card: now } }] });
+  await form.press("always");
+  assert.deepEqual(form.now(), { title: "Change the public link of “Payroll”?", line: "“Always in project” not sent. Try again", red: false });
+});
+
+test("a password sent and not read is asked for again, in its field", async () => {
+  const form = await formOf({ card: card({ options: ANSWERS }), replies: [UNREAD] });
+  form.field.value = "not a real one";
+  await form.press("allow_once");
+  assert.deepEqual(form.sent, [{ choice: "allow_once", password: "not a real one" }]);
+  assert.equal(form.field.value, "");
+  assert.equal(form.field.focused, 1);
+  assert.equal(form.now().line, "Not sent. Enter it again.");
+});
+
+test("no yes goes without the password a no emptied, or one before it, until it is pressed again", async () => {
+  const again = "Type it again, or press again for no password";
+  const form = await formOf({ card: card({ options: ANSWERS }), replies: [UNREAD, { kept: {} }] });
+  form.field.value = "not a real one";
+  await form.press("decline");
+  assert.deepEqual([form.sent, form.field.value, form.now().line], [[{ choice: "decline" }], "", "“Decline” not sent. Try again"], "a no takes no password with it");
+  await form.press("allow_once");
+  assert.deepEqual([form.sent.length, form.now().line, form.field.focused], [1, again, 1], "asked first");
+  await form.press("allow_once");
+  assert.deepEqual(form.sent[1], { choice: "allow_once" }, "then as pressed");
+
+  // Sent with a yes, then a no with nothing in the field: still asked for.
+  const both = await formOf({ card: card({ options: ANSWERS }), replies: [UNREAD, UNREAD] });
+  both.field.value = "not a real one";
+  await both.press("allow_once");
+  await both.press("decline");
+  await both.press("always");
+  assert.deepEqual([both.sent.length, both.now().line], [2, again]);
+
+  // Never typed, it is never asked for.
+  const none = await formOf({ card: card({ options: ANSWERS }), replies: [UNREAD, { kept: {} }] });
+  await none.press("decline");
+  await none.press("allow_once");
+  assert.deepEqual(none.sent, [{ choice: "decline" }, { choice: "allow_once" }]);
 });
 
 test("the form keeps its password in its field alone, and draws no words of the hub's as markup", () => {

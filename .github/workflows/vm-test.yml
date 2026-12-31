@@ -97,4 +97,5 @@ jobs:
           PILL_VM_IMAGE: ${{ runner.temp }}/image
           PILL_VM_KRUN: ${{ runner.temp }}/bin/pill-vm-krun
           PILL_VM_NET: ${{ runner.temp }}/bin/pill-vm-net
+          PILL_VM_MUSE: "1"
         run: cd pill/crates/node && cargo test --release --locked --test vm_real -- --ignored --nocapture --test-threads 1

@@ -1316,6 +1316,11 @@ pub(crate) mod lent {
             let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
             let mut config = crate::Config::at(&dir);
             config.features_override = (!offered).then(|| format!("-{FEATURE}"));
+            // The member's yes below wakes the thread, on his direct word.
+            // That turn gathers for a day, so it never begins in a test, and
+            // what a test does next never depends on whether it has. Longer
+            // than any test moves the clock.
+            config.gather_ms = 86_400_000;
             let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
             let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
             let way = hub.way.clone();
@@ -2195,15 +2200,24 @@ mod tests {
                 other => panic!("{other:?}"),
             };
             let turn = w.way.secret_leases.turn(&VaultScope::of("openbao", Some(&profile)));
-            let remove = async || {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+            // Removed only once the unlock, or the read, waits for the turn
+            // `held` holds: it has found the profile by then. The registry
+            // and `held` have the turn too.
+            let remove = async |held: &tokio::sync::OwnedMutexGuard<()>| {
+                for _ in 0..400 {
+                    if Arc::strong_count(tokio::sync::OwnedMutexGuard::mutex(held)) > 2 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                assert!(Arc::strong_count(tokio::sync::OwnedMutexGuard::mutex(held)) > 2, "named {named}: it never waited its turn");
                 w.way.send(w.member.clone(), None, "integration.profile_remove", json!({ "profile": profile }), vec![]).await.unwrap();
             };
             if reads {
                 unlock.await.unwrap();
                 let held = turn.lock_owned().await;
                 w.way.send(w.member.clone(), None, "ask.answer", json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
-                remove().await;
+                remove(&held).await;
                 assert!(!w.ops().contains(&"fetch"), "named {named}: it waits its turn");
                 drop(held);
                 for _ in 0..200 {
@@ -2217,7 +2231,7 @@ mod tests {
             } else {
                 let held = turn.lock_owned().await;
                 let opening = tokio::spawn(unlock);
-                remove().await;
+                remove(&held).await;
                 assert!(!opening.is_finished(), "named {named}: it waits its turn");
                 drop(held);
                 let refused = opening.await.unwrap().unwrap_err().to_string();
@@ -2412,15 +2426,6 @@ mod tests {
             self.way.send(self.member.clone(), None, "sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": "None", "fields": {}, "use_for_heavy_jobs": true }), vec![]).await.unwrap();
         }
 
-        /// Has its thread ask before every command, so a job that keeps its
-        /// sandbox is asked of the member however late it comes. His yes to
-        /// the lease wakes the thread, and from then on, under *Accept
-        /// everything*, that yes is his direct word and the job starts
-        /// unasked (`walls::direct_authority` in pill-record holds that).
-        async fn asks_first(&self) {
-            self.way.send(self.member.clone(), None, "workspace.set_asks_first", json!({ "asks_first": "commands" }), vec![]).await.unwrap();
-        }
-
         fn holds(&self) -> bool {
             self.way.files().unwrap().jobs().unwrap().holds_lease(&self.leases[0].lease_id)
         }
@@ -2446,7 +2451,6 @@ mod tests {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let w = Lent::new("sent-again", &thread, &["app-key-value-0"]).await;
         w.provider().await;
-        w.asks_first().await;
         // One that keeps its sandbox is asked of the member, its lease held.
         let args = json!({ "sandbox": { "upload": false, "keep": true }, "idempotency_key": "deploy-1" });
         let first = w.start("c0", args.clone()).await.unwrap();
@@ -2464,6 +2468,80 @@ mod tests {
         // Under a key of its own it is a new job, which needs a live lease.
         let why = w.start("c4", json!({ "sandbox": args["sandbox"], "idempotency_key": "deploy-2" })).await.unwrap_err();
         assert!(why.contains("secret lease"), "{why}");
+        w.end();
+    }
+
+    /// `if_allowed`: a `job_start` that would be asked of the member is
+    /// refused, nobody asked, and its lease is let go unspent for another
+    /// job to name; on a machine (a command given secrets is asked every
+    /// time) as in a sandbox. Its refusal is no wrong argument's.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_start_only_if_allowed_asks_nobody_and_lets_its_lease_go() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("if-allowed", &thread, &["app-key-value-0"]).await;
+        w.provider().await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("if-allowed") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        let node = NodeId::parse(&row.id).unwrap();
+        let _seen = stand_in(&w.way, &node, "unused");
+        let rows = async || w.way.record.read(|store| Ok((store.all::<Ask>()?.len(), store.all::<pill_proto::Job>()?.len()))).await.unwrap();
+        let before = rows().await;
+
+        let on_machine = json!({ "sandbox": null, "node": node });
+        let kept = json!({ "sandbox": { "upload": false, "keep": true } });
+        for (call, over, held_by) in [("c1", &on_machine, "this command is given secrets, so each run requires approval"), ("c2", &kept, "keeping a sandbox without a bounded ttl_s requires approval")] {
+            let mut only = over.clone();
+            only["if_allowed"] = json!(true);
+            let why = w.start(call, only).await.unwrap_err();
+            assert!(why.contains("approval required (skipped because `if_allowed: true`; no ask was raised): ") && why.contains(held_by), "{call}: {why}");
+            assert!(!why.contains("app-key-value"), "{call}: {why}");
+            assert!(!why.contains("The input schema of") && !why.contains("Expected:"), "{call}: no wrong argument: {why}");
+            assert!(!w.holds(), "{call}: held for no job");
+            assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)], "{call}: nothing spent");
+            assert_eq!(rows().await, before, "{call}: nobody asked, no job made");
+        }
+
+        // The same lease named again, `if_allowed` left out or off: asked, as
+        // the first to name it, and held for the job it asks for.
+        let raised = w.start("c3", on_machine).await.unwrap();
+        assert_eq!(raised["output"]["kind"], "raised", "{raised}");
+        assert!(w.holds());
+        assert_eq!(rows().await, (before.0 + 1, before.1));
+        w.end();
+    }
+
+    /// `if_allowed` with `wait_ms`: a command that would be asked is refused
+    /// at once, with no job to wait for, nobody asked and no job made. Nor is
+    /// its idempotency key taken by the refusal: once the member allows the
+    /// command, the same call under the same key starts it, once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_start_only_if_allowed_never_waits_nor_spends_its_key_when_refused() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("if-allowed-wait", &thread, &["app-key-value-0"]).await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("if-allowed-wait") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        let node = NodeId::parse(&row.id).unwrap();
+        let _seen = stand_in(&w.way, &node, "unused");
+        let rows = async || w.way.record.read(|store| Ok((store.all::<Ask>()?.len(), store.all::<pill_proto::Job>()?.len()))).await.unwrap();
+        let before = rows().await;
+
+        let only = json!({ "command": "uptime", "sandbox": null, "secret_leases": [], "node": node, "if_allowed": true, "idempotency_key": "uptime-1" });
+        let mut waits = only.clone();
+        waits["wait_ms"] = json!(600_000);
+        // Well under the ten minutes it would wait for a job's end.
+        let why = tokio::time::timeout(Duration::from_secs(60), w.start("c1", waits)).await.expect("refused, never waited on").unwrap_err();
+        assert!(why.contains("approval required (skipped because `if_allowed: true`; no ask was raised): no active standing approval covers remote commands"), "{why}");
+        assert_eq!(rows().await, before, "nobody asked, no job made");
+
+        let standing = json!({ "scope": { "kind": "workspace" }, "text": "Commands on the mac", "kind": { "kind": "standing", "standing": { "gate": format!("job.remote:{node}:-") } } });
+        w.way.send(w.member.clone(), None, "rule.add", standing, vec![]).await.unwrap();
+        let ran = w.start("c2", only.clone()).await.unwrap();
+        assert!(ran["output"]["kind"] == "created" && ran["replayed"].is_null(), "the refusal was not kept under its key: {ran}");
+        let again = w.start("c3", only).await.unwrap();
+        assert!(again["output"]["row"]["id"] == ran["output"]["row"]["id"] && again["replayed"] == true, "{again}");
+        assert_eq!(rows().await, (before.0, before.1 + 1), "one job, nobody asked");
         w.end();
     }
 
@@ -2489,7 +2567,6 @@ mod tests {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let w = Lent::new("begun-held", &thread, &["app-key-value-0"]).await;
         w.provider().await;
-        w.asks_first().await;
         // Its thread runs on a node, whose call this is.
         let node = NodeId::parse("nod_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let piece = EntryFrame { thread: thread.clone(), seq: 1, at: 1, block: 1, open: false, entry: Some(EntryBody::Text { text: "hi".into() }), detail: None, turn: None, ask: None, retract: false };
@@ -2537,7 +2614,6 @@ mod tests {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let w = Lent::new("declined", &thread, &["app-key-value-0"]).await;
         w.provider().await;
-        w.asks_first().await;
         let asked = json!({ "sandbox": { "upload": false, "keep": true } });
         for (call, withdraw) in [("c1", false), ("c2", true)] {
             let raised = w.start(call, asked.clone()).await.unwrap();

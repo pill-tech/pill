@@ -78,7 +78,6 @@
 
 :where(.th .ask) .btn,.btn:where(.th .ask){display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:32px;padding:0 12px;border:0;border-radius:var(--u-r-pill);background:var(--step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap}
 .scr :where(.th .ask) .btn.pri,.scr .btn.pri:where(.th .ask),.scr :where(.th .ask) .btn[aria-pressed=true],.scr .btn[aria-pressed=true]:where(.th .ask){background:var(--u-button);color:var(--u-on-button)}
-:where(.th .ask) .btn:hover,.btn:hover:where(.th .ask),:where(.th .ask) .chip:hover,.chip:hover:where(.th .ask){opacity:.84}
 :where(.th .ask) .btn:active,.btn:active:where(.th .ask),:where(.th .ask) .chip:active,.chip:active:where(.th .ask),:where(.th .ask) .ib:active,.ib:active:where(.th .ask){transform:translateY(1px)}
 :where(.th .ask) .ib,.ib:where(.th .ask){display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2)}
 :where(.th .ask) .ib:hover,.ib:hover:where(.th .ask),:where(.th .ask) .ib[aria-expanded=true],.ib[aria-expanded=true]:where(.th .ask){background:var(--step);color:var(--u-text)}
@@ -343,7 +342,6 @@
 
 :where(.th .ask) .sel,.sel:where(.th .ask){position:relative;display:inline-flex;max-width:100%}
 :where(.th .ask) select:is(.sel :where(select)){min-width:0;max-width:calc(100% + 8px);height:32px;margin:0 -4px;padding:0 22px 0 8px;border:4px solid transparent;border-radius:var(--u-r-pill);background:var(--step) padding-box;color:var(--u-text);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
-:where(.th .ask) select:hover:is(.sel :where(select)){opacity:.84}
 :where(.th .ask) .ic:is(.sel :where(.ic)),.sel .ic:where(.th .ask){position:absolute;top:9px;right:6px;pointer-events:none;color:var(--u-text-2)}
 
 :where(.th .ask) .fl,.fl:where(.th .ask){columns:328px;column-gap:16px}
@@ -392,7 +390,6 @@
 :where(.th .ask) .cr,.cr:where(.th .ask){display:flex;flex-wrap:wrap;align-items:center;gap:0 4px;min-width:0;min-height:32px}
 :where(.th .ask) .cr>.q,.cr:where(.th .ask)>.q,.cr>.q:where(.th .ask){margin-left:4px}
 .scr :where(.th .ask) .add:is(.cr :where(.add)),.scr .cr .add:where(.th .ask){margin:0 -4px;border:4px solid transparent;background:var(--step) padding-box;color:var(--u-text)}
-:where(.th .ask) .add:hover:is(.cr :where(.add)),.cr .add:hover:where(.th .ask){opacity:.84}
 
 :where(.th .ask) .cr.mc,.cr.mc:where(.th .ask){position:relative;justify-self:start;max-width:100%}
 
@@ -539,7 +536,6 @@
 :where(.th .ask) .ed:focus::after,.ed:focus:where(.th .ask)::after{display:none}
 .scr :where(.th .ask) .ib.fil,.scr .ib.fil:where(.th .ask){background:var(--u-button);color:var(--u-on-button)}
 .scr :where(.th .ask) .hc:has(.ed:empty) .ib.fil,.scr .hc:has(.ed:empty):where(.th .ask) .ib.fil,.scr .hc:has(.ed:empty) :where(.th .ask) .ib.fil,.scr .hc:has(.ed:empty) .ib.fil:where(.th .ask){background:var(--step);color:var(--u-text-2)}
-.scr :where(.th .ask) .ib.fil:hover,.scr .ib.fil:hover:where(.th .ask){opacity:.84}
 .phn :where(.th .ask) .hc,.phn .hc:where(.th .ask){padding:4px;border-radius:22px}
 .phn :where(.th .ask) .ed,.phn .ed:where(.th .ask){min-height:44px;margin:0 12px;padding:11px 0}
 

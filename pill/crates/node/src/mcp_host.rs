@@ -112,7 +112,7 @@ const POLL_TOOL_PAGES_MOST: usize = 16;
 /// bytes of them, each counted as written: as many as the hub keeps of a
 /// hosted server's (`TOOLS_KEPT_MOST`, `TOOLS_CACHE_BYTES_MOST`).
 const POLL_TOOLS_MOST: usize = 4096;
-const POLL_TOOLS_BYTES_MOST: usize = 1_048_576;
+const POLL_TOOLS_BYTES_MOST: usize = MCP_PROXY_REPLY_MOST;
 /// What a poll says of a server that lists more: its tool is not called.
 const TOO_MANY_TOOLS: &str = "this MCP server lists more tools than a trigger's poll reads, so its tool cannot be checked";
 /// How long what a poll gave up on still counts as its server's to answer,
@@ -6588,7 +6588,9 @@ says '{"content":[]}'"#,
         for (first, second, reads) in [
             (page(0, 3_000, 0), page(3_000, POLL_TOOLS_MOST, 0), true),
             (page(0, 3_000, 0), page(3_000, POLL_TOOLS_MOST + 1, 0), false),
-            (page(0, 2, 300_000), page(2, 4, 300_000), false),
+            (page(0, 2, POLL_TOOLS_BYTES_MOST / 5), page(2, 4, POLL_TOOLS_BYTES_MOST / 5), true),
+            // Each page within a line's bound, both together past the bytes read.
+            (page(0, 2, POLL_TOOLS_BYTES_MOST / 4), page(2, 4, POLL_TOOLS_BYTES_MOST / 4), false),
         ] {
             let p = PolledHost::new("no-secret-here", 1);
             p.put("first", &json!({ "tools": first, "nextCursor": "more" }).to_string());

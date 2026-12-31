@@ -81,7 +81,7 @@ for (const [id, offers] of [["opentofu", ["standard", "admin"]], ["rippling", ["
 
 /** Why the hub refuses a raise, where the page answers one itself. */
 const REFUSED = "The hub is restarting. Try again in a moment.";
-/** What the hub keeps of a hosted sign-in it no longer has (`integrations.rs`, the catalog's sync). */
+/** What the hub keeps of a hosted sign-in it no longer has (`integrations/tools.rs`, the catalog's sync). */
 const OUT = "Rippling is not signed in — sign in again in Settings → Integrations";
 const SIGN_IN = '.us-sec[aria-labelledby="int-sign-in"]';
 

@@ -20,7 +20,7 @@ fn job_start(thread: &ThreadId, id: Option<JobId>) -> Command {
 }
 
 fn running(thread: &ThreadId, id: Option<JobId>, command: &str) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id, thread: thread.clone(), command: command.into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id, thread: thread.clone(), command: command.into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 fn raised(applied: &Applied) -> Ask {
@@ -215,7 +215,7 @@ fn a_sandbox_job_asked_of_the_member_keeps_its_id() {
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true }));
     let build = w.thread(None, "Build");
     let sandbox = JobSandbox { keep: true, ..Default::default() };
-    let asked = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: build.clone(), command: "cargo test".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None });
+    let asked = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: build.clone(), command: "cargo test".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None, if_allowed: false });
     let ask = raised(&w.ok(World::agent(&build), asked));
     let kept = kept_job(&w, &ask.id);
     let id = kept.id.clone().expect("the sandbox job's id is kept in the ask");

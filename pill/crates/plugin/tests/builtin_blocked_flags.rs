@@ -88,6 +88,9 @@ const KEPT_SUBCOMMANDS: &[(&str, &str)] = &[
     ("openbao", "unwrap"),
     ("netlify", "dev"),
     ("vercel", "dev"),
+    ("vercel", "daemons tui"),
+    ("vercel", "daemon tui"),
+    ("vercel", "drives mount"),
     ("imessage", "launch"),
     ("wacli", "accounts"),
     ("helm", "plugin install"),
@@ -1353,8 +1356,8 @@ fn no_blocked_subcommand_hides_behind_a_flag_taking_many_values() {
     assert!(manifests >= 60, "{manifests}");
     assert!(checked >= 1_000, "{checked}");
     assert_eq!(figma, 2 * MANY_VALUES.len(), "both figma prefixes are exercised");
-    // Behind their pinned `run`, `worker` and `db` are never reached.
-    assert_eq!(skipped, ["nextcloud-files: worker", "nextcloud-files: db", "nextcloud-talk: worker", "nextcloud-talk: db"], "only these are unreachable by any caller");
+    // Behind their pinned `run`, `worker`, `db` and `vector-store` are never reached.
+    assert_eq!(skipped, ["nextcloud-files: worker", "nextcloud-files: db", "nextcloud-files: vector-store", "nextcloud-talk: worker", "nextcloud-talk: db", "nextcloud-talk: vector-store"], "only these are unreachable by any caller");
 }
 
 /// The same for a blocked flag scoped to a subcommand.

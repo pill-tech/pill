@@ -407,12 +407,12 @@ fn closed(entry: EntryBody, tool: Option<String>, state: ActionState) -> (EntryB
         }
     }
     match entry {
-        EntryBody::Action { label, state: ActionState::Running, output, job, mut subagent, category, tool_id, visibility, integration, .. } => {
+        EntryBody::Action { label, state: ActionState::Running, output, job, mut subagent, category, tool_id, visibility, integration, row_hint, .. } => {
             if let Some(run) = subagent.as_mut() {
                 settle(run, state);
             }
             let detail = ActionDetail { tool: tool.unwrap_or_else(|| "stand_in".into()), closed_by_node: true, ..ActionDetail::default() };
-            (EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }, Some(detail))
+            (EntryBody::Action { label, state, output, job, subagent, category, tool_id, visibility, integration, row_hint, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }, Some(detail))
         }
         entry => (entry, None),
     }
@@ -731,6 +731,17 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
                     }
                     let _ = node.send(&say(JobOutKind::Ended { exit_code: Some(0), stopped: false })).await;
                 });
+            }
+            // `stand-in:fail [silent]`: a job cut by its machine's own stop, for a reason longer than a phone's line:
+            // after it printed, or (`silent`) with nothing printed.
+            HubFrame::RunJob(order) if order.command.starts_with("stand-in:fail") => {
+                use pill_proto::wire::{JobOut, JobOutKind, JobStream, job_stopped_reason};
+                let say = |out: JobOutKind| NodeFrame::JobOut(JobOut { job: order.job.clone(), out });
+                let _ = node.send(&say(JobOutKind::Started)).await;
+                if !order.command.ends_with("silent") {
+                    let _ = node.send(&say(JobOutKind::Printed { stream: JobStream::Stdout, text: "compiling\n".into() })).await;
+                }
+                let _ = node.send(&say(JobOutKind::Failed { reason: job_stopped_reason("the node is restarting on version 0.1.1-redpill.40") })).await;
             }
             // A command run for a thread: said as run, never run (the stand-in runs nothing),
             // in colour on stdout and a line on stderr, then done.

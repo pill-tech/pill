@@ -35,7 +35,7 @@
   "binary_name": "nextcloud-mcp-server",
   "install": {
     "strategy": "uv",
-    "version": "0.267.1",
+    "version": "0.304.0",
     "package_spec": "nextcloud-mcp-server",
     "no_auto_update": true
   },
@@ -61,7 +61,8 @@
     },
     "blocked_subcommands": [
       ["worker"],
-      ["db"]
+      ["db"],
+      ["vector-store"]
     ],
     "blocked_flags": [
       { "flag": "--transport" },

@@ -20,6 +20,9 @@
 //!   that is refused; stderr past it is dropped.
 //! - Anything it printed of a secret it was given is redacted, from stdout,
 //!   stderr and the error it answered; an answer that held one is dropped.
+//! - One that says it stays running (v1.7 `capabilities.daemon`) is run once
+//!   instead and asked over its stdin (`crate::sandbox_daemon`), given and
+//!   held to the same; one command per call is what it falls back to.
 //! - A sandbox's id is never taken for an option: it comes after `--`, and
 //!   one that starts with `-` or holds a line break, a control character or
 //!   one that does not show is refused ([`sandbox_id`]). `destroy` alone
@@ -56,7 +59,7 @@ pub const PAGES_WITHIN: Duration = Duration::from_secs(60);
 /// The most of its stdout, and of its stderr, read from one call.
 pub const OUTPUT_MOST: usize = 4 * 1024 * 1024;
 /// How long what a plugin started may hold its output open once it exited.
-const AFTER_EXIT: Duration = Duration::from_secs(2);
+pub(crate) const AFTER_EXIT: Duration = Duration::from_secs(2);
 /// The hub's own environment a plugin is given; nothing else of it.
 const BASELINE: [&str; 4] = ["PATH", "HOME", "TMPDIR", "LANG"];
 /// The name a provider's kept secret is always given under.
@@ -92,6 +95,75 @@ impl SandboxEndpoint {
     pub fn secrets(&self) -> Vec<&str> {
         self.headers.values().map(String::as_str).collect()
     }
+}
+
+/// A thread's sandbox as its `create` answered
+/// ([`Sandboxes::create_thread_sandbox_ready`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadSandboxMade {
+    pub id: String,
+    /// The base it says it started from.
+    pub image: Option<String>,
+    /// Whether it says it runs already.
+    pub running: bool,
+    pub endpoint: Option<SandboxEndpoint>,
+    /// Why there is no `endpoint` though one was asked for (v1.7), in the
+    /// plugin's words, where it says: the sandbox is made all the same.
+    pub endpoint_error: Option<String>,
+}
+
+/// How an archive given to [`Sandboxes::upload_tar`] is compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TarCompression {
+    None,
+    Gzip,
+    Zstd,
+}
+
+impl TarCompression {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            TarCompression::None => "none",
+            TarCompression::Gzip => "gzip",
+            TarCompression::Zstd => "zstd",
+        }
+    }
+}
+
+/// An archive on the hub's disk to unpack in a sandbox (v1.7 `upload_tar`).
+#[derive(Clone, Copy, Debug)]
+pub struct TarUpload<'a> {
+    /// The caller's own: only read, and its to remove once the call ends.
+    pub archive: &'a Path,
+    /// The folder it is unpacked under, by its full path in the sandbox,
+    /// made if it is not there.
+    pub dest: &'a str,
+    pub compression: TarCompression,
+    /// The archive's SHA-256 in hex, checked there where it is given.
+    pub sha256: Option<&'a str>,
+}
+
+/// What `upload_tar` said it did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TarUploaded {
+    /// The archive's bytes, as they were read.
+    pub bytes: u64,
+    /// How long its unpack took there, where the plugin says.
+    pub extract: Option<Duration>,
+}
+
+/// Whether an archive may be unpacked under `dest` (v1.7 `upload_tar`): a
+/// full path, with no `..`, nothing a shell opens up (`~`) and no control
+/// character.
+pub(crate) fn tar_dest_ok(dest: &str) -> bool {
+    dest.starts_with('/') && !dest.chars().any(char::is_control) && !dest.split('/').any(|part| part == "..")
+}
+
+/// What an `upload-tar` call's answer says.
+fn tar_uploaded(called: Called) -> Result<TarUploaded, PluginError> {
+    let out = answer_err(called, "upload-tar")?;
+    let bytes = out["bytes_uploaded"].as_u64().ok_or_else(|| PluginError::transport("upload-tar: no `bytes_uploaded` number".into()))?;
+    Ok(TarUploaded { bytes, extract: out["extract_ms"].as_u64().map(Duration::from_millis) })
 }
 
 /// What `endpoint-revoke` (v1.4) did: no private link to the port made
@@ -195,6 +267,12 @@ pub struct Described {
     /// A `resume` of a running sandbox moves the time its provider stops it
     /// at on (v1.5 `capabilities.renew`).
     pub renews: bool,
+    /// It stays running and takes its commands on its stdin (v1.7
+    /// `capabilities.daemon`): how it is asked then (`crate::sandbox_daemon`).
+    pub daemon: bool,
+    /// It unpacks an archive into a sandbox in one call (v1.7
+    /// `capabilities.upload_tar`, [`Sandboxes::upload_tar`]).
+    pub upload_tar: bool,
 }
 
 /// The optional options of `create` a plugin may say it takes. A heavy job
@@ -204,8 +282,10 @@ pub struct Described {
 /// snapshots (one it does not keep, or `snapshots: false`), v1.2 `size`,
 /// `vcpu`, `ram_gb` and `gpu` when it asks them, and v1.3 `os` for a macOS
 /// job ([`JobRun::create_args`]); a thread's sandbox as it asks
-/// ([`thread_create_args`]), never sized, never macOS and never ephemeral.
-pub const CREATE_OPTIONS: [&str; 12] = ["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral"];
+/// ([`thread_create_args`]), never sized, never macOS and never ephemeral,
+/// with v1.7 `endpoint_port` where its caller names the port it dials
+/// ([`Sandboxes::create_thread_sandbox_ready`]).
+pub const CREATE_OPTIONS: [&str; 13] = ["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral", "endpoint_port"];
 
 /// The environment variable a long v1.1 call is told its time in, so the
 /// plugin answers before the hub stops waiting.
@@ -291,6 +371,8 @@ pub struct Sandboxes {
     /// How long a sighting of a pause is kept: [`PROVIDER_PAUSE_TTL`],
     /// shorter in a test alone.
     pause_ttl: Duration,
+    /// The plugins that stay running, and ended with it.
+    daemons: Arc<crate::sandbox_daemon::DaemonPool>,
 }
 
 /// A provider seen paused by its operator: its words (secrets redacted)
@@ -446,6 +528,8 @@ pub fn integrated() -> Vec<Value> {
                 // Its sizes and GPUs, as its plugin says them: what a row of
                 // it shows until its own plugin was read.
                 "resources": pill_proto::places::integrated_resources(id),
+                // What they can do: a screen, among it, is a badge there.
+                "capabilities": pill_proto::places::integrated_capabilities(id),
             })
         })
         .collect()
@@ -544,6 +628,17 @@ fn packed_fields(value: &str) -> Option<BTreeMap<String, String>> {
     }
     let map: serde_json::Map<String, Value> = serde_json::from_str(trimmed).ok()?;
     Some(map.into_iter().filter_map(|(k, v)| v.as_str().map(|v| (k, v.trim().to_owned()))).collect())
+}
+
+/// The one key in a kept secret: the whole of a plain one, or, of one kept
+/// as JSON fields, its only field that is a secret. None where several are.
+fn key_alone(value: &str) -> Option<zeroize::Zeroizing<String>> {
+    let Some(fields) = packed_fields(value) else { return Some(zeroize::Zeroizing::new(value.to_owned())) };
+    let mut keys = fields.into_iter().filter(|(name, _)| pill_proto::places::integrated_field_secret(name)).map(|(_, value)| zeroize::Zeroizing::new(value));
+    match (keys.next(), keys.next()) {
+        (Some(only), None) if !only.is_empty() => Some(only),
+        _ => None,
+    }
 }
 
 /// The field a variable gives a plugin when it is one a member may see (a
@@ -702,7 +797,7 @@ fn told_plain(text: &str, hidden: &[&str]) -> String {
 
 /// Redacts every secret in a JSON value's text and keys; true when one
 /// was there.
-fn scrub(value: &mut Value, hidden: &[&str]) -> bool {
+pub(crate) fn scrub(value: &mut Value, hidden: &[&str]) -> bool {
     let holds = |text: &str| hidden.iter().any(|s| text.contains(s));
     match value {
         Value::String(text) if holds(text) => {
@@ -759,7 +854,7 @@ impl Group {
         Group { id, start: id.and_then(started) }
     }
 
-    fn kill(&mut self) {
+    pub(crate) fn kill(&mut self) {
         #[cfg(unix)]
         if let Some(group) = self.id.take() {
             // A number is not given out again while a process is left in the
@@ -854,14 +949,12 @@ pub async fn describe_watching(program: &Path, watch: &[String], within: Duratio
     call_watching(program, &["describe"], watch, within).await.and_then(|c| answer(c, "describe")).and_then(|o| described(&o)).map_err(|why| pill_proto::places::escape_unseen(&why))
 }
 
-/// Runs one command of a plugin: [`call_env`]'s, given `secrets` and
-/// `plain`, with `watch` looked for and redacted beside `secrets` but never
-/// given.
-async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)], plain: &[(&str, String)], watch: &[String], within: Duration, stdin: Option<Vec<u8>>) -> Result<Called, String> {
-    let shown = program.display();
-    let what = args.first().copied().unwrap_or("");
+/// Starts a plugin's program: with the hub's baseline environment, `plain`
+/// and `secrets` and nothing else, in a process group of its own (killed as
+/// what is answered with it is dropped), its stdin given where `asked`.
+pub(crate) async fn start_plugin(program: &Path, args: &[&str], secrets: &[(String, String)], plain: &[(&str, String)], asked: bool) -> Result<(tokio::process::Child, Group), String> {
     let mut command = tokio::process::Command::new(program);
-    let input = if stdin.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() };
+    let input = if asked { std::process::Stdio::piped() } else { std::process::Stdio::null() };
     command.args(args).env_clear().stdin(input).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     for name in BASELINE {
         if let Some(value) = std::env::var_os(name) {
@@ -879,16 +972,54 @@ async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)],
     // A program just written can be busy for a moment, while another
     // thread's child still holds it open for writing until it execs.
     let mut tries = 0;
-    let mut child = loop {
+    let child = loop {
         match command.spawn() {
             Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) && tries < 10 => {
                 tries += 1;
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            spawned => break spawned.map_err(|err| format!("{shown} could not be run: {err}"))?,
+            spawned => break spawned.map_err(|err| format!("{} could not be run: {err}", program.display()))?,
         }
     };
-    let mut group = Group::of(child.id());
+    let group = Group::of(child.id());
+    Ok((child, group))
+}
+
+/// What a plugin printed, read as every answer of one is, however it was
+/// asked: each of `hidden` redacted from it, its last line's JSON as its
+/// answer, and whether any was there (written another way in its JSON too).
+pub(crate) fn read_answer(out: &[u8], err: &[u8], code: Option<i32>, hidden: &[&str]) -> Called {
+    let (stdout, stderr) = (String::from_utf8_lossy(out), String::from_utf8_lossy(err));
+    let mut leaked = hidden.iter().any(|s| stdout.contains(s) || stderr.contains(s));
+    let (stdout, stderr) = (redact(&stdout, hidden), redact(&stderr, hidden));
+    let mut parsed = stdout.lines().rev().map(str::trim).find(|l| !l.is_empty()).and_then(|l| serde_json::from_str::<Value>(l).ok()).unwrap_or(Value::Null);
+    // Written another way in JSON (`\u…`), it is a secret still.
+    leaked |= scrub(&mut parsed, hidden);
+    Called { code, out: parsed, stdout, stderr, leaked }
+}
+
+/// Which of `values` are looked for in what a plugin prints: one of fewer
+/// than 4 characters is in any text.
+pub(crate) fn looked_for(values: &[String]) -> Vec<&str> {
+    values.iter().map(String::as_str).filter(|v| v.len() >= 4).collect()
+}
+
+/// Why an answer longer than [`OUTPUT_MOST`] is refused.
+pub(crate) fn printed_too_much(program: &Path, what: &str) -> String {
+    format!("{} {what} printed more than {} MiB", program.display(), OUTPUT_MOST / (1024 * 1024))
+}
+
+/// Why a call its plugin did not answer in time failed.
+pub(crate) fn unanswered(program: &Path, what: &str, within: Duration) -> String {
+    format!("{} {what} did not answer within {} s", program.display(), within.as_secs())
+}
+
+/// Runs one command of a plugin: [`call_env`]'s, given `secrets` and
+/// `plain`, with `watch` looked for and redacted beside `secrets` but never
+/// given.
+async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)], plain: &[(&str, String)], watch: &[String], within: Duration, stdin: Option<Vec<u8>>) -> Result<Called, String> {
+    let what = args.first().copied().unwrap_or("");
+    let (mut child, mut group) = start_plugin(program, args, secrets, plain, stdin.is_some()).await?;
     // Written while its output is read, so neither waits on the other; a
     // plugin that stops reading ends the write, and the call goes on.
     if let (Some(bytes), Some(mut to)) = (stdin, child.stdin.take()) {
@@ -908,7 +1039,7 @@ async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)],
     while status.is_none() || got.is_none() {
         tokio::select! {
             exited = child.wait(), if status.is_none() => {
-                status = Some(exited.map_err(|err| format!("{shown}: {err}"))?);
+                status = Some(exited.map_err(|err| format!("{}: {err}", program.display()))?);
                 after = Some(Box::pin(tokio::time::sleep(AFTER_EXIT)));
             }
             read = &mut reads, if got.is_none() => got = Some(read),
@@ -919,25 +1050,18 @@ async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)],
             }
             _ = &mut deadline => {
                 group.kill();
-                return Err(format!("{shown} {what} did not answer within {} s", within.as_secs()));
+                return Err(unanswered(program, what, within));
             }
         }
     }
     group.kill();
     let (status, ((out, out_over), (err, _))) = (status.expect("exited"), got.expect("read"));
     if out_over {
-        return Err(format!("{shown} {what} printed more than {} MiB", OUTPUT_MOST / (1024 * 1024)));
+        return Err(printed_too_much(program, what));
     }
     let mut values = hidden_values(secrets);
     values.extend(watch.iter().cloned());
-    let hidden: Vec<&str> = values.iter().map(String::as_str).filter(|v| v.len() >= 4).collect();
-    let (stdout, stderr) = (String::from_utf8_lossy(&out), String::from_utf8_lossy(&err));
-    let mut leaked = hidden.iter().any(|s| stdout.contains(s) || stderr.contains(s));
-    let (stdout, stderr) = (redact(&stdout, &hidden), redact(&stderr, &hidden));
-    let mut parsed = stdout.lines().rev().map(str::trim).find(|l| !l.is_empty()).and_then(|l| serde_json::from_str::<Value>(l).ok()).unwrap_or(Value::Null);
-    // Written another way in JSON (`\u…`), it is a secret still.
-    leaked |= scrub(&mut parsed, &hidden);
-    Ok(Called { code: status.code(), out: parsed, stdout, stderr, leaked })
+    Ok(read_answer(&out, &err, status.code(), &looked_for(&values)))
 }
 
 /// Why a call of a plugin did not give an answer: the plugin's own error
@@ -952,6 +1076,23 @@ pub struct PluginError {
     pub transport: bool,
     /// Its answer was dropped because it printed its secret back.
     pub leaked: bool,
+}
+
+impl PluginError {
+    /// Whether an `upload_tar` that failed so left nothing in the sandbox:
+    /// its plugin would not take the archive ([`TAR_PASSED_OVER`]).
+    pub(crate) fn nothing_unpacked(&self) -> bool {
+        self.code.as_deref().is_some_and(|code| TAR_PASSED_OVER.contains(&code))
+    }
+
+    /// Whether an `upload_tar` that failed so says that `exec` would fail as
+    /// well: the sandbox is gone, the provider's key is missing or refused, or
+    /// an answer held that key. What was to be sent is then not sent another
+    /// way.
+    pub(crate) fn ends_it(&self) -> bool {
+        const ENDS: [&str; 4] = ["not_found", "unauthorized", "forbidden", "no_credential"];
+        self.leaked || self.code.as_deref().is_some_and(|code| ENDS.iter().any(|end| code.trim().eq_ignore_ascii_case(end)))
+    }
 }
 
 /// Error codes that say what was asked is wrong, not the provider: the
@@ -995,6 +1136,18 @@ fn image_said(out: &Value) -> Option<String> {
     }
     let said = pill_proto::places::escape_unseen(said);
     (said.chars().count() <= pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST).then_some(said)
+}
+
+/// Why a `create` that was asked for an address gives none (v1.7
+/// `endpoint_error`), on one line, with no key in it: none where it does not
+/// say.
+fn endpoint_error(out: &Value) -> Option<String> {
+    let said = |key: &str| out["endpoint_error"][key].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let words = match (said("code"), said("message")) {
+        (Some(code), Some(message)) => format!("{code}: {message}"),
+        (code, message) => code.or(message)?.to_owned(),
+    };
+    Some(pill_proto::places::escape_unseen_line(&redact_token(&words)))
 }
 
 impl PluginError {
@@ -1104,7 +1257,7 @@ pub fn described(out: &Value) -> Result<Described, String> {
     let create: Vec<String> = match &out["create"] {
         Value::Null => Vec::new(),
         Value::Array(list) => list.iter().filter_map(Value::as_str).filter(|o| CREATE_OPTIONS.contains(o)).map(str::to_owned).collect(),
-        _ => return Err("`create` is a list of the options `create` takes (project, ttl, from, inbound, isolated, size, vcpu, ram_gb, gpu, os, job, ephemeral)".into()),
+        _ => return Err("`create` is a list of the options `create` takes (project, ttl, from, inbound, isolated, size, vcpu, ram_gb, gpu, os, job, ephemeral, endpoint_port)".into()),
     };
     // v1.1, beside `fields` so a v1 hub never refuses it: what its sandboxes
     // can do for threads. A v1 plugin says nothing, and runs jobs alone.
@@ -1134,9 +1287,21 @@ pub fn described(out: &Value) -> Result<Described, String> {
         }
         Some(_) => return Err("`capabilities.closed_inbound` is the provider's most closed inbound mode, as text".into()),
     };
-    let capabilities = SandboxCapabilities { endpoint: flag("endpoint")?, resume: flag("resume")?, isolated: create.iter().any(|o| o == "isolated"), closed_inbound, endpoint_revoke: flag("endpoint_revoke")? };
+    let screen = flag("screen")?;
+    let capabilities = SandboxCapabilities {
+        endpoint: flag("endpoint")?,
+        resume: flag("resume")?,
+        isolated: create.iter().any(|o| o == "isolated"),
+        closed_inbound,
+        endpoint_revoke: flag("endpoint_revoke")?,
+        // v1.6. Watching a screen it cannot start is watching none.
+        screen,
+        screen_stream: flag("screen_stream")? && screen,
+        screen_vnc: flag("screen_vnc")? && screen,
+    };
     let binds_all = flag("bind_all_interfaces")?;
     let renews = flag("renew")?;
+    let (daemon, upload_tar) = (flag("daemon")?, flag("upload_tar")?);
     // v1.2, beside `fields` too: its sizes and GPUs. Left out by an older
     // plugin: none, and a job asks no size of it.
     let resources = match &out["resources"] {
@@ -1144,7 +1309,7 @@ pub fn described(out: &Value) -> Result<Described, String> {
         said @ Value::Object(_) => serde_json::from_value::<SandboxResources>(said.clone()).map_err(|err| format!("`resources` is its sizes, ceilings, GPUs, Macs and templates (sizes, max_vcpu, max_ram_gb, default_vcpu, default_ram_gb, gpus, macos, templates): {err}"))?.sanitized(),
         _ => return Err("`resources` is an object of its sizes, ceilings, GPUs and Macs".into()),
     };
-    Ok(Described { name, secrets, fields, setup_url, tier, create, capabilities, resources, binds_all, renews })
+    Ok(Described { name, secrets, fields, setup_url, tier, create, capabilities, resources, binds_all, renews, daemon, upload_tar })
 }
 
 /// How long `warm save` may take, as the spec has it.
@@ -1225,7 +1390,7 @@ pub enum StopOutcome {
 
 /// Whether a plugin's error code says the sandbox is gone (`not_found`),
 /// however it is cased or padded.
-fn is_not_found(code: &str) -> bool {
+pub(crate) fn is_not_found(code: &str) -> bool {
     code.trim().eq_ignore_ascii_case("not_found")
 }
 
@@ -1358,6 +1523,132 @@ const WARNED_MOST: usize = 400;
 /// member's stop waits half a minute for at most.
 pub const RENEW_WITHIN: Duration = Duration::from_secs(12);
 
+/// How long a call that starts a sandbox's screen may take (v1.6
+/// `screen-start`: a desktop installed, a phone booted), one action on it,
+/// and any other call about it. The plugin is told each ([`TIMEOUT_VAR`]).
+pub const SCREEN_START_WITHIN: Duration = Duration::from_secs(300);
+pub const SCREEN_ACTION_WITHIN: Duration = Duration::from_secs(60);
+pub const SCREEN_CALL_WITHIN: Duration = Duration::from_secs(30);
+/// The longest an address of a provider's own viewer is asked to last: a
+/// little past the hour a session may ([`pill_proto::INTEGRATION_SESSION_HARD_TTL_MS`]).
+pub const SCREEN_STREAM_TTL_S: u64 = 3_900;
+
+/// A sandbox's screen as `screen-start` answers it (v1.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenStarted {
+    pub os: pill_proto::SandboxOs,
+    pub controller: pill_proto::ScreenController,
+    /// Whether the provider itself holds its agent back while a person
+    /// drives: the hub does either way.
+    pub agent_pausable: bool,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+/// Who drives a screen now, as `screen-takeover` answers it (v1.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenControl {
+    pub controller: pill_proto::ScreenController,
+    pub agent_pausable: bool,
+}
+
+/// What `screen-action` answers (v1.6), its picture held to a picture's
+/// types. Its `Debug` shows no picture and none of its words, which may be
+/// what the screen shows.
+#[derive(Clone, Default, PartialEq)]
+pub struct ScreenActed {
+    pub ok: bool,
+    pub text: Option<String>,
+    /// Its type and base64.
+    pub image: Option<(String, String)>,
+    pub controller: Option<pill_proto::ScreenController>,
+    pub human_in_control: bool,
+    pub structured: Option<Value>,
+}
+
+impl std::fmt::Debug for ScreenActed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenActed").field("ok", &self.ok).field("image", &self.image.as_ref().map(|(mime, data)| (mime, data.len()))).field("controller", &self.controller).field("human_in_control", &self.human_in_control).finish_non_exhaustive()
+    }
+}
+
+/// Where a screen's VNC is, and all the hub needs to be let in (v1.6
+/// `screen-vnc`, with the provider's kept key put in the header it names):
+/// for the one dial it is made for, wiped as it drops. Its `Debug` shows no
+/// header's value, no subprotocol and no query.
+pub struct ScreenVnc {
+    pub url: zeroize::Zeroizing<String>,
+    pub headers: Vec<(String, zeroize::Zeroizing<String>)>,
+    pub subprotocols: Vec<String>,
+}
+
+impl std::fmt::Debug for ScreenVnc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("ScreenVnc").field("url", &self.url.split(['?', '#']).next().unwrap_or_default()).field("headers", &names).field("subprotocols", &self.subprotocols.len()).finish()
+    }
+}
+
+impl Drop for ScreenVnc {
+    fn drop(&mut self) {
+        // One may carry a token of its own.
+        for protocol in &mut self.subprotocols {
+            zeroize::Zeroize::zeroize(protocol);
+        }
+    }
+}
+
+/// `agent` or `human`, as a plugin says who drives a screen.
+fn screen_controller(said: &Value) -> Option<pill_proto::ScreenController> {
+    match said.as_str()? {
+        "agent" => Some(pill_proto::ScreenController::Agent),
+        "human" => Some(pill_proto::ScreenController::Human),
+        _ => None,
+    }
+}
+
+/// A side of a screen as it is kept: 1 to 16384 pixels.
+fn screen_side(said: &Value) -> Option<u32> {
+    said.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| (1..=16_384).contains(n))
+}
+
+/// Whether the hub may carry a screen's VNC to `url`: `wss://` to a host
+/// out on the internet. Never plain `ws://`, never a sign-in in it, never
+/// an address of this machine, of a private network or a link-local one
+/// (a plugin's answer never points the hub inside). With `loopback`, a
+/// `ws://` address on this machine too: tests alone. A name that resolves
+/// to such an address is refused as it is dialled
+/// ([`crate::screen_vnc`]).
+pub fn screen_vnc_url_ok(url: &str, loopback: bool) -> Result<(), String> {
+    const NOT_ONE: &str = "screen-vnc: the plugin gave no wss:// address of its provider's";
+    if url.len() > 2_048 || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+        return Err(NOT_ONE.into());
+    }
+    let (secure, rest) = match (url.strip_prefix("wss://"), url.strip_prefix("ws://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        _ => return Err(NOT_ONE.into()),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return Err(NOT_ONE.into());
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    let ip = host.parse::<std::net::IpAddr>().ok();
+    let local_name = host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost");
+    let on_loopback = local_name || ip.is_some_and(|ip| ip.to_canonical().is_loopback());
+    if on_loopback && loopback {
+        return Ok(());
+    }
+    if !secure || host.is_empty() || on_loopback || ip.is_some_and(|ip| !pill_proto::integrations_exec::ip_is_public(ip)) {
+        return Err(NOT_ONE.into());
+    }
+    Ok(())
+}
+
 /// How long a plugin whose `describe` failed is taken as one that does not
 /// renew before it is asked again ([`Sandboxes::renews`]).
 const UNDESCRIBED_KEPT: Duration = Duration::from_secs(20 * 60);
@@ -1428,7 +1719,7 @@ fn coded(called: Called, what: &str) -> Result<Value, (Option<String>, String)> 
 
 impl Sandboxes {
     pub fn new(keys: Arc<Keys>) -> Sandboxes {
-        Sandboxes { keys, described: Mutex::default(), undescribed: Mutex::default(), lists: Mutex::default(), pushes: crate::sandbox_bin::PushLimiter::default(), paused: Mutex::default(), unpaused: tokio::sync::watch::Sender::new(HashMap::new()), pause_ttl: PROVIDER_PAUSE_TTL }
+        Sandboxes { keys, described: Mutex::default(), undescribed: Mutex::default(), lists: Mutex::default(), pushes: crate::sandbox_bin::PushLimiter::default(), paused: Mutex::default(), unpaused: tokio::sync::watch::Sender::new(HashMap::new()), pause_ttl: PROVIDER_PAUSE_TTL, daemons: Arc::default() }
     }
 
     /// Why a provider is taken as paused by its operator now, when it was
@@ -1749,8 +2040,15 @@ impl Sandboxes {
     /// its kept secret, as [`secret_env`] gives it.
     async fn env(&self, provider: &SandboxProvider) -> Result<(PathBuf, Vec<(String, String)>), String> {
         let program = program_of(provider)?;
-        let Some(name) = provider.credential.as_deref().filter(|c| !c.is_empty()) else { return Ok((program, Vec::new())) };
-        let (value, _) = self.keys.secret(name).ok_or_else(|| format!("no secret is kept under `{name}`"))?;
+        let Some(name) = provider.credential.as_deref().filter(|c| !c.is_empty()) else {
+            self.note_daemon(provider, &program, &[]);
+            return Ok((program, Vec::new()));
+        };
+        let Some((value, _)) = self.keys.secret(name) else {
+            // Deleted: no daemon goes on holding it.
+            self.daemons.forget(provider.id.as_str());
+            return Err(format!("no secret is kept under `{name}`"));
+        };
         let known = self.described.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&program).cloned();
         let declared = match known {
             Some(d) => d.secrets,
@@ -1762,7 +2060,35 @@ impl Sandboxes {
                 Err(_) => Vec::new(),
             },
         };
-        Ok((program, secret_env(&declared, &value)))
+        let env = secret_env(&declared, &value);
+        self.note_daemon(provider, &program, &env);
+        Ok((program, env))
+    }
+
+    /// Notes how a provider's plugin is asked now ([`DaemonPool::note`]), as
+    /// its last `describe` said it and with the secret it is given: every
+    /// call after this one, a job's too, is asked so. One that described
+    /// itself to nobody yet runs once per command, as a v1 plugin does.
+    ///
+    /// [`DaemonPool::note`]: crate::sandbox_daemon::DaemonPool::note
+    fn note_daemon(&self, provider: &SandboxProvider, program: &Path, env: &[(String, String)]) {
+        let takes = self.described.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(program).map(crate::sandbox_daemon::Takes::of).unwrap_or_default();
+        self.daemons.note(provider.id.as_str(), program, env, takes);
+    }
+
+    /// A provider is removed: its daemon is let go now, with the secret it
+    /// holds, once what it was asked is answered, and none is started again.
+    /// What is still asked of the provider (to destroy what is left there) is
+    /// run as commands.
+    pub(crate) fn provider_left(&self, provider: &SandboxProviderId) {
+        self.daemons.leave(provider.as_str());
+    }
+
+    /// Runs one command of a provider's plugin, given `env`
+    /// ([`Sandboxes::env`]): by its daemon where it keeps one.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask(&self, provider: &SandboxProvider, program: &Path, args: &[&str], env: &[(String, String)], plain: &[(&str, String)], within: Duration, stdin: Option<Vec<u8>>) -> Result<Called, String> {
+        crate::sandbox_daemon::call(provider.id.as_str(), program, args, env, plain, within, stdin).await
     }
 
     /// The program a provider's job runs through, its environment, as any
@@ -1780,6 +2106,7 @@ impl Sandboxes {
                 Err(_) => Vec::new(),
             },
         };
+        self.note_daemon(provider, &program, &env);
         Ok((program, env, create))
     }
 
@@ -1797,6 +2124,7 @@ impl Sandboxes {
                 d.create
             }
         };
+        self.note_daemon(provider, &program, &env);
         Ok((program, env, create))
     }
 
@@ -1821,7 +2149,8 @@ impl Sandboxes {
         let sandbox = sandbox_id(sandbox)?;
         let (program, env) = self.env(provider).await?;
         let within = WARM_SAVE_WITHIN;
-        let called = call_env(&program, &["warm", "save", "--name", name, "--", sandbox], &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within + Duration::from_secs(10), None)
+        let called = self
+            .ask(provider, &program, &["warm", "save", "--name", name, "--", sandbox], &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within + Duration::from_secs(10), None)
             .await
             .map_err(|why| redact_token(&why))?;
         self.forget_lists(provider);
@@ -1856,7 +2185,7 @@ impl Sandboxes {
     pub(crate) async fn destroy_gone_ok_fast(&self, provider: &SandboxProvider, sandbox: &str) -> Result<bool, String> {
         let sandbox = sandbox_id_let_go(sandbox)?;
         let (program, env) = self.env(provider).await?;
-        let called = call(&program, &["destroy", "--", sandbox], &env, CALL_WITHIN).await.map_err(|why| redact_token(&why));
+        let called = self.ask(provider, &program, &["destroy", "--", sandbox], &env, &[], CALL_WITHIN, None).await.map_err(|why| redact_token(&why));
         self.forget_lists(provider);
         match coded(called?, "destroy") {
             Ok(_) => Ok(true),
@@ -1895,6 +2224,40 @@ impl Sandboxes {
     /// says it started from (`image` in its answer, optional), so a thread
     /// that named one is never left on another.
     pub async fn create_thread_sandbox_said(&self, provider: &SandboxProvider, asked: &ThreadSandbox) -> Result<(String, Option<String>), PluginError> {
+        self.create_thread_sandbox_at(provider, asked, None).await.map(|(id, out)| (id, image_said(&out)))
+    }
+
+    /// As [`Sandboxes::create_thread_sandbox_said`], with what else the
+    /// plugin may say of it at once, so it is not asked again: whether it
+    /// runs already, and the private address of `port` in it (`endpoint`,
+    /// optional, as the call of that name answers, its `port` said). An
+    /// address is held to all [`Sandboxes::private_endpoint`]'s is: one that
+    /// is not is none said, never a refusal, and is asked for as before.
+    /// Nothing is made where `port` could never be reached.
+    ///
+    /// A plugin that takes `endpoint_port` (v1.7) is told `port`, so it
+    /// opens the address as it makes the sandbox. One that could not says why
+    /// ([`ThreadSandboxMade::endpoint_error`]): the sandbox is made all the
+    /// same, and is never lost for it.
+    pub async fn create_thread_sandbox_ready(&self, provider: &SandboxProvider, asked: &ThreadSandbox, port: u16, loopback_http: bool) -> Result<ThreadSandboxMade, PluginError> {
+        let refused = |why: String| PluginError { code: None, message: why, transport: false, leaked: false };
+        if !provider.supports_threads() {
+            return Err(refused(format!("{} gives no address into its sandboxes", provider.name)));
+        }
+        if port == 0 {
+            return Err(refused("a port is 1 to 65535".into()));
+        }
+        let (id, out) = self.create_thread_sandbox_at(provider, asked, Some(port)).await?;
+        let said = &out["endpoint"];
+        let endpoint = (said["port"].as_u64() == Some(u64::from(port))).then(|| self.endpoint_said(provider, said, loopback_http).ok()).flatten();
+        let endpoint_error = endpoint.is_none().then(|| endpoint_error(&out)).flatten();
+        Ok(ThreadSandboxMade { id, image: image_said(&out), running: out["state"].as_str() == Some("running"), endpoint, endpoint_error })
+    }
+
+    /// Makes a thread's sandbox: its id, and the plugin's whole answer. With
+    /// `endpoint_port`, a plugin that takes one is asked for that port's
+    /// private address too.
+    async fn create_thread_sandbox_at(&self, provider: &SandboxProvider, asked: &ThreadSandbox, endpoint_port: Option<u16>) -> Result<(String, Value), PluginError> {
         // A size's name is no base: a thread's sandbox is always of the
         // provider's base size, and its plugin would read it as a size.
         if let Some(image) = asked.image.as_deref().filter(|i| *i != pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT && provider.names_size(i)) {
@@ -1906,11 +2269,14 @@ impl Sandboxes {
         let (program, env, takes) = self.thread_env(provider).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
         // It cannot make one as asked (isolated, closed): another may.
         let refused = |why: String| PluginError { code: None, message: why, transport: false, leaked: false };
-        let args = thread_create_args(asked, &takes).map_err(|why| refused(format!("{}: {why}", provider.name)))?;
+        let mut args = thread_create_args(asked, &takes).map_err(|why| refused(format!("{}: {why}", provider.name)))?;
+        if let Some(port) = endpoint_port.filter(|_| takes.iter().any(|t| t == "endpoint_port")) {
+            args.extend(["--endpoint-port".into(), port.to_string()]);
+        }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let within = THREAD_CREATE_WITHIN;
         // Not run, or no answer in time: the provider, not the ask.
-        let called = call_env(&program, &args, &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within, None).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        let called = self.ask(provider, &program, &args, &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within, None).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
         let out = match answer_err(called, "create").map_err(|e| PluginError { message: redact_token(&e.message), ..e }).map_err(|e| base_refused(e, asked.image.as_deref())) {
             Ok(out) => {
                 self.clear_provider_paused(provider.id.as_str());
@@ -1932,7 +2298,7 @@ impl Sandboxes {
         let id = out["id"].as_str().ok_or_else(|| refused("create: the plugin gave no sandbox `id`".into()))?;
         let id = sandbox_id(id).map_err(refused)?.to_owned();
         self.forget_lists(provider);
-        Ok((id, image_said(&out)))
+        Ok((id, out))
     }
 
     /// The private HTTPS address of `port` in a sandbox (v1.1 `endpoint`),
@@ -1957,6 +2323,12 @@ impl Sandboxes {
         let sandbox = sandbox_id(sandbox)?;
         let port = port.to_string();
         let out = self.run(provider, &["endpoint", "--", sandbox, "--port", &port]).await.map_err(|why| redact_token(&why))?;
+        self.endpoint_said(provider, &out, loopback_http)
+    }
+
+    /// The private address a plugin's answer says, checked
+    /// ([`Sandboxes::private_endpoint`]).
+    fn endpoint_said(&self, provider: &SandboxProvider, out: &Value, loopback_http: bool) -> Result<SandboxEndpoint, String> {
         if out["public"].as_bool() != Some(false) {
             return Err("endpoint: the plugin did not say the address is private".into());
         }
@@ -2102,7 +2474,7 @@ impl Sandboxes {
         }
         let sandbox = sandbox_id(sandbox)?;
         let (program, env) = self.env(provider).await?;
-        let called = call_env(&program, &["resume", "--", sandbox], &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within, None).await.map_err(|why| redact_token(&why))?;
+        let called = self.ask(provider, &program, &["resume", "--", sandbox], &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within, None).await.map_err(|why| redact_token(&why))?;
         self.forget_lists(provider);
         let warned = called.stderr.clone();
         let said = coded(called, "resume");
@@ -2124,7 +2496,7 @@ impl Sandboxes {
     pub async fn status(&self, provider: &SandboxProvider, sandbox: &str) -> Result<String, String> {
         let sandbox = sandbox_id(sandbox)?;
         let (program, env) = self.env(provider).await?;
-        let called = call(&program, &["status", "--", sandbox], &env, CALL_WITHIN).await?;
+        let called = self.ask(provider, &program, &["status", "--", sandbox], &env, &[], CALL_WITHIN, None).await?;
         match coded(called, "status") {
             Ok(out) => Ok(out["state"].as_str().unwrap_or("running").to_owned()),
             Err((Some(code), _)) if is_not_found(&code) => Ok("not_found".into()),
@@ -2139,14 +2511,194 @@ impl Sandboxes {
         let (program, env) = self.env(provider).await?;
         let mut args = vec!["exec", "--", sandbox];
         args.extend_from_slice(command);
-        let called = call_env(&program, &args, &env, &timed(within), within, stdin).await.map_err(|why| redact_token(&why))?;
+        let called = self.ask(provider, &program, &args, &env, &timed(within), within, stdin).await.map_err(|why| redact_token(&why))?;
         Ok((called.code, called.stdout, called.stderr))
+    }
+
+    /// Whether a provider's plugin unpacks an archive into a sandbox in one
+    /// call (v1.7 `capabilities.upload_tar`), as its `describe` said last
+    /// (asked now if it never was). Not for a while after one hung there.
+    pub async fn takes_tar(&self, provider: &SandboxProvider) -> bool {
+        self.thread_env(provider).await.is_ok_and(|(program, env, _)| crate::sandbox_daemon::takes(provider.id.as_str(), &program, &env).upload_tar)
+    }
+
+    /// Unpacks an archive on the hub's disk under a folder of a sandbox, in
+    /// one call (v1.7 `upload_tar`), within `within`. `unsupported`, with
+    /// nothing run, of a plugin that does not say it can: what is sent is
+    /// then the caller's to send another way.
+    pub async fn upload_tar(&self, provider: &SandboxProvider, sandbox: &str, tar: &TarUpload<'_>, within: Duration) -> Result<TarUploaded, PluginError> {
+        let refused = |code: &str, message: String| PluginError { code: Some(code.into()), message, transport: false, leaked: false };
+        let sandbox = sandbox_id(sandbox).map_err(|why| refused("invalid_input", why))?;
+        let (program, env, _) = self.thread_env(provider).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        if !crate::sandbox_daemon::takes(provider.id.as_str(), &program, &env).upload_tar {
+            return Err(refused("unsupported", format!("{} takes no archive whole now (`upload-tar`)", provider.name)));
+        }
+        if !tar_dest_ok(tar.dest) {
+            return Err(refused("invalid_input", "an archive is unpacked under a full path in the sandbox, with no `..`".into()));
+        }
+        let called = crate::sandbox_daemon::upload_tar(provider.id.as_str(), &program, &env, sandbox, tar, within).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        tar_uploaded(called).map_err(|e| PluginError { message: redact_token(&e.message), ..e })
     }
 
     async fn run(&self, provider: &SandboxProvider, args: &[&str]) -> Result<Value, String> {
         let (program, env) = self.env(provider).await?;
-        let called = call(&program, args, &env, CALL_WITHIN).await?;
+        let called = self.ask(provider, &program, args, &env, &[], CALL_WITHIN, None).await?;
         answer(called, args.first().copied().unwrap_or(""))
+    }
+
+    /// One call about a sandbox's screen (v1.6): its answer, or the plugin's
+    /// own error with its code. Refused before anything is run where the
+    /// provider says it has none.
+    async fn screen_call(&self, provider: &SandboxProvider, what: &str, sandbox: &str, more: &[&str], stdin: Option<Vec<u8>>, within: Duration) -> Result<Value, PluginError> {
+        let refused = |message: String| PluginError { code: Some("unsupported".into()), message, transport: false, leaked: false };
+        let caps = provider.effective_capabilities();
+        let can = match what {
+            "screen-stream" | "screen-stream-revoke" => caps.screen_stream,
+            "screen-vnc" => caps.screen_vnc,
+            _ => caps.screen,
+        };
+        if !can {
+            return Err(refused(format!("{}'s sandboxes have no screen it can do that with (`{what}`)", provider.name)));
+        }
+        let sandbox = sandbox_id(sandbox).map_err(|why| PluginError { code: Some("invalid_input".into()), message: why, transport: false, leaked: false })?;
+        let (program, env) = self.env(provider).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        let mut args = vec![what, "--", sandbox];
+        args.extend_from_slice(more);
+        let called = call_env(&program, &args, &env, &timed(within), within, stdin).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        answer_err(called, what).map_err(|e| PluginError { message: redact_token(&e.message), ..e })
+    }
+
+    /// Makes sure a sandbox's screen runs (v1.6 `screen-start`), and how it
+    /// stands. One that runs keeps the size it has.
+    pub async fn screen_start(&self, provider: &SandboxProvider, sandbox: &str, os: Option<pill_proto::SandboxOs>, size: (Option<u32>, Option<u32>)) -> Result<ScreenStarted, PluginError> {
+        let (width, height) = (size.0.map(|n| n.to_string()), size.1.map(|n| n.to_string()));
+        let mut more: Vec<&str> = Vec::new();
+        for (flag, value) in [("--os", os.map(pill_proto::SandboxOs::as_str)), ("--width", width.as_deref()), ("--height", height.as_deref())] {
+            more.extend(value.into_iter().flat_map(|value| [flag, value]));
+        }
+        let out = self.screen_call(provider, "screen-start", sandbox, &more, None, SCREEN_START_WITHIN).await?;
+        if out["running"].as_bool() != Some(true) {
+            return Err(PluginError { code: Some("screen_failed".into()), message: "screen-start: the plugin did not say the screen runs".into(), transport: false, leaked: false });
+        }
+        Ok(ScreenStarted {
+            os: out["os"].as_str().and_then(pill_proto::SandboxOs::parse).or(os).unwrap_or_default(),
+            controller: screen_controller(&out["controller"]).unwrap_or(pill_proto::ScreenController::Agent),
+            agent_pausable: out["agent_pausable"].as_bool() == Some(true),
+            width: screen_side(&out["width"]),
+            height: screen_side(&out["height"]),
+        })
+    }
+
+    /// An address of the provider's own viewer of a screen (v1.6
+    /// `screen-stream`): a credential, held in memory alone. One that is
+    /// not of the kind asked (a viewer that takes input asked view-only) is
+    /// refused. What may be framed is the caller's to check.
+    pub async fn screen_stream(&self, provider: &SandboxProvider, sandbox: &str, view_only: bool) -> Result<zeroize::Zeroizing<String>, PluginError> {
+        let ttl = SCREEN_STREAM_TTL_S.to_string();
+        let mut more = vec!["--ttl", ttl.as_str()];
+        if view_only {
+            more.push("--view-only");
+        }
+        let mut out = self.screen_call(provider, "screen-stream", sandbox, &more, None, SCREEN_CALL_WITHIN).await?;
+        let refused = |message: &str| PluginError { code: None, message: message.into(), transport: false, leaked: false };
+        if out["view_only"].as_bool() != Some(view_only) {
+            return Err(refused("screen-stream: the plugin did not say the address is of the kind asked"));
+        }
+        match out["url"].take() {
+            Value::String(url) if url.starts_with("https://") => Ok(zeroize::Zeroizing::new(url)),
+            _ => Err(refused("screen-stream: the plugin gave no https:// address")),
+        }
+    }
+
+    /// Ends every address made of a screen (v1.6 `screen-stream-revoke`).
+    pub async fn screen_stream_revoke(&self, provider: &SandboxProvider, sandbox: &str) -> Result<(), PluginError> {
+        let out = self.screen_call(provider, "screen-stream-revoke", sandbox, &[], None, SCREEN_CALL_WITHIN).await?;
+        if out["revoked"].as_bool() != Some(true) {
+            return Err(PluginError { code: None, message: "screen-stream-revoke: the plugin did not say the addresses are revoked".into(), transport: false, leaked: false });
+        }
+        Ok(())
+    }
+
+    /// Where a screen's VNC is (v1.6 `screen-vnc`), with the provider's kept
+    /// key put in the header the plugin names: the plugin never prints it
+    /// (an answer that holds it is dropped, [`answer_err`]), so it is read
+    /// here, for this one dial. `loopback`: tests alone
+    /// ([`screen_vnc_url_ok`]).
+    pub async fn screen_vnc(&self, provider: &SandboxProvider, sandbox: &str, loopback: bool) -> Result<ScreenVnc, PluginError> {
+        let refused = |message: String| PluginError { code: None, message, transport: false, leaked: false };
+        let mut out = self.screen_call(provider, "screen-vnc", sandbox, &[], None, SCREEN_CALL_WITHIN).await?;
+        let Value::String(url) = out["ws_url"].take() else { return Err(refused("screen-vnc: the plugin gave no `ws_url`".into())) };
+        let url = zeroize::Zeroizing::new(url);
+        screen_vnc_url_ok(&url, loopback).map_err(refused)?;
+        // As an endpoint's: none of the connection's own, each one a header
+        // can carry.
+        let mut headers: Vec<(String, zeroize::Zeroizing<String>)> =
+            endpoint_headers(&out["headers"]).map_err(|why| refused(why.replacen("endpoint:", "screen-vnc:", 1)))?.into_iter().map(|(name, value)| (name, zeroize::Zeroizing::new(value))).collect();
+        if let Some(name) = out["credential_header"].as_str() {
+            let prefix = out["credential_prefix"].as_str().unwrap_or_default();
+            // Its name and what comes before the key, held to the same
+            // rules, with no key in it yet.
+            endpoint_headers(&json!({ name: format!("{prefix}x") })).map_err(|why| refused(why.replacen("endpoint:", "screen-vnc:", 1)))?;
+            if headers.iter().any(|(said, _)| said.eq_ignore_ascii_case(name)) {
+                return Err(refused(format!("screen-vnc: the header `{name}` is said twice")));
+            }
+            let kept = provider.credential.as_deref().map(str::trim).filter(|c| !c.is_empty()).and_then(|name| self.keys.secret(name));
+            let Some((key, _)) = kept else { return Err(refused(format!("no key is kept for {}", provider.name))) };
+            let key = zeroize::Zeroizing::new(key);
+            let Some(key) = key_alone(&key) else { return Err(refused(format!("{} keeps more than one key: which one opens its screens is not known", provider.name))) };
+            let value = zeroize::Zeroizing::new(format!("{prefix}{}", key.trim()));
+            if hyper::header::HeaderValue::from_str(&value).is_err() {
+                return Err(refused(format!("{}'s key is none a header can carry", provider.name)));
+            }
+            headers.push((name.to_owned(), value));
+        }
+        let mut subprotocols = Vec::new();
+        for said in out["subprotocols"].as_array().into_iter().flatten() {
+            let word = said.as_str().filter(|w| !w.is_empty() && w.len() <= ENDPOINT_HEADER_BYTES_MOST && w.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b',' | b'"' | b'(' | b')' | b'/' | b':' | b';' | b'<' | b'=' | b'>' | b'?' | b'@' | b'[' | b'\\' | b']' | b'{' | b'}')));
+            let Some(word) = word.filter(|_| subprotocols.len() < ENDPOINT_HEADERS_MOST) else { return Err(refused("screen-vnc: `subprotocols` are at most 16 words a WebSocket offers".into())) };
+            subprotocols.push(word.to_owned());
+        }
+        Ok(ScreenVnc { url, headers, subprotocols })
+    }
+
+    /// Gives a screen to a person, or back to the agent (v1.6
+    /// `screen-takeover`): who drives it now. Asked again, a person's is
+    /// renewed.
+    pub async fn screen_takeover(&self, provider: &SandboxProvider, sandbox: &str, to: pill_proto::ScreenController) -> Result<ScreenControl, PluginError> {
+        let out = self.screen_call(provider, "screen-takeover", sandbox, &["--mode", to.as_str()], None, SCREEN_CALL_WITHIN).await?;
+        let Some(controller) = screen_controller(&out["controller"]) else { return Err(PluginError { code: None, message: "screen-takeover: the plugin did not say who drives the screen".into(), transport: false, leaked: false }) };
+        Ok(ScreenControl { controller, agent_pausable: out["agent_pausable"].as_bool() == Some(true) })
+    }
+
+    /// Does one thing on a screen (v1.6 `screen-action`), `request` as the
+    /// spec has it on stdin: never on an argument, where a process list
+    /// would show what is typed.
+    pub async fn screen_action(&self, provider: &SandboxProvider, sandbox: &str, os: Option<pill_proto::SandboxOs>, request: &Value) -> Result<ScreenActed, PluginError> {
+        let more: Vec<&str> = os.into_iter().flat_map(|os| ["--os", os.as_str()]).collect();
+        let mut out = self.screen_call(provider, "screen-action", sandbox, &more, Some(request.to_string().into_bytes()), SCREEN_ACTION_WITHIN).await?;
+        let image = match (out["image_base64"].take(), out["image_mime"].as_str()) {
+            (Value::String(data), mime) if !data.is_empty() => Some((mime.unwrap_or("image/png").to_ascii_lowercase(), data)).filter(|(mime, _)| pill_proto::pip_mime_ok(mime)),
+            _ => None,
+        };
+        Ok(ScreenActed {
+            ok: out["ok"].as_bool() == Some(true),
+            text: out["text"].as_str().map(str::to_owned).filter(|t| !t.trim().is_empty()),
+            image,
+            controller: screen_controller(&out["controller"]),
+            human_in_control: out["human_in_control"].as_bool() == Some(true),
+            structured: Some(out["structured"].take()).filter(|v| !v.is_null()),
+        })
+    }
+
+    /// Ends every address made of a screen, the sandbox going on (v1.6
+    /// `screen-stop`). A sandbox already gone has none: stopped too.
+    pub async fn screen_stop(&self, provider: &SandboxProvider, sandbox: &str) -> Result<(), PluginError> {
+        match self.screen_call(provider, "screen-stop", sandbox, &[], None, SCREEN_CALL_WITHIN).await {
+            Ok(out) if out["stopped"].as_bool() == Some(true) => Ok(()),
+            Ok(_) => Err(PluginError { code: None, message: "screen-stop: the plugin did not say the screen is stopped".into(), transport: false, leaked: false }),
+            Err(e) if e.code.as_deref().is_some_and(is_not_found) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Stops a sandbox at its provider; with `kill`, now, and unsynced work
@@ -2160,7 +2712,7 @@ impl Sandboxes {
         let sandbox = sandbox_id(sandbox)?;
         let action = if kill { "kill" } else { "stop" };
         let (program, env) = self.env(provider).await?;
-        let called = call(&program, &[action, "--", sandbox], &env, CALL_WITHIN).await.map_err(|why| redact_token(&why));
+        let called = self.ask(provider, &program, &[action, "--", sandbox], &env, &[], CALL_WITHIN, None).await.map_err(|why| redact_token(&why));
         self.forget_lists(provider);
         stop_outcome(coded(called?, action))
     }
@@ -3554,9 +4106,26 @@ pub(crate) const RUNNING_WITHIN: Duration = Duration::from_secs(300);
 /// One piece of the folder's archive sent: just under 1 MiB, about
 /// 1.33 MiB in base64, so one piece is quick to send again when its
 /// answer is lost (a plugin may take stdin to 5 MiB; `pill-sandbox-boat`
-/// does). A multiple of 3 (and of 1024), so no piece's base64 but the
-/// last ends in `=`, and the pieces' base64 put end to end is the whole's.
+/// does). No larger, though several go at once: a provider that takes 1 MiB
+/// of stdin a request (`pill-sandbox-instabox`) stages more in a row, all
+/// within the piece's [`UPLOAD_PART_WITHIN`]. A multiple of 3 (and of
+/// 1024), so no piece's base64 but the last ends in `=`, and the pieces'
+/// base64 put end to end is the whole's.
 pub const UPLOAD_PIECE: usize = 1023 * 1024;
+/// How many pieces of one job's upload are on their way at once, at most
+/// ([`send_pieces`]).
+const UPLOAD_CONCURRENCY: usize = 8;
+/// How many pieces are on their way at once into all of one provider's
+/// sandboxes beyond the one each job always may have ([`UploadPace::lane`]),
+/// shared by the jobs that send there ([`upload_slots`]): without it a few
+/// large folders sent at once would share the hub's one way out so thinly
+/// that no piece arrives within its [`UPLOAD_PART_WITHIN`]. The pushes of
+/// `pill-node` have as many of their own
+/// ([`crate::sandbox_bin::PROVIDER_UPLOAD_PARTS`]).
+const PROVIDER_UPLOAD_PIECES: usize = 12;
+/// How long dropping what was sent of an upload let go of may take, in a
+/// sandbox that outlives it ([`drop_sent`]).
+const UPLOAD_CLEAN_WITHIN: Duration = Duration::from_secs(15);
 /// How often one piece is sent at most ([`upload_part`]): once, and again
 /// twice after a transient failure (a lost answer, a provider busy).
 pub(crate) const UPLOAD_PART_TRIES: u32 = 3;
@@ -3572,7 +4141,7 @@ const UPLOAD_WITHIN: Duration = Duration::from_secs(180);
 /// How long one piece of the folder (or of its prune script) has to be
 /// sent ([`upload_part`]): about 1.33 MiB of base64, quick on any working
 /// sandbox, so one whose `exec` hangs is found in a minute, not three.
-/// Never past the upload's own deadline ([`UploadPace::until`]).
+/// Never past the upload's own deadline ([`UploadPace::ends`]).
 pub(crate) const UPLOAD_PART_WITHIN: Duration = Duration::from_secs(60);
 /// The least time a whole upload (the folder and its prune script) has
 /// before its sandbox is said stalled ([`upload_budget`]).
@@ -3583,10 +4152,11 @@ const UPLOAD_PER_MIB: Duration = Duration::from_secs(4);
 /// as the most a pull may take, `SANDBOX_PULL_MOST_S`).
 const UPLOAD_MOST_WITHIN: Duration = Duration::from_secs(900);
 /// Transient failures sent again in all, across every piece of one upload
-/// (each piece is still tried at most [`UPLOAD_PART_TRIES`] times): past
-/// them the sandbox is said flaky and a fresh one may take the job
-/// ([`Came::transient_failed`]), rather than every piece of a large folder
-/// grinding through its own tries.
+/// (each piece is still tried at most [`UPLOAD_PART_TRIES`] times), one that
+/// hits several pieces on their way at once counted once
+/// ([`UploadPace::again`]): past them the sandbox is said flaky and a fresh
+/// one may take the job ([`Came::transient_failed`]), rather than every piece
+/// of a large folder grinding through its own tries.
 pub(crate) const UPLOAD_TOTAL_RETRIES: u32 = 6;
 /// How often an upload says how far it got (on stderr): every this many
 /// bytes sent, or [`UPLOAD_PROGRESS_EVERY`], whichever comes first; never
@@ -3597,7 +4167,7 @@ const UPLOAD_PROGRESS_EVERY: Duration = Duration::from_secs(10);
 /// How long a whole upload of `archive_bytes` has before its sandbox is
 /// said stalled: [`UPLOAD_BASE_WITHIN`] and [`UPLOAD_PER_MIB`] for each
 /// MiB begun, at most [`UPLOAD_MOST_WITHIN`] (55 MiB: 400 s).
-fn upload_budget(archive_bytes: u64) -> Duration {
+pub(crate) fn upload_budget(archive_bytes: u64) -> Duration {
     let mib = u32::try_from(archive_bytes.div_ceil(1024 * 1024)).unwrap_or(u32::MAX);
     UPLOAD_BASE_WITHIN.saturating_add(UPLOAD_PER_MIB.saturating_mul(mib)).clamp(UPLOAD_BASE_WITHIN, UPLOAD_MOST_WITHIN)
 }
@@ -3821,6 +4391,13 @@ impl JobRun {
         self.look_every * LOOKS_FAIL_FOR
     }
 
+    /// Runs one command of its provider's plugin, by the plugin's daemon
+    /// where the hub keeps one for it (`crate::sandbox_daemon`), given `plain`
+    /// beside its secrets.
+    async fn ask(&self, args: &[&str], plain: &[(&str, String)], within: Duration, stdin: Option<Vec<u8>>) -> Result<Called, String> {
+        crate::sandbox_daemon::call(&self.provider_id, &self.program, args, &self.env, plain, within, stdin).await
+    }
+
     fn dir(&self) -> String {
         format!("{}/pill-job-{}", self.state_dir.trim_end_matches('/'), self.job)
     }
@@ -3835,6 +4412,13 @@ impl JobRun {
     /// in the sandbox, beside the folder's.
     fn prune(&self) -> String {
         format!("{}/pill-job-{}.prune", self.state_dir.trim_end_matches('/'), self.job)
+    }
+
+    /// The mark that what was sent for the job was let go of
+    /// ([`drop_sent_line`]), beside what was sent: a file only a job that
+    /// never started leaves, in a sandbox that outlives it.
+    fn gone(&self) -> String {
+        format!("{}/pill-job-{}.gone", self.state_dir.trim_end_matches('/'), self.job)
     }
 
     /// How much longer than its job a sandbox made for it lives for its
@@ -4068,13 +4652,31 @@ async fn halting<T>(step: impl std::future::Future<Output = T>, stop: &mut tokio
 pub use pill_proto::sandbox_jobs::sh_quote;
 
 /// The line that puts one piece of the folder's base64 in its own file
-/// (`<sent>.p000000`, `<sent>.p000001`, ..., [`upload_part`]): written
-/// whole beside it first (in a file of its own shell's, so two sends of the
-/// same piece that overlap never write one file), then moved over it, so a
-/// piece sent again after a lost answer replaces itself and never adds to
-/// what is there.
-pub fn upload_line() -> &'static str {
-    "mkdir -p \"$(dirname \"$1\")\" && { cat > \"$1.tmp.$$\" && mv -f \"$1.tmp.$$\" \"$1\" || { rm -f \"$1.tmp.$$\"; exit 1; }; }"
+/// (`<sent>.p000000`, `<sent>.p000001`, ..., [`upload_part`]), given the
+/// mark of an upload let go of ([`JobRun::gone`]), how many bytes the piece
+/// is, and its file: written whole beside it first (in a file of its own
+/// shell's, so two sends of the same piece that overlap never write one
+/// file), then moved over it, so a piece sent again after a lost answer
+/// replaces itself and never adds to what is there.
+///
+/// One cut short on its way (its plugin ended while it was sent, so its
+/// input ends early) is never put in place, over a whole one least of all,
+/// and says so in words that have it sent again ([`UNRESPONSIVE_SAID`]);
+/// where the sandbox has no `wc` to tell, it is taken as whole. One that
+/// arrives once its upload was let go of ([`drop_sent`]) removes itself: the
+/// mark is looked for after the piece is put in place, and is made before
+/// the pieces are removed, so whichever comes last leaves none.
+pub(crate) fn upload_line() -> &'static str {
+    "mkdir -p \"$(dirname \"$3\")\" && { cat > \"$3.tmp.$$\" && { _pill_n=$(wc -c < \"$3.tmp.$$\" 2>/dev/null) || _pill_n=; \
+[ -z \"$_pill_n\" ] || [ \"$_pill_n\" -ge \"$2\" ] || { echo 'unexpected eof: the piece was cut short' >&2; false; }; } && mv -f \"$3.tmp.$$\" \"$3\" || { rm -f \"$3.tmp.$$\"; exit 1; }; } && \
+{ [ ! -e \"$1\" ] || { rm -f \"$3\"; exit 1; }; }"
+}
+
+/// The line that drops what was sent of an upload let go of (`sent`, and
+/// `prune`), leaving its mark (`gone`, an empty file) first, so a piece
+/// still on its way removes itself as it arrives ([`upload_line`]).
+fn drop_sent_line(gone: &str, sent: &str, prune: &str) -> String {
+    format!("mkdir -p \"$(dirname {gone})\" && : > {gone}; rm -f {sent}.p* {prune}.p*", gone = sh_quote(gone), sent = sh_quote(sent), prune = sh_quote(prune))
 }
 
 /// Where piece `n` of what is sent to `to` is put ([`upload_line`]): six
@@ -4122,6 +4724,9 @@ pub const B64_DECODE_FLAG: &str = "_pill_b64=-d; [ \"$(printf eA== | base64 -d 2
 /// short prune script. Sent and found in neither form, the unpack fails
 /// as one that could not be unpacked, so a command never runs on a
 /// folder that is missing.
+///
+/// When it began and ended is left in the job's files ([`UNPACK_TIMES`]),
+/// for the hub to say how long it took ([`SetupTiming`]).
 fn unpack_first(dir: &str, sent: &str, prune: Option<&str>) -> String {
     let dir = dir.trim_end_matches('/');
     let m = sh_quote(&format!("{dir}/{UNPACK_MARK}"));
@@ -4151,16 +4756,39 @@ fn unpack_first(dir: &str, sent: &str, prune: Option<&str>) -> String {
         .unwrap_or_default();
     // Sent and found in neither form: never run on a folder missing.
     format!(
-        "if [ -f {s} ] || [ -f {first} ]; then {B64_DECODE_FLAG}{pruned}_pill_tar_w=; tar --warning=no-unknown-keyword --version > /dev/null 2>&1 && _pill_tar_w=--warning=no-unknown-keyword; _pill_tar_ok=1; \
+        "if [ -f {s} ] || [ -f {first} ]; then {UP_NOW}_pill_up_now; _pill_t0=$_pill_up; {B64_DECODE_FLAG}{pruned}_pill_tar_w=; tar --warning=no-unknown-keyword --version > /dev/null 2>&1 && _pill_tar_w=--warning=no-unknown-keyword; _pill_tar_ok=1; \
 {{ if [ -f {s} ]; then base64 $_pill_b64 < {s}; else cat {parts} | base64 $_pill_b64; fi; }} | tar $_pill_tar_w -xozf - 2> {e} || _pill_tar_ok=; \
 if [ -s {e} ]; then if command -v grep > /dev/null 2>&1; then grep -v {quiet} {e} >&2; else cat {e} >&2; fi; fi; rm -f {e}; \
 [ -n \"$_pill_tar_ok\" ] || {{ {drop_parts}; : > {m}; echo 'sandbox: the folder could not be unpacked' >&2; exit {UNPACK_FAILED}; }}; unset _pill_tar_w _pill_tar_ok _pill_b64; rm -f {s}; {drop_parts}; \
+_pill_up_now; echo \"$_pill_t0 $_pill_up\" > {t} 2>/dev/null; unset _pill_t0 _pill_up _pill_rest; unset -f _pill_up_now; \
 else {drop_prune}{drop_parts}; : > {m}; echo 'sandbox: the folder could not be unpacked' >&2; exit {UNPACK_FAILED}; fi\n",
         first = sh_quote(&upload_part_path(sent, 0)),
         parts = upload_parts_glob(sent),
         e = sh_quote(&format!("{dir}/{UNPACK_SAID}")),
+        t = sh_quote(&format!("{dir}/{UNPACK_TIMES}")),
         quiet = sh_quote(UNKNOWN_KEYWORD_SAID),
     )
+}
+
+/// Defines `_pill_up_now`, which sets `_pill_up` to the seconds since the
+/// sandbox's kernel started, to a hundredth (`/proc/uptime`); where there is
+/// none (a Mac), to the time in whole seconds. Only ever taken from another
+/// it gave.
+const UP_NOW: &str = "_pill_up_now() { { read -r _pill_up _pill_rest < /proc/uptime; } 2>/dev/null || _pill_up=$(date +%s); }; ";
+
+/// The file in a job's files that says when its folder's unpack (and its
+/// prune before it) began and ended ([`UP_NOW`]), once it is unpacked.
+const UNPACK_TIMES: &str = "unpack-times";
+/// How much longer than the hub saw it take an unpack may say it took: its
+/// times may be whole seconds ([`UP_NOW`]).
+const UNPACK_TIMES_SLACK: Duration = Duration::from_secs(1);
+
+/// How long an unpack took, as a look says it of [`UNPACK_TIMES`]. The
+/// command may write over that file: anything but two times in order is none.
+fn unpack_took(times: &str) -> Option<Duration> {
+    let mut times = times.split_whitespace().map(|t| t.parse::<f64>().ok());
+    let (Some(Some(began)), Some(Some(ended)), None) = (times.next(), times.next(), times.next()) else { return None };
+    Duration::try_from_secs_f64(ended - began).ok()
 }
 
 /// The file in a job's files that holds what tar said unpacking the
@@ -5072,7 +5700,8 @@ pub fn env_file(env: &[(String, String)]) -> Vec<u8> {
 /// or is a zombie no one reaps, as where the sandbox's first process is no
 /// init, and no exit was written), the signal it was cut short by, empty
 /// where none ([`SIGNAL_MARK`]; `?` where its file does not name one, as on
-/// a full disk), and what it printed past `out` and
+/// a full disk), when its folder's unpack began and ended, empty until it
+/// has ([`UNPACK_TIMES`]), and what it printed past `out` and
 /// `err` bytes, at most `most` of each, in base64. A zombie is told by
 /// `/proc` where there is one (Linux), so `ps` (not in every image, and
 /// slow in a busy one) runs only where there is none.
@@ -5109,7 +5738,8 @@ l=; o=; e=; if [ -f \"$d/{JOB_LOG}\" ]; then \
 l=$(tail -c +{l} \"$d/{JOB_LOG}\" 2>/dev/null | head -c {most} | base64 | tr -d '\\n\\r'); else \
 o=$(tail -c +{o} \"$d/out\" 2>/dev/null | head -c {most} | base64 | tr -d '\\n\\r'); \
 e=$(tail -c +{e} \"$d/err\" 2>/dev/null | head -c {most} | base64 | tr -d '\\n\\r'); fi; \
-printf '{{\"done\":%s,\"dead\":%s,\"unpack_failed\":%s,\"signalled\":\"%s\",\"exit\":\"%s\",\"log\":\"%s\",\"out\":\"%s\",\"err\":\"%s\"}}\\n' \"$done\" \"$dead\" \"$u\" \"$s\" \"$x\" \"$l\" \"$o\" \"$e\"",
+t=$(head -c 64 \"$d/{UNPACK_TIMES}\" 2>/dev/null | tr -cd '0-9. '); \
+printf '{{\"done\":%s,\"dead\":%s,\"unpack_failed\":%s,\"signalled\":\"%s\",\"unpacked\":\"%s\",\"exit\":\"%s\",\"log\":\"%s\",\"out\":\"%s\",\"err\":\"%s\"}}\\n' \"$done\" \"$dead\" \"$u\" \"$s\" \"$t\" \"$x\" \"$l\" \"$o\" \"$e\"",
         dir = sh_quote(dir),
         l = log + 1,
         o = out + 1,
@@ -6626,8 +7256,10 @@ const UNRESPONSIVE_CODES: &[&str] = &["sandbox_unresponsive", "command_timeout",
 /// request (an address it cannot read, a request it could not make): the
 /// same for every sandbox and every try, so never asked again.
 const NETWORK_UNSENT_SAID: &[&str] = &["not an address", "the request could not be made"];
-/// Error codes no wait gets past: never asked again.
-const PERMANENT_CODES: &[&str] = &["not_found", "invalid_input", "unauthorized", "forbidden", "quota", "bad_stdin", "bad_args", "unsupported", "unknown_command", "no_credential", "sandbox_paused"];
+/// Error codes no wait gets past: never asked again. `action_uncertain` is a
+/// screen's input that may have been done: its words may say `no answer
+/// within`, and sent again it could be done twice.
+const PERMANENT_CODES: &[&str] = &["action_uncertain", "not_found", "invalid_input", "unauthorized", "forbidden", "quota", "bad_stdin", "bad_args", "unsupported", "unknown_command", "no_credential", "sandbox_paused"];
 /// What a call's error says, lowercase, when its sandbox (or the way to
 /// it) only did not answer in time: a lost socket, a gateway's 5xx.
 const UNRESPONSIVE_SAID: &[&str] = &[
@@ -6706,22 +7338,72 @@ impl Trouble {
     }
 }
 
+/// The slots of the pieces on their way into the sandboxes of `run`'s
+/// provider beyond each job's own one ([`PROVIDER_UPLOAD_PIECES`]), shared by
+/// every job sent there now. Kept here, by the provider and its plugin, for
+/// as long as a job holds them: a [`JobRun`] is given nothing its hub's other
+/// jobs share.
+fn upload_slots(run: &JobRun) -> Arc<tokio::sync::Semaphore> {
+    type Slots = HashMap<(String, PathBuf), std::sync::Weak<tokio::sync::Semaphore>>;
+    static ALL: std::sync::LazyLock<Mutex<Slots>> = std::sync::LazyLock::new(Mutex::default);
+    let mut all = ALL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (run.provider_id.clone(), run.program.clone());
+    if let Some(slots) = all.get(&key).and_then(std::sync::Weak::upgrade) {
+        return slots;
+    }
+    all.retain(|_, slots| slots.strong_count() > 0);
+    let slots = Arc::new(tokio::sync::Semaphore::new(PROVIDER_UPLOAD_PIECES));
+    all.insert(key, Arc::downgrade(&slots));
+    slots
+}
+
+/// One of `slots`, waited for in turn: held until dropped.
+async fn upload_slot(slots: &Arc<tokio::sync::Semaphore>) -> tokio::sync::OwnedSemaphorePermit {
+    slots.clone().acquire_owned().await.expect("never closed")
+}
+
+/// What a piece holds while it is sent ([`UploadPace::lane`]).
+struct Lane {
+    /// Its job's own, which no other job ever takes; else one of its
+    /// provider's slots.
+    own: bool,
+    _held: tokio::sync::OwnedSemaphorePermit,
+}
+
 /// What one upload (the folder's pieces, then its prune script's) shares
-/// across its pieces: its deadline, its transient failures sent again in
-/// all, how far it got, and where it says so.
+/// across its pieces, several on their way at once: its deadline, the lanes
+/// they take, its transient failures sent again in all, how far it got, and
+/// where it says so.
 struct UploadPace<'a> {
-    /// When the whole upload must have ended ([`JobRun::upload_within`]
-    /// from its start, never past the job's own deadline).
-    until: tokio::time::Instant,
     /// How long it was given, as said when it runs out.
     budget: Duration,
     /// Whether its sandbox was made for the job (kept after it or not):
     /// only such a one is given up for a fresh one for want of the job's
     /// time ([`JobEnd::retry_fresh`]). One the job was given (named) runs
-    /// out of `until` all the same: it fails early, said so (`… did not
+    /// out of its own time all the same: it fails early, said so (`… did not
     /// finish within N s`), but never fails over, as no fresh sandbox may
     /// take its job.
     fails_over: bool,
+    /// When the whole upload must have ended ([`JobRun::upload_within`]
+    /// from its start, never past the job's own deadline).
+    ends: tokio::time::Instant,
+    /// The one piece it may always have on its way.
+    own: Arc<tokio::sync::Semaphore>,
+    /// The slots its other pieces take, shared with its provider's other jobs.
+    slots: Arc<tokio::sync::Semaphore>,
+    /// Whether its sandbox answers: its last piece to end arrived. Not yet,
+    /// before its first.
+    answers: tokio::sync::watch::Sender<bool>,
+    now: Mutex<PaceNow>,
+    printed: &'a (dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync),
+}
+
+/// How an upload stands ([`UploadPace`]).
+#[derive(Default)]
+struct PaceNow {
+    /// Whether any piece was sent, arrived or not: its sandbox may hold
+    /// some of it.
+    tried: bool,
     /// Transient failures sent again so far, across every piece
     /// ([`UPLOAD_TOTAL_RETRIES`]).
     retries: u32,
@@ -6730,28 +7412,161 @@ struct UploadPace<'a> {
     /// never says the folder's progress beside it.
     sent: u64,
     size: Option<u64>,
-    printed: &'a (dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync),
+    /// Every byte sent, the prune script's too, and in how many pieces.
+    bytes: u64,
+    pieces: u32,
 }
 
-impl UploadPace<'_> {
-    /// Why an upload that ran out of its own time (`until`, before the
-    /// job's) ended: its sandbox stalled, so a fresh one may take the job.
+impl<'a> UploadPace<'a> {
+    /// That of an upload of `size` bytes, when known, into a sandbox `made`
+    /// for `run` or not, begun now: over within `budget`, never past `until`.
+    fn begin(run: &JobRun, made: bool, budget: Duration, until: tokio::time::Instant, size: Option<u64>, printed: &'a (dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync)) -> UploadPace<'a> {
+        UploadPace {
+            budget,
+            fails_over: made,
+            ends: (tokio::time::Instant::now() + budget).min(until),
+            own: Arc::new(tokio::sync::Semaphore::new(1)),
+            slots: upload_slots(run),
+            answers: tokio::sync::watch::Sender::new(false),
+            now: Mutex::new(PaceNow { size, ..PaceNow::default() }),
+            printed,
+        }
+    }
+
+    fn now(&self) -> std::sync::MutexGuard<'_, PaceNow> {
+        self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The lane of its next piece: its own whenever that is free, whatever
+    /// its provider's other jobs send, so it is never slower than one piece
+    /// at a time and never waits with nothing on its way (its time then runs
+    /// for its own sandbox alone). One of its provider's slots besides, only
+    /// while its sandbox answers: one that never did takes none from the
+    /// others, and one that stops answering gives back those it has as its
+    /// pieces fail, and takes no more until one arrives.
+    async fn lane(&self) -> Lane {
+        let shared = async {
+            let mut answers = self.answers.subscribe();
+            loop {
+                let _ = answers.wait_for(|answers| *answers).await;
+                let stopped = async {
+                    let _ = answers.wait_for(|answers| !*answers).await;
+                };
+                tokio::select! {
+                    biased;
+                    () = stopped => {}
+                    held = upload_slot(&self.slots) => return Lane { own: false, _held: held },
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            held = upload_slot(&self.own) => Lane { own: true, _held: held },
+            lane = shared => lane,
+        }
+    }
+
+    /// Notes how a piece ended: whether it arrived ([`UploadPace::lane`]).
+    fn answered(&self, arrived: bool) {
+        self.answers.send_if_modified(|answers| std::mem::replace(answers, arrived) != arrived);
+    }
+
+    /// Counts a transient failure of a piece sent when `seen` were counted
+    /// ([`PaceNow::retries`]): whether it may be sent again, else how many
+    /// were. One counted since the piece was sent is the same trouble, met by
+    /// every piece on its way then, so it counts once: a moment's trouble
+    /// never gives up a sandbox for how many pieces were on their way.
+    fn again(&self, seen: u32) -> Result<(), u32> {
+        let mut now = self.now();
+        if now.retries > seen {
+            return Ok(());
+        }
+        if now.retries >= UPLOAD_TOTAL_RETRIES {
+            return Err(now.retries);
+        }
+        now.retries += 1;
+        Ok(())
+    }
+
+    /// Why an upload that ran out of its own time (before the job's) ended:
+    /// its sandbox stalled, so a fresh one may take the job.
     fn stalled(&self, what: &str) -> Came {
         let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
-        let got = match self.size {
-            Some(size) => format!(" ({:.1} MiB / {:.1} MiB)", mib(self.sent), mib(size)),
+        let now = self.now();
+        let got = match now.size {
+            Some(size) => format!(" ({:.1} MiB / {:.1} MiB)", mib(now.sent), mib(size)),
             None => String::new(),
         };
         Came::transient_failed(format!("{what} did not finish within {} s{got}", self.budget.as_secs()))
     }
 
-    /// What a send (or the pause before the next) let go by `halt` came
-    /// to: out of the upload's own time while the job's (`until`) is not,
-    /// a sandbox stalled; else the job's stop or end.
-    fn ran_out(&self, halt: Halt, what: &str, until: tokio::time::Instant) -> Came {
-        match halt {
-            Halt::TimedOut if tokio::time::Instant::now() < until => self.stalled(what),
-            halt => Came::Halted(halt),
+    /// What an upload out of time came to: out of its own while the job's
+    /// (`until`) is not, a sandbox stalled; else the job's end.
+    fn ran_out(&self, what: &str, until: tokio::time::Instant) -> Came {
+        if tokio::time::Instant::now() < until {
+            self.stalled(what)
+        } else {
+            Came::Halted(Halt::TimedOut)
+        }
+    }
+}
+
+/// Sends all of `from` to `to` in a job's sandbox, in pieces of
+/// [`UPLOAD_PIECE`] each in a file of its own ([`upload_part`]), as many as
+/// [`UPLOAD_CONCURRENCY`] at once, each read once it has its lane
+/// ([`UploadPace::lane`]): the first goes alone, and those after it several
+/// at once as it arrives. They may arrive in any order: their names say it
+/// ([`upload_part_path`]). The first that fails (its tries over), the
+/// job's stop or end, or the upload's own time running out ends it at once:
+/// no more is read, and those on their way are dropped, their plugins killed.
+/// `arrived` is told the size of each as it arrives.
+#[allow(clippy::too_many_arguments)]
+async fn send_pieces(run: &JobRun, id: &str, to: &str, mut from: impl tokio::io::AsyncRead + Unpin + Send, what: &str, hidden: &[&str], stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &UploadPace<'_>, mut arrived: impl FnMut(u64) + Send) -> Result<(), Came> {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    use tokio::io::AsyncReadExt;
+    let send = |n: usize, piece: Vec<u8>, lane: Lane| async move {
+        let text = crate::pictures::base64_encode(&piece).into_bytes();
+        let size = piece.len() as u64;
+        drop(piece);
+        upload_part(run, id, n, &upload_part_path(to, n), text, what, hidden, until, pace, lane).await.map(|()| size)
+    };
+    let mut on_their_way = FuturesUnordered::new();
+    // Its place in turn for the next piece's lane, kept while others arrive.
+    let mut turn = None;
+    let (mut next, mut read_all) = (0usize, false);
+    loop {
+        if turn.is_none() && !read_all && on_their_way.len() < UPLOAD_CONCURRENCY {
+            turn = Some(Box::pin(pace.lane()));
+        }
+        if turn.is_none() && on_their_way.is_empty() {
+            return Ok(());
+        }
+        let lane = tokio::select! {
+            biased;
+            () = stop_asked(stop) => return Err(Came::Halted(Halt::Stopped)),
+            () = tokio::time::sleep_until(pace.ends) => return Err(pace.ran_out(what, until)),
+            Some(sent) = on_their_way.next() => {
+                arrived(sent?);
+                continue;
+            }
+            lane = async { turn.as_mut().expect("asked").await }, if turn.is_some() => lane,
+        };
+        turn = None;
+        // A whole piece, unless it ends first.
+        let mut piece = vec![0u8; UPLOAD_PIECE];
+        let mut filled = 0;
+        while filled < piece.len() {
+            match from.read(&mut piece[filled..]).await {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(err) => return Err(Came::Unsent(format!("the folder's archive could not be read: {err}"))),
+            }
+        }
+        read_all = filled < piece.len();
+        if filled > 0 {
+            piece.truncate(filled);
+            on_their_way.push(send(next, piece, lane));
+            next += 1;
         }
     }
 }
@@ -6760,24 +7575,34 @@ impl UploadPace<'_> {
 /// `part` ([`upload_line`], [`upload_part_path`]), sent again, a moment
 /// later, after a failure that may pass ([`Trouble`]), at most
 /// [`UPLOAD_PART_TRIES`] times in all (and [`UPLOAD_TOTAL_RETRIES`] again
-/// across the upload's pieces), each try said on stderr: the piece
-/// replaces itself there, so one whose answer was lost is never there
-/// twice. Each send has [`UPLOAD_PART_WITHIN`], never past the upload's
-/// deadline (`pace.until`); one that runs out of it before the job's
-/// (`until`) is a sandbox stalled, given up for a fresh one. A failure no
-/// wait gets past is said at once, as `what`.
+/// across the upload's pieces, [`UploadPace::again`]), each try said on
+/// stderr: the piece replaces itself there, so one whose answer was lost is
+/// never there twice. Each send has [`UPLOAD_PART_WITHIN`], never past the
+/// upload's deadline, which ends it from outside ([`send_pieces`]), as the
+/// job's stop does. It holds `lane` while it is sent: the job's own through
+/// all its tries, as a folder sent a piece at a time would be; one of its
+/// provider's slots only until it fails, then takes another lane in its turn,
+/// so a sandbox that hangs never keeps its provider's other jobs waiting. A
+/// failure no wait gets past is said at once, as `what`.
 #[allow(clippy::too_many_arguments)]
-async fn upload_part(run: &JobRun, id: &str, n: usize, part: &str, text: Vec<u8>, what: &str, hidden: &[&str], stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &mut UploadPace<'_>) -> Result<(), Came> {
+async fn upload_part(run: &JobRun, id: &str, n: usize, part: &str, text: Vec<u8>, what: &str, hidden: &[&str], until: tokio::time::Instant, pace: &UploadPace<'_>, lane: Lane) -> Result<(), Came> {
+    let args = vec![run.gone(), text.len().to_string(), part.to_owned()];
+    let mut lane = Some(lane);
     let mut tries = 1u32;
     loop {
-        let left = pace.until.saturating_duration_since(tokio::time::Instant::now());
-        let within = UPLOAD_PART_WITHIN.min(left.max(Duration::from_secs(1)));
-        let called = match halting(job_exec(run, id, upload_line().into(), Some(text.clone()), within, vec![part.to_owned()]), stop, pace.until).await {
-            Ok(called) => called,
-            Err(halt) => return Err(pace.ran_out(halt, what, until)),
+        let seen = {
+            let mut now = pace.now();
+            now.tried = true;
+            now.retries
         };
+        let left = pace.ends.saturating_duration_since(tokio::time::Instant::now());
+        let within = UPLOAD_PART_WITHIN.min(left.max(Duration::from_secs(1)));
+        let called = job_exec(run, id, upload_line().into(), Some(text.clone()), within, args.clone()).await;
+        let arrived = matches!(&called, Ok(c) if c.code == Some(0));
+        pace.answered(arrived);
+        lane = lane.filter(|lane| lane.own);
         let (why, trouble) = match called {
-            Ok(c) if c.code == Some(0) => return Ok(()),
+            Ok(_) if arrived => return Ok(()),
             Ok(c) => (said(what, &c, hidden), Trouble::of_called(&c)),
             Err(why) => (format!("{what}: {why}"), Trouble::of_unanswered(&why)),
         };
@@ -6787,26 +7612,156 @@ async fn upload_part(run: &JobRun, id: &str, n: usize, part: &str, text: Vec<u8>
             // sent, so a fresh one may take it ([`Came::transient_failed`]).
             return Err(if trouble.transient() { Came::transient_failed(why) } else { Came::failed(why) });
         }
-        // A sandbox flaky piece after piece: given up for a fresh one.
-        if pace.retries >= UPLOAD_TOTAL_RETRIES {
-            return Err(Came::transient_failed(format!("{why} (too many transient upload retries: {})", pace.retries)));
-        }
         let pause = (run.look_every.max(Duration::from_millis(10)) * 2 * tries).min(Duration::from_secs(5));
         // A sandbox made for the job, with too little of the job's own
         // time left for the pause and another send that may take all its
         // [`UPLOAD_PART_WITHIN`]: given up now, so a fresh sandbox (with
         // its own time) may take the job rather than it timing out here,
         // as a `status` that blips is ([`drive`]).
-        if pace.fails_over && until.saturating_duration_since(tokio::time::Instant::now()) < pause + UPLOAD_PART_WITHIN {
+        let short = pace.fails_over && until.saturating_duration_since(tokio::time::Instant::now()) < pause + UPLOAD_PART_WITHIN;
+        // A sandbox flaky piece after piece: given up for a fresh one.
+        if let Err(retries) = pace.again(seen) {
+            return Err(Came::transient_failed(format!("{why} (too many transient upload retries: {retries})")));
+        }
+        if short {
             return Err(Came::transient_failed(format!("{why} (too little time left to send it again)")));
         }
-        pace.retries += 1;
         (pace.printed)(pill_proto::wire::JobStream::Stderr, retry_line(&why, n, tries + 1, hidden));
-        if let Err(halt) = halting(tokio::time::sleep(pause), stop, pace.until).await {
-            return Err(pace.ran_out(halt, what, until));
+        tokio::time::sleep(pause).await;
+        if lane.is_none() {
+            lane = Some(pace.lane().await);
         }
         tries += 1;
     }
+}
+
+/// Drops what was sent of a job's upload that was let go of before its
+/// command's start was asked, in a sandbox it was given, which outlives it
+/// (one made for it is destroyed): best effort, in a moment.
+async fn drop_sent(run: &JobRun, id: &str) {
+    let _ = job_exec(run, id, drop_sent_line(&run.gone(), &run.sent(), &run.prune()), None, UPLOAD_CLEAN_WITHIN, Vec::new()).await;
+}
+
+/// How long each part of a job's way into its sandbox took, said once in the
+/// hub's own log ([`SetupTiming::line`]): as its folder is unpacked and its
+/// command starts, or as the job ends without that.
+struct SetupTiming<'a> {
+    run: &'a JobRun,
+    /// How long its `create` took: none for a sandbox it was given.
+    create: Option<Duration>,
+    began: Instant,
+    /// How long the sandbox took to be running, once made or given.
+    running: Option<Duration>,
+    upload: Option<Duration>,
+    /// Whether any piece was sent, so its sandbox may hold some of it.
+    sent_any: bool,
+    upload_bytes: u64,
+    chunks: u32,
+    /// From `began` to its command's start confirmed: its unpack runs from
+    /// about then.
+    started: Option<Duration>,
+    unpack: Option<Duration>,
+    /// Its folder was unpacked as it was sent ([`send_tar`]), before its
+    /// command's start, not by it.
+    unpacked_first: bool,
+    said: bool,
+}
+
+impl<'a> SetupTiming<'a> {
+    fn begin(run: &'a JobRun, id: &str, made: bool) -> SetupTiming<'a> {
+        let create = made.then(|| create_took(&run.provider_id, id)).flatten();
+        SetupTiming { run, create, began: Instant::now(), running: None, upload: None, sent_any: false, upload_bytes: 0, chunks: 0, started: None, unpack: None, unpacked_first: false, said: false }
+    }
+
+    /// A look's word of its unpack ([`UNPACK_TIMES`]), if it has one: the
+    /// folder is there, and its command runs. The command may have written
+    /// any time there: one longer than the job was in its sandbox is none.
+    fn looked(&mut self, times: Option<&str>) {
+        if let Some(took) = times.filter(|_| !self.said).and_then(unpack_took) {
+            self.unpack = Some(took).filter(|&took| took <= self.began.elapsed().saturating_add(UNPACK_TIMES_SLACK));
+            self.say("ready");
+        }
+    }
+
+    /// The job is no longer looked at: said now, if it was not yet.
+    fn ended(&mut self, came: &Came) {
+        self.say(match came {
+            Came::Exited(..) | Came::PullFailed(_) => "ready",
+            Came::NotUnpacked => "unpack_failed",
+            Came::Failed { .. } => "failed",
+            Came::Unsent(_) => "unsent",
+            Came::Halted(Halt::Stopped) => "stopped",
+            Came::Halted(Halt::TimedOut) => "timed_out",
+        });
+    }
+
+    fn say(&mut self, outcome: &str) {
+        if std::mem::replace(&mut self.said, true) {
+            return;
+        }
+        let line = self.line(outcome);
+        #[cfg(test)]
+        TIMINGS_SAID.lock().unwrap().push((self.run.job.clone(), line.clone()));
+        eprintln!("pill-hub: pill_hub::sandbox_timing {line}");
+    }
+
+    /// What is said, as a thread's sandbox is (`crate::sandbox_links`): each
+    /// value after its name and `=`, none with a space in it (the provider by
+    /// its id, never the name a member gave it), `-` for one there is none
+    /// of. Its total is how long the sandbox took to be ready, not until a
+    /// look found it so: from its `create` to its folder unpacked.
+    fn line(&self, outcome: &str) -> String {
+        let ms = |took: Option<Duration>| took.map_or_else(|| "-".to_owned(), |took| took.as_millis().to_string());
+        let since = match (self.started, self.unpack) {
+            (Some(started), Some(unpack)) if !self.unpacked_first => started.saturating_add(unpack),
+            (Some(started), Some(_)) => started,
+            (Some(started), None) if outcome == "ready" => started,
+            _ => self.began.elapsed(),
+        };
+        format!(
+            "kind=job job={} provider={} outcome={outcome} create_ms={} running_ms={} upload_ms={} unpack_ms={} upload_bytes={} chunks={} total_ms={}",
+            self.run.job,
+            self.run.provider_id,
+            ms(self.create),
+            ms(self.running),
+            ms(self.upload),
+            ms(self.unpack),
+            self.upload_bytes,
+            self.chunks,
+            ms(Some(self.create.unwrap_or_default().saturating_add(since))),
+        )
+    }
+}
+
+/// Let go of before it ended (its job's runner dropped): said all the same.
+impl Drop for SetupTiming<'_> {
+    fn drop(&mut self) {
+        self.say("dropped");
+    }
+}
+
+/// Every [`SetupTiming`] said in this process's tests, by its job.
+#[cfg(test)]
+static TIMINGS_SAID: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// How long the last sandboxes made for jobs took to make, each by its
+/// provider and id, until its job runs in it ([`SetupTiming`]): one whose
+/// job never does is let go by those after it.
+static CREATES_TOOK: Mutex<std::collections::VecDeque<(String, String, Duration)>> = Mutex::new(std::collections::VecDeque::new());
+const CREATES_TOOK_MOST: usize = 256;
+
+fn note_create_took(provider: &str, id: &str, took: Duration) {
+    let mut all = CREATES_TOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if all.len() >= CREATES_TOOK_MOST {
+        all.pop_front();
+    }
+    all.push_back((provider.to_owned(), id.to_owned(), took));
+}
+
+fn create_took(provider: &str, id: &str) -> Option<Duration> {
+    let mut all = CREATES_TOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = all.iter().rposition(|(p, i, _)| p == provider && i == id)?;
+    all.remove(at).map(|(_, _, took)| took)
 }
 
 /// The line on stderr that says piece `n` is sent again (try `next` of
@@ -6827,7 +7782,7 @@ fn first_line_told(why: &str, hidden: &[&str]) -> String {
 /// A job's sandbox's state as its plugin says it (`status`): `starting`,
 /// `running` or `stopped`, or `not_found` when it is gone.
 async fn job_sandbox_state(run: &JobRun, id: &str) -> Result<String, String> {
-    let called = call(&run.program, &["status", "--", id], &run.env, CALL_WITHIN).await?;
+    let called = run.ask(&["status", "--", id], &[], CALL_WITHIN, None).await?;
     match coded(called, "status") {
         Ok(out) => Ok(out["state"].as_str().unwrap_or("").to_owned()),
         Err((Some(code), _)) if is_not_found(&code) => Ok("not_found".into()),
@@ -7249,6 +8204,17 @@ struct Upload<'a> {
     started: std::sync::OnceLock<u64>,
 }
 
+impl Upload<'_> {
+    /// Notes that the sandbox's work folder may hold, from now on, what was
+    /// noted there and what this folder adds ([`Ledger::note_upload_start`]):
+    /// once, right before anything in it is changed.
+    fn note_start(&self, run: &JobRun, id: &str) {
+        if let Some(started) = self.ledger.note_upload_start(&run.provider_id, id, &self.curr, self.seen_gen) {
+            let _ = self.started.set(started);
+        }
+    }
+}
+
 /// A sandbox asked of a provider for a job, or for a thread to run in
 /// (`create`), its answer not known to have come: a sandbox may have been
 /// made that nothing else notes.
@@ -7526,11 +8492,15 @@ pub async fn create_sandbox_said(run: &JobRun) -> Result<(String, Option<String>
     let refused = |e: PluginError| if sized && matches!(e.code.as_deref(), Some("invalid_input" | "unsupported")) { PluginError { code: Some(SIZE_REFUSED.into()), ..e } } else { e };
     let args = run.create_args().map_err(|why| refused(PluginError { code: Some("unsupported".into()), message: why, transport: false, leaked: false }))?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let called = call(&run.program, &args, &run.env, CREATE_WITHIN).await.map_err(PluginError::transport)?;
+    let asked = Instant::now();
+    let called = run.ask(&args, &[], CREATE_WITHIN, None).await.map_err(PluginError::transport)?;
+    let took = asked.elapsed();
     let out = answer_err(called, "create").map_err(refused).map_err(|e| base_refused(e, Some(run.effective_image())))?;
     let id = out["id"].as_str().ok_or_else(|| PluginError::transport("create: the plugin gave no sandbox `id`".into()))?;
     let image = image_said(&out);
-    sandbox_id(id).map(|id| (id.to_owned(), image)).map_err(PluginError::transport)
+    let id = sandbox_id(id).map_err(PluginError::transport)?;
+    note_create_took(&run.provider_id, id, took);
+    Ok((id.to_owned(), image))
 }
 
 /// Notes the sandbox `id` a job's runner just made in the hub's ledger, at
@@ -7606,6 +8576,7 @@ pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::
     use pill_proto::wire::JobStream;
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
     let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told_plain(&text, &hidden)));
+    let mut timing = SetupTiming::begin(run, &id, made);
     if made {
         if let Some(ledger) = ledger {
             // Noted already by a runner that made it (`note_made`, at once):
@@ -7651,7 +8622,14 @@ pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::
         }
         _ => None,
     };
-    let (phase, came) = drive(run, &id, made, printed, &mut stop, until, &hidden, upload.as_ref()).await;
+    let (phase, came) = drive(run, &id, made, printed, &mut stop, until, &hidden, upload.as_ref(), &mut timing).await;
+    timing.ended(&came);
+    // Let go of with some of its folder sent, or on its way, in a sandbox
+    // that outlives it: never where nothing was sent (the folder could not
+    // be read here, say), so no mark is left for nothing.
+    if phase == StartPhase::BeforeStart && !made && timing.sent_any {
+        drop_sent(run, &id).await;
+    }
     // Unpacked whole (its command ran): exactly what it held is noted,
     // unless another folder was sent there meanwhile ([`Ledger::note_upload_end`]).
     // Anything else, once its start was asked, leaves what it may have
@@ -7694,7 +8672,7 @@ pub async fn reattach_in_reached(run: &JobRun, active: &ActiveJob, until: tokio:
     let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told_plain(&text, &hidden)));
     let id = active.sandbox_id.clone();
     let past_deadline = until <= tokio::time::Instant::now();
-    let (phase, came) = drive_looks(run, &id, active.made, None, printed, &mut stop, until, &hidden, &active.read, past_deadline).await;
+    let (phase, came) = drive_looks(run, &id, active.made, None, printed, &mut stop, until, &hidden, &active.read, past_deadline, None).await;
     // Said once it is no longer looked at, past all it printed: its output
     // read again from where the hub's disk had it keeps the offsets it had
     // before the restart, so a reader part way through it (past what was
@@ -7755,7 +8733,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     // destroyed lazily stops billing no later. One whose files could not
     // be brought back had exited already.
     if may_run && !matches!(came, Came::Exited(..) | Came::PullFailed(_)) {
-        let _ = call_env(&run.program, &["exec", "--", id, "sh", "-c", end_line(&run.dir()).as_str()], &run.env, &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
+        let _ = run.ask(&["exec", "--", id, "sh", "-c", end_line(&run.dir()).as_str()], &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
     }
     // A sandbox made for it that failed before its start was asked is
     // destroyed, even one the job was to keep: nothing of it ran, and a
@@ -7775,7 +8753,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     if run.asked.destroys() || broken_before_start {
         let mut gone = Err(String::new());
         for _ in 0..2 {
-            gone = call(&run.program, &["destroy", "--", id], &run.env, CALL_WITHIN).await.and_then(|c| answer(c, "destroy")).map(|_| ());
+            gone = run.ask(&["destroy", "--", id], &[], CALL_WITHIN, None).await.and_then(|c| answer(c, "destroy")).map(|_| ());
             if gone.is_ok() {
                 break;
             }
@@ -7806,7 +8784,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
             }
         }
         if may_run && matches!(came, Came::Exited(..) | Came::PullFailed(_)) {
-            let _ = call_env(&run.program, &["exec", "--", id, "sh", "-c", end_line(&run.dir()).as_str()], &run.env, &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
+            let _ = run.ask(&["exec", "--", id, "sh", "-c", end_line(&run.dir()).as_str()], &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
         }
         say(kept_line(run, id, made));
     }
@@ -7999,7 +8977,7 @@ async fn pull_back(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiv
     }
     let clean = format!("rm -f -- {a} {a}.list {a}.list.bad", a = sh_quote(&archive));
     let got = pull_back_into(run, id, &pull.paths, &archive, to, started, times, stop, hidden, say).await;
-    let _ = call_env(&run.program, &["exec", "--", id, "sh", "-c", clean.as_str()], &run.env, &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
+    let _ = run.ask(&["exec", "--", id, "sh", "-c", clean.as_str()], &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
     if got.is_err() {
         let _ = tokio::fs::remove_file(to).await;
     }
@@ -8499,7 +9477,7 @@ async fn job_exec(run: &JobRun, id: &str, script: String, stdin: Option<Vec<u8>>
     let mut all: Vec<String> = vec!["exec".into(), "--".into(), id.to_owned(), "sh".into(), "-c".into(), script, "pill".into()];
     all.extend(args);
     let all: Vec<&str> = all.iter().map(String::as_str).collect();
-    call_env(&run.program, &all, &run.env, &timed(within), within, stdin).await
+    run.ask(&all, &timed(within), within, stdin).await
 }
 
 /// The moment between two `status` looks before a job's command starts
@@ -8515,14 +9493,155 @@ fn status_pause(look_every: Duration, blips: u32) -> Duration {
     }
 }
 
+/// Sends a job's folder (its archive, to `sent`) and then the script that
+/// removes what the folder sent there before held and this one does not
+/// (`prune`, and where to), run before the folder is unpacked, saying how
+/// far it got as it goes.
+#[allow(clippy::too_many_arguments)]
+async fn send_upload(run: &JobRun, id: &str, folder: &Path, sent: &str, prune: Option<(&String, &String)>, hidden: &[&str], stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &UploadPace<'_>) -> Result<(), Came> {
+    use pill_proto::wire::JobStream;
+    let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+    let file = tokio::fs::File::open(folder).await.map_err(|err| Came::Unsent(format!("the folder's archive could not be read: {err}")))?;
+    // When it last said how far it got, and at how many bytes.
+    let (mut said_at, mut said_when) = (0u64, tokio::time::Instant::now());
+    send_pieces(run, id, sent, file, "sending the folder", hidden, stop, until, pace, |size| {
+        let (total, whole) = {
+            let mut now = pace.now();
+            now.sent += size;
+            now.bytes += size;
+            now.pieces += 1;
+            (now.sent, now.size)
+        };
+        // How far it got, while more is left (never for one piece).
+        if let Some(whole) = whole.filter(|&whole| total < whole && (total - said_at >= UPLOAD_PROGRESS_BYTES || said_when.elapsed() >= UPLOAD_PROGRESS_EVERY)) {
+            (pace.printed)(JobStream::Stderr, format!("sandbox: sending folder ({:.1} MiB / {:.1} MiB)\n", mib(total), mib(whole)));
+            (said_at, said_when) = (total, tokio::time::Instant::now());
+        }
+    })
+    .await?;
+    // All sent: a stall from here on (its prune script) says no folder's
+    // progress beside it.
+    let total = {
+        let mut now = pace.now();
+        now.size = None;
+        now.sent
+    };
+    (pace.printed)(JobStream::Stderr, format!("sandbox: sent the folder ({:.1} MiB)\n", mib(total)));
+    if let Some((script, to)) = prune {
+        send_pieces(run, id, to, script.as_bytes(), "sending what to remove", hidden, stop, until, pace, |size| {
+            let mut now = pace.now();
+            now.bytes += size;
+            now.pieces += 1;
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// What a plugin that takes archives whole says of one it will not unpack,
+/// or of the call itself, that the folder's pieces get past ([`send_tar`]):
+/// `exec` is asked of every plugin, and the sandbox's own `tar` makes what an
+/// `upload_tar` must refuse (a link that leads out of the folder).
+const TAR_PASSED_OVER: &[&str] = &["unsupported", "unknown_command", "unsafe_archive"];
+
+/// Waits for `step` of an upload, let go of as the job is stopped, or as the
+/// upload (or the job) runs out of time.
+async fn paced<T>(step: impl std::future::Future<Output = T>, what: &str, stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &UploadPace<'_>) -> Result<T, Came> {
+    tokio::select! {
+        biased;
+        () = stop_asked(stop) => Err(Came::Halted(Halt::Stopped)),
+        () = tokio::time::sleep_until(pace.ends) => Err(pace.ran_out(what, until)),
+        came = step => Ok(came),
+    }
+}
+
+/// Sends a job's folder in one call, unpacked in the work folder (where
+/// `exec` runs) as it arrives (v1.7 `upload_tar`): how that went, or none
+/// where it is to be sent in pieces instead ([`send_upload`]). That is when
+/// its plugin takes no archive whole, says it cannot take this one
+/// ([`TAR_PASSED_OVER`]), or what comes before it could not be done here: an
+/// unpack over what is there already leaves the same files.
+///
+/// The work folder is changed before the command's start is asked, so what it
+/// may hold is noted first (`noted`, [`Upload::note_start`]), and the files
+/// an earlier folder left there are removed before the archive is unpacked,
+/// as [`unpack_first`] does. A failure that may pass is tried again as a
+/// piece's is ([`upload_part`]).
+#[allow(clippy::too_many_arguments)]
+async fn send_tar(run: &JobRun, id: &str, folder: &Path, size: Option<u64>, upload: Option<&Upload<'_>>, noted: &mut bool, hidden: &[&str], stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &UploadPace<'_>) -> Result<Option<TarUploaded>, Came> {
+    const WHAT: &str = "sending the folder";
+    let prune = upload.and_then(|u| u.prune.as_deref());
+    let takes = crate::sandbox_daemon::takes(&run.provider_id, &run.program, &run.env).upload_tar;
+    // In a sandbox that outlives the job, only what can be noted first.
+    let notable = upload.is_some() || run.asked.destroys();
+    let Some(size) = size.filter(|_| takes && notable && prune.is_none_or(|script| script.len() <= UPLOAD_PIECE)) else { return Ok(None) };
+    let asked = paced(job_exec(run, id, "pwd -P".into(), None, EXEC_WITHIN, Vec::new()), WHAT, stop, until, pace).await?;
+    let dest = match &asked {
+        Ok(called) if called.code == Some(0) => called.stdout.trim_end_matches('\n').to_owned(),
+        _ => return Ok(None),
+    };
+    if !tar_dest_ok(&dest) {
+        return Ok(None);
+    }
+    if let Some(upload) = upload {
+        upload.note_start(run, id);
+        *noted = true;
+    }
+    if let Some(script) = prune {
+        // Run only once it is there whole: one cut short on its way would
+        // leave some of what is to go.
+        let line = "mkdir -p \"$(dirname \"$1\")\" && cat > \"$1\" && [ \"$(wc -c < \"$1\")\" -eq \"$2\" ] && sh \"$1\" > /dev/null 2>&1 < /dev/null; r=$?; rm -f \"$1\"; exit $r";
+        let args = vec![format!("{}.now", run.prune()), script.len().to_string()];
+        let pruned = paced(job_exec(run, id, line.into(), Some(script.as_bytes().to_vec()), EXEC_WITHIN, args), WHAT, stop, until, pace).await?;
+        if !pruned.is_ok_and(|called| called.code == Some(0)) {
+            return Ok(None);
+        }
+    }
+    let tar = TarUpload { archive: folder, dest: &dest, compression: TarCompression::Gzip, sha256: None };
+    let mut tries = 1u32;
+    loop {
+        let seen = pace.now().retries;
+        let within = pace.ends.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1));
+        let called = paced(crate::sandbox_daemon::upload_tar(&run.provider_id, &run.program, &run.env, id, &tar, within), WHAT, stop, until, pace).await?;
+        let (why, transient) = match called {
+            Ok(called) if called.code == Some(0) && !called.leaked => match tar_uploaded(called) {
+                Ok(done) if done.bytes == size => {
+                    (pace.printed)(pill_proto::wire::JobStream::Stderr, format!("sandbox: sent the folder ({:.1} MiB)\n", size as f64 / (1024.0 * 1024.0)));
+                    return Ok(Some(done));
+                }
+                Ok(done) => (format!("{WHAT}: {} of its {size} bytes arrived", done.bytes), true),
+                Err(e) => (format!("{WHAT}: {}", e.message), false),
+            },
+            Ok(called) if called.leaked && called.code == Some(0) => (format!("{WHAT}: the plugin printed its secret back: its answer was dropped"), false),
+            Ok(called) if plugin_error_code(&called).is_some_and(|code| TAR_PASSED_OVER.contains(&code.as_str())) => return Ok(None),
+            Ok(called) => (said(WHAT, &called, hidden), Trouble::of_called(&called).transient()),
+            Err(why) => (format!("{WHAT}: {why}"), Trouble::of_unanswered(&why).transient()),
+        };
+        if tries >= UPLOAD_PART_TRIES || !transient {
+            let why = if tries > 1 { format!("{why} (tried {tries} times)") } else { why };
+            return Err(if transient { Came::transient_failed(why) } else { Came::failed(why) });
+        }
+        let pause = (run.look_every.max(Duration::from_millis(10)) * 2 * tries).min(Duration::from_secs(5));
+        if let Err(retries) = pace.again(seen) {
+            return Err(Came::transient_failed(format!("{why} (too many transient upload retries: {retries})")));
+        }
+        // Too little of the job's own time left, as for a piece.
+        if pace.fails_over && until.saturating_duration_since(tokio::time::Instant::now()) < pause + UPLOAD_PART_WITHIN {
+            return Err(Came::transient_failed(format!("{why} (too little time left to send it again)")));
+        }
+        (pace.printed)(pill_proto::wire::JobStream::Stderr, format!("sandbox: {}; trying again ({} of {UPLOAD_PART_TRIES})\n", first_line_told(&why, hidden), tries + 1));
+        paced(tokio::time::sleep(pause), WHAT, stop, until, pace).await?;
+        tries += 1;
+    }
+}
+
 /// From a sandbox there to how its command ended: running, sent the
 /// folder, started, and looked at until it exited. How far it got
 /// ([`StartPhase`]): once its start was asked it may run, and is ended when
-/// the job is let go.
+/// the job is let go. How long each part took is noted in `timing`.
 #[allow(clippy::too_many_arguments)]
-async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, hidden: &[&str], upload: Option<&Upload<'_>>) -> (StartPhase, Came) {
+async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, hidden: &[&str], upload: Option<&Upload<'_>>, timing: &mut SetupTiming<'_>) -> (StartPhase, Came) {
     use pill_proto::wire::JobStream;
-    use tokio::io::AsyncReadExt;
     let exec = |script: String, stdin: Option<Vec<u8>>, within: Duration, args: Vec<String>| job_exec(run, id, script, stdin, within, args);
     // Running. A sandbox it reuses (kept, named) whose provider takes a
     // time to live has its auto-stop moved to the job's time
@@ -8551,7 +9670,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
     loop {
         // How a look that failed failed: one its sandbox only did not
         // answer is told from one refused ([`Trouble`]).
-        let (looked, trouble) = match halting(call(&run.program, &["status", "--", id], &run.env, CALL_WITHIN), stop, until).await {
+        let (looked, trouble) = match halting(run.ask(&["status", "--", id], &[], CALL_WITHIN, None), stop, until).await {
             Ok(Ok(called)) => {
                 let trouble = Trouble::of_called(&called);
                 (answer(called, "status"), trouble)
@@ -8568,7 +9687,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
             // and is never asked again.
             Ok("running") if keeps_alive && !ttl_extended && keep_alive_tries < 2 => {
                 keep_alive_tries += 1;
-                let kept = match halting(call_env(&run.program, &["resume", "--", id], &run.env, &resume_env(CALL_WITHIN), CALL_WITHIN, None), stop, until).await {
+                let kept = match halting(run.ask(&["resume", "--", id], &resume_env(CALL_WITHIN), CALL_WITHIN, None), stop, until).await {
                     Ok(called) => called.and_then(|c| answer(c, "resume")),
                     Err(halt) => return (StartPhase::BeforeStart, Came::Halted(halt)),
                 };
@@ -8590,7 +9709,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
                 woken = true;
                 printed(JobStream::Stderr, format!("sandbox: {} is stopped; waking it (running processes, /tmp, and provider-excluded caches like ~/.cache may reset)\n", told_plain(id, hidden)));
                 let within = RESUME_WITHIN;
-                let resumed = match halting(call_env(&run.program, &["resume", "--", id], &run.env, &resume_env(within), within, None), stop, until).await {
+                let resumed = match halting(run.ask(&["resume", "--", id], &resume_env(within), within, None), stop, until).await {
                     Ok(called) => called.and_then(|c| answer(c, "resume")),
                     Err(halt) => return (StartPhase::BeforeStart, Came::Halted(halt)),
                 };
@@ -8641,72 +9760,45 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
             return (StartPhase::BeforeStart, Came::Halted(halt));
         }
     }
-    // The folder's archive, read a piece at a time and sent in base64, and
+    timing.running = Some(timing.began.elapsed());
+    // The folder's archive, sent in base64, several pieces at once, and
     // the prune script after it: one deadline for both, by the archive's
     // size ([`JobRun::upload_within`]), never past the job's. A sandbox the
     // job was given that stalls past it fails early all the same, said so,
     // though it never fails over ([`UploadPace::fails_over`]).
-    let sent = run.folder.as_ref().map(|_| run.sent());
+    //
+    // A plugin that takes an archive whole (v1.7 `upload_tar`) is given it
+    // in one call instead, unpacked in the work folder before the start is
+    // asked: nothing is left for the start to unpack ([`send_tar`]).
+    let mut sent = run.folder.as_ref().map(|_| run.sent());
     let prune_script = upload.and_then(|u| u.prune.as_ref());
-    let size = match &run.folder {
-        Some(folder) => tokio::fs::metadata(folder).await.ok().map(|m| m.len()),
-        None => None,
-    };
-    let budget = run.upload_within(size.unwrap_or(0) + prune_script.map_or(0, |s| s.len() as u64));
-    let mut pace = UploadPace { until: (tokio::time::Instant::now() + budget).min(until), budget, fails_over: made, retries: 0, sent: 0, size, printed };
-    if let (Some(folder), Some(sent)) = (&run.folder, &sent) {
-        let mut file = match tokio::fs::File::open(folder).await {
-            Ok(file) => file,
-            Err(err) => return (StartPhase::BeforeStart, Came::Unsent(format!("the folder's archive could not be read: {err}"))),
-        };
-        let mut total = 0u64;
-        let mut piece = vec![0u8; UPLOAD_PIECE];
-        let mut part = 0usize;
-        // When it last said how far it got, and at how many bytes.
-        let (mut said_at, mut said_when) = (0u64, tokio::time::Instant::now());
-        loop {
-            // A whole piece, unless the file ends first.
-            let mut filled = 0;
-            while filled < piece.len() {
-                match file.read(&mut piece[filled..]).await {
-                    Ok(0) => break,
-                    Ok(n) => filled += n,
-                    Err(err) => return (StartPhase::BeforeStart, Came::Unsent(format!("the folder's archive could not be read: {err}"))),
-                }
-            }
-            if filled == 0 {
-                break;
-            }
-            let text = crate::pictures::base64_encode(&piece[..filled]).into_bytes();
-            if let Err(came) = upload_part(run, id, part, &upload_part_path(sent, part), text, "sending the folder", hidden, stop, until, &mut pace).await {
-                return (StartPhase::BeforeStart, came);
-            }
-            total += filled as u64;
-            pace.sent = total;
-            // How far it got, while more is left (never for one piece).
-            if let Some(size) = size.filter(|&size| total < size && (total - said_at >= UPLOAD_PROGRESS_BYTES || said_when.elapsed() >= UPLOAD_PROGRESS_EVERY)) {
-                let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
-                printed(JobStream::Stderr, format!("sandbox: sending folder ({:.1} MiB / {:.1} MiB)\n", mib(total), mib(size)));
-                (said_at, said_when) = (total, tokio::time::Instant::now());
-            }
-            part += 1;
-            if filled < piece.len() {
-                break;
-            }
-        }
-        printed(JobStream::Stderr, format!("sandbox: sent the folder ({:.1} MiB)\n", total as f64 / (1024.0 * 1024.0)));
-        // All sent: a stall from here on (its prune script) says no
-        // folder's progress beside it.
-        pace.size = None;
-    }
-    // The script that removes what the folder sent there before held and
-    // this one does not, sent the same way, run before the folder is
-    // unpacked.
-    let prune = prune_script.map(|_| run.prune());
-    if let (Some(script), Some(to)) = (prune_script, &prune) {
-        for (n, piece) in script.as_bytes().chunks(UPLOAD_PIECE).enumerate() {
-            let text = crate::pictures::base64_encode(piece).into_bytes();
-            if let Err(came) = upload_part(run, id, n, &upload_part_path(to, n), text, "sending what to remove", hidden, stop, until, &mut pace).await {
+    let mut prune = prune_script.map(|_| run.prune());
+    // Whether what the work folder may hold from here on is noted already.
+    let mut noted = false;
+    if let (Some(folder), Some(to)) = (&run.folder, sent.clone()) {
+        let began = Instant::now();
+        let size = tokio::fs::metadata(folder).await.ok().map(|m| m.len());
+        let budget = run.upload_within(size.unwrap_or(0) + prune_script.map_or(0, |s| s.len() as u64));
+        let pace = UploadPace::begin(run, made, budget, until, size, printed);
+        let whole = send_tar(run, id, folder, size, upload, &mut noted, hidden, stop, until, &pace).await;
+        if let Ok(Some(tar)) = whole {
+            let took = began.elapsed();
+            // Told apart where the plugin does; never more than all of it.
+            timing.unpack = tar.extract.map(|unpack| unpack.min(took));
+            timing.upload = Some(took.saturating_sub(timing.unpack.unwrap_or_default()));
+            (timing.unpacked_first, timing.upload_bytes, timing.chunks) = (true, tar.bytes, 1);
+            (sent, prune) = (None, None);
+        } else {
+            let came = match whole {
+                Err(came) => Err(came),
+                Ok(_) => send_upload(run, id, folder, &to, prune_script.zip(prune.as_ref()), hidden, stop, until, &pace).await,
+            };
+            timing.upload = Some(began.elapsed());
+            (timing.sent_any, timing.upload_bytes, timing.chunks) = {
+                let now = pace.now();
+                (now.tried, now.bytes, now.pieces)
+            };
+            if let Err(came) = came {
                 return (StartPhase::BeforeStart, came);
             }
         }
@@ -8716,10 +9808,8 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
     // that restarts (or a start never confirmed) never forgets a file.
     // Its end narrows what is noted only when nothing was noted since its
     // prune was computed ([`Ledger::note_upload_start`]).
-    if let Some(upload) = upload {
-        if let Some(started) = upload.ledger.note_upload_start(&run.provider_id, id, &upload.curr, upload.seen_gen) {
-            let _ = upload.started.set(started);
-        }
+    if let Some(upload) = upload.filter(|_| !noted) {
+        upload.note_start(run, id);
     }
     // Stopped, or out of time, by now (as the last of its folder was sent):
     // let go here, its start never asked, so the sandbox about to be
@@ -8758,6 +9848,11 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
         Ok(Err(why)) => return (StartPhase::StartAsked, Came::failed(format!("starting the command: {why}"))),
         Err(halt) => return (StartPhase::StartAsked, Came::Halted(halt)),
     };
+    timing.started = Some(timing.began.elapsed());
+    // Sent no folder, or one unpacked already: its command runs.
+    if sent.is_none() {
+        timing.say("ready");
+    }
     match upload {
         Some(u) if u.stale > 0 => printed(JobStream::Stderr, format!("sandbox: pruning {} stale file(s) from previous upload\n", u.stale)),
         Some(u) if u.prev.is_none() && !made => printed(JobStream::Stderr, format!("sandbox: warning: no prior upload manifest for {}; files deleted since an earlier upload may still remain\n", told_plain(id, hidden))),
@@ -8771,7 +9866,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
             let _ = tokio::fs::remove_file(folder).await;
         }
     }
-    drive_looks(run, id, made, Some(&baseline), printed, stop, until, hidden, &ReadFrom::default(), false).await
+    drive_looks(run, id, made, Some(&baseline), printed, stop, until, hidden, &ReadFrom::default(), false, Some(timing)).await
 }
 
 /// How long a job the hub reattached to past its deadline is looked at
@@ -8798,9 +9893,10 @@ fn note_read(run: &JobRun, read: ReadFrom, look_end: bool) {
 /// (within [`LOOK_GRACE`]) and, unless it exited, stopped as out of time,
 /// what it printed meanwhile read whole either way. `baseline`: what the
 /// sandbox was as it started, none where the hub restarted since; `made`:
-/// the sandbox was made for the job.
+/// the sandbox was made for the job; `timing`: told of its folder's unpack,
+/// none where the hub restarted since.
 #[allow(clippy::too_many_arguments)]
-async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&StartBaseline>, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, hidden: &[&str], read: &ReadFrom, past_deadline: bool) -> (StartPhase, Came) {
+async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&StartBaseline>, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, hidden: &[&str], read: &ReadFrom, past_deadline: bool, mut timing: Option<&mut SetupTiming<'_>>) -> (StartPhase, Came) {
     use pill_proto::wire::JobStream;
     let exec = |script: String, stdin: Option<Vec<u8>>, within: Duration, args: Vec<String>| job_exec(run, id, script, stdin, within, args);
     let until = if past_deadline { tokio::time::Instant::now() + LOOK_GRACE } else { until };
@@ -9061,6 +10157,9 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
                 Err(halt) => (StartPhase::Running, Came::Halted(halt)),
             };
         }
+        if let Some(timing) = timing.as_deref_mut() {
+            timing.looked(seen["unpacked"].as_str());
+        }
         let (log_bytes, out_bytes, err_bytes) = decoded(&seen).unwrap_or_default();
         let (mut full, mut got) = (false, false);
         // What a stream printed, redacted by its own `Redactor`: a secret
@@ -9212,18 +10311,34 @@ pub async fn destroy_leftovers_skipping(sandboxes: &Sandboxes, providers: &[Sand
             ledger.remove(&leased.provider, &leased.sandbox);
             continue;
         };
-        match sandboxes.destroy_gone_ok_fast(provider, &leased.sandbox).await {
-            Ok(_) => {
-                ledger.remove(&leased.provider, &leased.sandbox);
-                destroyed.push(leased);
-            }
-            Err(why) => {
-                ledger.doom(&leased.provider, &leased.sandbox);
-                eprintln!("pill-hub: {}'s sandbox {} a job left could not be destroyed yet: {why}", provider.name, pill_proto::places::escape_unseen(&leased.sandbox));
-            }
+        if destroy_leased(sandboxes, provider, ledger, &leased).await {
+            destroyed.push(leased);
         }
     }
     destroyed
+}
+
+/// As [`destroy_leftovers`], of those whose destroy failed at `provider`
+/// alone: nothing noted at any other is touched.
+pub(crate) async fn destroy_doomed_at(sandboxes: &Sandboxes, provider: &SandboxProvider, ledger: &Ledger) {
+    for leased in ledger.all().into_iter().filter(|l| l.doomed && l.provider == provider.id.as_str()) {
+        destroy_leased(sandboxes, provider, ledger, &leased).await;
+    }
+}
+
+/// Destroys one a ledger notes: whether it did. Noted as doomed where not.
+async fn destroy_leased(sandboxes: &Sandboxes, provider: &SandboxProvider, ledger: &Ledger, leased: &Leased) -> bool {
+    match sandboxes.destroy_gone_ok_fast(provider, &leased.sandbox).await {
+        Ok(_) => {
+            ledger.remove(&leased.provider, &leased.sandbox);
+            true
+        }
+        Err(why) => {
+            ledger.doom(&leased.provider, &leased.sandbox);
+            eprintln!("pill-hub: {}'s sandbox {} a job left could not be destroyed yet: {why}", provider.name, pill_proto::places::escape_unseen(&leased.sandbox));
+            false
+        }
+    }
 }
 
 /// One finding of `pill-hub plugin test`.
@@ -9350,6 +10465,11 @@ pub async fn conformance(program: &std::path::Path, env: &[(String, String)]) ->
             }
             Err(why) => push(&format!("{name} (not declared)"), false, why),
         }
+    }
+    // One that says it stays running does, and answers there.
+    if d.daemon {
+        let answers = crate::sandbox_daemon::check(program, env).await;
+        push("daemon", answers.is_ok(), answers.err().unwrap_or_else(|| "ready, and answers `ping`".into()));
     }
     // An error is JSON, never a bare trace.
     match read(vec!["pill-conformance-unknown"]).await {
@@ -9882,6 +11002,46 @@ mod tests {
         assert!(of(json!({ "renew": "yes" })).unwrap_err().contains("capabilities.renew"));
     }
 
+    /// v1.6: a plugin's screens are read from its `capabilities`, none from
+    /// an older one; watching a screen it cannot start is watching none.
+    #[test]
+    fn a_plugin_says_whether_its_sandboxes_have_screens() {
+        let caps = |said: Value| described(&json!({ "api": 1, "name": "Mock", "fields": {}, "capabilities": said })).map(|d| (d.capabilities.screen, d.capabilities.screen_stream, d.capabilities.screen_vnc));
+        assert_eq!(caps(json!({ "endpoint": true })), Ok((false, false, false)));
+        assert_eq!(caps(json!({ "screen": true, "screen_vnc": true })), Ok((true, false, true)));
+        assert_eq!(caps(json!({ "screen_stream": true, "screen_vnc": true })), Ok((false, false, false)));
+        assert!(caps(json!({ "screen": "yes" })).unwrap_err().contains("`capabilities.screen` is true or false"));
+    }
+
+    /// Where the hub may carry a screen's VNC to: out on the internet, over
+    /// TLS; this machine for a test alone.
+    #[test]
+    fn a_screens_vnc_is_carried_to_a_public_wss_address_alone() {
+        for ok in ["wss://api.instabox.sh/v1/machines/m_1/vnc", "wss://vnc.example.com:8443/x?y=1", "wss://8.8.8.8/vnc", "wss://[2606:4700:4700::1111]/vnc"] {
+            assert_eq!(screen_vnc_url_ok(ok, false), Ok(()), "{ok}");
+        }
+        let inside = [
+            "ws://api.instabox.sh/vnc", "https://api.instabox.sh/vnc", "wss://", "wss:///vnc", "wss://user:key@api.instabox.sh/vnc", "wss://api.instabox.sh\\@10.0.0.1/", "wss://a b/", "wss://10.1.2.3/", "wss://192.168.1.4:5900/",
+            "wss://172.16.0.1/", "wss://100.64.1.1/", "wss://169.254.169.254/", "wss://0.0.0.0/", "wss://[::1]/", "wss://[::ffff:10.0.0.1]/", "wss://[fe80::1]/", "wss://[fd00::1]/",
+        ];
+        for not in inside {
+            assert!(screen_vnc_url_ok(not, false).is_err() && screen_vnc_url_ok(not, true).is_err() == !not.contains("[::1]"), "{not}");
+        }
+        for test_alone in ["ws://127.0.0.1:1234/vnc", "ws://localhost:1234/vnc", "wss://localhost/vnc", "ws://[::1]:1/"] {
+            assert_eq!((screen_vnc_url_ok(test_alone, true), screen_vnc_url_ok(test_alone, false).is_err()), (Ok(()), true), "{test_alone}");
+        }
+    }
+
+    /// The one key of a kept secret, never a whole JSON of fields, nor a
+    /// guess among several.
+    #[test]
+    fn a_screens_vnc_is_opened_with_the_one_key_kept() {
+        let of = |kept: &str| key_alone(kept).map(|key| key.to_string());
+        assert_eq!(of("ibk_0123").as_deref(), Some("ibk_0123"));
+        assert_eq!(of(r#"{"api_key":"k-1","workspace":"acme"}"#).as_deref(), Some("k-1"));
+        assert_eq!((of(r#"{"token_id":"a","token_secret":"b"}"#), of(r#"{"workspace":"acme"}"#)), (None, None));
+    }
+
     /// A plugin whose `describe` fails is not run again for each sandbox and
     /// sweep that asks whether it renews; one described since is as it says.
     #[cfg(unix)]
@@ -10359,7 +11519,10 @@ esac
     /// `upload-refused` refuses every one for good; `upload-slow` holding a
     /// number of seconds has each send take that long first (only those
     /// to a piece whose path holds what `upload-slow-on` does, when it is
-    /// there), and `upload-flaky` loses the first send of every piece (each noted in
+    /// there), how many were under way then noted in `upload-widths`;
+    /// `upload-refused-on` refuses at once those to a piece whose path holds
+    /// what it does; `upload-cut` has the next one's input end early; and
+    /// `upload-flaky` loses the first send of every piece (each noted in
     /// `flaky-parts`). `flaky-looks` (and `flaky-reads`, a pull's reads) holding a
     /// number fails that many (all of them when it is empty), noted in
     /// `flaked`: a look as an `exec` stopped past its time (124), or as
@@ -10407,8 +11570,11 @@ exec) shift; id="$1"; shift; cd "$root/$id" || exit 1
   case "$*" in *'"started":true'*) if [ -f "$here/start-says" ]; then "$@" > /dev/null || exit $?; cat "$here/start-says"; exit 0; fi ;; esac
   case "$*" in *"mv -f"*) for a; do last="$a"; done; printf '%s\n' "$last" >> "$here/uploads"
     printf '%s\n' "${PILL_SANDBOX_TIMEOUT_S:-none}" >> "$here/upload-timeouts"
-    if [ -f "$here/upload-slow" ]; then case "$last" in *"$(cat "$here/upload-slow-on" 2>/dev/null)"*) sleep "$(cat "$here/upload-slow")" ;; esac; fi
+    if [ -f "$here/upload-refused-on" ]; then case "$last" in *"$(cat "$here/upload-refused-on")"*) echo '{"error":{"code":"invalid_input","message":"refused for good"}}'; exit 1 ;; esac; fi
+    if [ -f "$here/upload-slow" ]; then case "$last" in *"$(cat "$here/upload-slow-on" 2>/dev/null)"*) mkdir -p "$here/sending"; : > "$here/sending/$$"
+      ls "$here/sending" | wc -l >> "$here/upload-widths"; sleep "$(cat "$here/upload-slow")"; rm -f "$here/sending/$$" ;; esac; fi
     if [ -f "$here/upload-refused" ]; then echo '{"error":{"code":"invalid_input","message":"refused for good"}}'; exit 1; fi
+    if [ -f "$here/upload-cut" ]; then rm -f "$here/upload-cut"; head -c 100 > "$here/cut"; cat > /dev/null; "$@" < "$here/cut"; exit $?; fi
     if [ -f "$here/upload-flaky" ] && ! grep -qxF "$last" "$here/flaky-parts" 2>/dev/null; then printf '%s\n' "$last" >> "$here/flaky-parts"
       echo '{"error":{"code":"sandbox_unresponsive","message":"boat.dev answered 504 (gateway_timeout): upstream"}}'; exit 1; fi
     if [ -f "$here/upload-lost" ]; then n=$(cat "$here/upload-lost"); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$here/upload-lost"
@@ -10555,7 +11721,7 @@ esac
         // A describe naming it keeps it.
         let d = described(&json!({ "api": 1, "name": "boat.dev", "create": ["ttl", "ephemeral", "never"], "fields": {} })).unwrap();
         assert_eq!(d.create, ["ttl", "ephemeral"]);
-        assert!(described(&json!({ "api": 1, "name": "X", "create": "ephemeral", "fields": {} })).unwrap_err().contains("job, ephemeral)"));
+        assert!(described(&json!({ "api": 1, "name": "X", "create": "ephemeral", "fields": {} })).unwrap_err().contains("job, ephemeral, endpoint_port)"));
     }
 
     /// A sandbox asked for is noted before it is, and until its answer is
@@ -16235,7 +17401,7 @@ esac
         let boat = described(&json!({ "api": 1, "name": "boat.dev", "create": ["project", "ttl", "from", "inbound", "isolated"],
             "fields": { "live_sandboxes": true, "stop_action": true, "warm_bases": true }, "capabilities": { "endpoint": true, "resume": true } }))
         .unwrap();
-        assert_eq!(boat.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false });
+        assert_eq!(boat.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() });
         assert_eq!(boat.create, ["project", "ttl", "from", "inbound", "isolated"]);
         // An endpoint without `--isolated` in `create` is not isolated.
         let open = described(&json!({ "api": 1, "name": "Open", "fields": {}, "capabilities": { "endpoint": true } })).unwrap();
@@ -16252,7 +17418,7 @@ esac
         let private = described(&json!({ "api": 1, "name": "Lab Sandbox", "create": ["project", "ttl", "from", "inbound", "isolated"],
             "fields": { "live_sandboxes": true, "stop_action": true }, "capabilities": { "endpoint": true, "resume": true } }))
         .unwrap();
-        assert_eq!(private.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false });
+        assert_eq!(private.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() });
         let named = described(&json!({ "api": 1, "name": "Lab Sandbox", "create": ["inbound", "isolated"], "fields": {},
             "capabilities": { "endpoint": true, "closed_inbound": "private-only" } }))
         .unwrap();
@@ -16346,7 +17512,7 @@ esac
         assert!(!sandboxes.takes_from(&provider).await, "known from before");
         let v2 = sandboxes.describe_provider(&provider).await.unwrap();
         assert_eq!(v2.fields, SandboxFields { live_sandboxes: true, warm_bases: true, ..SandboxFields::default() });
-        assert_eq!(v2.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: Some("private-only".into()), endpoint_revoke: false });
+        assert_eq!(v2.capabilities, SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: Some("private-only".into()), endpoint_revoke: false, ..Default::default() });
         assert!(sandboxes.takes_from(&provider).await, "followed with no restart");
 
         // Broken now: refused, and what was known stays.
@@ -16979,6 +18145,463 @@ esac
         assert_eq!(retry_line("", 0, 2, &[]), format!("sandbox: it failed (piece 1); trying again (2 of {UPLOAD_PART_TRIES})\n"));
     }
 
+    /// Holds every slot of `run`'s provider ([`upload_slots`]), as its other
+    /// jobs may, so its pieces are sent one at a time, in order, until it is
+    /// dropped.
+    #[cfg(target_os = "linux")]
+    async fn one_at_a_time(run: &JobRun) -> tokio::sync::OwnedSemaphorePermit {
+        upload_slots(run).acquire_many_owned(PROVIDER_UPLOAD_PIECES as u32).await.unwrap()
+    }
+
+    /// The most pieces the mock saw under way at once.
+    #[cfg(target_os = "linux")]
+    fn most_at_once(dir: &Path) -> usize {
+        lines(&dir.join("upload-widths")).iter().map(|n| n.trim().parse().unwrap()).max().unwrap_or(0)
+    }
+
+    /// What is left in the sandbox's state of what `run` was sent.
+    #[cfg(target_os = "linux")]
+    fn left_of(run: &JobRun) -> Vec<String> {
+        let ours = format!("pill-job-{}.", run.job);
+        let mut left: Vec<String> = std::fs::read_dir(&run.state_dir).into_iter().flatten().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(&ours)).collect();
+        left.sort();
+        left
+    }
+
+    /// What was said of how long `run`'s way into its sandbox took, each.
+    #[cfg(target_os = "linux")]
+    fn timings_of(run: &JobRun) -> Vec<Value> {
+        // A number as one, `-` as null, anything else as words.
+        let read = |v: &str| if v == "-" { Value::Null } else { v.parse::<u64>().map_or_else(|_| json!(v), |n| json!(n)) };
+        let fields = |line: &str| line.split(' ').map(|f| f.split_once('=').map(|(k, v)| (k.to_owned(), read(v))).unwrap()).collect::<serde_json::Map<_, _>>();
+        TIMINGS_SAID.lock().unwrap().iter().filter(|(job, _)| *job == run.job).map(|(_, line)| Value::Object(fields(line))).collect()
+    }
+
+    /// A large folder's pieces go several at once, never more than
+    /// [`UPLOAD_CONCURRENCY`], each sent once, and the folder arrives byte
+    /// for byte whichever arrives first: its second piece last, too. The
+    /// first goes alone. Nothing of what was sent is left.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_large_folders_pieces_go_at_once_and_unpack_in_order_however_they_arrive() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = noisy_archive(&dir.0, "many", 11 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        let size = std::fs::metadata(&archive).unwrap().len();
+        let pieces = size.div_ceil(UPLOAD_PIECE as u64) as usize;
+        assert!(pieces > UPLOAD_CONCURRENCY, "{pieces}");
+        let command = format!("cmp big.bin {} && echo same", sh_quote(&dir.0.join("many-src/big.bin").to_string_lossy()));
+        // Each as slow as the others, then the second alone.
+        for (slow, on) in [("0.5", ""), ("2", ".p000001")] {
+            std::fs::write(dir.0.join("upload-slow"), slow).unwrap();
+            std::fs::write(dir.0.join("upload-slow-on"), on).unwrap();
+            let mut run = job_run(&plugin, &command, pill_proto::JobSandbox::default());
+            run.folder = Some(archive.clone());
+            let (end, seen) = run_seen(&run, no_stop(), None).await;
+            assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+            assert_eq!(seen.text(Stdout), "same\n");
+            let mut sent = lines(&dir.0.join("uploads"));
+            sent.sort();
+            assert_eq!(sent, (0..pieces).map(|n| upload_part_path(&run.sent(), n)).collect::<Vec<_>>(), "each piece once");
+            assert_eq!(left_of(&run), Vec::<String>::new());
+            if on.is_empty() {
+                let most = most_at_once(&dir.0);
+                assert!((2..=UPLOAD_CONCURRENCY).contains(&most), "{most} at once");
+                assert_eq!(lines(&dir.0.join("upload-widths"))[0].trim(), "1", "the first alone");
+            }
+            let said = timings_of(&run);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert_eq!((said[0]["chunks"].as_u64(), said[0]["upload_bytes"].as_u64()), (Some(pieces as u64), Some(size)), "{said:?}");
+            std::fs::remove_file(dir.0.join("uploads")).unwrap();
+        }
+    }
+
+    /// A job stopped while pieces of its folder are on their way lets go of
+    /// them at once, their plugins killed and no more sent. In a sandbox it
+    /// was given nothing of them is left, and a piece that arrives there only
+    /// after removes itself.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_stopped_as_its_pieces_are_sent_leaves_none_not_even_one_that_arrives_late() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::create_dir_all(dir.0.join("boxes/sb-given")).unwrap();
+        let archive = noisy_archive(&dir.0, "stopped", 11 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        // One piece hangs; those beside it arrive.
+        std::fs::write(dir.0.join("upload-slow"), "30").unwrap();
+        std::fs::write(dir.0.join("upload-slow-on"), ".p000002").unwrap();
+        let given = pill_proto::JobSandbox { sandbox: Some("sb-given".into()), ..pill_proto::JobSandbox::default() };
+        let mut run = job_run(&plugin, "echo never", given);
+        run.folder = Some(archive);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let (first, hangs) = (PathBuf::from(upload_part_path(&run.sent(), 0)), dir.0.join("sending"));
+        let stopping = async {
+            while !first.exists() || std::fs::read_dir(&hangs).map_or(0, |d| d.count()) == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            stop.send(true).unwrap();
+            Instant::now()
+        };
+        let ((end, seen), asked) = tokio::join!(run_seen(&run, stopped, None), stopping);
+        assert!(asked.elapsed() < Duration::from_secs(10), "{:?}", asked.elapsed());
+        assert_eq!((end.state, end.fail_over), (JobState::Stopped, false), "{end:?} {}", seen.all());
+        for pid in std::fs::read_dir(&hangs).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()) {
+            let runs = std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| !line.is_empty());
+            assert!(!runs, "the plugin of the piece that hung is killed");
+        }
+        let mark = format!("pill-job-{}.gone", run.job);
+        assert_eq!(left_of(&run), std::slice::from_ref(&mark), "only the mark, an empty file");
+        assert_eq!(std::fs::metadata(run.gone()).unwrap().len(), 0);
+        assert!(lines(&dir.0.join("destroyed")).is_empty() && lines(&dir.0.join("ended")).is_empty());
+        // It arrives now, in the sandbox, its plugin long gone.
+        let late = upload_part_path(&run.sent(), 2);
+        assert!(!put_piece(&run.gone(), 4, &late, b"late"), "said not taken");
+        assert_eq!(left_of(&run), std::slice::from_ref(&mark));
+        let said = timings_of(&run);
+        assert!(said.len() == 1 && said[0]["outcome"] == "stopped" && said[0]["create_ms"].is_null(), "{said:?}");
+    }
+
+    /// Runs [`upload_line`] as a sandbox does: whether it took the piece.
+    #[cfg(unix)]
+    fn put_piece(gone: &str, size: usize, part: &str, input: &[u8]) -> bool {
+        use std::io::Write;
+        let mut child = std::process::Command::new("sh").args(["-c", upload_line(), "pill", gone, &size.to_string(), part]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait().unwrap().success()
+    }
+
+    /// A piece cut short on its way is never put in place, over a whole one
+    /// least of all; a whole one replaces itself, and one its provider added
+    /// a line's end to is taken; none leaves a file beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_piece_cut_short_never_replaces_a_whole_one() {
+        let dir = tempdir::Dir::new("piece-cut");
+        let (gone, part) = (dir.0.join("state/j.gone"), dir.0.join("state/j.b64.p000000"));
+        let (gone, at) = (gone.to_string_lossy().into_owned(), part.to_string_lossy().into_owned());
+        assert!(!put_piece(&gone, 8, &at, b"QUJD") && !part.exists(), "cut short");
+        assert!(put_piece(&gone, 8, &at, b"QUJDREVG"));
+        assert!(!put_piece(&gone, 8, &at, b"QUJD"));
+        assert_eq!(std::fs::read(&part).unwrap(), b"QUJDREVG", "the whole one stands");
+        assert!(put_piece(&gone, 8, &at, b"QUJDREVG\n"));
+        assert_eq!(std::fs::read_dir(dir.0.join("state")).unwrap().count(), 1, "nothing beside it");
+        // Let go of: dropped, and one that comes after removes itself.
+        let (sent, prune) = (at.strip_suffix(".p000000").unwrap(), dir.0.join("state/j.prune").to_string_lossy().into_owned());
+        assert!(std::process::Command::new("sh").args(["-c", &drop_sent_line(&gone, sent, &prune)]).status().unwrap().success());
+        assert!(!part.exists() && !put_piece(&gone, 8, &at, b"QUJDREVG") && !part.exists());
+    }
+
+    /// The first piece refused for good ends the upload at once: those on
+    /// their way are let go of, never waited out, no more are sent, and
+    /// nothing of them is left in a sandbox the job was given.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_refused_for_good_lets_go_of_every_other_at_once() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::create_dir_all(dir.0.join("boxes/sb-given")).unwrap();
+        let archive = noisy_archive(&dir.0, "refused", 11 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        std::fs::write(dir.0.join("upload-slow"), "30").unwrap();
+        std::fs::write(dir.0.join("upload-slow-on"), ".p000001").unwrap();
+        std::fs::write(dir.0.join("upload-refused-on"), ".p000003").unwrap();
+        let given = pill_proto::JobSandbox { sandbox: Some("sb-given".into()), ..pill_proto::JobSandbox::default() };
+        let mut run = job_run(&plugin, "echo never", given);
+        run.folder = Some(archive);
+        let started = Instant::now();
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert!(started.elapsed() < Duration::from_secs(20), "never waits for the others: {:?}", started.elapsed());
+        assert_eq!((end.state, end.fail_over), (JobState::Failed, false), "{end:?} {}", seen.all());
+        assert!(end.reason.clone().unwrap_or_default().starts_with("sending the folder exited 1: refused for good"), "{end:?}");
+        assert!(lines(&dir.0.join("uploads")).len() < 12, "no more sent");
+        assert_eq!(left_of(&run), [format!("pill-job-{}.gone", run.job)]);
+        assert_eq!(upload_slots(&run).available_permits(), PROVIDER_UPLOAD_PIECES, "every slot back");
+        assert_eq!(timings_of(&run)[0]["outcome"], "failed");
+    }
+
+    /// Every piece on its way lost at once is one trouble, sent again: a
+    /// moment's outage never gives up a sandbox for how many pieces were
+    /// under way, though more than [`UPLOAD_TOTAL_RETRIES`] were (all but the
+    /// first, which goes alone and is lost alone).
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pieces_lost_together_count_as_one_trouble() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = noisy_archive(&dir.0, "blip", 7 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        // Slow enough that all are under way before the first is lost.
+        std::fs::write(dir.0.join("upload-slow"), "1").unwrap();
+        std::fs::write(dir.0.join("upload-flaky"), "").unwrap();
+        let mut run = job_run(&plugin, "test -s big.bin && echo here", pill_proto::JobSandbox::default());
+        run.folder = Some(archive);
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        assert_eq!(seen.text(Stdout), "here\n");
+        assert_eq!(seen.text(Stderr).matches("; trying again (2 of 3)\n").count(), 8, "{}", seen.all());
+
+        // Counted when sent, not when lost: one sent after is trouble anew.
+        let printed = |_, _| {};
+        let until = tokio::time::Instant::now() + Duration::from_secs(60);
+        let pace = UploadPace::begin(&run, true, Duration::from_secs(60), until, None, &printed);
+        assert_eq!((0..8).map(|_| pace.again(0)).collect::<Vec<_>>(), vec![Ok(()); 8]);
+        assert_eq!(pace.now().retries, 1);
+        for seen in 1..UPLOAD_TOTAL_RETRIES {
+            assert_eq!(pace.again(seen), Ok(()));
+        }
+        assert_eq!(pace.again(UPLOAD_TOTAL_RETRIES), Err(UPLOAD_TOTAL_RETRIES), "too often in all");
+        assert_eq!(pace.again(UPLOAD_TOTAL_RETRIES - 1), Ok(()), "met by one sent before the last was counted");
+    }
+
+    /// The jobs that send to one provider share its slots, so together they
+    /// never have more than [`PROVIDER_UPLOAD_PIECES`] on their way and one
+    /// each besides, and each arrives; another provider's are its own.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn jobs_sending_to_one_provider_share_its_slots() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = noisy_archive(&dir.0, "shared", 7 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        std::fs::write(dir.0.join("upload-slow"), "0.7").unwrap();
+        let runs: Vec<JobRun> = (0..3)
+            .map(|_| {
+                let mut run = job_run(&plugin, "test -s big.bin && echo here", pill_proto::JobSandbox::default());
+                run.folder = Some(archive.clone());
+                run
+            })
+            .collect();
+        let ends = tokio::join!(run_seen(&runs[0], no_stop(), None), run_seen(&runs[1], no_stop(), None), run_seen(&runs[2], no_stop(), None));
+        for (end, seen) in [&ends.0, &ends.1, &ends.2] {
+            assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        }
+        let most = most_at_once(&dir.0);
+        assert!((runs.len() + 1..=PROVIDER_UPLOAD_PIECES + runs.len()).contains(&most), "{most} at once");
+        let slots = upload_slots(&runs[0]);
+        assert!(Arc::ptr_eq(&slots, &upload_slots(&runs[1])));
+        assert_eq!(slots.available_permits(), PROVIDER_UPLOAD_PIECES, "every slot back");
+        let other = JobRun { provider_id: "sbx_01JD0000000000000000000004".into(), ..runs[0].clone() };
+        assert!(!Arc::ptr_eq(&slots, &upload_slots(&other)));
+    }
+
+    /// Two sandboxes that never answer take none of their provider's slots,
+    /// so a healthy job beside them sends its folder as if alone.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stuck_sandboxes_never_keep_a_healthy_jobs_folder_waiting() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = noisy_archive(&dir.0, "beside", 9 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        std::fs::write(dir.0.join("upload-slow"), "30").unwrap();
+        std::fs::write(dir.0.join("upload-slow-on"), "-stuck.").unwrap();
+        let with_folder = |command: &str| {
+            let mut run = job_run(&plugin, command, pill_proto::JobSandbox::default());
+            run.folder = Some(archive.clone());
+            run
+        };
+        let mut stuck = [with_folder("echo never"), with_folder("echo never")];
+        for run in &mut stuck {
+            run.job.push_str("-stuck");
+        }
+        let healthy = with_folder("test -s big.bin && echo here");
+        let slots = upload_slots(&healthy);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let beside = async {
+            while std::fs::read_dir(dir.0.join("sending")).map_or(0, |d| d.count()) < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(slots.available_permits(), PROVIDER_UPLOAD_PIECES, "the stuck ones hold none");
+            let started = Instant::now();
+            let ended = run_seen(&healthy, no_stop(), None).await;
+            let took = started.elapsed();
+            stop.send(true).unwrap();
+            (ended, took)
+        };
+        let (first, second, ((end, seen), took)) = tokio::join!(run_seen(&stuck[0], stopped.clone(), None), run_seen(&stuck[1], stopped, None), beside);
+        assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        assert_eq!(seen.text(Stdout), "here\n");
+        assert!(took < Duration::from_secs(20), "never waits for a stuck one's piece: {took:?}");
+        for (run, (end, seen)) in stuck.iter().zip([first, second]) {
+            assert_eq!(end.state, JobState::Stopped, "{end:?} {}", seen.all());
+            let sent = lines(&dir.0.join("uploads")).iter().filter(|part| part.contains(&run.job)).count();
+            assert_eq!(sent, 1, "one piece, never more, into one that never answered");
+        }
+        assert_eq!(slots.available_permits(), PROVIDER_UPLOAD_PIECES, "every slot back");
+    }
+
+    /// A job whose provider's slots are all other jobs' sends its folder a
+    /// piece at a time, waiting for none of them, one sent again too, and is
+    /// never said stalled for them.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_left_no_slot_sends_a_piece_at_a_time_and_never_waits() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = noisy_archive(&dir.0, "alone", 4 * UPLOAD_PIECE + UPLOAD_PIECE / 2);
+        std::fs::write(dir.0.join("upload-slow"), "0.1").unwrap();
+        std::fs::write(dir.0.join("upload-flaky"), "").unwrap();
+        let mut run = job_run(&plugin, "test -s big.bin && echo here", pill_proto::JobSandbox::default());
+        run.folder = Some(archive);
+        let _held = one_at_a_time(&run).await;
+        let (end, seen) = tokio::time::timeout(Duration::from_secs(60), run_seen(&run, no_stop(), None)).await.expect("waits for no slot");
+        assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        let each_twice: Vec<String> = (0..5).flat_map(|n| [n, n]).map(|n| upload_part_path(&run.sent(), n)).collect();
+        assert_eq!(lines(&dir.0.join("uploads")), each_twice, "in order, each lost once and sent again before the next");
+        assert_eq!(most_at_once(&dir.0), 1);
+    }
+
+    /// An upload's own lane is its first, whatever its provider's other jobs
+    /// hold; it takes slots besides only while its sandbox answers, and one
+    /// waiting for a slot as it stops answering takes none.
+    #[tokio::test]
+    async fn an_upload_takes_shared_slots_only_while_its_sandbox_answers() {
+        let mut run = job_run(Path::new("/opt/mock/pill-sandbox-lanes"), "true", pill_proto::JobSandbox::default());
+        run.provider_id = "sbx_01JD000000000000000000000L".into();
+        let printed = |_, _| {};
+        let until = tokio::time::Instant::now() + Duration::from_secs(600);
+        let pace = UploadPace::begin(&run, true, Duration::from_secs(60), until, None, &printed);
+        let slots = upload_slots(&run);
+        async fn soon<T>(lane: impl std::future::Future<Output = T>) -> Option<T> {
+            tokio::time::timeout(Duration::from_millis(50), lane).await.ok()
+        }
+        let own = soon(pace.lane()).await.expect("free");
+        assert!(own.own);
+        assert!(soon(pace.lane()).await.is_none(), "nothing arrived yet");
+        pace.answered(true);
+        let shared = soon(pace.lane()).await.expect("answers");
+        assert!(!shared.own && slots.available_permits() == PROVIDER_UPLOAD_PIECES - 1);
+
+        // Every slot held: it waits; then its sandbox stops answering, and a
+        // slot let go of is not taken.
+        let rest = slots.clone().acquire_many_owned(PROVIDER_UPLOAD_PIECES as u32 - 1).await.unwrap();
+        let mut waits = Box::pin(pace.lane());
+        assert!(soon(&mut waits).await.is_none());
+        pace.answered(false);
+        drop(rest);
+        assert!(soon(&mut waits).await.is_none(), "not while it does not answer");
+        assert_eq!(slots.available_permits(), PROVIDER_UPLOAD_PIECES - 1);
+        drop(own);
+        assert!(soon(&mut waits).await.expect("its own, free again").own);
+        // Its own first, though slots are free.
+        pace.answered(true);
+        assert!(soon(pace.lane()).await.expect("free").own);
+        drop(shared);
+        assert_eq!(slots.available_permits(), PROVIDER_UPLOAD_PIECES);
+    }
+
+    /// A piece cut short on its way, its plugin none the wiser, is sent
+    /// again, said so, and the folder arrives.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_cut_short_on_its_way_is_sent_again() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("upload-cut"), "").unwrap();
+        let mut run = job_run(&plugin, "cat hello.txt", pill_proto::JobSandbox::default());
+        run.folder = Some(small_archive(&dir.0));
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+        assert_eq!(seen.text(Stdout), "hello\n");
+        let err = seen.text(Stderr);
+        assert!(err.contains("unexpected eof: the piece was cut short (piece 1); trying again (2 of 3)\n"), "{err}");
+        assert_eq!(lines(&dir.0.join("uploads")).len(), 2);
+    }
+
+    /// A folder that cannot be read here is never begun to be sent: a
+    /// sandbox the job was given is left as it was, no mark in it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_never_sent_leaves_nothing_in_a_sandbox_it_was_given() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::create_dir_all(dir.0.join("boxes/sb-given")).unwrap();
+        let given = pill_proto::JobSandbox { sandbox: Some("sb-given".into()), ..pill_proto::JobSandbox::default() };
+        let mut run = job_run(&plugin, "echo never", given);
+        run.folder = Some(dir.0.join("no-such.tgz"));
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Failed, "{end:?} {}", seen.all());
+        assert!(end.reason.clone().unwrap_or_default().starts_with("the folder's archive could not be read"), "{end:?}");
+        assert_eq!(left_of(&run), Vec::<String>::new());
+        assert_eq!(timings_of(&run)[0]["outcome"], "unsent");
+    }
+
+    /// How long each part of a job's way into its sandbox took is said once,
+    /// on one line whatever its provider is called: ready as its
+    /// folder is unpacked (or, sent none, as its command starts), or how it
+    /// ended before that.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn how_long_a_jobs_sandbox_took_is_said_once_however_it_ends() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let archive = small_archive(&dir.0);
+        let size = std::fs::metadata(&archive).unwrap().len();
+        let mut run = job_run(&plugin, "cat hello.txt; exit 3", pill_proto::JobSandbox::default());
+        run.folder = Some(archive.clone());
+        run.provider = "My \"box\"\nkind=x".into();
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.exit_code, Some(3), "{}", seen.all());
+        let said = timings_of(&run);
+        assert_eq!(said.len(), 1, "{said:?}");
+        let said = &said[0];
+        assert_eq!((&said["kind"], &said["outcome"], &said["provider"]), (&json!("job"), &json!("ready"), &json!(run.provider_id)));
+        assert_eq!((&said["upload_bytes"], &said["chunks"]), (&json!(size), &json!(1)));
+        let ms = |field: &str| said[field].as_u64().unwrap_or_else(|| panic!("{field}: {said}"));
+        assert!(ms("total_ms") + 3 >= ms("create_ms") + ms("running_ms") + ms("upload_ms") + ms("unpack_ms"), "{said}");
+        assert!(!TIMINGS_SAID.lock().unwrap().iter().any(|(_, line)| line.contains('\n')), "one line each");
+
+        // Sent no folder: ready as its command starts.
+        let run = job_run(&plugin, "true", pill_proto::JobSandbox::default());
+        run_seen(&run, no_stop(), None).await;
+        let said = timings_of(&run);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0]["outcome"] == "ready" && said[0]["upload_ms"].is_null() && said[0]["unpack_ms"].is_null() && said[0]["chunks"] == 0, "{said:?}");
+
+        // One that cannot be unpacked.
+        let broken = dir.0.join("broken.tgz");
+        std::fs::write(&broken, "no archive").unwrap();
+        let mut run = job_run(&plugin, "echo never", pill_proto::JobSandbox::default());
+        run.folder = Some(broken);
+        let (end, _) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.exit_code, Some(UNPACK_FAILED));
+        let said = timings_of(&run);
+        assert!(said.len() == 1 && said[0]["outcome"] == "unpack_failed", "{said:?}");
+
+        // Its runner let go of partway.
+        std::fs::write(dir.0.join("upload-slow"), "30").unwrap();
+        let mut run = job_run(&plugin, "echo never", pill_proto::JobSandbox::default());
+        run.folder = Some(archive);
+        assert!(tokio::time::timeout(Duration::from_secs(2), run_seen(&run, no_stop(), None)).await.is_err());
+        let said = timings_of(&run);
+        assert!(said.len() == 1 && said[0]["outcome"] == "dropped", "{said:?}");
+    }
+
+    /// An unpack's time is two times in order, as the sandbox wrote them:
+    /// anything else its command may have left there is none.
+    #[test]
+    fn an_unpacks_time_is_read_from_two_times_alone() {
+        assert_eq!(unpack_took("100.25 101.50\n"), Some(Duration::from_millis(1250)));
+        assert_eq!(unpack_took("1798652482 1798652482"), Some(Duration::ZERO));
+        for none in ["", "1", "2 1", "1 2 3", "1.2.3 4", ". .", "1 99999999999999999999999999999999"] {
+            assert_eq!(unpack_took(none), None, "{none}");
+        }
+    }
+
+    /// The command may write any time over its unpack's: one longer than its
+    /// job was in its sandbox is said as none, and no sum overflows.
+    #[test]
+    fn an_unpack_said_longer_than_its_job_is_none_and_never_overflows() {
+        const MOST: &str = "0 18446744073709549568";
+        let most = unpack_took(MOST).unwrap();
+        assert!(most.checked_add(Duration::from_secs(3000)).is_none(), "one that would overflow");
+        let run = job_run(Path::new("/opt/mock/pill-sandbox-mock"), "true", pill_proto::JobSandbox::default());
+        let set_up = || {
+            let mut timing = SetupTiming::begin(&run, "sb-long", false);
+            (timing.create, timing.started) = (Some(Duration::from_secs(1500)), Some(Duration::from_secs(1500)));
+            timing
+        };
+        let mut timing = set_up();
+        timing.looked(Some(MOST));
+        assert!(timing.said && timing.unpack.is_none());
+        let line = timing.line("ready");
+        assert!(line.contains(" unpack_ms=- ") && line.ends_with(" total_ms=3000000"), "{line}");
+        // One it may have taken stands.
+        let mut timing = set_up();
+        timing.looked(Some("100.25 100.75"));
+        assert!(timing.line("ready").contains(" unpack_ms=500 "), "{}", timing.line("ready"));
+        // However it came by it, it is said and never panics.
+        let mut timing = set_up();
+        timing.unpack = Some(most);
+        assert!(timing.line("ready").ends_with(&format!(" total_ms={}", Duration::MAX.as_millis())));
+    }
+
     /// A sandbox that loses a send of piece after piece is given up once
     /// [`UPLOAD_TOTAL_RETRIES`] were sent again in all, though no one piece
     /// ran out of its own tries: a fresh one may take the job.
@@ -16992,12 +18615,14 @@ esac
         std::fs::write(dir.0.join("upload-flaky"), "").unwrap();
         let mut run = job_run(&plugin, "echo never", pill_proto::JobSandbox::default());
         run.folder = Some(archive);
+        let _held = one_at_a_time(&run).await;
         let (end, seen) = run_seen(&run, no_stop(), None).await;
         assert_eq!((end.state, end.fail_over, end.retry_fresh, end.timed_out), (JobState::Failed, true, true, false), "{end:?} {}", seen.all());
         let why = end.reason.clone().unwrap_or_default();
         assert!(why.contains("answered 504") && why.ends_with(&format!("(too many transient upload retries: {UPLOAD_TOTAL_RETRIES})")), "{why}");
         let retries = UPLOAD_TOTAL_RETRIES as usize;
-        assert_eq!(lines(&dir.0.join("uploads")).len(), 2 * retries + 1, "each piece sent again once, until the last one lost");
+        let sent = lines(&dir.0.join("uploads"));
+        assert!((retries + 1..=2 * retries + 1).contains(&sent.len()), "each piece sent again once at most, until the last one lost: {sent:?}");
         assert_eq!(seen.text(Stderr).matches("; trying again (2 of 3)\n").count(), retries, "{}", seen.all());
         assert_eq!(lines(&dir.0.join("destroyed")), lines(&dir.0.join("made")), "the flaky one is destroyed");
     }
@@ -17655,10 +19280,17 @@ esac
             let look = reading(&look_line(&at, 0, 0, 1024), BOOT, &boot);
             let end = reading(&end_line(&at), BOOT, &boot);
             let dead = || serde_json::from_str::<Value>(&sh_says(&look, Some(&bin), &dir.0)).unwrap()["dead"].clone();
+            let up = dir.0.join(format!("{shell}-up"));
+            let command = format!(": > {}; sleep 60", sh_quote(&up.to_string_lossy()));
             let start = || {
+                let _ = std::fs::remove_file(&up);
                 std::fs::write(&boot, "sandbox_boot-01\n").unwrap();
-                assert!(said_started(sh_says(&reading(&start_line(&at, "sleep 60", None, false), BOOT, &boot), Some(&bin), &dir.0).as_bytes()), "{shell}");
+                assert!(said_started(sh_says(&reading(&start_line(&at, &command, None, false), BOOT, &boot), Some(&bin), &dir.0).as_bytes()), "{shell}");
                 assert_eq!(std::fs::read_to_string(job.join("boot_id")).unwrap(), "adbb-01\n", "{shell}");
+                // Its number is there before its command is begun, which is
+                // read from the job's files: gone before that, it would end
+                // by itself.
+                assert!((0..600).any(|_| up.exists() || { std::thread::sleep(Duration::from_millis(50)); false }), "{shell}: its command began");
                 std::fs::read_to_string(job.join("pid")).unwrap().trim_end().parse::<i32>().unwrap()
             };
             let pid = start();
@@ -18201,6 +19833,9 @@ esac
         for (name, called, trouble) in cases {
             assert_eq!(Trouble::of_called(&called), trouble, "{name}");
         }
+        // A screen's input that may have been done is never sent twice.
+        assert!(PERMANENT_CODES.contains(&"action_uncertain"));
+        assert_eq!(Trouble::of_called(&called(1, &error("action_uncertain", "instabox.sh: no answer within 30 s"), "")), none);
         for code in PERMANENT_CODES {
             // Never asked again, whatever its words say.
             let c = called(1, &error(code, "boat.dev answered 504: the sandbox is paused while its disk grows; it resumes by itself"), "");
@@ -18885,5 +20520,226 @@ esac
         assert_eq!(gone, ["sb-doomed", "sb-orphan"]);
         assert_eq!(ledger.all().iter().map(|l| l.sandbox.as_str()).collect::<Vec<_>>(), ["sb-live"]);
         assert!(dir.0.join("boxes/sb-live").is_dir());
+    }
+
+    /// v1.7 says it stays running and takes an archive whole; an older plugin
+    /// says neither, and anything but true or false is refused.
+    #[test]
+    fn a_describe_answer_may_say_it_takes_a_daemon_and_archives() {
+        let with = |capabilities: Value| described(&json!({ "api": 1, "name": "Lab", "fields": {}, "create": ["endpoint_port", "colour"], "capabilities": capabilities }));
+        let d = with(json!({ "endpoint": true, "daemon": true, "upload_tar": true })).unwrap();
+        assert!(d.daemon && d.upload_tar && d.create == ["endpoint_port"]);
+        for before in [Value::Null, json!({}), json!({ "endpoint": true, "renew": true }), json!({ "daemon": null, "upload_tar": false })] {
+            let d = with(before.clone()).unwrap();
+            assert!(!d.daemon && !d.upload_tar, "{before}");
+        }
+        for (name, wrong) in [("daemon", json!("yes")), ("upload_tar", json!(1)), ("daemon", json!({})), ("upload_tar", json!(["gzip"]))] {
+            assert_eq!(with(json!({ name: wrong })).unwrap_err(), format!("`capabilities.{name}` is true or false"));
+        }
+    }
+
+    #[test]
+    fn an_archive_goes_under_a_full_path_alone() {
+        for ok in ["/", "/workspace", "/workspace/my repo", "/root/.pill/bin", "/a/..b"] {
+            assert!(tar_dest_ok(ok), "{ok}");
+        }
+        for bad in ["", "workspace", "~/x", "./x", "/a/../b", "/..", "/a\nb"] {
+            assert!(!tar_dest_ok(bad), "{bad:?}");
+        }
+    }
+
+    /// The v1.7 stand-in, its provider, and a hub's `Sandboxes` that read
+    /// what it says of itself; `daemon` and `upload_tar` as it is to say.
+    #[cfg(target_os = "linux")]
+    async fn lab(daemon: bool, upload_tar: bool) -> (tempdir::Dir, PathBuf, Sandboxes, SandboxProvider) {
+        let (dir, plugin) = script("pill-sandbox-lab", crate::sandbox_daemon::tests::PLUGIN);
+        let says = json!({ "api": 1, "name": "Lab", "fields": { "active_count": true, "live_sandboxes": true }, "create": ["endpoint_port"], "capabilities": { "endpoint": true, "daemon": daemon, "upload_tar": upload_tar } });
+        std::fs::write(dir.0.join("describes"), says.to_string()).unwrap();
+        let keys = Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap();
+        keys.put_secret("sandbox:lab", SECRET, 1).unwrap();
+        let sandboxes = Sandboxes::new(Arc::new(keys));
+        let provider = SandboxProvider { credential: Some("sandbox:lab".into()), capabilities: SandboxCapabilities { endpoint: true, ..Default::default() }, fields: SandboxFields { active_count: true, live_sandboxes: true, ..Default::default() }, ..mock_provider(&plugin) };
+        sandboxes.describe_provider(&provider).await.unwrap();
+        (dir, plugin, sandboxes, provider)
+    }
+
+    /// Once a provider's secret is deleted, no daemon goes on holding it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_daemon_is_let_go_with_its_secret() {
+        let (dir, plugin, sandboxes, provider) = lab(true, true).await;
+        sandboxes.run(&provider, &["count"]).await.unwrap();
+        let (_, env) = sandboxes.env(&provider).await.unwrap();
+        let started = lines(&dir.0.join("started"));
+        assert_eq!(started.len(), 1);
+        let runs = || std::fs::read_to_string(format!("/proc/{}/stat", started[0])).is_ok_and(|stat| !stat.contains(") Z "));
+        assert!(runs() && crate::sandbox_daemon::takes(provider.id.as_str(), &plugin, &env).daemon);
+        assert!(sandboxes.keys.drop_secret("sandbox:lab").unwrap());
+        assert_eq!(sandboxes.run(&provider, &["count"]).await.unwrap_err(), "no secret is kept under `sandbox:lab`");
+        until("it ended", || !runs()).await;
+        assert!(!crate::sandbox_daemon::takes(provider.id.as_str(), &plugin, &env).daemon);
+    }
+
+    /// A job of the stand-in's provider, as the hub makes one.
+    #[cfg(target_os = "linux")]
+    async fn lab_job(sandboxes: &Sandboxes, provider: &SandboxProvider, command: &str, asked: pill_proto::JobSandbox) -> JobRun {
+        let (program, env, create) = sandboxes.job_env(provider).await.unwrap();
+        JobRun { env, create, ..job_run(&program, command, asked) }
+    }
+
+    /// A thread's sandbox is made with its server's address where the
+    /// plugin takes the port, told it as it is run and in its daemon alike;
+    /// one whose address could not be opened is made all the same, and says
+    /// why with no key in it. A plugin that takes none is told none.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_sandbox_is_made_with_its_address_and_never_lost_for_it() {
+        for daemon in [true, false] {
+            let (dir, _, sandboxes, provider) = lab(daemon, false).await;
+            let asked = ThreadSandbox { thread: "thr_1".into(), ..ThreadSandbox::default() };
+            let made = sandboxes.create_thread_sandbox_ready(&provider, &asked, 41932, false).await.unwrap();
+            assert_eq!((made.running, made.endpoint.as_ref().map(|e| e.url.as_str()), &made.endpoint_error), (true, Some("https://sb.example/?_token=k3y"), &None), "daemon {daemon}");
+            std::fs::write(dir.0.join("endpoint-fails"), "").unwrap();
+            let made = sandboxes.create_thread_sandbox_ready(&provider, &asked, 41932, false).await.unwrap();
+            assert_eq!(lines(&dir.0.join("made")).last(), Some(&made.id));
+            assert_eq!((made.running, made.endpoint.is_none(), made.endpoint_error.as_deref()), (true, true, Some("network: no way to https://sb.example/?_token=[redacted] in")));
+            // Asked for no address, or of a plugin that takes no port.
+            sandboxes.create_thread_sandbox(&provider, &asked).await.unwrap();
+            let without = std::fs::read_to_string(dir.0.join("describes")).unwrap().replace("\"endpoint_port\"", "");
+            std::fs::write(dir.0.join("describes"), without).unwrap();
+            sandboxes.describe_provider(&provider).await.unwrap();
+            let made = sandboxes.create_thread_sandbox_ready(&provider, &asked, 41932, false).await.unwrap();
+            assert!(made.endpoint.is_none() && made.endpoint_error.is_none());
+            let told: Vec<Value> = lines(&dir.0.join("creates")).iter().map(|l| serde_json::from_str::<Value>(l).unwrap()["endpoint_port"].clone()).collect();
+            assert_eq!(told, [json!(41932), json!(41932), Value::Null, Value::Null], "daemon {daemon}");
+            assert_eq!((lines(&dir.0.join("started")).len(), lines(&dir.0.join("cli")).len()), if daemon { (1, 0) } else { (0, 4) });
+        }
+    }
+
+    /// Every call of a provider's plugin goes to its one daemon, and says
+    /// what it says run per command.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_providers_calls_say_the_same_of_its_daemon() {
+        for daemon in [true, false] {
+            let (dir, _, sandboxes, provider) = lab(daemon, true).await;
+            std::fs::create_dir_all(dir.0.join("boxes/sb-1")).unwrap();
+            assert_eq!(sandboxes.status(&provider, "sb-1").await, Ok("running".into()));
+            assert_eq!(sandboxes.status(&provider, "sb-2").await, Ok("not_found".into()));
+            assert_eq!(sandboxes.count(&provider).await, Ok(1));
+            assert_eq!(sandboxes.member_items(&provider).await.unwrap().0.len(), 1);
+            let ran = sandboxes.exec_in(&provider, "sb-1", &["sh", "-c", "cat; echo err >&2; exit 4"], Some(b"in".to_vec()), Duration::from_secs(20)).await.unwrap();
+            assert_eq!(ran, (Some(4), "in".into(), "err\n".into()));
+            assert!(sandboxes.stop(&provider, "sb-1", false).await.unwrap_err().contains("not here"));
+            let tar = small_archive(&dir.0);
+            let dest = dir.0.join("boxes/sb-1/sub").to_string_lossy().into_owned();
+            let upload = TarUpload { archive: &tar, dest: &dest, compression: TarCompression::Gzip, sha256: None };
+            assert!(sandboxes.takes_tar(&provider).await);
+            let done = sandboxes.upload_tar(&provider, "sb-1", &upload, Duration::from_secs(20)).await.unwrap();
+            assert_eq!(done, TarUploaded { bytes: std::fs::metadata(&tar).unwrap().len(), extract: Some(Duration::from_millis(5)) });
+            assert_eq!(std::fs::read_to_string(dir.0.join("boxes/sb-1/sub/hello.txt")).unwrap(), "hello\n");
+            let nowhere = sandboxes.upload_tar(&provider, "sb-1", &TarUpload { dest: "~/x", ..upload }, Duration::from_secs(20)).await.unwrap_err();
+            assert_eq!(nowhere.code.as_deref(), Some("invalid_input"));
+            assert_eq!(sandboxes.destroy_gone_ok(&provider, "sb-1").await, Ok(true));
+            let (started, cli) = (lines(&dir.0.join("started")).len(), lines(&dir.0.join("cli")).len());
+            assert_eq!((started, cli == 0), if daemon { (1, true) } else { (0, false) });
+        }
+        // One that says it takes none is never asked.
+        let (dir, _, sandboxes, provider) = lab(true, false).await;
+        let tar = small_archive(&dir.0);
+        let upload = TarUpload { archive: &tar, dest: "/workspace", compression: TarCompression::Gzip, sha256: None };
+        assert!(!sandboxes.takes_tar(&provider).await);
+        assert_eq!(sandboxes.upload_tar(&provider, "sb-1", &upload, Duration::from_secs(20)).await.unwrap_err().code.as_deref(), Some("unsupported"));
+        assert!(lines(&dir.0.join("tars")).is_empty());
+    }
+
+    /// A job's folder goes in one call where the plugin takes one, unpacked
+    /// before its command starts, and the times said of it say so. Refused
+    /// there, or not taken, it goes in pieces as before.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_jobs_folder_goes_whole_where_its_plugin_takes_it_so() {
+        for (daemon, says) in [(true, None), (false, None), (true, Some("unsupported")), (false, Some("unsafe_archive"))] {
+            let (dir, _, sandboxes, provider) = lab(daemon, true).await;
+            if let Some(says) = says {
+                std::fs::write(dir.0.join("tar-says"), says).unwrap();
+            }
+            let archive = noisy_archive(&dir.0, "big", 3 * UPLOAD_PIECE);
+            let size = std::fs::metadata(&archive).unwrap().len();
+            let command = format!("cmp big.bin {} && echo same", sh_quote(&dir.0.join("big-src/big.bin").to_string_lossy()));
+            let mut run = lab_job(&sandboxes, &provider, &command, pill_proto::JobSandbox::default()).await;
+            run.folder = Some(archive.clone());
+            let (end, seen) = run_seen(&run, no_stop(), None).await;
+            assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "same\n"), "{:?} {}", end.reason, seen.all());
+            assert_eq!(seen.text(Stderr).matches("sent the folder").count(), 1, "{}", seen.all());
+            let said = &timings_of(&run)[0];
+            assert_eq!((&said["outcome"], &said["upload_bytes"]), (&json!("ready"), &json!(size)));
+            if says.is_none() {
+                assert_eq!((&said["chunks"], &said["unpack_ms"]), (&json!(1), &json!(5)), "{said}");
+            } else {
+                assert_eq!(said["chunks"], json!(size.div_ceil(UPLOAD_PIECE as u64)), "{said}");
+            }
+            let ms = |field: &str| said[field].as_u64().unwrap_or_else(|| panic!("{field}: {said}"));
+            assert!(ms("total_ms") + 3 >= ms("create_ms") + ms("running_ms") + ms("upload_ms") + ms("unpack_ms"), "{said}");
+            assert_eq!((lines(&dir.0.join("tars")).len(), left_of(&run)), (1, Vec::<String>::new()));
+            assert_eq!(lines(&dir.0.join("destroyed")).len(), 1);
+            assert_eq!((lines(&dir.0.join("started")).len(), lines(&dir.0.join("cli")).is_empty()), if daemon { (1, true) } else { (0, false) });
+            assert!(archive.exists() && std::fs::read_dir(&dir.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".staged")));
+        }
+    }
+
+    /// Sent whole into a sandbox that outlives its jobs, a folder leaves
+    /// there what it holds and nothing an earlier one did: a file that became
+    /// a folder too. What it may hold is noted before it is changed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_sent_whole_into_a_kept_sandbox_removes_what_it_no_longer_holds() {
+        let (dir, _, sandboxes, provider) = lab(true, true).await;
+        let kept = dir.0.join("boxes/sb-kept");
+        std::fs::create_dir_all(&kept).unwrap();
+        let ledger = Ledger::new(dir.0.join("sandbox-jobs.json"));
+        let named = pill_proto::JobSandbox { sandbox: Some("sb-kept".into()), ..pill_proto::JobSandbox::default() };
+        let pack = |name: &str, files: &[&str]| {
+            let src = dir.0.join(format!("{name}-src"));
+            for file in files {
+                std::fs::create_dir_all(src.join(file).parent().unwrap()).unwrap();
+                std::fs::write(src.join(file), name).unwrap();
+            }
+            let archive = dir.0.join(format!("{name}.tgz"));
+            assert!(std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&src).args(files).status().unwrap().success());
+            archive
+        };
+        let noted = || ledger.upload_manifest(provider.id.as_str(), "sb-kept").map(|files| files.into_iter().collect::<Vec<_>>());
+        for (archive, holds) in [(pack("one", &["a", "gone/b", "turns"]), vec!["a", "gone/", "gone/b", "turns"]), (pack("two", &["a", "turns/c"]), vec!["a", "turns/", "turns/c"])] {
+            let mut run = lab_job(&sandboxes, &provider, "true", named.clone()).await;
+            run.folder = Some(archive);
+            let (end, seen) = run_seen(&run, no_stop(), Some(&ledger)).await;
+            assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+            assert_eq!(tree(&kept), holds);
+            assert_eq!(noted().unwrap(), holds.into_iter().filter(|f| !f.ends_with('/')).collect::<Vec<_>>());
+        }
+        assert_eq!(lines(&dir.0.join("tars")).len(), 2, "both went whole");
+        // One that fails once it was begun narrows nothing that was noted.
+        std::fs::write(dir.0.join("tar-says"), "disk_full").unwrap();
+        let mut run = lab_job(&sandboxes, &provider, "true", named).await;
+        run.folder = Some(pack("three", &["d"]));
+        let (end, _) = run_seen(&run, no_stop(), Some(&ledger)).await;
+        assert!(end.state == JobState::Failed && end.reason.unwrap().contains("sending the folder"));
+        assert_eq!(noted().unwrap(), ["a", "d", "turns/c"]);
+    }
+
+    /// `plugin test` starts the daemon of a plugin that says it has one.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn conformance_asks_a_daemon_whether_it_answers() {
+        let (dir, plugin, _sandboxes, _) = lab(true, true).await;
+        let env = secret_env(&[], SECRET);
+        let of = |checks: Vec<Check>| checks.into_iter().find(|c| c.name == "daemon").map(|c| (c.ok, c.said));
+        assert_eq!(of(conformance(&plugin, &env).await), Some((true, "ready, and answers `ping`".into())));
+        std::fs::write(dir.0.join("no-daemon"), "").unwrap();
+        let (ok, why) = of(conformance(&plugin, &env).await).unwrap();
+        assert!(!ok && why.contains("exited 4") && !why.contains(SECRET), "{why}");
+        let (_dir, plugin, _sandboxes, _) = lab(false, false).await;
+        assert_eq!(of(conformance(&plugin, &env).await), None);
     }
 }

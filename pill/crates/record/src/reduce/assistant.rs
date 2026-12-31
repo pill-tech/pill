@@ -406,6 +406,8 @@ pub(crate) fn contact_wiki_names_no_project(conn: &rusqlite::Connection, thread:
         Command::WikiSplit(a) => a.project.is_some(),
         Command::WikiAssetUpload(a) => a.project.is_some(),
         Command::WikiPin(a) => a.project.is_some(),
+        Command::WikiCheckWatchPaths(a) => a.project.is_some(),
+        Command::WikiClearReview(a) => a.project.is_some(),
         _ => false,
     };
     if !names_project {

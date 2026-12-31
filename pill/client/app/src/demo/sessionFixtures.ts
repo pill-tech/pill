@@ -4,6 +4,11 @@
 // on the wire: the stand-in answers the stops itself and keeps them for the test to read (`sent`).
 
 import { setSessionFixture, sessionFixture } from "../thread/sessionStore";
+import { screenPicture } from "./desktopPaint";
+import type { ScreenOs } from "./desktopPaint";
+import { fakeScreen } from "./fakeScreen";
+import type { FakeScreen } from "./fakeScreen";
+export { loseLines } from "./fakeScreen";
 import type { SessionFixture } from "../thread/sessionStore";
 import type { SessionRow, ShownFrame } from "../thread/liveSession";
 
@@ -13,7 +18,11 @@ import type { SessionRow, ShownFrame } from "../thread/liveSession";
 // vault, dec_01MABF7QFWH76ANC4TTM7CNTP8); `vault`: one left unlocked, which the chrome pill must not say; `ios_vault`: an
 // iOS Sim and a vault (the pill says the iOS Sim alone); `unknown`: a kind a newer hub knows and this client does not
 // (Session); `ios_browser`: an iOS Sim and a browser in one thread (the switch between two live views).
-export const SCENARIOS = ["ios", "android", "browser", "vault", "unknown", "multi", "two", "ipad", "two_ios", "multi_devices_4", "ios_vault", "ios_browser", "none"] as const;
+// A cloud sandbox's screen: `win`, `mac` and `linux` (16:10), `linux_169` (16:9), `sbx_android` (a phone's), drawn live by
+// VNC, or framed with `stream: "iframe"`; `win_connecting` (it never answers), `win_reconnecting` (drawn, then lost),
+// `win_frames` (its pictures alone), `win_control` (a person's, the agent held back), `win_shared` (a person's, the agent
+// not held back), `win_ios` and `two_win` (the switch: beside a simulator, and between two of one name).
+export const SCENARIOS = ["ios", "android", "browser", "vault", "unknown", "multi", "two", "ipad", "two_ios", "multi_devices_4", "ios_vault", "ios_browser", "win", "mac", "linux", "linux_169", "sbx_android", "win_connecting", "win_reconnecting", "win_frames", "win_control", "win_shared", "win_ios", "two_win", "none"] as const;
 export type Scenario = (typeof SCENARIOS)[number];
 
 export interface FixtureOpts {
@@ -34,6 +43,16 @@ export interface FixtureOpts {
    * for a Run Cloud simulator's stream. False: the picture alone (a page whose policy refused the frame, a viewer gone).
    */
   embed?: boolean;
+  /** How a cloud sandbox's screen is drawn live: by VNC (as it is unless told), or in its provider's viewer's stand-in. */
+  stream?: "vnc" | "iframe";
+  /** How its line fails, on a desktop of Windows: no room for another viewer, or one the viewer cannot take. */
+  line?: "full" | "unfit";
+  /** The phone's app is a dark one. */
+  dark?: boolean;
+  /** A sandbox's session with no label of its own: named by what it runs alone. */
+  unnamed?: boolean;
+  /** What a take over and a hand back are answered with (`SessionFixture.takes`). */
+  takes?: SessionFixture["takes"];
 }
 
 const MIN = 60_000;
@@ -45,11 +64,19 @@ const ID = {
   browser2: "ise_01JD00000000000000000000B2",
   vault: "ise_01JD00000000000000000000V1",
   unknown: "ise_01JD00000000000000000000U1",
+  windows: "ise_01JD00000000000000000000W1",
+  windows2: "ise_01JD00000000000000000000W2",
+  macos: "ise_01JD00000000000000000000M1",
+  linux: "ise_01JD00000000000000000000N1",
+  sbxAndroid: "ise_01JD00000000000000000000P1",
 } as const;
 
 const IOS_STEPS = ["Booted iPhone 16 Pro", "Installed Expo Go", "Opened the app", "Tapped \"Sign in\"", "Typed the email", "Tapped \"Continue\"", "Typed the code", "Opened Home", "Scrolled the feed", "Opened a post", "Tapped \"Like\"", "Opened Settings", "Toggled dark mode", "Took a screenshot"];
 const ANDROID_STEPS = ["Booted Pixel 9", "Installed the APK", "Opened the app", "Granted notifications", "Tapped \"Get started\"", "Typed the name", "Opened Home", "Opened Search", "Typed \"running shoes\"", "Opened a result"];
 const BROWSER_STEPS = ["Opened shop.example.com", "Accepted cookies", "Clicked \"Pricing\"", "Clicked \"Team plan\"", "Typed in search", "Opened a product", "Clicked \"Add to cart\"", "Opened the cart", "Clicked \"Checkout\"", "Typed the address", "Picked US shipping", "Read the total"];
+
+const DESKTOP_STEPS = ["Started the desktop", "Opened Ledger", "Clicked \"Invoices\"", "Typed in search", "Opened Invoice 1044", "Clicked \"Export\"", "Saved the file", "Took a screenshot"];
+const PHONE_STEPS = ["Booted Android", "Installed the APK", "Opened Orders", "Tapped \"Order 2042\"", "Swiped up", "Took a screenshot"];
 
 type Paint = (c: CanvasRenderingContext2D, w: number, h: number, i: number) => void;
 
@@ -194,6 +221,8 @@ export function install(name: string, opts: FixtureOpts = {}): { rows: SessionRo
   const rows: SessionRow[] = [];
   const shots: Record<string, ShownFrame[]> = {};
   const embeds: Record<string, string> = {};
+  const screens: NonNullable<SessionFixture["screens"]> = {};
+  const heard: SessionFixture["sent"] = sessionFixture()?.sent ?? [];
   const embed = opts.embed !== false;
   // Run Cloud's live stream (its signed viewer, held in memory alone) stands in as the demo's own device page; the row
   // keeps no address (the viewer's, kept without its signed query, opens nothing).
@@ -225,6 +254,22 @@ export function install(name: string, opts: FixtureOpts = {}): { rows: SessionRo
   const vault = (thread: string | null) => {
     rows.push(row(ID.vault, "vault_unlock", thread, project, "Bitwarden vault", 18 * MIN, { expires_at: Date.now() + 42 * MIN + 30_000, idle_ttl_ms: 60 * MIN }));
   };
+  /** A cloud sandbox's screen: its row, its pictures, and its stream's stand-in. */
+  const screen = (id: string, os: ScreenOs, thread: string | null, label: string, more: Partial<SessionRow> = {}, size: [number, number] = os === "android" ? [720, 1280] : [1280, 800], fails?: FakeScreen["fails"]) => {
+    const [width, height] = size;
+    const count = Math.min(n, 12);
+    const steps = os === "android" ? PHONE_STEPS : DESKTOP_STEPS;
+    rows.push(
+      row(id, os === "android" ? "sandbox_android" : "sandbox_desktop", thread, project, opts.unnamed ? "" : label, 6 * MIN + 30_000, {
+        integration_id: "sandbox-screens", frame_count: count, sandbox_os: os, width, height, controller: "agent", agent_paused: false, live_stream_mode: opts.embed === false ? "frames" : (opts.stream ?? "vnc"), ...more,
+      }),
+    );
+    const now = Date.now();
+    shots[id] = Array.from({ length: count }, (_, i) => ({ session: id, seq: i + 1, at: now - (count - i) * 22_000, src: screenPicture(os, width, height, i, opts.dark), width, height, label: steps[i % steps.length]!, url: "" }));
+    embeds[id] = `/__demo/live-desktop?os=${os}&w=${width}&h=${height}`;
+    screens[id] = fakeScreen({ os, width, height, fails, dark: opts.dark, heard: (what, said) => heard.push([`vnc.${what}`, { session_id: id, ...said }]) });
+  };
+  const windows = (thread: string | null, more: Partial<SessionRow> = {}, fails?: FakeScreen["fails"]) => screen(ID.windows, "windows", thread, "Ledger export check", more, undefined, fails);
   const unknown = (thread: string | null) => {
     // A kind this client does not know yet: named plainly (`Session`), never dropped.
     rows.push(row(ID.unknown, "future_kind", thread, project, "Remote workstation", 9 * MIN, { integration_id: "dev.pill.future" }));
@@ -277,6 +322,44 @@ export function install(name: string, opts: FixtureOpts = {}): { rows: SessionRo
       browser(here);
       ios(here);
       break;
+    case "win":
+      windows(here, {}, opts.line);
+      break;
+    case "mac":
+      screen(ID.macos, "macos", here, "Installer smoke test");
+      break;
+    case "linux":
+      screen(ID.linux, "linux", here, "Ledger on Linux");
+      break;
+    case "linux_169":
+      screen(ID.linux, "linux", here, "Wide dashboard", {}, [1920, 1080]);
+      break;
+    case "sbx_android":
+      screen(ID.sbxAndroid, "android", here, "Orders app");
+      break;
+    case "win_connecting":
+      windows(here, {}, "never");
+      break;
+    case "win_reconnecting":
+      windows(here, {}, "drops");
+      break;
+    case "win_frames":
+      windows(here, { live_stream_mode: "frames" });
+      break;
+    case "win_control":
+      windows(here, { controller: "human", agent_paused: true });
+      break;
+    case "win_shared":
+      windows(here, { controller: "human", agent_paused: false });
+      break;
+    case "win_ios":
+      ios(here);
+      windows(here);
+      break;
+    case "two_win":
+      windows(here);
+      screen(ID.windows2, "windows", here, "Printer driver install on a clean image");
+      break;
     case "none":
       break;
     default:
@@ -288,8 +371,7 @@ export function install(name: string, opts: FixtureOpts = {}): { rows: SessionRo
       r.state = "teardown_failed";
       r.error = "stop_simulator answered 502 Bad Gateway, 3 tries";
     }
-  const was = sessionFixture();
-  const f: SessionFixture = { rows, frames: shots, sent: was?.sent ?? [], embedUrls: embeds };
+  const f: SessionFixture = { rows, frames: shots, sent: heard, embedUrls: embeds, screens, ...(opts.takes ? { takes: opts.takes } : {}) };
   setSessionFixture(f);
   return { rows, sessions: rows.map((r) => r.id) };
 }
@@ -297,6 +379,12 @@ export function install(name: string, opts: FixtureOpts = {}): { rows: SessionRo
 /** Takes the stand-in out: the hub's own rows again. */
 export function remove(): void {
   setSessionFixture(null);
+}
+
+/** Who drives every sandbox's screen from now on, as another device or the provider says it: the rows alone move. */
+export function control(to: "human" | "agent"): void {
+  const f = sessionFixture();
+  if (f) setSessionFixture({ ...f, rows: f.rows.map((r) => (r.controller ? { ...r, controller: to, agent_paused: to === "human" } : r)) });
 }
 
 /** The stops pressed while the stand-in was in. */

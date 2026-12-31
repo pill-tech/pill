@@ -21,7 +21,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SIG } from "./dictation-inputs-lib.mjs";
-import { ADD_SYS_ROW, AS_GUEST, AS_LISTENING, END_IN_WORK, GEOMETRY_EXPR, HEAD_EXPR, HIDE_BETWEEN, MARK_UNDER_EXPR, OPEN_WORK, OVERLAY_EXPR, ROW_CONTROL, TO_END, TRACKPAD_FLAGS, VIEWS, WORK_ALIGN_EXPR, WORK_ROW_EXPR, bringIn, byKey, drawTurn, homeTurns, projectTurns, setView } from "./message-actions-geometry.mjs";
+import { ADD_SYS_ROW, AS_GUEST, AS_LISTENING, END_IN_WORK, GEOMETRY_EXPR, HEAD_EXPR, HIDE_BETWEEN, MARK_UNDER_EXPR, OPEN_WORK, OVERLAY_EXPR, ROW_CONTROL, TO_END, TRACKPAD_FLAGS, VIEWS, WORK_ALIGN_EXPR, WORK_ROW_EXPR, bringIn, byKey, drawTurn, homeTurns, pointAt, projectTurns, setView } from "./message-actions-geometry.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
@@ -57,17 +57,20 @@ test("message-actions.css: the rows' 44px finger boxes, their icons placed towar
   // The composer's own 8px top (PillPal's feet stand on it) is not this sheet's to change.
   assert.doesNotMatch(css, /\.cmp\b/);
   // Where a pointer hovers, an earlier turn's row is laid over the gap (no room at rest); the last turn's stays in flow.
-  assert.match(css, /@media \(any-hover:hover\)\{\s*\.th \.msgs>:is\(\.ag,article\.me\[data-bub\]\):not\(:nth-last-child\(1 of :not\(\.sr\)\)\)\{position:relative\}/);
-  assert.match(css, /\.msgs>\.ag:not\(:nth-last-child\(1 of :not\(\.sr\)\)\)>\.ag-tl\{position:absolute;top:100%;left:var\(--ag-tl-x,0px\);width:max-content;height:22px;gap:0;padding:0 3px;margin:-2px 0 0 -7px;pointer-events:none;z-index:2\}/);
+  assert.match(css, /@media \(any-hover:hover\)\{\s*\.th \.msgs>:is\(\.ag,article\.me\[data-bub\]\):not\(\[data-last\]\[data-last\]\)\{position:relative\}/);
+  assert.match(css, /\.msgs>\.ag:not\(\[data-last\]\[data-last\]\)>\.ag-tl\{position:absolute;top:100%;left:var\(--ag-tl-x,0px\);width:max-content;height:22px;gap:0;padding:0 3px;margin:-2px 0 0 -7px;pointer-events:none;z-index:2\}/);
+  // The last is asked of its attribute, there too (thread/paneMarks.ts): asked of the page, every turn is styled again as
+  // one is drawn or let go of.
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ""), /:nth-last-child\(1 of/);
   // There, compact on every pointer: 22px buttons on a strip that is all that can be pressed.
-  assert.match(css, /\.msgs>\.ag:not\(:nth-last-child\(1 of :not\(\.sr\)\)\)>\.ag-tl>\.ib,[^{]*\{width:22px;height:22px;min-width:0;min-height:0;padding:0;margin:0 0 0 6px;place-items:center\}/);
+  assert.match(css, /\.msgs>\.ag:not\(\[data-last\]\[data-last\]\)>\.ag-tl>\.ib,[^{]*\{width:22px;height:22px;min-width:0;min-height:0;padding:0;margin:0 0 0 6px;place-items:center\}/);
   // A reply ending in work: the row's pull-up stops on the fold's edge.
   assert.match(css, /\.msgs \.ag>\.btw\+\.ag-tl,\.phn \.msgs \.ag>\.btw\+\.ag-tl\{margin-top:-8px\}/);
   // Laid over the gap after work, the row starts on the fold's edge because the turn ends 2px past it, as it does past its
   // words: never a row pushed down into the next turn. Where turns are closer than the row is tall, the header whose mark
   // would be under it starts lower.
   // The work just before the row: the turn says it has one, never a `:has()` asked of the work (css-has-perf.test.mjs).
-  assert.match(css, /^  \.msgs>\.ag\[data-tl\]:not\(:nth-last-child\(1 of :not\(\.sr\)\)\)>\.btw:nth-last-child\(2\)\{margin-bottom:2px\}$/m);
+  assert.match(css, /^  \.msgs>\.ag\[data-tl\]:not\(\[data-last\]\[data-last\]\)>\.btw:nth-last-child\(2\)\{margin-bottom:2px\}$/m);
   const turn = readFileSync(resolve(SRC, "thread/Thread.tsx"), "utf8");
   assert.match(turn, /<article class="ag" data-k=\{props\.turn\.key\} data-tl=\{hasRow\(\) \? "" : undefined\}/);
   assert.match(turn, /<Show when=\{hasRow\(\)\}>\s*<ReplyActions [^>]*\/>\s*<\/Show>\s*<\/article>/, "said by what draws the row, the turn's last child");
@@ -93,6 +96,9 @@ test("message-actions.css: the rows' 44px finger boxes, their icons placed towar
   assert.match(css, /^\.msgs \.ag>\.btw\.btw-one\+\.ag-tl\{--ag-tl-x:3px\}$/m);
   assert.equal([...css.matchAll(/--ag-tl-x:/g)].length, 2, "--ag-tl-x is set only after work");
   const app = readFileSync(resolve(SRC, "design/app.css"), "utf8");
+  // The rows fade in .12s, held here: the tests in the page wait a fade out, so a slower one would pass them.
+  assert.match(css, /^\.ag-tl\{[^}]*;opacity:0;transition:opacity \.12s\}$/m, "a reply's row fades in .12s");
+  assert.match(app, /^\.me-tl\{[^}]*;opacity:0;transition:opacity \.12s\}$/m, "a message's row fades in .12s");
   assert.match(app, /\.th \.alh\{display:grid;grid-template-columns:20px minmax\(0,1fr\) auto;[^}]*padding:6px 8px;/, "a line's mark cell (20px) and inset (8px) the 11px is made of");
   assert.match(app, /^\.th \.alc>\.ic,\.th \.alc>svg\{width:14px;height:14px;margin:0\}$/m);
   // The small cut is for Pill's own marks: an integration's (`svg.int-ic`) and a password manager's keep their makers' line.
@@ -147,8 +153,7 @@ const within = (got, lo, hi, what) => assert.ok(got >= lo - 0.5 && got <= hi + 0
 async function walkDown(app, turn, row, from, to, what) {
   assert.ok(await bringIn(app, `(${turn}).querySelector(':scope > ${row}')`), `${what}: its row on screen, above the composer`);
   const g = await app.run(`(() => { const f = (${from}).getBoundingClientRect(), t = (${to}).getBoundingClientRect(); return { x: Math.round(t.left + t.width / 2), from: Math.floor(f.bottom) - 4, to: Math.round(t.top + t.height / 2) }; })()`);
-  await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: g.x, y: g.from });
-  await sleep(300);
+  await pointAt(app, g.x, g.from);
   const state = `(() => { const t = ${turn}; const cs = getComputedStyle(t.querySelector(':scope > ${row}')); return { hover: t.matches(':hover'), opacity: cs.opacity, events: cs.pointerEvents }; })()`;
   for (let y = g.from; y <= g.to; y++) {
     await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: g.x, y });
@@ -266,8 +271,7 @@ test("the message action rows as drawn, against a real hub", { skip: !live && "C
         step(`${view.name}: a system row after the first reply ("Ask was answered"), then each earlier turn hovered`);
         await app.run(ADD_SYS_ROW);
         await app.run(`document.querySelector('.th .msgs > article.ag').scrollIntoView({ block: 'center' })`);
-        await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
-        await sleep(400);
+        await pointAt(app, 2, 2);
         const rest = (await app.run(GEOMETRY_EXPR)).replies[0];
         assert.equal(rest.nextIs, "sys", "the first reply, then the system row");
         near(rest.toNext, 12, 2, "the first reply to the system row, at rest: the list's 12px, no hidden row's room");
@@ -281,8 +285,7 @@ test("the message action rows as drawn, against a real hub", { skip: !live && "C
           await sleep(300);
           const still = await app.run(state);
           const at = await app.run(`(() => { const b = (${turn}).querySelector('.txb p, .me-b'); const r = b.getBoundingClientRect(); return { x: r.left + Math.min(40, r.width / 2), y: r.top + r.height / 2 }; })()`);
-          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
-          await sleep(400);
+          await pointAt(app, at.x, at.y);
           const hovered = await app.run(state);
           assert.equal(still.opacity, "0", `${what} at rest: its row hidden (${J(still)})`);
           assert.equal(still.events, "none", `${what} at rest: its row takes no pointer (${J(still)})`);
@@ -295,8 +298,7 @@ test("the message action rows as drawn, against a real hub", { skip: !live && "C
           assert.ok(o.inStrip, `${what} hovered: every button inside its drawn strip, nothing live past it (${J(o)})`);
           assert.ok(o.clear !== null && o.clear >= 1, `${what} hovered: the row clear of the next row's words (${J(o)})`);
           await walkDown(app, turn, row, from, to, `${view.name} ${what}, walked down onto its row`);
-          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
-          await sleep(300);
+          await pointAt(app, 2, 2);
         }
       }
       if (view.name === "desktop") {
@@ -310,8 +312,7 @@ test("the message action rows as drawn, against a real hub", { skip: !live && "C
         assert.ok(w && w.overlap <= 0.5 && Math.abs(w.gap) <= 1, `desktop: the hovered row starts on the fold's edge, none of it over the fold (${J(w)})`);
         const sys = await app.run(OVERLAY_EXPR(R));
         assert.ok(sys.nextIs.startsWith("sys") && sys.clear >= 1, `desktop: the row after work clear of the system row's words 12px under the turn (${J(sys)})`);
-        await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
-        await sleep(300);
+        await pointAt(app, 2, 2);
 
         step("a narrow window (390) with a mouse: the phone's layout, its 44px floor kept off an earlier turn's hover row");
         await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: false });
@@ -323,14 +324,12 @@ test("the message action rows as drawn, against a real hub", { skip: !live && "C
         for (const [what, turn, row] of [["reply", R, ".ag-tl"], ["message", "document.querySelector('.th .msgs > article.me')", ".me-tl"]]) {
           assert.ok(await bringIn(app, `(${turn}).querySelector(':scope > ${row}')`), `390 mouse: the ${what}'s row on screen`);
           const at = await app.run(`(() => { const r = (${turn}).querySelector(':scope > ${row} > .ib').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top - 8 }; })()`);
-          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
-          await sleep(400);
+          await pointAt(app, at.x, at.y);
           const o = await app.run(OVERLAY_EXPR(turn));
           console.log(`390 mouse ${what} overlay: ${J(o)}`);
           assert.ok(o.inStrip && o.clear !== null && o.clear >= 1, `390 mouse ${what}: inside its strip, clear of the next row (${J(o)})`);
           assert.ok(o.boxes.every((b) => b[2] === 22 && b[3] === 22), `390 mouse ${what}: 22x22 buttons, not the phone's 44px (${J(o.boxes)})`);
-          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
-          await sleep(300);
+          await pointAt(app, 2, 2);
         }
       }
       if (finger && !view.trackpad) {
@@ -417,7 +416,7 @@ test("the message action rows as drawn, against a real hub", { skip: !live && "C
       const hovers = !view.touch || !!view.trackpad;
       const phoneLayout = finger || !!view.narrow;
       for (const [k, what] of [[0, "a sentence"], [1, "one word"]]) {
-        await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+        await pointAt(app, 2, 2);
         assert.ok(await bringIn(app, `${DICT}[${k}]`), `${view.name}: the dictated message (${what}) on screen`);
         const g = await app.run(GEOMETRY_EXPR);
         const m = g.messages.filter((x) => x.dictated)[k];
@@ -462,8 +461,7 @@ test("the message action rows as drawn, against a real hub", { skip: !live && "C
           const state = `(() => { const t = ${M}; const r = t.querySelector(':scope > .me-tl'); const d = t.querySelector('.me-dict').getBoundingClientRect(); return { next: t.nextElementSibling.getBoundingClientRect().top, dict: [d.left, d.top], opacity: getComputedStyle(r).opacity, events: getComputedStyle(r).pointerEvents }; })()`;
           const still = await app.run(state);
           const at = await app.run(`(() => { const b = (${M}).querySelector(':scope > .me-b').getBoundingClientRect(); return { x: b.right - 12, y: b.top + 12 }; })()`);
-          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
-          await sleep(400);
+          await pointAt(app, at.x, at.y);
           const hovered = await app.run(state);
           assert.equal(still.opacity, "0", `${tag} at rest: its row hidden, the mark alone shown (${J(still)})`);
           assert.equal(hovered.opacity, "1", `${tag} hovered: its row shown (${J(hovered)})`);
@@ -623,14 +621,13 @@ test("a reply that ends in work: its row's icons in the column of the work's own
         step(`work: ${view.name}, each earlier reply hovered and walked down onto its row`);
         for (const i of [A, B, C]) {
           const T = turn(i);
-          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+          await pointAt(app, 2, 2);
           // Its work block whole on screen first, not just its row: a row at the list's top edge leaves the lines the
           // pointer starts on clipped above it (a list long enough to scroll).
           assert.ok(await bringIn(app, `(${T}).querySelector(':scope > .btw')`), `${view.name}: reply ${i}'s work on screen`);
           assert.ok(await bringIn(app, `(${T}).querySelector(':scope > .ag-tl')`), `${view.name}: reply ${i}'s row on screen`);
           const at = await app.run(`(() => { const r = (${T}).querySelector(':scope > .btw .alh').getBoundingClientRect(); return { x: r.left + Math.min(40, r.width / 2), y: r.top + r.height / 2 }; })()`);
-          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
-          await sleep(400);
+          await pointAt(app, at.x, at.y);
           const o = await app.run(OVERLAY_EXPR(T));
           console.log(`${view.name} work reply ${i} overlay: ${J(o)}`);
           assert.ok(o.inStrip, `${view.name}: reply ${i} hovered: every button inside its drawn strip (${J(o)})`);
@@ -639,8 +636,7 @@ test("a reply that ends in work: its row's icons in the column of the work's own
           near(w.dCenter, 0, 1, `${view.name}: reply ${i} hovered: its icon on the work's marks' column`);
           await walkDown(app, T, ".ag-tl", `[...(${T}).querySelectorAll(':scope > .btw .alh')].at(-1)`, `(${T}).querySelector(':scope > .ag-tl > .ib')`, `${view.name}: work reply ${i}, walked down from its last line`);
         }
-        await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
-        await sleep(300);
+        await pointAt(app, 2, 2);
       } else {
         step(`work: ${view.name}, layout-lint's floors and overlap rule on the rows after work`);
         const said = [];
@@ -679,10 +675,7 @@ for (const [kind, K] of Object.entries(THREADS)) test(`an earlier reply's hover 
     await app.until("typeof __pillAppearance !== 'undefined' && __pillAppearance.offered() === true", 30_000);
     return { app, keys: await K.turns(app, (name, args) => cmd(app.hub, name, args)) };
   };
-  const away = async (app) => {
-    await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
-    await sleep(300);
-  };
+  const away = (app) => pointAt(app, 2, 2);
   try {
     step(`marks: a ${kind} thread, its last turn at work`);
     mouse = await open({ hover: true });
@@ -754,8 +747,7 @@ for (const [kind, K] of Object.entries(THREADS)) test(`an earlier reply's hover 
             const rest = await app.run(MARK_UNDER_EXPR(T));
             const said = `(${T}).querySelector(':scope > .ag-tl').previousElementSibling`;
             const at = await app.run(`(() => { const r = (${said}).getBoundingClientRect(); return { x: r.left + 40, y: r.bottom - 10 }; })()`);
-            await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
-            await sleep(300);
+            await pointAt(app, at.x, at.y);
             const m = await app.run(MARK_UNDER_EXPR(T));
             console.log(`${what}: ${J(m)}`);
             assert.deepEqual([rest.opacity, m.opacity, m.voice], ["0", "1", to === "done"], `${what}: hidden at rest, shown hovered`);
@@ -777,8 +769,7 @@ for (const [kind, K] of Object.entries(THREADS)) test(`an earlier reply's hover 
       assert.ok(await app.run(`(${M}).matches('article.me[data-bub]')`), "the message that asked for it");
       assert.ok(await bringIn(app, `(${M}).querySelector(':scope > .me-tl')`));
       const b = await app.run(`(() => { const r = (${M}).querySelector(':scope > .me-b').getBoundingClientRect(); return { x: r.right - 12, y: r.top + 12 }; })()`);
-      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: b.x, y: b.y });
-      await sleep(300);
+      await pointAt(app, b.x, b.y);
       const m = await app.run(MARK_UNDER_EXPR(M));
       console.log(`${view.name} ${kind} message over a ${K.own}: ${J(m)}`);
       assert.ok(m.opacity === "1" && (m.across <= -2 || m.clear >= 2), `${view.name}: a message's row beside the next turn's mark, or clear over it (${J(m)})`);

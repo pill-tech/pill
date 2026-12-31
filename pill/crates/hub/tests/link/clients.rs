@@ -163,7 +163,7 @@ async fn what_the_feed_is_given_comes_from_the_record_and_the_transcripts() {
     // What an action was given and returned is kept beside its piece, and
     // goes neither to a listener nor into a read: it is asked for.
     let action = EntryFrame {
-        entry: Some(EntryBody::Action { label: "Ran a command".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Ran a command".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         detail: Some(ActionDetail {
             tool: "exec".into(),
             input: Some(json!({ "command": "ls" })),
@@ -1156,7 +1156,7 @@ async fn words_a_retried_request_took_back_are_gone_live_on_opening_and_in_a_pag
     let thinking = |seq: u64, open: bool, text: &str| EntryFrame { entry: Some(EntryBody::Thinking { text: text.into() }), ..words(seq, 3, open, "") };
     let retract = |seq: u64, block: u64| EntryFrame { entry: None, retract: true, ..words(seq, block, false, "") };
     let action = EntryFrame {
-        entry: Some(EntryBody::Action { label: "Read the ledger".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Read the ledger".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..words(3, 2, false, "")
     };
     let pieces = vec![

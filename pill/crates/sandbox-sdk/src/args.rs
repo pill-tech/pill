@@ -6,7 +6,7 @@
 //! `--from`, `--inbound`, `--isolated`, `--size`, `--vcpu`, `--ram-gb`,
 //! `--gpu`, `--os`, `--job`, `--ephemeral`, `--port`, `--public`,
 //! `--cursor`, `--name`, `--id`, `--to`; v1.6 `--width`, `--height`,
-//! `--view-only`, `--mode`.
+//! `--view-only`, `--mode`; v1.7 `--endpoint-port`.
 
 use crate::fail::Fail;
 use std::io::{IsTerminal, Read};
@@ -136,11 +136,16 @@ pub fn one_of(option: &str, raw: &str, allowed: &[&'static str]) -> Result<&'sta
         .ok_or_else(|| Fail::invalid_input(format!("`{option}` is one of {}, not `{}`", allowed.join(", "), raw.chars().take(40).collect::<String>())))
 }
 
-/// A port a service listens on in the sandbox.
+/// A port a service listens on in the sandbox (`--port`).
 pub fn port(raw: &str) -> Result<u16, Fail> {
+    port_of("--port", raw)
+}
+
+/// [`port`], as `option` (`--endpoint-port`) takes it.
+pub fn port_of(option: &str, raw: &str) -> Result<u16, Fail> {
     match raw.parse::<u32>() {
         Ok(p @ 1..=65535) if !raw.starts_with('+') => Ok(p as u16),
-        _ => Err(Fail::invalid_input(format!("`--port` is a port from 1 to 65535, not `{}`", raw.chars().take(20).collect::<String>()))),
+        _ => Err(Fail::invalid_input(format!("`{option}` is a port from 1 to 65535, not `{}`", raw.chars().take(20).collect::<String>()))),
     }
 }
 

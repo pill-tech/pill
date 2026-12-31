@@ -689,6 +689,20 @@ test("the line lost once Unlock & Replace is pressed: never said to be kept, and
       assert.equal(await app.run(`document.querySelector('${rs} .vpf-in').value`), "", "emptied as it went");
       const caret = () => app.run(`(() => { const box = document.querySelector('${rs} .vpf-box'); return [box.hasAttribute("data-busy"), getComputedStyle(box.querySelector(".vpf-in")).caretColor === "rgba(0, 0, 0, 0)"]; })()`);
       assert.deepEqual(await caret(), [true, true], "no caret in a field that takes nothing");
+      // High Contrast paints the field's tones one colour, and puts its own colour for the caret's, so one is drawn after
+      // all: dim, and never blinking. The line is what says the keyboard is there.
+      const line = () => app.run(`(() => { const box = document.querySelector('${rs} .vpf-box'), s = getComputedStyle(box), i = document.createElement("i"); i.style.color = "Highlight"; box.append(i); const chosen = getComputedStyle(i).color; i.remove(); return [s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor === chosen]; })()`);
+      try {
+        await app.run(`(document.querySelector('${rs} .vpf-in').focus(), true)`);
+        assert.equal((await line())[0], "none", "no line round it otherwise");
+        await frame(app, { width: 1440, height: 900, forced: true });
+        assert.deepEqual([(await caret())[0], await line()], [true, ["solid", "2px", "-2px", true]], "focused and out with the hub");
+        await app.run(`(document.querySelector('${rs} .vpf-in').blur(), true)`);
+        assert.deepEqual((await line()).slice(0, 2), ["solid", "1px"], "its edge alone, without the focus");
+      } finally {
+        await frame(app, { width: 1440, height: 900 });
+        await app.run(`(document.querySelector('${rs} .vpf-in').focus(), true)`);
+      }
       assert.equal(await keep(), "true");
       await escape();
       await sleep(300);
@@ -737,13 +751,13 @@ test("the line lost once Unlock & Replace is pressed: never said to be kept, and
       cmd(app.hub, "vault.password_enable", { password: PASSWORD });
     });
 
-    await t.test("a wrong password, and the Vault password turned off before the answer is in: said on the part, the question closed", async () => {
+    await t.test("a wrong password, and the Vault password turned off before the answer is in: the login said not to be replaced, on the part, the question closed", async () => {
       await app.run(HOLD_ANSWER);
       const ask = await pressed("Sign in, a wrong password, then none", "", undefined, "wrong wrong");
       cmd(app.hub, "vault.password_disable", { password: PASSWORD });
       await app.until(`!!document.querySelector('${rs} .u-btn.danger') && !document.querySelector('${rs} .vpf-in')`, 10_000);
       await app.run(LET_GO);
-      await app.until(`/Wrong password/.test(document.querySelector('.akv .um-secret-err:not([hidden])')?.innerText ?? "")`, 10_000);
+      await app.until(`(document.querySelector('.akv .um-secret-err:not([hidden])')?.innerText ?? "").trim() === "The login was not replaced. Try again."`, 10_000);
       await app.until(`!document.querySelector('${rs}') && ${idle}`, 10_000);
       assert.deepEqual(await typed(), [login.username, login.password], "the login is kept for the next try");
       assert.deepEqual(await went(), ["vault.replace_secret_for_ask"], "nothing goes by itself");
@@ -818,6 +832,22 @@ test("the line lost once Unlock & Replace is pressed: never said to be kept, and
       assert.equal(partOf(app, ask, "l").answer ?? null, null);
       assert.match(await text(app, ".akv .um-secret-err:not([hidden])"), /Your answer was not sent/);
       assert.deepEqual(await typed(), [login.username, login.password]);
+    });
+
+    await t.test("a wrong password, and the question closed before the answer is in: the login said not to be replaced, never a wrong password beside its own", async () => {
+      await app.run(HOLD_ANSWER);
+      const ask = await pressed("Sign in, a wrong password, then closed", "", undefined, "wrong wrong");
+      await app.run(DROP);
+      await app.until(`!!document.querySelector('${rs} .u-sheet-x')`, 10_000);
+      await app.run(`(document.querySelector('${rs} .u-sheet-x').click(), true)`);
+      await app.until(`!document.querySelector('${rs}')`, 10_000);
+      await app.run(UNDROP);
+      await app.run(LET_GO);
+      await app.until(idle, 20_000);
+      assert.equal((await text(app, ".akv .um-secret-err:not([hidden])")).trim(), "The login was not replaced. Try again.");
+      assert.deepEqual(await typed(), [login.username, login.password], "the login is kept for the next try");
+      assert.deepEqual(await went(), ["vault.replace_secret_for_ask"], "nothing goes by itself");
+      assert.equal(partOf(app, ask).answer ?? null, null);
     });
   } finally {
     await app.close();

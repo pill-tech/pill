@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 const COMMON: (&str, &str) = ("common", "../common/mod.rs");
 
 /// The files that are binaries of their own; `README.md` says why each is.
-const ALONE: [&str; 19] = [
+const ALONE: [&str; 20] = [
     "agent_managed_nodes",
     "approved_hub_settings",
     "fleet_check",
@@ -33,6 +33,7 @@ const ALONE: [&str; 19] = [
     "release_check_default",
     "retention_e2e",
     "sandbox_node_follows_fleet",
+    "sandbox_screens",
     "sidebar_page_smoke",
     "test_inventory",
     "upgrade",

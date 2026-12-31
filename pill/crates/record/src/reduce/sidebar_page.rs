@@ -872,6 +872,8 @@ fn pin_wiki_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, doc: &
         origin: None,
         contracts: Vec::new(),
         author: None,
+        custom: None,
+        custom_rev: 0,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -977,6 +979,8 @@ fn pin_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, del: &Deliv
         origin: None,
         contracts: Vec::new(),
         author: None,
+        custom: None,
+        custom_rev: 0,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -1046,6 +1050,8 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
         origin,
         contracts,
         author: Some(SidebarPageAuthor::next(None, &ctx.actor, 1, None)),
+        custom: None,
+        custom_rev: 0,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -1518,22 +1524,101 @@ pub(crate) fn set_badge(ctx: &mut Ctx, a: &SidebarPageSetBadge) -> R<Output> {
     Ok(output(&page, false))
 }
 
-pub(crate) fn dataset_put(ctx: &mut Ctx, a: &SidebarPageDatasetPut) -> R<Output> {
+/// `sidebar_page.customize`: a View's settings, by whoever may change the
+/// View (rename it), and never by the View itself, which reads what was
+/// chosen and chooses nothing ([`SIDEBAR_PAGE_SENDS`]). A pin has none.
+///
+/// Held here to what the record can tell: each id and value well formed,
+/// all of them within [`SIDEBAR_PAGE_CUSTOM_MOST`]. Whether the live bundle
+/// has the setting, and it takes the value, is the hub's to say
+/// (`sidebar_pages::stage`), which reads the bundle.
+///
+/// The View's bundle, version, history, stock origin and when it was last
+/// updated stay as they were: a setting chosen is no edit of the View.
+pub(crate) fn customize(ctx: &mut Ctx, a: &SidebarPageCustomize) -> R<Output> {
     let caller = caller_of(ctx.conn, &ctx.actor)?;
-    let page = page_for(ctx.conn, &caller, &a.page)?;
+    let mut page = page_for(ctx.conn, &caller, &a.page)?;
+    if page.is_pin() {
+        return pin_refuses(&page, "settings");
+    }
+    let at = page.customized_rev();
+    if let Some(expected) = a.expected_rev {
+        if expected != at {
+            return no(Rejected::Conflict { reason: format!("the View's settings are at revision {at}, not {expected}: read them again (`sidebar_page_read`) and change them from what they are now") });
+        }
+    }
+    if a.set.is_empty() && !a.clear {
+        return invalid("say what to change: `set`, or `clear` to put every setting back");
+    }
+    let had = page.custom.as_ref().map(|custom| custom.values.clone()).unwrap_or_default();
+    let mut values = if a.clear { Default::default() } else { had.clone() };
+    for (id, value) in &a.set {
+        sidebar_page_custom_id(id).or_else(invalid)?;
+        if value.is_null() {
+            values.remove(id);
+        } else if sidebar_page_custom_value(value) {
+            values.insert(id.clone(), value.clone());
+        } else {
+            return invalid(format!("the setting `{id}` is a yes or no, a number, text, or a list of texts"));
+        }
+    }
+    // The same again: nothing written, and nobody told.
+    if values == had {
+        return Ok(output(&page, false));
+    }
+    if serde_json::to_string(&values)?.len() > SIDEBAR_PAGE_CUSTOM_MOST {
+        return invalid(format!("a View's settings hold at most {} KiB in all", SIDEBAR_PAGE_CUSTOM_MOST / 1024));
+    }
+    let set: Vec<&String> = values.iter().filter(|(id, value)| had.get(*id) != Some(*value)).map(|(id, _)| id).collect();
+    let removed: Vec<&String> = had.keys().filter(|id| !values.contains_key(*id)).collect();
+    // Counted on through a reset: a change made from what was read before one
+    // never passes for one made after it.
+    let rev = at + 1;
+    // Their ids alone: a value may be the member's own words.
+    let detail = json!({ "page": page.id, "project": page.project, "rev": rev, "set": set, "removed": removed, "by": ctx.actor });
+    page.custom_rev = rev;
+    page.custom = (!values.is_empty()).then(|| SidebarPageCustom { values, by: ctx.actor.clone(), at: ctx.now, rev });
+    ctx.put(&mut page)?;
+    ctx.emit(EventKind::SidebarPageCustomized, ctx::row_ref(&page), detail);
+    Ok(output(&page, false))
+}
+
+/// The page a dataset is put on, as whoever puts it reaches it: there and
+/// seen, and no pin.
+fn dataset_page(ctx: &Ctx, page: &SidebarPageId) -> R<SidebarPage> {
+    let caller = caller_of(ctx.conn, &ctx.actor)?;
+    let page = page_for(ctx.conn, &caller, page)?;
     if page.is_pin() {
         return pin_refuses(&page, "datasets");
     }
+    Ok(page)
+}
+
+/// The project of the page a dataset is put on (none: Home's), by the rule
+/// [`dataset_put`] holds it to. Asked by the hub before it reads the file or
+/// the attachment a dataset comes from, so one who may not touch the page
+/// hears of the page alone, as one not there.
+pub(crate) fn dataset_target(ctx: &Ctx, page: &SidebarPageId) -> R<Option<ProjectId>> {
+    dataset_page(ctx, page).map(|page| page.project)
+}
+
+pub(crate) fn dataset_put(ctx: &mut Ctx, a: &SidebarPageDatasetPut) -> R<Output> {
+    let page = dataset_page(ctx, &a.page)?;
     let name = sidebar_page_name(&a.name, "a dataset's name").or_else(invalid)?;
     if a.data.is_some() {
         return invalid("a dataset's `data` is kept by the hub, never the record: send it through the hub");
     }
+    // Read into `data` by the hub (`WayIn::read_dataset_source`); never
+    // taken here, so none is kept in the log or silently ignored.
+    if a.path.is_some() || a.attachment.is_some() {
+        return invalid("a dataset's `path` and `attachment` are read by the hub, never the record: send it through the hub");
+    }
     let error = a.error.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(|e| sidebar_page_cut(e, SIDEBAR_PAGE_ERROR_MOST));
     if error.is_none() && !sidebar_page_blob(&a.data_sha256) {
-        return invalid("send the dataset in `data`, or say why the attempt failed in `error`");
+        return invalid("send the dataset (`data`, `path` or `attachment`), or say why the attempt failed in `error`");
     }
     if error.is_some() && !a.data_sha256.is_empty() {
-        return invalid("a dataset is filled (`data`) or its attempt failed (`error`), not both");
+        return invalid("a dataset is filled (`data`, `path` or `attachment`) or its attempt failed (`error`), not both");
     }
     let mut kept = match entry(ctx.conn, &page.id, SidebarPageEntryKind::Dataset, &name)? {
         Some(found) => found,

@@ -6144,12 +6144,17 @@ async fn the_socket_touches_no_password_managers_key() {
     assert_eq!(credential_of(&h, &id).as_deref(), Some("ops_first"));
 }
 
+/// What each write-back of the 1Password source `id` was told of the urls Pill
+/// had, in order: its own alone, as every other test's run beside it.
+fn urls_told(id: &str) -> Vec<Option<BTreeSet<String>>> {
+    adapters().onepassword.vault.lock().unwrap().push_urls_given.iter().filter(|(source, _)| source == id).map(|(_, given)| given.clone()).collect()
+}
+
 /// #89617: websites let go one push after another, with no pull between, on a
 /// login with more than a pull carries: each push is told what was here at the
 /// last sync, and takes nothing that never was. The next pull brings it in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn websites_let_go_push_after_push_take_none_that_was_never_here() {
-    let _one = ONE_AT_A_TIME.lock().await;
     let h = Hub::start("push-oversized").await;
     let keys = &h.hub.way.keys;
     let (id, _) = synced_vault(&h, "Oversized", &[]).await;
@@ -6170,8 +6175,8 @@ async fn websites_let_go_push_after_push_take_none_that_was_never_here() {
         sync(&h, &id, "push").await;
         assert_eq!(keys.provenance(name).unwrap().sync_state, SyncState::Synced, "{gone}");
         assert_eq!(sorted(there_now(external).urls.clone()), urls[gone..], "{gone} let go, and nothing else");
-        let told = adapters().onepassword.vault.lock().unwrap().push_urls_given.last().cloned().unwrap();
-        assert_eq!(told, Some(vs::url_fingerprints(&salt, &urls[gone - 1..vs::URLS_MOST])), "{gone}");
+        let told = urls_told(&id);
+        assert_eq!((told.len(), told.last()), (gone, Some(&Some(vs::url_fingerprints(&salt, &urls[gone - 1..vs::URLS_MOST])))), "{gone}");
     }
     sync(&h, &id, "pull").await;
     let here = keys.try_secret_raw(name).unwrap().unwrap().0;
@@ -6191,7 +6196,6 @@ async fn websites_let_go_push_after_push_take_none_that_was_never_here() {
 /// another field's, nor for a delete. They stay noted all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_push_is_told_the_urls_here_only_as_it_changes_them() {
-    let _one = ONE_AT_A_TIME.lock().await;
     let h = Hub::start("push-urls-told").await;
     let keys = &h.hub.way.keys;
     let (id, _) = synced_vault(&h, "UrlsTold", &[]).await;
@@ -6201,21 +6205,16 @@ async fn a_push_is_told_the_urls_here_only_as_it_changes_them() {
     adapters().onepassword.put_upstream(&salt, with_urls(external, "Bank", "one", &urls).with(|i| i.vault = Some("UrlsTold".into())));
     sync(&h, &id, "pull").await;
     let name = &keys.synced_name_of(&id, external).unwrap();
-    let told = || {
-        let vault = adapters().onepassword.vault.lock().unwrap();
-        (vault.pushes, vault.push_urls_given.last().cloned().unwrap())
-    };
     save(&h, name, "Bank", value_with("two", &urls)).await.unwrap();
     sync(&h, &id, "push").await;
-    let (first, given) = told();
-    assert_eq!((there_now(external).password.as_str(), given), ("two", None), "its password alone");
+    assert_eq!((there_now(external).password.as_str(), urls_told(&id)), ("two", vec![None]), "its password alone");
     save(&h, name, "Bank", value_with("two", &urls[..1])).await.unwrap();
     sync(&h, &id, "push").await;
-    let noted = vs::url_fingerprints(&salt, &urls.map(str::to_owned));
-    assert_eq!((told(), there_now(external).urls.clone()), ((first + 1, Some(noted)), vec![urls[0].to_owned()]));
+    let noted = Some(vs::url_fingerprints(&salt, &urls.map(str::to_owned)));
+    assert_eq!((urls_told(&id), there_now(external).urls.clone()), (vec![None, noted.clone()], vec![urls[0].to_owned()]));
     h.owner("secret.delete", json!({ "name": name })).await.unwrap();
     sync(&h, &id, "push").await;
-    assert_eq!(told(), (first + 2, None), "its delete");
+    assert_eq!(urls_told(&id), [None, noted, None], "its delete");
 }
 
 /// What was noted before the urls were ([`URLS_GIVEN`]) reads as it did, and

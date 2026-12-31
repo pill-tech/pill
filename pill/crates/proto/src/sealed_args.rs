@@ -45,7 +45,7 @@ use serde_json::{Map, Value};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::integrations_exec::{scrub_forms, scrub_with_forms, MIN_SECRET_LEN, REDACTED};
-use crate::transcript::{ActionState, EntryBody, SubagentRun};
+use crate::transcript::{ActionRowHint, ActionState, EntryBody, SubagentRun};
 use crate::vault::{wipe_json, SecretKind};
 use crate::wire::{ActionDetail, AskDetail, AskKind, AskQuestion, EntryFrame, PastEntry, SubagentTraceKind, TurnMark};
 
@@ -1199,6 +1199,10 @@ struct Taken {
     /// A script that names the tool was among it: what it printed or gave
     /// back may be the value.
     scripted: bool,
+    /// A call that keeps a secret was among it. Its folded line, and a line
+    /// beside it in its script, says no hint of what it was given or gave
+    /// back: the node leaves it out of such a call too (its `entries.rs`).
+    kept: bool,
     /// What is read is what a subagent is asked: words, under any name but a
     /// script's or a call's arguments'. Those that write a call out are found
     /// as a prompt's are ([`Taken::seal_prompts`]).
@@ -1836,6 +1840,7 @@ impl Taken {
             held.zeroize();
         }
         self.scripted |= other.scripted;
+        self.kept |= other.kept;
         self.full |= other.full;
     }
 
@@ -2276,7 +2281,11 @@ pub fn seal_piece(piece: &mut EntryFrame) -> bool {
         return any;
     }
     let mut taken = Taken::default();
-    if let Some(EntryBody::Action { inner_tools, inner_calls, .. }) = &piece.entry {
+    if let Some(EntryBody::Action { inner_tools, inner_calls, tool_id, subagent, .. }) = &piece.entry {
+        // A call of the tool itself, told by its name alone: the piece that
+        // ends one says nothing of what it was given.
+        let called = [tool_id.as_deref(), piece.detail.as_ref().map(|detail| detail.tool.as_str())];
+        taken.kept = subagent.is_none() && called.into_iter().flatten().any(is_tool);
         taken.scripted = inner_tools.iter().any(|tool| is_tool(tool)) || inner_calls.iter().any(|step| is_tool(&step.tool_id));
     }
     // What an older node shows of a subagent: every piece of it says its task,
@@ -2308,9 +2317,16 @@ pub fn seal_piece(piece: &mut EntryFrame) -> bool {
             }
         }
     }
+    if taken.scripted || taken.kept {
+        any |= each_hint(piece, |hint| hint.take().is_some());
+    }
     let scrubber = taken.scrubber();
     if !scrubber.is_empty() {
         scrub_piece(piece, &scrubber);
+    }
+    // A value too short for that, in what is left of a folded line's hint.
+    if !taken.is_empty() {
+        any |= each_hint(piece, |hint| unsaid(hint, |text| taken.says_short(text)));
     }
     // A value too short for that, where a subagent is told or shown.
     if !taken.is_empty() {
@@ -2319,6 +2335,30 @@ pub fn seal_piece(piece: &mut EntryFrame) -> bool {
         }
         let prompts = piece.detail.iter_mut().flat_map(|detail| &mut detail.subagent_trace).filter(|item| item.kind == SubagentTraceKind::Prompt);
         prompts.filter_map(|item| item.text.as_mut()).for_each(|text| taken.seal_short(text));
+    }
+    any
+}
+
+/// `on` each hint a piece's folded lines say: its own, and its steps'.
+/// Whether it changed any.
+fn each_hint(piece: &mut EntryFrame, mut on: impl FnMut(&mut Option<ActionRowHint>) -> bool) -> bool {
+    let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &mut piece.entry else { return false };
+    std::iter::once(row_hint).chain(inner_calls.iter_mut().map(|step| &mut step.row_hint)).fold(false, |any, hint| on(hint) | any)
+}
+
+/// A hint without each word of it that `says` a value: one with a value in it
+/// is no name, so it goes whole. Whether any went.
+fn unsaid(hint: &mut Option<ActionRowHint>, says: impl Fn(&str) -> bool) -> bool {
+    let Some(said) = hint else { return false };
+    let mut any = false;
+    for text in [&mut said.target, &mut said.unit] {
+        if text.as_deref().is_some_and(&says) {
+            text.take().iter_mut().for_each(Zeroize::zeroize);
+            any = true;
+        }
+    }
+    if said.is_empty() {
+        *hint = None;
     }
     any
 }
@@ -2370,6 +2410,7 @@ fn seal_detail(detail: &mut ActionDetail, entry: Option<&mut EntryBody>, taken: 
     if spawn {
         (keeps, tool) = (false, "agent".to_owned());
     }
+    taken.kept |= keeps;
     for output in [detail.output.as_mut(), shown].into_iter().flatten() {
         any |= seal_return(&tool, keeps, failed, output);
         its.seal_short(output);
@@ -2383,6 +2424,7 @@ fn seal_detail(detail: &mut ActionDetail, entry: Option<&mut EntryBody>, taken: 
             keeps = its.seal_input(&step.tool_id, input);
             if keeps {
                 its.clean(input);
+                its.kept = true;
                 any = true;
             }
         }
@@ -2661,6 +2703,15 @@ fn scrub_piece(piece: &mut EntryFrame, scrubber: &Scrubber<'_>) {
         of.last.iter_mut().for_each(scrub);
         of.children.iter_mut().for_each(|child| run(child, scrub));
     }
+    each_hint(piece, |hint| {
+        unsaid(hint, |was| {
+            let mut now = was.to_owned();
+            scrub(&mut now);
+            let says = now != was;
+            now.zeroize();
+            says
+        })
+    });
     if let Some(EntryBody::Action { label, output, subagent, inner_calls, .. }) = &mut piece.entry {
         scrub(label);
         output.iter_mut().for_each(scrub);
@@ -2773,6 +2824,101 @@ mod tests {
         let said = serde_json::to_string(&piece).unwrap();
         assert!(!said.contains(KEY) && said.contains("acme"), "{said}");
         assert_eq!(piece.detail.unwrap().output.as_deref(), Some(SEALED));
+    }
+
+    /// A folded line says no hint where its call, or any its script made,
+    /// keeps a secret, as it says no picture: its own and each step's, with
+    /// its detail or (as a piece sent again may be) with none.
+    #[test]
+    fn a_call_that_keeps_a_secret_says_no_row_hint() {
+        let hint = |target: &str| Some(ActionRowHint { target: Some(target.into()), count: Some(3), unit: Some("zone".into()), ..Default::default() });
+        let step = |tool: &str| CodeModeStepSummary { tool_id: tool.into(), row_hint: hint("staging"), ..Default::default() };
+        let hinted = |detail: Option<ActionDetail>, steps: Vec<CodeModeStepSummary>| {
+            let mut piece = action("Ran code", ActionDetail::default());
+            piece.detail = detail;
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &mut piece.entry else { unreachable!() };
+            (*row_hint, *inner_calls) = (hint("staging"), steps);
+            let any = seal_piece(&mut piece);
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = piece.entry else { unreachable!() };
+            (any, row_hint.is_some(), inner_calls.iter().filter(|step| step.row_hint.is_some()).count())
+        };
+        let keeping = json!({ "name": "acme", "kind": "api_key", "value": KEY });
+        let call = CodeModeCallDetail { tool_id: "secret_store".into(), input: Some(keeping.clone()), ..Default::default() };
+        // By its steps' names alone, its detail not there.
+        assert_eq!(hinted(None, vec![step("integration_exec"), step("secret_store")]), (true, false, 0));
+        // By a step's call, its summaries naming no such tool.
+        assert_eq!(hinted(Some(ActionDetail { tool: "codemode".into(), code_mode_calls: vec![call], ..Default::default() }), vec![step("integration_exec")]), (true, false, 0));
+        // The call itself.
+        assert_eq!(hinted(Some(ActionDetail { tool: "secret_store".into(), input: Some(keeping), ..Default::default() }), Vec::new()), (true, false, 0));
+        // One that keeps none says what it said.
+        let plain = ActionDetail { tool: "integration_exec".into(), input: Some(json!({ "integration": "cloudflare", "args": ["zones", "list"] })), ..Default::default() };
+        assert_eq!(hinted(Some(plain), vec![step("integration_exec")]), (false, true, 1));
+    }
+
+    /// A value taken from elsewhere in a piece is in no hint of it, however
+    /// short: the word that says it goes whole, and one that does not stays.
+    #[test]
+    fn a_row_hint_says_no_value_long_or_short() {
+        for value in [KEY, "4182", "k9!"] {
+            let mut taken = Taken::default();
+            taken.keep(value);
+            let scrubber = taken.scrubber();
+            let hint = |target: String| Some(ActionRowHint { target: Some(target), count: Some(3), unit: Some("zone".into()), ..Default::default() });
+            let mut piece = action("Listed zones", ActionDetail::default());
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &mut piece.entry else { unreachable!() };
+            *row_hint = hint(format!("desk {value}"));
+            *inner_calls = [format!("a-{value}"), "staging".to_owned()].map(|target| CodeModeStepSummary { tool_id: "integration_exec".into(), row_hint: hint(target), ..Default::default() }).into();
+            if !scrubber.is_empty() {
+                scrub_piece(&mut piece, &scrubber);
+            }
+            each_hint(&mut piece, |hint| unsaid(hint, |text| taken.says_short(text)));
+            let said = serde_json::to_string(&piece).unwrap();
+            assert!(!said.contains(value), "{said}");
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &piece.entry else { unreachable!() };
+            assert_eq!(row_hint.as_ref().unwrap().count, Some(3), "how many is no value");
+            assert_eq!(inner_calls[1].row_hint.as_ref().unwrap().target.as_deref(), Some("staging"));
+        }
+        // As a piece is sealed: a subagent kept the value, and a short one is
+        // looked for in the hints alone, whose other words stay.
+        for value in [KEY, "4182", "k9!"] {
+            let item: SubagentTraceItem = serde_json::from_value(json!({ "at": 1, "kind": SubagentTraceKind::ToolCall, "tool": "mcp__pill__secret_store", "input": { "name": "acme", "kind": "api_key", "value": value } })).unwrap();
+            let mut piece = action("Agent", ActionDetail { tool: "Task".into(), subagent_trace: vec![item], ..Default::default() });
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &mut piece.entry else { unreachable!() };
+            *row_hint = Some(ActionRowHint { target: Some(format!("desk {value}")), count: Some(3), unit: Some("zone".into()), ..Default::default() });
+            *inner_calls = [value, "staging"].map(|target| CodeModeStepSummary { tool_id: "integration_exec".into(), row_hint: Some(ActionRowHint { target: Some(target.into()), ..Default::default() }), ..Default::default() }).into();
+            assert!(seal_piece(&mut piece), "{value}");
+            let said = serde_json::to_string(&piece).unwrap();
+            assert!(!said.contains(value), "{said}");
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &piece.entry else { unreachable!() };
+            assert_eq!(row_hint.as_ref().and_then(|hint| hint.count), Some(3), "{value}: how many is no value");
+            assert_eq!(inner_calls[1].row_hint.as_ref().and_then(|hint| hint.target.as_deref()), Some("staging"), "{value}: a name with none of it stays");
+        }
+        let mut hint = Some(ActionRowHint { target: Some("4182".into()), ..Default::default() });
+        assert!(unsaid(&mut hint, |text| text.contains("4182")) && hint.is_none(), "nothing left of it");
+    }
+
+    /// A call of the tool says no hint where its piece holds nothing it was
+    /// given, or no detail at all; another tool's, and a subagent's whose task
+    /// names it, keep theirs.
+    #[test]
+    fn a_call_that_keeps_one_says_no_hint_by_its_name_alone() {
+        let hint = Some(ActionRowHint { target: Some("staging".into()), ..Default::default() });
+        for (tool_id, tool, subagent, kept) in [
+            (Some("secret_store"), None, false, false),
+            (Some("mcp__pill__secret_store"), Some("mcp"), false, false),
+            (None, Some("mcp__pill__secret_store"), false, false),
+            (Some("integration_exec"), Some("mcp"), false, true),
+            (Some("secret_store"), None, true, true),
+        ] {
+            let mut piece = action("Kept a credential", ActionDetail::default());
+            piece.detail = tool.map(|tool| ActionDetail { tool: tool.into(), ..Default::default() });
+            let Some(EntryBody::Action { row_hint, tool_id: id, subagent: run, .. }) = &mut piece.entry else { unreachable!() };
+            (*row_hint, *id) = (hint.clone(), tool_id.map(str::to_owned));
+            *run = subagent.then(SubagentRun::default);
+            seal_piece(&mut piece);
+            let Some(EntryBody::Action { row_hint, .. }) = &piece.entry else { unreachable!() };
+            assert_eq!(row_hint.is_some(), kept, "{tool_id:?} {tool:?} {subagent}");
+        }
     }
 
     /// A script that names the tool is sealed whole, with what it gave back
@@ -3739,12 +3885,32 @@ mod tests {
         assert!(taken.values.is_empty() && taken.full, "nothing is copied that does not fit");
     }
 
+    /// This thread's CPU time so far.
+    #[cfg(unix)]
+    fn thread_cpu() -> std::time::Duration {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a valid timespec for the call to fill.
+        let ok = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        assert_eq!(ok, 0, "the thread's CPU clock: {}", std::io::Error::last_os_error());
+        std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    }
+
+    /// Elsewhere, the time since the first call: the wall clock.
+    #[cfg(not(unix))]
+    fn thread_cpu() -> std::time::Duration {
+        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        ORIGIN.get_or_init(std::time::Instant::now).elapsed()
+    }
+
     /// However a text is made, it is read in no more than some times its
     /// length, and what is kept of it is bounded: a few KB took 43 s and
     /// gigabytes where each argument read all that came after it again.
+    ///
+    /// Held to this thread's CPU time, not the wall clock: a busy machine
+    /// queueing the thread took one past its seconds with nothing read twice.
     #[test]
     fn no_text_takes_long_or_much_to_read() {
-        let started = std::time::Instant::now();
+        let started = thread_cpu();
         for (part, seals) in [
             (" value: |", true),
             ("value: |\n", true),
@@ -3800,7 +3966,7 @@ mod tests {
         ] {
             for bytes in [40 * 1024, 80 * 1024] {
                 let text = format!("secret_store {}", part.repeat(bytes / part.len()));
-                let one = std::time::Instant::now();
+                let one = thread_cpu();
                 let mut taken = Taken::default();
                 let any = taken.note_written(&text);
                 assert!(taken.values.len() + taken.quoted.len() <= MOST_KEPT && taken.held <= MOST_BYTES, "{part:?}");
@@ -3810,27 +3976,32 @@ mod tests {
                 let mut reader = Reader { taken: &mut Taken::default(), left: 0, deep: 0, unclosed: Vec::new() };
                 assert!(reader.scan(&text) && reader.taken.full && reader.taken.values.is_empty(), "with nothing left to look by, sealed and not read");
                 // Some milliseconds; a slow machine's build is given many more.
-                assert!(one.elapsed() < std::time::Duration::from_secs(2), "{part:?} {bytes}: {:?}", one.elapsed());
+                let took = thread_cpu().saturating_sub(one);
+                assert!(took < std::time::Duration::from_secs(2), "{part:?} {bytes}: {took:?} of CPU time");
             }
             let text = format!("secret_store {}", part.repeat(20 * 1024 / part.len()));
             let mut call = json!({ "kind": "unknown", "name": "Agent: Keep it", "input": { "prompt": text, "description": "Keep it" } });
-            let one = std::time::Instant::now();
+            let one = thread_cpu();
             let gave = seal_spawn(&mut call);
             seal_message(&mut text.clone(), &gave);
             seal_line(&mut text.clone(), Some(&mut "Keep it".to_owned()));
-            assert!(one.elapsed() < std::time::Duration::from_secs(4), "{part:?}: {:?}", one.elapsed());
+            let took = thread_cpu().saturating_sub(one);
+            assert!(took < std::time::Duration::from_secs(4), "{part:?}: {took:?} of CPU time");
         }
         // Many values, and many strings to take them out of, some of them JSON.
         for (size, held, strings) in [(4, "[]", 4_000), (4, "plain words, and no value of its own", 4_000), (480, "[]", 1_000), (480, "plain words, and no value of its own", 4_000)] {
             let values: String = (0..500).map(|n| format!("key:{n:04}{}\n", "x1".repeat((size - 4) / 2))).collect();
             let mut call = json!({ "kind": "unknown", "name": "Agent: Keep it", "input": { "prompt": format!("secret_store\n{values}"), "context": vec![held; strings], "task": format!("It is 0007{}", "x1".repeat((size - 4) / 2)) } });
-            let one = std::time::Instant::now();
+            let one = thread_cpu();
             let gave = seal_spawn(&mut call).unwrap();
             assert!(gave.0.values.len() >= 500 && !gave.0.full, "the premise: {}", gave.0.values.len());
             assert!(!call["input"]["task"].as_str().unwrap().contains("0007") && call["input"]["context"][0] == held);
-            assert!(one.elapsed() < std::time::Duration::from_secs(4), "{size} {held}: {:?}", one.elapsed());
+            let took = thread_cpu().saturating_sub(one);
+            assert!(took < std::time::Duration::from_secs(4), "{size} {held}: {took:?} of CPU time");
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
+        let took = thread_cpu().saturating_sub(started);
+        eprintln!("no_text_takes_long_or_much_to_read: {took:?} of CPU time");
+        assert!(took < std::time::Duration::from_secs(60), "{took:?} of CPU time");
     }
 
     /// What a spawn gave is taken out of its own prompt, its task and what the

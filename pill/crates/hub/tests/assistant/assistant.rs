@@ -291,7 +291,7 @@ mod sealed_lists {
         };
         let open_item = filed(apply(&hub, &next(), me.clone(), Command::ItemFile(task(&open_outcome, "Print the quotes"))).await);
         let sealed_item = filed(apply(&hub, &next(), me.clone(), Command::ItemFile(task(&vault_outcome, "Their numbers"))).await);
-        let job_on = |thread: &ThreadId| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+        let job_on = |thread: &ThreadId| Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false });
         let open_job: JobId = made(&apply(&hub, &next(), me.clone(), job_on(&worker)).await);
         let helper_job: JobId = made(&apply(&hub, &next(), me.clone(), job_on(&helper)).await);
         let board_in = |project: &ProjectId| Command::BoardCreateChannel(BoardCreateChannel { id: None, project: Some(project.clone()), path: "dev/quotes".into(), topic: String::new() });

@@ -24,6 +24,7 @@
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import { isImeComposing } from "../kit/ime";
+import { afterFonts } from "../md/codeStop";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { send, useRow } from "../sync";
@@ -87,15 +88,22 @@ const HALF_ROW = 34;
 /**
  * A field as tall as its words, where the engine does not size it itself (`field-sizing`, new to WebKit): what is
  * approved is never cut, nor scrolled inside a box of its own. Measured again when its words change from anywhere (typed,
- * Reset edits, another device's edit: `words`) and when its width does (a pane resized, a tablet turned).
+ * Reset edits, another device's edit: `words`), when its width does (a pane resized, a tablet turned), and once a web
+ * font is in (`afterFonts`): its words may then take fewer lines in a box no wider. The page never moves for the
+ * measuring alone: the block the field stands in keeps its height meanwhile.
  */
 function fitted(words: () => string): (el: HTMLTextAreaElement) => void {
   if (globalThis.CSS?.supports?.("field-sizing", "content")) return () => {};
   let el: HTMLTextAreaElement | undefined;
   const fit = () => {
     if (!el?.isConnected) return;
+    // At `auto` the field is a few rows tall. Were the page that much shorter for a moment, a reader near its end would
+    // be moved up by the difference, and left there.
+    const block = el.parentElement;
+    if (block) block.style.minHeight = `${block.offsetHeight}px`;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
+    if (block) block.style.minHeight = "";
   };
   let width = 0;
   const seen =
@@ -106,13 +114,27 @@ function fitted(words: () => string): (el: HTMLTextAreaElement) => void {
           width = el.clientWidth;
           fit();
         });
-  onCleanup(() => seen?.disconnect());
+  let fonts: (() => void) | undefined;
+  onCleanup(() => {
+    seen?.disconnect();
+    fonts?.();
+    el = undefined;
+  });
   createEffect(words, () => void requestAnimationFrame(fit));
   return (at) => {
     seen?.disconnect();
+    fonts?.();
     el = at;
     seen?.observe(at);
-    requestAnimationFrame(fit);
+    requestAnimationFrame(() => {
+      if (el !== at) return;
+      fit();
+      // Once it is in the page, so that its own typeface can be read and asked for by name, with its words: in WebKit
+      // nothing else may tell of a font the page did not preload.
+      const { fontWeight, fontFamily } = getComputedStyle(at);
+      fonts?.();
+      fonts = afterFonts(at, () => fit(), undefined, `${fontWeight} 1em ${fontFamily}`, at.value || undefined);
+    });
   };
 }
 
@@ -208,9 +230,11 @@ function People(props: { id: string; label: string; list: string[]; edit: boolea
     });
   }
   const close = () => {
+    // The card gone meanwhile: nothing to close, and no press to wait for (its end is no longer heard here).
+    if (!row?.isConnected) return;
     // Asked for before the press began, and run late: it waits as well.
     if (pressing) return onceUp();
-    if (row?.isConnected && open() && !row.contains(document.activeElement)) finish();
+    if (open() && !row.contains(document.activeElement)) finish();
   };
   const onceUp = () => {
     const ended = () => {

@@ -37,6 +37,14 @@ use crate::ids::{AskId, DeviceId, Millis, ProjectId};
 /// [`crate::client::FeedFrame::Notify`] and [`crate::client::FeedFrame::NotifyDismiss`].
 pub const NOTIFICATIONS_FEATURE: &str = "notifications_v1";
 
+/// The feature that says a hub keeps in-app and push apart (`in_app` and
+/// `push` in [`MemberSetNotificationPrefs`] and in a device's
+/// [`OverrideChoices`]). A hub that did not say so drops the member's and
+/// refuses a device's, so a client sends neither to one: it writes the
+/// `categories` both ways share and `device.set_push_meta` instead. What the
+/// hub's track offers is said apart, as `feat:notification_channels`.
+pub const NOTIFICATION_CHANNELS_FEATURE: &str = "notification_channels_v1";
+
 /// A kind of notification, each with its own switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -121,6 +129,16 @@ impl NotificationCategory {
         }
     }
 
+    /// Whether it is on for `channel` when the member chose nothing: a
+    /// push as [`NotificationCategory::on_by_default`] says; in the app,
+    /// calmer, blocking asks and agent pings alone (the rest opt-in).
+    pub fn on_by_default_for(self, channel: NotificationChannel) -> bool {
+        match channel {
+            NotificationChannel::Push => self.on_by_default(),
+            NotificationChannel::InApp => matches!(self, NotificationCategory::InboxAsksBlocking | NotificationCategory::AgentPings),
+        }
+    }
+
     /// The `kind` a notification of this category carries (`pill.push.v1`).
     pub fn kind(self) -> &'static str {
         match self {
@@ -138,12 +156,94 @@ impl NotificationCategory {
     }
 }
 
+/// How a notification reaches a device: `in_app` (a toast on a screen in
+/// use) or `push` (the system's own: a lock-screen push on a phone or a
+/// tablet, a desktop's or a browser's notification while it is not in use).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationChannel {
+    InApp,
+    Push,
+}
+
+impl NotificationChannel {
+    pub const ALL: [NotificationChannel; 2] = [NotificationChannel::InApp, NotificationChannel::Push];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NotificationChannel::InApp => "in_app",
+            NotificationChannel::Push => "push",
+        }
+    }
+}
+
+/// One channel's choices ([`NotificationChannel`]), for the member or a
+/// device: its switch and its categories, over the shared ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChannelNotificationPrefs {
+    /// Off: nothing comes this way. None: as the member's (else on).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_option")]
+    pub enabled: Option<bool>,
+    /// Categories this channel takes or not, over the shared ones.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "tolerant_categories")]
+    pub categories: BTreeMap<NotificationCategory, bool>,
+}
+
+impl ChannelNotificationPrefs {
+    pub fn is_empty(&self) -> bool {
+        self.enabled.is_none() && self.categories.is_empty()
+    }
+}
+
+// A change to one channel's choices, as a member sends it: strict. A field
+// left out stays as it was; `null` lets it go (inherits again); categories
+// merged in, `null` letting one go. (Said here, not in the schema: every
+// agent's tool list carries it.)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelOverrideChoices {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::routine_script::set_or_clear")]
+    pub enabled: Option<Option<bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub categories: Option<BTreeMap<NotificationCategory, Option<bool>>>,
+}
+
+impl ChannelOverrideChoices {
+    /// `self` applied over `held`: none when nothing is left.
+    fn applied(&self, held: Option<&ChannelNotificationPrefs>) -> Option<ChannelNotificationPrefs> {
+        let mut out = held.cloned().unwrap_or_default();
+        if let Some(enabled) = self.enabled {
+            out.enabled = enabled;
+        }
+        for (category, on) in self.categories.iter().flatten() {
+            match on {
+                Some(on) => {
+                    out.categories.insert(*category, *on);
+                }
+                None => {
+                    out.categories.remove(category);
+                }
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+}
+
+/// A channel's block in a patch: left out, as it was; `null`, let go;
+/// else applied over what is kept.
+fn patched_channel(held: Option<&ChannelNotificationPrefs>, patch: &Option<Option<ChannelOverrideChoices>>) -> Option<ChannelNotificationPrefs> {
+    match patch {
+        None => held.cloned(),
+        Some(None) => None,
+        Some(Some(choices)) => choices.applied(held),
+    }
+}
+
 /// The `kind` of a notification that takes another off the member's
 /// devices: an ask answered, a notice dismissed.
 pub const DISMISS_KIND: &str = "dismiss";
 
-/// What the app's badge counts: `inbox_and_assistant` (open asks and the
-/// assistant's unread In-app messages), `assistant_only`, `inbox_only`.
+/// What the app's badge counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BadgeSource {
@@ -175,8 +275,7 @@ impl BadgeSource {
     }
 }
 
-/// What a lock screen shows: `full` (the words), `private` (the title,
-/// the body `New message`).
+/// On a lock screen: `private` hides the words.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PreviewPrivacy {
@@ -192,7 +291,8 @@ pub enum PreviewPrivacy {
 /// screen ([`PreviewPrivacy::Private`]).
 pub const PRIVATE_BODY: &str = "New message";
 
-/// A notification's sound: `default`, `subtle` or `silent`.
+// A notification's sound. (Said here, not in the schema, which repeats it
+// for every category.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationSound {
@@ -226,24 +326,24 @@ pub const DEVICE_OVERRIDES_MAX: usize = 64;
 /// The most projects a member overrides.
 pub const PROJECT_OVERRIDES_MAX: usize = 512;
 
-/// When notifications keep quiet: from `start_minute` to `end_minute`,
-/// minutes after midnight, in `timezone` (else the workspace's).
+/// In minutes after midnight.
 ///
-/// Across midnight when the end is before the start. Equal start and end:
-/// all day.
+/// When notifications keep quiet: from `start_minute` to `end_minute`, in
+/// `timezone` (else the workspace's). Across midnight when the end is
+/// before the start. Equal start and end: all day.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct QuietHours {
     #[serde(default = "yes")]
     pub enabled: bool,
     pub start_minute: u16,
     pub end_minute: u16,
-    /// An IANA zone (`Asia/Dubai`); none, the workspace's.
+    /// IANA; default: the workspace's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
-    /// Blocking asks still come through.
+    // Blocking asks still come through.
     #[serde(default)]
     pub allow_blocking_asks: bool,
-    /// The assistant's In-app messages still come through.
+    // The assistant's In-app messages still come through.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_in_app_assistant: bool,
 }
@@ -286,11 +386,33 @@ pub struct DeviceNotificationPrefs {
     /// This device's sound for a category, over everything else.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "tolerant_categories")]
     pub category_sounds: BTreeMap<NotificationCategory, NotificationSound>,
+    /// This device's in-app toasts, over the member's.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_option")]
+    pub in_app: Option<ChannelNotificationPrefs>,
+    /// This device's pushes (the system's own notifications), over the
+    /// member's.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_option")]
+    pub push: Option<ChannelNotificationPrefs>,
 }
 
 impl DeviceNotificationPrefs {
     pub fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.categories.is_empty() && self.badge_source.is_none() && self.preview_privacy.is_none() && self.sound.is_none() && self.category_sounds.is_empty()
+        self.enabled.is_none()
+            && self.categories.is_empty()
+            && self.badge_source.is_none()
+            && self.preview_privacy.is_none()
+            && self.sound.is_none()
+            && self.category_sounds.is_empty()
+            && self.in_app.is_none()
+            && self.push.is_none()
+    }
+
+    /// This device's choices for `channel`, if any.
+    pub fn channel(&self, channel: NotificationChannel) -> Option<&ChannelNotificationPrefs> {
+        match channel {
+            NotificationChannel::InApp => self.in_app.as_ref(),
+            NotificationChannel::Push => self.push.as_ref(),
+        }
     }
 }
 
@@ -346,6 +468,13 @@ pub struct MemberNotificationPrefs {
     /// neither the master switch nor a device's permission touches it.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub updates_in_app: bool,
+    /// In-app toasts on every device that chose nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_option")]
+    pub in_app: Option<ChannelNotificationPrefs>,
+    /// Pushes (the system's own notifications) on every device that chose
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_option")]
+    pub push: Option<ChannelNotificationPrefs>,
 }
 
 impl Default for MemberNotificationPrefs {
@@ -362,14 +491,64 @@ impl Default for MemberNotificationPrefs {
             sound: NotificationSound::default(),
             category_sounds: BTreeMap::new(),
             updates_in_app: true,
+            in_app: None,
+            push: None,
         }
     }
 }
 
 impl MemberNotificationPrefs {
-    /// Whether the member's own switch for `category` is on (no override).
+    /// Whether the member's own switch for `category` is on (no override),
+    /// as a push has it.
     pub fn category_on(&self, category: NotificationCategory) -> bool {
-        self.categories.get(&category).copied().unwrap_or(category.on_by_default())
+        self.category_on_for(None, None, NotificationChannel::Push, category)
+    }
+
+    /// The member's own choices for `channel`, if any.
+    pub fn channel(&self, channel: NotificationChannel) -> Option<&ChannelNotificationPrefs> {
+        match channel {
+            NotificationChannel::InApp => self.in_app.as_ref(),
+            NotificationChannel::Push => self.push.as_ref(),
+        }
+    }
+
+    /// These with no way's own choices, the member's or a device's: what a
+    /// hub that does not tune in-app and push apart weighs.
+    pub fn without_channels(mut self) -> MemberNotificationPrefs {
+        (self.in_app, self.push) = (None, None);
+        for device in self.device_overrides.values_mut() {
+            (device.in_app, device.push) = (None, None);
+        }
+        self
+    }
+
+    /// Whether `channel` is on for `device`: the device's switch for it,
+    /// else the member's, else on.
+    pub fn channel_enabled_for(&self, device: Option<&DeviceId>, channel: NotificationChannel) -> bool {
+        device
+            .and_then(|d| self.device_overrides.get(d))
+            .and_then(|o| o.channel(channel))
+            .and_then(|c| c.enabled)
+            .or_else(|| self.channel(channel).and_then(|c| c.enabled))
+            .unwrap_or(true)
+    }
+
+    /// Whether `category` is on for `channel` on `device`, of `project`:
+    /// the nearest choice says, in this order: the device's for the
+    /// channel, the device's, the project's, the member's for the channel,
+    /// the member's, the channel's default
+    /// ([`NotificationCategory::on_by_default_for`]).
+    pub fn category_on_for(&self, device: Option<&DeviceId>, project: Option<&ProjectId>, channel: NotificationChannel, category: NotificationCategory) -> bool {
+        let device_override = device.and_then(|d| self.device_overrides.get(d));
+        let project_override = project.and_then(|p| self.project_overrides.get(p));
+        device_override
+            .and_then(|o| o.channel(channel))
+            .and_then(|c| c.categories.get(&category).copied())
+            .or_else(|| device_override.and_then(|o| o.categories.get(&category).copied()))
+            .or_else(|| project_override.and_then(|o| o.categories.get(&category).copied()))
+            .or_else(|| self.channel(channel).and_then(|c| c.categories.get(&category).copied()))
+            .or_else(|| self.categories.get(&category).copied())
+            .unwrap_or_else(|| category.on_by_default_for(channel))
     }
 
     /// Every category with its switch, as the member's settings show it.
@@ -408,41 +587,48 @@ impl MemberNotificationPrefs {
 /// notification choices. A field left out stays as it was.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MemberSetNotificationPrefs {
-    /// The master switch.
+    // The master switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Categories on (`true`) or off (`false`): merged into what is kept.
+    /// Merged into what is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub categories: Option<BTreeMap<NotificationCategory, bool>>,
-    /// Quiet hours, whole; `{"enabled": false, ...}` turns them off.
+    /// Whole; `enabled: false` turns them off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_hours: Option<QuietHours>,
-    /// Keep a device quiet while another of the member's is in use.
+    // Quiet while another of his devices is in use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suppress_when_focused_elsewhere: Option<bool>,
-    /// A device's own choices, whole, by its id; `null` lets them go.
+    /// Each whole; `null` lets go.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_overrides: Option<BTreeMap<DeviceId, Option<OverrideChoices>>>,
-    /// A project's own choices, whole, by its id; `null` lets them go.
+    /// Each whole; `null` lets go.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_overrides: Option<BTreeMap<ProjectId, Option<ProjectOverrideChoices>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge_source: Option<BadgeSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_privacy: Option<PreviewPrivacy>,
-    /// For every category with no sound of its own.
+    /// For categories with none of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<NotificationSound>,
-    /// Merged into what is kept; `null` lets one go.
+    /// Merged; `null` lets one go.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_sounds: Option<BTreeMap<NotificationCategory, Option<NotificationSound>>>,
     // Whether the open app says a new release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates_in_app: Option<bool>,
+    /// Toasts, over the shared (default: blocking asks, agent pings);
+    /// `null` lets go.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::routine_script::set_or_clear")]
+    pub in_app: Option<Option<ChannelOverrideChoices>>,
+    /// As `in_app`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::routine_script::set_or_clear")]
+    pub push: Option<Option<ChannelOverrideChoices>>,
 }
 
-/// One device's choices as a member sends them: strict, so a category
-/// this build does not know is refused, never dropped.
+// One device's choices as a member sends them: strict, so a category
+// this build does not know is refused, never dropped.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OverrideChoices {
@@ -458,18 +644,32 @@ pub struct OverrideChoices {
     pub sound: Option<NotificationSound>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub category_sounds: BTreeMap<NotificationCategory, NotificationSound>,
+    // The device's in-app toasts and pushes apart, whole; `null`, none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::routine_script::set_or_clear")]
+    pub in_app: Option<Option<ChannelOverrideChoices>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::routine_script::set_or_clear")]
+    pub push: Option<Option<ChannelOverrideChoices>>,
 }
 
 impl OverrideChoices {
-    fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.categories.is_empty() && self.badge_source.is_none() && self.preview_privacy.is_none() && self.sound.is_none() && self.category_sounds.is_empty()
+    /// The device's choices it stands for, whole, as they are kept.
+    fn kept(&self) -> DeviceNotificationPrefs {
+        DeviceNotificationPrefs {
+            enabled: self.enabled,
+            categories: self.categories.clone(),
+            badge_source: self.badge_source,
+            preview_privacy: self.preview_privacy,
+            sound: self.sound,
+            category_sounds: self.category_sounds.clone(),
+            in_app: patched_channel(None, &self.in_app),
+            push: patched_channel(None, &self.push),
+        }
     }
 }
 
-/// One project's choices as a member sends them: its switches alone.
-///
-/// What a badge counts, what a lock screen shows and a sound are a
-/// device's or the member's; strict as a device's.
+// One project's choices as a member sends them: its switches alone. What a
+// badge counts, what a lock screen shows and a sound are a device's or the
+// member's; strict as a device's.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectOverrideChoices {
@@ -491,6 +691,8 @@ pub enum DevicePreset {
     Messaging,
     /// Quiet: blocking asks and the assistant's messages alone, softly.
     Quiet,
+    /// Off: the device is sent nothing, in the app or as a push.
+    Off,
 }
 
 impl DevicePreset {
@@ -512,6 +714,7 @@ impl DevicePreset {
                 sound: Some(NotificationSound::Subtle),
                 ..OverrideChoices::default()
             }),
+            DevicePreset::Off => Some(OverrideChoices { enabled: Some(false), ..OverrideChoices::default() }),
         }
     }
 }
@@ -530,6 +733,8 @@ impl MemberSetNotificationPrefs {
             && self.sound.is_none()
             && self.category_sounds.is_none()
             && self.updates_in_app.is_none()
+            && self.in_app.is_none()
+            && self.push.is_none()
     }
 }
 
@@ -558,8 +763,10 @@ pub fn apply_patch(held: Option<&MemberNotificationPrefs>, patch: &MemberSetNoti
         out.enabled = enabled;
     }
     if let Some(categories) = &patch.categories {
+        // A shared switch reaches both ways: let go only where it is each
+        // way's default (kept where a push's and the app's differ).
         for (category, on) in categories {
-            if *on == category.on_by_default() {
+            if *on == category.on_by_default_for(NotificationChannel::Push) && *on == category.on_by_default_for(NotificationChannel::InApp) {
                 out.categories.remove(category);
             } else {
                 out.categories.insert(*category, *on);
@@ -597,21 +804,13 @@ pub fn apply_patch(held: Option<&MemberNotificationPrefs>, patch: &MemberSetNoti
             }
         }
     }
+    out.in_app = patched_channel(out.in_app.as_ref(), &patch.in_app);
+    out.push = patched_channel(out.push.as_ref(), &patch.push);
     if let Some(devices) = &patch.device_overrides {
         for (device, prefs) in devices {
-            match prefs {
-                Some(prefs) if !prefs.is_empty() => {
-                    out.device_overrides.insert(
-                        device.clone(),
-                        DeviceNotificationPrefs {
-                            enabled: prefs.enabled,
-                            categories: prefs.categories.clone(),
-                            badge_source: prefs.badge_source,
-                            preview_privacy: prefs.preview_privacy,
-                            sound: prefs.sound,
-                            category_sounds: prefs.category_sounds.clone(),
-                        },
-                    );
+            match prefs.as_ref().map(OverrideChoices::kept) {
+                Some(kept) if !kept.is_empty() => {
+                    out.device_overrides.insert(device.clone(), kept);
                 }
                 _ => {
                     out.device_overrides.remove(device);
@@ -817,6 +1016,11 @@ pub struct ClientNotification {
     /// (`channel.in_app_send`): only on the assistant's In-app messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick_reply: Option<QuickReply>,
+    /// How a live line is to show it ([`NotificationChannel`]): `in_app` to
+    /// a screen in use, `push` (the system's own) to one that is not. None
+    /// in a sealed push (`pill.push.v1`), always the system's own.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_option")]
+    pub channel: Option<NotificationChannel>,
 }
 
 /// A lock-screen reply offered with the assistant's In-app message.
@@ -830,7 +1034,8 @@ pub struct QuickReply {
     pub placeholder: String,
 }
 
-/// Notifications with this collapse id leave the member's devices.
+/// Notifications with this collapse id leave the member's devices; an empty
+/// one names none, and only the badge is set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NotifyDismiss {
     pub collapse_id: String,
@@ -1004,6 +1209,24 @@ mod tests {
         }
     }
 
+    /// A shared switch reaches both ways: one on by default as a push but
+    /// not in the app is kept, so it turns the app's on too; one each way's
+    /// default is let go.
+    #[test]
+    fn a_shared_switch_is_kept_where_the_two_ways_defaults_differ() {
+        let on = |c, v| MemberSetNotificationPrefs { categories: Some(BTreeMap::from([(c, v)])), ..Default::default() };
+        let kept = apply_patch(None, &on(NotificationCategory::ThreadDone, true)).unwrap().expect("kept: off in the app by default");
+        assert_eq!(kept.categories, BTreeMap::from([(NotificationCategory::ThreadDone, true)]));
+        assert!(kept.category_on_for(None, None, NotificationChannel::InApp, NotificationCategory::ThreadDone));
+        assert!(kept.category_on_for(None, None, NotificationChannel::Push, NotificationCategory::ThreadDone));
+        assert!(!MemberNotificationPrefs::default().category_on_for(None, None, NotificationChannel::InApp, NotificationCategory::ThreadDone));
+        // Off both ways by default: let go.
+        assert_eq!(apply_patch(None, &on(NotificationCategory::TaskDone, false)).unwrap(), None);
+        // On both ways by default: let go.
+        assert_eq!(apply_patch(None, &on(NotificationCategory::InboxAsksBlocking, true)).unwrap(), None);
+        assert_eq!(apply_patch(Some(&kept), &on(NotificationCategory::TaskDone, false)).unwrap(), Some(kept));
+    }
+
     #[test]
     fn the_defaults_keep_nothing() {
         assert_eq!(serde_json::to_value(MemberNotificationPrefs::default()).unwrap(), json!({ "enabled": true, "suppress_when_focused_elsewhere": true }));
@@ -1015,20 +1238,20 @@ mod tests {
     #[test]
     fn a_patch_merges_categories_and_overrides() {
         let patch = MemberSetNotificationPrefs {
-            categories: Some(BTreeMap::from([(NotificationCategory::TaskDone, true), (NotificationCategory::ThreadDone, false)])),
+            categories: Some(BTreeMap::from([(NotificationCategory::TaskDone, true), (NotificationCategory::InboxAsksBlocking, false)])),
             device_overrides: Some(BTreeMap::from([(DeviceId::parse(DEV).unwrap(), Some(OverrideChoices { enabled: Some(false), ..Default::default() }))])),
             project_overrides: Some(BTreeMap::from([(ProjectId::parse(PRJ).unwrap(), Some(ProjectOverrideChoices::default()))])),
             ..Default::default()
         };
         let kept = apply_patch(None, &patch).unwrap().unwrap();
         assert!(kept.category_on(NotificationCategory::TaskDone));
-        assert!(!kept.category_on(NotificationCategory::ThreadDone));
+        assert!(!kept.category_on(NotificationCategory::InboxAsksBlocking));
         assert!(kept.category_on(NotificationCategory::AgentPings));
         assert_eq!(kept.device_overrides.len(), 1);
         assert!(kept.project_overrides.is_empty(), "an empty override is not kept");
         // Back to the defaults: nothing kept.
         let undo = MemberSetNotificationPrefs {
-            categories: Some(BTreeMap::from([(NotificationCategory::TaskDone, false), (NotificationCategory::ThreadDone, true)])),
+            categories: Some(BTreeMap::from([(NotificationCategory::TaskDone, false), (NotificationCategory::InboxAsksBlocking, true)])),
             device_overrides: Some(BTreeMap::from([(DeviceId::parse(DEV).unwrap(), None)])),
             ..Default::default()
         };
@@ -1339,5 +1562,163 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<MemberSetNotificationPrefs>(sent.clone()).is_err(), "{sent}");
         }
+    }
+
+    // ------------------------------------------------- in-app and push apart
+
+    const IPAD: &str = "dev_01JD0000000000000000000016";
+
+    #[test]
+    fn channels_read_and_write_as_the_spec_names_them() {
+        assert_eq!(serde_json::to_value(NotificationChannel::InApp).unwrap(), json!("in_app"));
+        assert_eq!(serde_json::to_value(NotificationChannel::Push).unwrap(), json!("push"));
+        for c in NotificationChannel::ALL {
+            assert_eq!(serde_json::to_value(c).unwrap(), json!(c.as_str()));
+        }
+        assert_eq!(serde_json::to_value(DevicePreset::Off).unwrap(), json!("off"));
+    }
+
+    #[test]
+    fn in_app_is_calmer_than_push_by_default() {
+        for c in NotificationCategory::ALL {
+            assert_eq!(c.on_by_default_for(NotificationChannel::Push), c.on_by_default(), "{c:?}: a push as before");
+        }
+        let in_app: Vec<NotificationCategory> = NotificationCategory::ALL.into_iter().filter(|c| c.on_by_default_for(NotificationChannel::InApp)).collect();
+        assert_eq!(in_app, [NotificationCategory::InboxAsksBlocking, NotificationCategory::AgentPings]);
+        let prefs = MemberNotificationPrefs::default();
+        for ch in NotificationChannel::ALL {
+            assert!(prefs.channel_enabled_for(None, ch));
+        }
+        assert!(prefs.category_on(NotificationCategory::ThreadDone), "category_on is a push's");
+    }
+
+    /// Rows written before channels read as they did, and nothing new is
+    /// written while no channel is chosen.
+    #[test]
+    fn old_rows_read_as_before_and_empty_channels_are_never_kept() {
+        let old = json!({ "enabled": true, "categories": { "task_done": true }, "device_overrides": { DEV: { "enabled": false } } });
+        let kept: MemberNotificationPrefs = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((kept.in_app.as_ref(), kept.push.as_ref()), (None, None));
+        assert_eq!(kept.device_overrides.values().next().unwrap().in_app, None);
+        let written = serde_json::to_value(&kept).unwrap();
+        assert!(written.get("in_app").is_none() && written.get("push").is_none(), "{written}");
+        // A block emptied by a patch goes.
+        let patch: MemberSetNotificationPrefs = serde_json::from_value(json!({ "in_app": { "enabled": false } })).unwrap();
+        let on = apply_patch(Some(&kept), &patch).unwrap().unwrap();
+        assert_eq!(on.in_app, Some(ChannelNotificationPrefs { enabled: Some(false), categories: BTreeMap::new() }));
+        let patch: MemberSetNotificationPrefs = serde_json::from_value(json!({ "in_app": { "enabled": null } })).unwrap();
+        assert_eq!(patch.in_app, Some(Some(ChannelOverrideChoices { enabled: Some(None), categories: None })));
+        let off = apply_patch(Some(&on), &patch).unwrap().unwrap();
+        assert_eq!(off.in_app, None, "emptied, let go");
+        assert_eq!(off, kept);
+        // `null` lets the whole block go; left out keeps it.
+        let both: MemberSetNotificationPrefs = serde_json::from_value(json!({ "push": { "categories": { "inbox_asks_nonblocking": true } } })).unwrap();
+        let both = apply_patch(Some(&on), &both).unwrap().unwrap();
+        assert!(both.in_app.is_some() && both.push.is_some());
+        let gone: MemberSetNotificationPrefs = serde_json::from_value(json!({ "push": null })).unwrap();
+        assert_eq!(gone.push, Some(None));
+        let gone = apply_patch(Some(&both), &gone).unwrap().unwrap();
+        assert_eq!((gone.in_app.is_some(), gone.push.is_none()), (true, true));
+        // A later release's words in a kept block are dropped, never failing the row.
+        let later: MemberNotificationPrefs = serde_json::from_value(json!({ "in_app": { "enabled": "maybe", "categories": { "calendar": true, "task_done": true }, "style": "banner" }, "push": 7 })).unwrap();
+        assert_eq!(later.in_app, Some(ChannelNotificationPrefs { enabled: None, categories: BTreeMap::from([(NotificationCategory::TaskDone, true)]) }));
+        assert_eq!(later.push, None);
+    }
+
+    #[test]
+    fn a_members_channel_choices_stay_strict() {
+        for sent in [
+            json!({ "in_app": { "enabld": false } }),
+            json!({ "push": { "categories": { "calendar": true } } }),
+            json!({ "push": { "categories": { "task_done": "yes" } } }),
+            json!({ "device_overrides": { DEV: { "in_app": { "style": "banner" } } } }),
+            json!({ "device_overrides": { DEV: { "pushes": { "enabled": false } } } }),
+        ] {
+            assert!(serde_json::from_value::<MemberSetNotificationPrefs>(sent.clone()).is_err(), "{sent}");
+        }
+    }
+
+    /// The nearest choice says: the device's for the channel, the device's,
+    /// the project's, the member's for the channel, the member's, the
+    /// channel's default.
+    #[test]
+    fn the_nearest_channel_choice_wins() {
+        use NotificationCategory::TaskDone as C;
+        use NotificationChannel::{InApp, Push};
+        let dev = DeviceId::parse(DEV).unwrap();
+        let prj = ProjectId::parse(PRJ).unwrap();
+        let set = |v: Value| apply_patch(None, &serde_json::from_value::<MemberSetNotificationPrefs>(v).unwrap()).unwrap().unwrap_or_default();
+        let on = |p: &MemberNotificationPrefs, ch| p.category_on_for(Some(&dev), Some(&prj), ch, C);
+        // 6. the channel's default.
+        let p = MemberNotificationPrefs::default();
+        assert!(!on(&p, InApp) && !on(&p, Push));
+        assert!(p.category_on_for(None, None, Push, NotificationCategory::ThreadDone) && !p.category_on_for(None, None, InApp, NotificationCategory::ThreadDone));
+        // 5. the member's shared.
+        let p = set(json!({ "categories": { "task_done": true } }));
+        assert!(on(&p, InApp) && on(&p, Push));
+        // 4. the member's for the channel, over his shared.
+        let p = set(json!({ "categories": { "task_done": true }, "in_app": { "categories": { "task_done": false } } }));
+        assert!(!on(&p, InApp) && on(&p, Push));
+        // 3. the project's, over the member's for the channel.
+        let p = set(json!({ "in_app": { "categories": { "task_done": false } }, "project_overrides": { PRJ: { "categories": { "task_done": true } } } }));
+        assert!(on(&p, InApp) && on(&p, Push));
+        assert!(!p.category_on_for(Some(&dev), None, InApp, C), "another project: the member's for the channel");
+        // 2. the device's shared, over the project's.
+        let p = set(json!({ "project_overrides": { PRJ: { "categories": { "task_done": true } } }, "device_overrides": { DEV: { "categories": { "task_done": false } } } }));
+        assert!(!on(&p, InApp) && !on(&p, Push));
+        // 1. the device's for the channel, over everything.
+        let p = set(json!({
+            "categories": { "task_done": false },
+            "push": { "categories": { "task_done": false } },
+            "project_overrides": { PRJ: { "categories": { "task_done": false } } },
+            "device_overrides": { DEV: { "categories": { "task_done": false }, "push": { "categories": { "task_done": true } } } }
+        }));
+        assert!(!on(&p, InApp) && on(&p, Push));
+        // A channel's switch: the device's, else the member's, else on.
+        let p = set(json!({ "in_app": { "enabled": false }, "device_overrides": { DEV: { "in_app": { "enabled": true }, "push": { "enabled": false } } } }));
+        assert!(p.channel_enabled_for(Some(&dev), InApp) && !p.channel_enabled_for(Some(&dev), Push));
+        assert!(!p.channel_enabled_for(None, InApp) && p.channel_enabled_for(None, Push));
+    }
+
+    /// The owner's own: in the app, blocking asks alone; pushed, blocking
+    /// and non-blocking asks; the iPad, nothing.
+    #[test]
+    fn in_app_blocking_alone_push_every_ask_and_the_ipad_off() {
+        use NotificationCategory::*;
+        use NotificationChannel::{InApp, Push};
+        let dev = DeviceId::parse(DEV).unwrap();
+        let ipad = DeviceId::parse(IPAD).unwrap();
+        let only = |on: &[NotificationCategory]| NotificationCategory::ALL.iter().map(|c| (c.as_str().to_owned(), json!(on.contains(c)))).collect::<serde_json::Map<_, _>>();
+        let patch: MemberSetNotificationPrefs = serde_json::from_value(json!({
+            "in_app": { "categories": only(&[InboxAsksBlocking]) },
+            "push": { "categories": only(&[InboxAsksBlocking, InboxAsksNonBlocking]) },
+            "device_overrides": { IPAD: serde_json::to_value(DevicePreset::Off.choices().unwrap()).unwrap() }
+        }))
+        .unwrap();
+        let p = apply_patch(None, &patch).unwrap().unwrap();
+        let on = |device: &DeviceId, ch| NotificationCategory::ALL.into_iter().filter(|c| p.channel_enabled_for(Some(device), ch) && p.category_on_for(Some(device), None, ch, *c)).collect::<Vec<_>>();
+        assert_eq!(on(&dev, InApp), [InboxAsksBlocking]);
+        assert_eq!(on(&dev, Push), [InboxAsksBlocking, InboxAsksNonBlocking]);
+        assert_eq!(p.device_overrides[&ipad].enabled, Some(false), "the iPad: Off");
+        assert_eq!(serde_json::to_value(&p.device_overrides[&ipad]).unwrap(), json!({ "enabled": false }));
+    }
+
+    #[test]
+    fn a_devices_channels_are_kept_whole_and_off_is_a_preset() {
+        let dev = DeviceId::parse(DEV).unwrap();
+        let sent = json!({ "device_overrides": { DEV: { "badge_source": "inbox_only", "in_app": { "enabled": false }, "push": { "categories": { "task_done": true, "thread_done": null } } } } });
+        let p = apply_patch(None, &serde_json::from_value(sent).unwrap()).unwrap().unwrap();
+        let o = &p.device_overrides[&dev];
+        assert_eq!(o.in_app, Some(ChannelNotificationPrefs { enabled: Some(false), categories: BTreeMap::new() }));
+        assert_eq!(o.push, Some(ChannelNotificationPrefs { enabled: None, categories: BTreeMap::from([(NotificationCategory::TaskDone, true)]) }));
+        // Whole: sent again without its channels, they go.
+        let again = apply_patch(Some(&p), &serde_json::from_value(json!({ "device_overrides": { DEV: { "badge_source": "inbox_only" } } })).unwrap()).unwrap().unwrap();
+        assert_eq!((again.device_overrides[&dev].in_app.as_ref(), again.device_overrides[&dev].push.as_ref()), (None, None));
+        // Empty channel blocks alone keep nothing for the device.
+        let empty = apply_patch(Some(&p), &serde_json::from_value(json!({ "device_overrides": { DEV: { "in_app": {}, "push": null } } })).unwrap()).unwrap();
+        assert_eq!(empty, None);
+        // Off: the device's switch off, every other choice of its let go.
+        let off = apply_patch(Some(&p), &MemberSetNotificationPrefs { device_overrides: Some(BTreeMap::from([(dev.clone(), DevicePreset::Off.choices())])), ..Default::default() }).unwrap().unwrap();
+        assert_eq!(off.device_overrides[&dev], DeviceNotificationPrefs { enabled: Some(false), ..Default::default() });
     }
 }

@@ -9777,6 +9777,14 @@ pub struct Job {
     /// mid-destroy left lapses after [`SANDBOX_DESTROYING_HOLD_MS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_destroying: Option<Millis>,
+    /// The hub itself started it, to make the sandbox of a screen
+    /// (`sandbox_screen_start`, [`crate::Shown::ForScreen`]): the member was
+    /// not asked before it was kept, as the hub destroys it with its screen.
+    /// So it is never kept past that screen, and one no screen has is
+    /// destroyed. The hub's own word: no command says it, and a job of the
+    /// same words is not one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub for_screen: bool,
     pub rev: Revision,
     pub created_rev: Revision,
 }

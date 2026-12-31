@@ -103,6 +103,9 @@ export interface DeskProps {
   errorAtEnd?: boolean;
   /** Pill Pals are drawn (left out: they are); false with capsules on. */
   pals?: boolean;
+  /** How much of the messages there is to lay a band over (`msgsRoom` in Thread.tsx): 0, nothing; 1, Jump to latest alone;
+   *  2 and up (left out: up), all of it. */
+  room?: number;
 }
 
 export function Desk(props: DeskProps): JSX.Element {
@@ -188,10 +191,14 @@ export function Desk(props: DeskProps): JSX.Element {
   // band shown at the end too (the owner working on a narrow pane, what stopped) stays in the flow: away, it only gains
   // its button.
   const over = () => deskOver(facts());
+  // Over messages too short for it the band says nothing, its fade as tall as they are: the button alone, then nothing at
+  // all where that would not fit either (a phone's keys, or a phone on its side). Beside a wide pane's composer the button
+  // covers none of them.
+  const short = () => over() && (props.room ?? 2) < 2;
   const onBand = () => place().onBand;
   const sideOwner = () => place().sideOwner;
-  const status = () => place().status;
-  const band = () => place().band;
+  const status = () => (short() ? "" : place().status);
+  const band = () => place().band && !(short() && !props.room && !props.wide);
 
   return (
     <div
@@ -199,6 +206,7 @@ export function Desk(props: DeskProps): JSX.Element {
       class="desk"
       data-desk={props.state}
       data-wide={props.wide ? "" : undefined}
+      data-short={(props.room ?? 2) >= 2 ? undefined : props.room ? "words" : "all"}
       data-jump={band() && props.away ? "" : undefined}
       style={{ "--desk-x": `${at().x}px`, "--desk-b": `${at().b}px` }}
     >

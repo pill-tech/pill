@@ -1186,11 +1186,74 @@ fn output_locked(command: &mut Command) -> std::io::Result<std::process::Output>
     crate::process::with_spawn_lock(|| command.spawn())?.wait_with_output()
 }
 
+/// Which of npm's two release cutoffs is overridden, never both: npm 11.10.0
+/// to 11.14.1 take `before` and `min-release-age` for exclusive, and refuse to
+/// run at all where both are set to anything, by whatever `.npmrc` or variable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CutoffOverride {
+    /// `before=null`. Lifts either cutoff, except on those versions, which
+    /// refuse it beside a `min-release-age` of the person's.
+    Before,
+    /// `min-release-age=0`, for that one case: an older npm does not know it,
+    /// and those versions refuse it beside a `before`.
+    MinReleaseAge,
+}
+
+impl CutoffOverride {
+    /// The one npm takes, as `probe` (an [`npm_command`] with
+    /// [`CutoffOverride::Before`]) finds without the network. Any other failure
+    /// is not about the cutoffs, and is left for the run that follows to say.
+    fn taken_by(mut probe: Command) -> CutoffOverride {
+        let refused = output_locked(probe.args(["config", "get", "registry"]))
+            .is_ok_and(|output| !output.status.success() && [&output.stderr, &output.stdout].iter().any(|said| String::from_utf8_lossy(said).contains("cannot be provided when using")));
+        if refused { CutoffOverride::MinReleaseAge } else { CutoffOverride::Before }
+    }
+
+    /// Its variable. npm skips an empty value, so neither is one.
+    fn env(self) -> (&'static str, &'static str) {
+        match self {
+            CutoffOverride::Before => ("npm_config_before", "null"),
+            CutoffOverride::MinReleaseAge => ("npm_config_min_release_age", "0"),
+        }
+    }
+}
+
 /// `npm` ([`Runtime::npm_command`]) with an isolated cache, no telemetry,
-/// notices or audit.
-fn npm_command(runtime: &Runtime, cache: &Path) -> Command {
-    let mut command = runtime.npm_command();
+/// notices or audit, and no release-age cutoff.
+///
+/// The person's own npm settings stay in force (their registry, proxy, CA and
+/// sign-in may be the only way to the package), except `min-release-age` and
+/// `before`: npm answers `ETARGET` for a harness's exact version where it is
+/// newer than the cutoff. That lifts the cutoff for all npm installs with it
+/// too: the platform packages released alongside a harness, which need it, but
+/// also any dependency a harness asks for by range (`@cursor/sdk` and
+/// `@xai-official/grok` have some), then taken at its newest.
+///
+/// One variable does it, `cutoff`'s, as some versions of npm refuse the two
+/// together: `before=null`, or `min-release-age=0` where
+/// [`CutoffOverride::taken_by`] finds that refused.
+/// npm reads the environment over every `.npmrc` (project, user and global),
+/// and hands it to any npm an install script starts.
+fn npm_command(runtime: &Runtime, cache: &Path, cutoff: CutoffOverride) -> Command {
+    npm_command_from(runtime.npm_command(), cache, cutoff, std::env::vars_os().map(|(name, _)| name))
+}
+
+/// Whether npm reads the environment variable `name` as its `min-release-age`
+/// or `before`: in any case, `-` and `_` alike.
+fn is_npm_release_cutoff(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| matches!(name.to_ascii_lowercase().replace('-', "_").as_str(), "npm_config_min_release_age" | "npm_config_before"))
+}
+
+/// [`npm_command`] on `command`, which inherits the variables named
+/// `inherited`. Another spelling of a cutoff would reach npm beside the one
+/// set here, and win over it or be refused with it, so each is removed first.
+fn npm_command_from(mut command: Command, cache: &Path, cutoff: CutoffOverride, inherited: impl IntoIterator<Item = std::ffi::OsString>) -> Command {
+    for name in inherited.into_iter().filter(|name| is_npm_release_cutoff(name)) {
+        command.env_remove(name);
+    }
+    let (name, value) = cutoff.env();
     command
+        .env(name, value)
         .env("npm_config_cache", cache)
         .env("npm_config_update_notifier", "false")
         .env("npm_config_fund", "false")
@@ -1253,7 +1316,11 @@ fn npm_install(staging: &Path, npm: &Runtime, asked: &Package<'_>) -> anyhow::Re
     std::fs::create_dir_all(&pack)?;
     std::fs::create_dir_all(&prefix)?;
     let spec = format!("{package}@{version}");
-    let mut pack_command = npm_command(npm, &cache);
+    // Where `pack` runs, so with the same `.npmrc`s; `install` keeps to it.
+    let mut probe = npm_command(npm, &cache, CutoffOverride::Before);
+    probe.current_dir(&pack);
+    let cutoff = CutoffOverride::taken_by(probe);
+    let mut pack_command = npm_command(npm, &cache, cutoff);
     pack_command.current_dir(&pack).args(["pack", "--json", "--ignore-scripts", &spec]);
     let output = output_locked(&mut pack_command).map_err(|err| anyhow::anyhow!("could not run {}: {err}", npm.npm.display()))?;
     anyhow::ensure!(output.status.success(), "npm pack {spec} failed:\n{}", said(&output));
@@ -1280,7 +1347,7 @@ fn npm_install(staging: &Path, npm: &Runtime, asked: &Package<'_>) -> anyhow::Re
     }
     // A project of its own, so npm never looks above it for one.
     std::fs::write(prefix.join("package.json"), "{\"private\":true}\n")?;
-    let mut install = npm_command(npm, &cache);
+    let mut install = npm_command(npm, &cache, cutoff);
     install.current_dir(staging).arg("install").arg("--prefix").arg(&prefix).args(["--no-save", "--no-package-lock", "--loglevel=error"]);
     // Whatever the person's own npm settings say: a harness's platform
     // binary is an optional dependency, put in place by its install script.
@@ -1940,6 +2007,12 @@ mod tests {
                     Scripted::Body(body) => (200, Some(body.len() as u64), body.clone()),
                     Scripted::Announced(length) => (200, Some(*length), Vec::new()),
                     Scripted::Unannounced(body) => (200, None, body.clone()),
+                    #[cfg(unix)]
+                    Scripted::Routed(bodies) => {
+                        let head = String::from_utf8_lossy(&head);
+                        let path = head.split(' ').nth(1).unwrap_or_default();
+                        bodies.iter().find(|(end, _)| path.ends_with(end)).map_or((404, Some(0), Vec::new()), |(_, body)| (200, Some(body.len() as u64), body.clone()))
+                    }
                 };
                 let length = length.map(|length| format!("content-length: {length}\r\n")).unwrap_or_default();
                 let _ = write!(stream, "HTTP/1.1 {status} Scripted\r\n{length}connection: close\r\n\r\n");
@@ -1959,6 +2032,9 @@ mod tests {
         Announced(u64),
         /// A 200 sending the body without saying how long it is.
         Unannounced(Vec<u8>),
+        /// A 200 sending the first body whose suffix the path asked for has.
+        #[cfg(unix)]
+        Routed(Vec<(&'static str, Vec<u8>)>),
     }
 
     const FAST: &[Duration] = &[Duration::from_millis(5), Duration::from_millis(5), Duration::from_millis(5)];
@@ -2143,6 +2219,160 @@ mod tests {
             download_verified_with(&server.url, &sha256_hex(&fits), &to, MUSE_USER_AGENT, FAST, CAP).await.unwrap();
             assert_eq!(std::fs::read(&to).unwrap(), fits, "exactly the cap is let through");
             std::fs::remove_file(&to).unwrap();
+        }
+    }
+
+    /// The spellings of npm's release cutoffs a person's shell may export.
+    const CUTOFFS: [(&str, &str); 6] = [
+        ("NPM_CONFIG_MIN_RELEASE_AGE", "7"),
+        ("NPM_CONFIG_MIN-RELEASE-AGE", "7"),
+        ("Npm_Config_Min_Release-Age", "7"),
+        ("npm_config_min-release-age", "7"),
+        ("NPM_CONFIG_BEFORE", "2025-01-01"),
+        ("npm_config_Before", "2025-01-01"),
+    ];
+
+    #[test]
+    fn npm_runs_without_the_persons_release_cutoffs() {
+        // Windows has one variable for all the cases of a name, listed as first
+        // spelled: there, the one removed before it was set.
+        fn same(a: &str, b: &str) -> bool {
+            if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
+        }
+        /// `Some(None)` for a variable removed, `None` for one left alone.
+        fn set<'a>(command: &'a Command, name: &str) -> Option<Option<&'a str>> {
+            command.get_envs().find(|(set, _)| same(set.to_str().unwrap(), name)).map(|(_, value)| value.map(|value| value.to_str().unwrap()))
+        }
+        let kept = ["NPM_CONFIG_REGISTRY", "npm_config_https_proxy", "NPM_CONFIG_USERCONFIG", "npm_config_min_release_age_exclude", "MIN_RELEASE_AGE", "BEFORE"];
+        let ours = ["npm_config_min_release_age", "npm_config_before"];
+        for (cutoff, name, value) in [(CutoffOverride::Before, "npm_config_before", "null"), (CutoffOverride::MinReleaseAge, "npm_config_min_release_age", "0")] {
+            let inherited = CUTOFFS.iter().map(|(name, _)| *name).chain(kept).chain(ours);
+            let command = npm_command_from(Command::new("npm"), Path::new("cache"), cutoff, inherited.map(Into::into));
+            assert_eq!(set(&command, name), Some(Some(value)));
+            for other in CUTOFFS.iter().map(|(name, _)| *name).chain(ours).filter(|other| !same(other, name)) {
+                assert_eq!(set(&command, other), Some(None), "{other} is removed beside {name}");
+            }
+            for name in kept {
+                assert_eq!(set(&command, name), None, "{name} is the person's");
+            }
+            let real = npm_command(&Runtime { node: None, npm: "npm".into(), managed: false }, Path::new("cache"), cutoff);
+            assert_eq!(set(&real, name), Some(Some(value)));
+            for other in ours.into_iter().filter(|other| *other != name) {
+                assert!(set(&real, other).flatten().is_none(), "never both");
+            }
+        }
+    }
+
+    /// An npm that refuses `before` beside the person's `min-release-age` is
+    /// given the other override, for all of an install. No other failure is
+    /// taken for that one.
+    #[cfg(unix)]
+    #[test]
+    fn an_npm_that_refuses_one_cutoff_override_is_given_the_other() {
+        const REFUSES: &str = "if [ -n \"${npm_config_before-}\" ]; then echo 'npm error --min-release-age cannot be provided when using --before' >&2; exit 1; fi";
+        const FAILS: &str = "if [ \"$1\" = config ]; then echo 'npm error code EUSAGE' >&2; exit 1; fi";
+        const NPM: &str = r#"
+case "$1" in
+    config) echo https://registry.npmjs.org/ ;;
+    pack) printf tarball > probe-1.0.0.tgz; echo '[{"name":"probe","filename":"probe-1.0.0.tgz"}]' ;;
+    install)
+        mkdir -p pkg/node_modules/probe pkg/node_modules/.bin
+        echo '{"version":"1.0.0"}' > pkg/node_modules/probe/package.json
+        echo '#!/bin/sh' > pkg/node_modules/.bin/probe
+        chmod 755 pkg/node_modules/.bin/probe ;;
+esac
+"#;
+        for (first, override_) in [(REFUSES, "unset 0"), (FAILS, "null unset"), ("", "null unset")] {
+            let dir = scratch_dir();
+            std::fs::write(dir.join("tarball"), "tarball").unwrap();
+            let digest = sha512_integrity(&dir.join("tarball")).unwrap();
+            // Read by `sh`, not run itself: a file just written may be busy.
+            let npm = dir.join("npm.js");
+            std::fs::write(&npm, format!("echo \"$1 ${{npm_config_before-unset}} ${{npm_config_min_release_age-unset}}\" >> \"$0.log\"\n{first}\n{NPM}")).unwrap();
+            let runtime = Runtime { node: Some("/bin/sh".into()), npm, managed: false };
+            let package = Package { name: "probe", version: "1.0.0", bin: "probe", pinned: Some(&digest), ignore_scripts: true };
+            assert_eq!(npm_install(&dir.join("staging"), &runtime, &package).unwrap(), digest);
+            let log = std::fs::read_to_string(dir.join("npm.js.log")).unwrap();
+            assert_eq!(log.lines().collect::<Vec<_>>(), ["config null unset".to_owned(), format!("pack {override_}"), format!("install {override_}")], "{first}");
+        }
+        assert_eq!(CutoffOverride::taken_by(Command::new("/nonexistent/npm")), CutoffOverride::Before, "one that does not start");
+    }
+
+    /// What npm itself makes of it: a package released after the cutoffs in the
+    /// person's and the project's `.npmrc`, and in the environment, is packed
+    /// from the registry that `.npmrc` names. Skipped without an npm.
+    #[cfg(unix)]
+    #[test]
+    fn npm_packs_past_any_release_cutoff_from_the_persons_registry() {
+        let Some(npm) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|dir| dir.is_absolute()).map(|dir| dir.join("npm")).find(|npm| crate::setup::runnable(npm)) else {
+            eprintln!("skipped: no npm on PATH");
+            return;
+        };
+        let runtime = Runtime { node: None, npm, managed: false };
+        if !runtime.npm_starts() {
+            eprintln!("skipped: {} does not start", runtime.npm.display());
+            return;
+        }
+        let manifest = br#"{"name":"pill-probe","version":"1.0.0"}"#;
+        let mut tarball = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(manifest.len() as u64);
+        header.set_mode(0o644);
+        tarball.append_data(&mut header, "package/package.json", &manifest[..]).unwrap();
+        let tarball = tarball.into_inner().unwrap().finish().unwrap();
+        // npm asks its own registry for a tarball said to be on npm's.
+        let packument = serde_json::json!({
+            "name": "pill-probe",
+            "dist-tags": { "latest": "1.0.0" },
+            "versions": { "1.0.0": { "name": "pill-probe", "version": "1.0.0", "dist": { "tarball": "https://registry.npmjs.org/pill-probe/-/pill-probe-1.0.0.tgz" } } },
+            "time": { "1.0.0": "2026-01-01T00:00:00.000Z" },
+        });
+        let server = serve_script(vec![Scripted::Routed(vec![("/pill-probe", packument.to_string().into_bytes()), (".tgz", tarball)])]);
+        let registry = format!("http://{}/", server.at);
+        // A hundred years, for a release whose date is fixed.
+        for cutoff in ["", "min-release-age=36500\n", "before=2025-01-01\n"] {
+            let dir = scratch_dir();
+            let project = dir.join("project");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(project.join("package.json"), "{\"private\":true}\n").unwrap();
+            std::fs::write(project.join(".npmrc"), cutoff).unwrap();
+            std::fs::write(dir.join(".npmrc"), format!("{cutoff}registry={registry}\n")).unwrap();
+            let person = || {
+                let mut person = runtime.npm_command();
+                // Not the settings of an npm that runs these tests, nor a proxy.
+                for (name, _) in std::env::vars_os() {
+                    let lower = name.to_string_lossy().to_ascii_lowercase();
+                    if lower.starts_with("npm_config_") || lower.ends_with("proxy") {
+                        person.env_remove(name);
+                    }
+                }
+                person.current_dir(&project).env("HOME", &*dir);
+                person
+            };
+            let ours = |cutoff| {
+                let mut person = person();
+                person.envs(CUTOFFS);
+                npm_command_from(person, &dir.join("cache"), cutoff, CUTOFFS.iter().map(|(name, _)| name.into()))
+            };
+            let pack = |mut command: Command| {
+                let output = output_locked(command.args(["pack", "--json", "--ignore-scripts", "pill-probe@1.0.0"])).unwrap();
+                (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned())
+            };
+            if cutoff.starts_with("before") {
+                let mut without = person();
+                without.env("npm_config_cache", dir.join("cache"));
+                let (packed, said) = pack(without);
+                assert!(!packed && said.contains("ETARGET"), "the cutoff holds without the override: {said}");
+            }
+            let taken = CutoffOverride::taken_by(ours(CutoffOverride::Before));
+            eprintln!("{cutoff:?} is overridden by {taken:?}");
+            if !cutoff.starts_with("min-release-age") {
+                assert_eq!(taken, CutoffOverride::Before, "{cutoff:?}");
+            }
+            assert_eq!(pack(ours(taken)), (true, String::new()), "{cutoff:?} by {taken:?}");
+            assert!(project.join("pill-probe-1.0.0.tgz").is_file(), "{cutoff:?}");
+            let output = output_locked(ours(taken).args(["config", "get", "registry"])).unwrap();
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), registry);
         }
     }
 

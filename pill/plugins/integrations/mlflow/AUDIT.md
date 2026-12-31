@@ -64,7 +64,7 @@ In a clean cloud sandbox (2026-12-19), with no Pill guard in the way, `MLFLOW_TR
 None yet. It cannot run as a trigger does: Pill runs a trigger confined to the hosts its manifest names and those its profile's fields add, behind a proxy that dials public addresses alone, on ports 80 and 443 unless the manifest declares another (MLflow's declares none). Neither gives it MLflow's store:
 
 - **A local store** (`mlflow.db`) is a file, behind no host at all.
-- **A tracking server** is at whatever host and port the member gives, so no manifest can name it ahead of time. Nor does the profile add it: `profile_hosts` (`pill/crates/hub/src/integrations.rs`) adds the public host of a `url` or `host` field to a confined run, as it does for Argo CD's `Server address`, but `Tracking server` is a plain `text` field, because it also takes `sqlite:///`.
+- **A tracking server** is at whatever host and port the member gives, so no manifest can name it ahead of time. Nor does the profile add it: `profile_hosts` (`pill/crates/hub/src/integrations/planning.rs`) adds the public host of a `url` or `host` field to a confined run, as it does for Argo CD's `Server address`, but `Tracking server` is a plain `text` field, because it also takes `sqlite:///`.
 - **A private address, or a port other than 80 and 443,** would stay out of the proxy's reach even then (`mlflow server` listens on 5000 unless told otherwise).
 
 ## Working folder (`runtime.run_folder`: `thread_or_profile`)

@@ -146,6 +146,9 @@ const EXEMPT = new Map([
   ['deliverables/deliverables.css :: .dlv[data-placement=mobile][data-short-wide=true]:not([data-adapter="builtin.pdf"],[data-adapter="builtin.data"]):has(.dlv-save-notice):not(:has(.dla-md:not([data-editing])))>.dlv-bar .dlv-save:is(.is-error,.is-conflict):not(.is-uploading)', "Save failed and Conflict there, while the line under the bar says so"],
   ["deliverables/deliverables.css :: .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-head-word", "the same word, on a signed file's bar (NI-W6)"],
   ["deliverables/deliverables.css :: .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-save:not(.is-error,.is-conflict,.is-uploading)", "the save state's word at rest, on a signed file's bar (NI-W6)"],
+  ["deliverables/deliverables.css :: .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-head-btn) .dlv-save:not(.is-error,.is-conflict,.is-uploading)", "the save state's word at rest, on an older revision's bar with no signature"],
+  ["deliverables/deliverables.css :: .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save:is(.is-error,.is-conflict,.is-uploading)) .dlv-head-word", "the way back to the head's word, on the same bar beside a word that needs the member"],
+  ["deliverables/deliverables.css :: .dlv:not([data-placement=mobile])>.dlv-bar:not(:has(.dlv-sig-btn)) .dlv-head-word", "and on that bar at its narrowest"],
   ['deliverables/deliverables.css :: .dlv-bar[data-steps="2"]:not(:has(.dlv-sig-btn)) .dlv-save:not(.is-error,.is-conflict,.is-uploading)', "the save state's word at rest, in the two lines of a narrow bar with steps"],
   ['deliverables/deliverables.css :: .dlv[data-placement=mobile]>.dlv-bar[data-steps="2"]:not(:has(.dlv-sig-btn)):has(.dlv-nav-tools>.pdfe-toggle):has(.dlv-nav-tools .dlv-tool-group)>.dlv-bar-slot[data-slot=left]>.dlv-title', "a PDF's name on the smallest phone, while its Edit, Undo and Redo are all in the bar"],
   ["deliverables/deliverables.css :: .dlv-prov-word:not(.dlv-prov-conflict,.is-busy,.is-conflict)", "the provider chip's word while at rest"],
@@ -175,6 +178,7 @@ const EXEMPT = new Map([
   ["design/settle-touch.css :: .bd .app .col li.trw:not([data-sw])>.ra.ra.ra.ra,.bd .app li.swr:not([data-sw])>.ra.ra.ra", "a row's actions kept for its swipe and a screen reader"],
   ["design/thread-tools.css :: .th .hdt>.hdt-c", "the thread header's title words"],
   ["onboarding/flow/flow.css :: .ofl .acx-one>.acx-said:empty", "an empty status line, kept for what it says next"],
+  ['thread/actionUi/action-ui.css :: .th:not([data-pw~="ge600"]) .na-table thead', "a native action's table head on a narrow pane, its column names kept for a screen reader"],
   ["runs/runs2.css :: .rt-col-runs > h2", "a routine's Runs heading, at its column's start, where the Runs / Setup choice over it says the word"],
 ]);
 

@@ -426,7 +426,7 @@ test("a View's menu sheet says it is in groups (`data-grouped`) exactly when it 
   const host = src("views/HostOverlays.tsx");
   assert.match(host, /const menuGroups = \(\) => groups\(menuOf\(\)\?\.lines \?\? \[\]\);/);
   assert.match(host, /<div role="group" [^>]*?data-grouped=\{menuGroups\(\)\.length > 1 \? "" : undefined\}>\s*<For each=\{menuGroups\(\)\}>\s*\{\(items, n\) => \(\s*<ul class="u-list vw-ledger"[\s\S]*?<\/ul>\s*\)\}\s*<\/For>\s*<\/div>/);
-  assert.match(src("design/views.css"), /\n\.vw-ov-menu \[role="group"\]\[data-grouped\] \.vw-ledger > li \+ li \{\n {2}border-top: 0;\n\}/);
+  assert.match(src("design/views.css"), /\n\.vw-ov-menu \[role="group"\] \.vw-ledger > li \+ li \{\n {2}border-top: 0;\n\}/);
 });
 
 test("a sheet says it is filtered (`data-has-filter`) exactly when some header cell is `has-filter`", () => {

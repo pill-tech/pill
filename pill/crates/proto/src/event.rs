@@ -125,8 +125,11 @@ event_kinds! {
     WikiPinned => "wiki.pinned",
     /// `{project, slug, archived}`.
     WikiArchived => "wiki.archived",
-    /// A path a page watches was touched: `{project, slug, paths, commit}`.
+    /// A path a page watches was touched: `{project, slug, paths, commit, repo?}`.
     WikiNeedsReview => "wiki.needs_review",
+    /// Mistaken review marks were withdrawn, the page not verified:
+    /// `{project, slug, cleared_paths, remaining_paths, needs_review, commit, reason, by}`.
+    WikiReviewCleared => "wiki.review_cleared",
     /// `{project, thread, scheduled, opened}`.
     WikiReviewStarted => "wiki.review_started",
     /// `{project, cadence, next_run_at}`.
@@ -161,6 +164,8 @@ event_kinds! {
     SidebarPageDatasetPut => "sidebar_page.dataset_put",
     /// A page's status badge was set, or cleared (`badge` null): `{page, project, badge, by}`.
     SidebarPageBadgeSet => "sidebar_page.badge_set",
+    /// A page's settings were changed, by their ids alone, never a value (`rev`: one more than the change before, a reset's too): `{page, project, rev, set, removed, by}`.
+    SidebarPageCustomized => "sidebar_page.customized",
     /// A page sent a command through its bridge as the member viewing it: `{page, version, title, tool, command, via, by}`.
     SidebarPageCalled => "sidebar_page.called",
     /// A deliverable was registered: `{deliverable, project, thread, source, media_type, by}`; or one there already linked or moved to an outcome: `{deliverable, project, outcome, linked: true, by}`.
@@ -325,6 +330,8 @@ event_kinds! {
     ConnectionHealthChanged => "connection.health_changed",
     /// Its holder or the project's Hive said it is stuck, and why.
     ItemStuck => "item.stuck",
+    /// Its title or body was edited in place (`item.update`).
+    ItemUpdated => "item.updated",
     ItemRanked => "item.ranked",
     ItemParked => "item.parked",
     /// A parked item came back.
@@ -714,6 +721,8 @@ event_kinds! {
     GitAccountUpdated => "git_account.updated",
     GitAccountRemoved => "git_account.removed",
     GitAccountChecked => "git_account.checked",
+    /// `{repos, no_ai_attribution}`: the project's repositories as set, by
+    /// name, and those of them that refuse AI attribution (none: `[]`).
     ProjectReposSet => "project.repos_set",
     ProjectStuckIfSilentSet => "project.stuck_if_silent_set",
     /// `{minutes}`: the project's Hive check-in, none for the default.
@@ -825,6 +834,9 @@ event_kinds! {
     IntegrationOnceEnded => "integration.once_ended",
     /// A metered integration session began (NI-P4): `{session, kind, integration_id, thread, provider_session_id, expires_at}`.
     IntegrationSessionStarted => "integration.session_started",
+    /// A running session's row moved: `{session, kind, live_stream_mode, controller, agent_paused}` as it is written
+    /// again, `{session, frame_count}` as it is used.
+    IntegrationSessionUpdated => "integration.session_updated",
     /// The member stopped a session from its chip: `{session, kind, thread, by}`.
     IntegrationSessionStopAsked => "integration.session_stop_asked",
     /// The hub began a session's stop at its provider: `{session, reason}`.
@@ -850,6 +862,8 @@ event_kinds! {
     /// A rollout of a release to the fleet started, paused, resumed or was
     /// called off.
     FleetSet => "workspace.fleet_set",
+    /// The hub's report moved a rollout on: `{version, state, wave}`.
+    FleetProgressed => "workspace.fleet_progressed",
     /// What the hub updates by itself, when, or whether it downloads ahead
     /// changed: `{auto_update, schedule, auto_download}`.
     AutoUpdateSet => "workspace.auto_update_set",
@@ -857,6 +871,13 @@ event_kinds! {
     /// updates_hub, updates_nodes, interrupts_threads}`; or the one it
     /// offered is offered no more: `{version, cleared: true}`.
     UpdateAvailable => "workspace.update_available",
+    /// A look for a release changed what the hub keeps of it with no release
+    /// newly offered or gone (what taking the one on offer does, or the
+    /// hub's own version): `{version, running}`, `version` null with none on
+    /// offer.
+    UpdateChecked => "workspace.update_checked",
+    /// Another release channel is followed: `{release_channel}`.
+    ReleaseChannelSet => "workspace.release_channel_set",
     /// How screens reach the hub changed, or the hub found its machine.
     ConnectionSet => "workspace.connection_set",
     /// The owner set who may use a vaulted card without asking (or let the

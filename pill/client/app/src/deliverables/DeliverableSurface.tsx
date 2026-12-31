@@ -1968,8 +1968,13 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   };
   /** Version history lists what waits: only then may a narrow phone's bar put the pill away (deliverables.css `[data-listed]`). */
   const pillListed = () => !!newestProposal() && revMenu();
-  /** Where the pill may be folded into `Rev N ▾`: a phone's bar, and any with steps under 600px of surface (deliverables.css). */
-  const pillFolds = () => props.placement === "mobile" || (!!steps() && surfaceWidth() > 0 && surfaceWidth() < 600);
+  /** The bar's state word needs the member, or says how far an upload has come: it has the room before the pill (deliverables.css). */
+  const wordFirst = () => uploading() !== null || saveState() === "conflict" || failed();
+  /**
+   * Where the pill may be folded into `Rev N ▾` (deliverables.css): a phone's bar, any with steps under 600px of surface,
+   * and from there to 699px one whose state word has the room first.
+   */
+  const pillFolds = () => props.placement === "mobile" || (surfaceWidth() > 0 && (surfaceWidth() < 600 ? !!steps() : surfaceWidth() < 700 && wordFirst()));
   /** What `Rev N ▾` adds to its name there. */
   const waitingWords = () => (pillFolds() && waitingPill() && newestProposal() ? `${t("deliverables.list.join")}${pillCount() === 1 ? t("deliverables.rev.waitingOne") : t("deliverables.rev.waitingMany", { n: String(pillCount()) })}` : "");
   /**

@@ -6,18 +6,20 @@
 //           was typed in it
 //   parent  a page that calls something of its own `parent` follows too, and hears nothing of it
 //   sheet   Expand's, on a phone
+//   lazy    a card far out of view, not loaded until the themes have changed, is drawn first in the one there is then
 //   own     a page's own `:root` colours win over the theme; a mini-app without the kit is handed as it came
 //   night   a member's own theme with a dark ground named Light: read by the ground
 //
 //   node test/card-kit-theme-engines.mjs <out folder>     (ENGINES=chromium,webkit ONLY=desktop-dark; a build, pill-hub and the stand-in node)
 //
-// The engines come from playwright-core: `npx playwright-core install --with-deps chromium webkit` first. Writes pictures
+// scripts/cards-browser-check.sh runs it with all it needs (`theme`). By hand, the engines come from playwright-core:
+// `npx playwright-core install --with-deps chromium webkit` first, or PLAYWRIGHT_CORE names another's index.mjs. Writes pictures
 // and notes.json. Exits 1 when a check failed, 2 when nothing could be measured.
 
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { demoEnv, ephemeralTmpdir, parseAppPort } from "./browser.mjs";
 import { kitCards } from "./card-kit-fixture.mjs";
 import { POLL, id, view, withKit } from "./cards-fixture.mjs";
@@ -34,7 +36,7 @@ const FINGER = "primaryPointerType=2,availablePointerTypes=2,primaryHoverType=1,
 const NONE = { theme: null, accent: null, custom_themes: null };
 const NIGHT = { ground: "#10141F", panel: "#181D2B", control: "#252C3F", text: "#E6EAF4", text_muted: "#A3ACC2", button: "#F5C542" };
 const own = { ...NONE, theme: "custom:night", custom_themes: [{ id: "night", name: "Night both ways", base: "pill", dark: NIGHT, light: NIGHT }] };
-const [SAVINGS, LOAN, NATIVE, OWN, PLAIN, PARENT] = [72, 73, 2, 90, 91, 92];
+const [SAVINGS, LOAN, NATIVE, OWN, PLAIN, PARENT, LAZY] = [72, 73, 2, 90, 91, 92, 93];
 const made = (n, title, page, kit) => ({ card: view(n, "interactive_html", null, title), content: { kind: "interactive_html", title, caption: "", subcaption: "", summary: "", page, ...(kit ? { kit } : {}) } });
 const CARDS = [
   cardsV2().find((c) => c.card.id === id(NATIVE)),
@@ -43,11 +45,14 @@ const CARDS = [
   made(PLAIN, "A poll", POLL),
   made(PARENT, "A tree", withKit(`<div style="height:140px"><p>Words</p><p class="soft">Quiet</p></div><script>const parent = { name: "Root" }; window.heard = 0; addEventListener("message", (e) => { if (e.data && e.data.pillCard) window.heard++; });</script>`), 1),
 ];
+/** First in the chat, with a long talk after it: too far up for either engine to load it before it is scrolled to. */
+const FAR = made(LAZY, "Far up", withKit(`<p>Words</p><p class="soft">Quiet</p><script>window.first = getComputedStyle(document.body).color;</script>`), 1);
+const TALK = Array.from({ length: 40 }, (_, i) => Array(8).fill(`Line ${i}`).join("\n\n"));
 const notes = [];
 const runs = [];
 
 process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_REDPILL: "1", PILL_HUB_FEATURES: "appearance_customization" });
-const pw = await import("playwright-core");
+const pw = await import(process.env.PLAYWRIGHT_CORE ? pathToFileURL(resolve(process.env.PLAYWRIGHT_CORE)).href : "playwright-core");
 const tmp = ephemeralTmpdir();
 const dir = mkdtempSync(join(tmp, "pill-ckt-"));
 const demo = spawn(process.execPath, [resolve(dirname(fileURLToPath(import.meta.url)), "../demo/run.mjs"), "--port", "0", "--dir", dir, "--threads", "0"], { env: demoEnv(tmp), stdio: ["ignore", "pipe", "pipe"] });
@@ -121,10 +126,12 @@ async function run(engine, port, [name, width, height, touch], mode) {
     await theme({ ...NONE, theme: "solarized" });
     const at = Date.now();
     const messages = CARDS.map((c, i) => ({ message_id: `m${i}`, side: "in", text: "", at: at - (CARDS.length - i) * 60_000, card: { id: c.card.id, title: c.card.title, view: c.card } }));
-    await js(`__pill.inApp.cards(${J({ cards: CARDS, features: V2 })})`);
+    const before = (i) => at - (CARDS.length + TALK.length + 1 - i) * 60_000;
+    messages.unshift({ message_id: "far", side: "in", text: "", at: before(0), card: { id: FAR.card.id, title: FAR.card.title, view: FAR.card } }, ...TALK.map((text, i) => ({ message_id: `t${i}`, side: "in", text, at: before(i + 1) })));
+    await js(`__pill.inApp.cards(${J({ cards: [FAR, ...CARDS], features: V2 })})`);
     await js(`__pill.inApp.standIn(${J({ feed: { rev: 9, thread: "thr_stand_in", typing: false, reactions: {}, messages } })})`);
     await js(`__pill.go(${J({ project: null, screen: { kind: "in-app" } })})`);
-    await until(`document.querySelectorAll('.iac .iac-frame iframe').length === ${CARDS.length - 1} && !document.querySelector('.iac-card.wait')`);
+    await until(`document.querySelectorAll('.iac .iac-frame iframe').length === ${CARDS.length} && !document.querySelector('.iac-card.wait')`);
     for (const n of [LOAN, OWN, PLAIN, PARENT, SAVINGS]) (await to(n), await wait(700));
     await check("solarized");
     await to(SAVINGS, "end");
@@ -180,6 +187,16 @@ async function run(engine, port, [name, width, height, touch], mode) {
     if (name === "phone") await shot("night-savings");
     await to(LOAN);
     await check("a dark ground both ways", LOAN, false);
+    // Never scrolled to until now, six themes and two modes after its frame was made.
+    const early = await (await inside(LAZY)).evaluate("window.first ?? null");
+    if (early !== null) miss(`the card far up was loaded before it was scrolled to (${early}): nothing is said of its first theme`);
+    await to(LAZY);
+    await (await inside(LAZY)).waitForFunction("!!window.first");
+    await wait(700);
+    const [first, text] = [await (await inside(LAZY)).evaluate(`(() => { ${PX} return px(window.first); })()`), (await js(WANT)).text];
+    console.log(`${first === text ? "PASS" : "FAIL"} ${tag} scrolled to at last (${LAZY}): first drawn in ${first}, the theme's words are ${text}`);
+    if (first !== text) miss(`the card far up was first drawn in ${first}, not ${text}`);
+    await check("scrolled to at last", LAZY, false);
   } finally {
     await browser.close().catch(() => {});
   }

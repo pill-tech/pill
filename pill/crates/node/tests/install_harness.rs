@@ -179,9 +179,12 @@ fn an_npm_harness_is_verified_installed_and_kept() {
     let ran = Command::new(harnesses.join("bin/pi")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "pi 1.99.0");
     let calls = std::fs::read_to_string(fake.join("calls")).unwrap();
-    assert!(calls.lines().next().unwrap().starts_with("pack --json --ignore-scripts @earendil-works/pi-coding-agent@1.99.0"), "{calls}");
-    assert!(calls.lines().nth(1).unwrap().contains("--ignore-scripts"), "Pi's pin installs with scripts off: {calls}");
-    assert!(calls.lines().all(|line| line.contains("fund=false audit=false dnt=1") && line.contains("npm-cache")), "{calls}");
+    let lines: Vec<&str> = calls.lines().collect();
+    assert_eq!(lines.len(), 3, "{calls}");
+    assert!(lines[0].starts_with("config get registry"), "which cutoff override npm takes is asked first: {calls}");
+    assert!(lines[1].starts_with("pack --json --ignore-scripts @earendil-works/pi-coding-agent@1.99.0"), "{calls}");
+    assert!(lines[2].starts_with("install ") && lines[2].contains("--ignore-scripts"), "Pi's pin installs with scripts off: {calls}");
+    assert!(lines.iter().all(|line| line.contains("fund=false audit=false dnt=1") && line.contains("npm-cache")), "{calls}");
     assert_eq!(everything(&data).iter().filter(|path| !path.starts_with("engine")).count(), 0, "nothing of a node: {:?}", everything(&data));
     assert!(!home.exists(), "nothing in the home");
 

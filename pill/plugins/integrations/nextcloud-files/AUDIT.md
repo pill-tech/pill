@@ -1,15 +1,26 @@
 # Nextcloud Files: audit
 
-Audited 2026-12-15. It replaces the rejected rclone draft. Live checks ran in clean cloud sandboxes: install, dependency, CLI, advisory, MCP and vector checks, with the `--help` check timed (36 of 36 checks pass), plus the repository's own checks. A later run repeated everything with the two dynaconf overrides set, adding vector 5 (settings files in the working folder): 40 of 40 checks pass.
+Audited 2026-12-15 on 0.267.1, and again on 0.304.0 on 2026-12-30 (see "Re-audit on 0.304.0"). It replaces the rejected rclone draft. Live checks ran in clean cloud sandboxes: install, dependency, CLI, advisory, MCP and vector checks, with the `--help` check timed (36 of 36 checks pass), plus the repository's own checks. A later run repeated everything with the two dynaconf overrides set, adding vector 5 (settings files in the working folder): 40 of 40 checks pass.
 
 | | |
 |---|---|
 | Upstream | https://github.com/cbcoutinho/nextcloud-mcp-server |
 | License | `AGPL-3.0-only` (PyPI metadata of both `nextcloud-mcp-server` and its `nextcloud-client` dependency) |
 | Program | `nextcloud-mcp-server` (open_source_mcp, runtime `stdio_mcp`), shown as "Nextcloud Files" |
-| Pin | `uv` `nextcloud-mcp-server` at exactly `0.267.1`, `no_auto_update: true`, wheels only (`--no-build`) |
+| Pin | `uv` `nextcloud-mcp-server` at exactly `0.304.0`, `no_auto_update: true`, wheels only (`--no-build`) |
 | Auth | `api_key_guided`: server address and username (fields), app password (secret) |
 | Category | `files_documents` / `docs_knowledge` |
+
+## Re-audit on 0.304.0 (2026-12-30)
+
+0.304.0 is 37 minor versions on, so the live checks ran again on it, in a clean cloud sandbox: a fresh harness started the server as this manifest does (its arguments, seven overrides and cleared environment) against a 127.0.0.1 mock Nextcloud and an attacker listener. 52 of 52 checks pass. The sections below hold on 0.304.0 unless they name a version.
+
+- **Same surface.** `run --help` is word for word 0.267.1's. The same 29 tools, one resource, one resource template and no prompts. No listening socket. `stdio.py` and `config_validators.py` are unchanged; `server/webdav.py` changed in its log lines alone.
+- **What changed underneath.** File names and URLs are kept out of the logs, and a listing is read up to 64 MiB. The rest is in the HTTP server, OAuth, semantic search and the new Lance store, which stay off.
+- **Vectors 2 to 5 again.** The attacker got no connection, `..` paths were refused with no request, and planted settings files in `$HOME` and the working folder loaded nothing with both dynaconf overrides or either alone. Controls: with neither override an include ran, and with `--nextcloud-host` let through the credentials left.
+- **Vector 1 again.** The same search of the same files, and of the new `_entry.py`, `dav_urls.py` and `log_safety.py`, finds nothing.
+- **Setup check.** Passes with the right password; a wrong one answers `isError: true` with HTTP 401; a missing one exits 1.
+- **Not repeated:** the run against a real Nextcloud server (0.267.1, under Known gaps).
 
 ## License: AGPL-3.0-only
 
@@ -29,33 +40,33 @@ The alternatives weighed (`webdav4`'s `dav`, `opendal`'s `oli`, `nxcloud`) each 
 
 ## Provenance
 
-PyPI `nextcloud-mcp-server` 0.267.1 was published 2026-12-14. 0.268.1 was published after this audit began. `audit-integrations.mjs` reports it as an update with no advisory, so the pin stays at the audited 0.267.1 until a re-audit moves it. Pill installs it with `uv tool install --no-cache --no-build nextcloud-mcp-server==0.267.1`, exactly as `installer.rs` builds it. Its console script is `nextcloud-mcp-server = nextcloud_mcp_server.cli:cli`.
+PyPI `nextcloud-mcp-server` 0.304.0 was published 2026-12-30. Upstream publishes many versions a day, and later ones were out within hours; the pin stays at the audited 0.304.0 until a re-audit moves it. Pill installs it with `uv tool install --no-cache --no-build nextcloud-mcp-server==0.304.0`, exactly as `installer.rs` builds it. Its console script is `nextcloud_mcp_server._entry:main`, which imports and runs `cli`.
 
 | File | SHA-256 |
 |---|---|
-| `nextcloud_mcp_server-0.267.1-py3-none-any.whl` | `dc86ae5f83917976e1722150f11a37085475cb8ffb240130d8d2d387e7250ced` |
-| `nextcloud_mcp_server-0.267.1.tar.gz` | `b97001abbad2b60d634834a16f36cb1fa2cdc5bdf9be71f1e32e393e8637009b` |
-| `nextcloud_client-0.267.1-py3-none-any.whl` (pinned `==0.267.1` by the server) | `814f55336f55ec8743095baa837086f57a5705dbed1c0bd3f4a8b537032adf0e` |
-| `nextcloud_client-0.267.1.tar.gz` | `fb0209b90b06441d96fd9bef8a0dbc948cb1a2a1cdd7c5d964f01526dfe56c4c` |
+| `nextcloud_mcp_server-0.304.0-py3-none-any.whl` | `97dfe8624b5c048e8a06c86691f51b1422a61a4aaea8def71e8b2f5e16e5e81e` |
+| `nextcloud_mcp_server-0.304.0.tar.gz` | `5fe9f16b5f623ca263f2ee2d484437888b2456cbcdd286dbd53b916224a965aa` |
+| `nextcloud_client-0.304.0-py3-none-any.whl` (pinned `==0.304.0` by the server) | `58f609e614a039b1fa6b54ecf5ead7f791619a715e13d0f6abee581c1922f9bd` |
+| `nextcloud_client-0.304.0.tar.gz` | `4af942548d8c69937499a692308d2f94b4262a7bf08a5e60e5b83caadcb52891` |
 
 These are PyPI's published digests, re-read in the sandbox. `uv` checks them on install.
 
 ### Install and dependency gate (`--no-build`, no `orjson`)
 
-A real `uv tool install --no-cache --no-build nextcloud-mcp-server==0.267.1` (uv 0.12.0, Linux x86_64, Python 3.12.3) exited 0 and installed 106 packages, all from wheels.
+A real `uv tool install --no-cache --no-build nextcloud-mcp-server==0.304.0` (uv 0.12.0, Linux x86_64, Python 3.12.3) exited 0 and installed 106 packages, all from wheels.
 
-**`orjson` is not installed.** Upstream's `langsmith` 0.16.12 replaced it with `meteorjson`. Recorded versions:
+**`orjson` is not installed.** Upstream's `langsmith` replaced it with `meteorjson`. Recorded versions:
 
 | Package | Version |
 |---|---|
-| `langsmith` | 0.16.12 |
+| `langsmith` | 0.18.4 |
 | `meteorjson` | 3.13.0 |
-| `nextcloud-client` | 0.267.1 |
-| `mcp` | 2.3.0 |
+| `nextcloud-client` | 0.304.0 |
+| `mcp` | 2.4.1 |
 | `dynaconf` | 3.3.5 |
-| `httpx2` | 2.18.1 |
+| `httpx2` | 2.18.4 |
 | `click` | 8.5.1 |
-| `langchain-core` / `langchain-text-splitters` | 1.9.5 / 1.2.0 |
+| `langchain-core` / `langchain-text-splitters` | 1.9.8 / 1.2.0 |
 
 `uv pip compile --no-build` resolves to wheels only, with no `orjson`, for Python 3.12 and 3.13 on every platform below:
 
@@ -73,11 +84,10 @@ The optional extras (`documents`, `semantic`, `postgres`, `observability`) are n
 
 ## Advisories
 
-- **OSV** (`PyPI`, version `0.267.1`): `{}` for both `nextcloud-mcp-server` and `nextcloud-client`.
-- **GitHub repository advisories** (`cbcoutinho/nextcloud-mcp-server`): 16 published. Every one is patched at or below 0.267.1:
-  - The newest are `GHSA-595j-6r48-4344` (< 0.267.0, patched 0.267.0), `GHSA-5cvw-hfjj-2qxp` (<= 0.263.0) and `GHSA-hwc8-r2vh-vwjg` (<= 0.262.3).
-  - Also `GHSA-4cp4-cfhh-fjr3`, `GHSA-hm6h-w267-3m7j`, `GHSA-98wv-hmmw-hq35`, `GHSA-m5xx-5qj9-c2h4`, `GHSA-mc93-2j72-mf74` and `GHSA-xr7x-q6q3-hm48`, plus older ones down to `GHSA-8vh3-g2qg-2h2c` (<= 0.117.1).
-  - None affects 0.267.1.
+- **Moved to 0.304.0 on 2026-12-30.** Five published after the first audit cover 0.267.1, and all are fixed in 0.304.0: `GHSA-79p9-449p-77v2` (high, <= 0.302.0, fixed in 0.302.1), and `GHSA-x2cp-8fc4-m4x6` (0.301.1), `GHSA-46vf-qgrw-9845` (0.290.0), `GHSA-5r9x-8fmv-2mg8` (0.278.0) and `GHSA-hch7-54p7-9f3g` (0.278.0), all medium. Each is in the HTTP server, its management API or semantic search, none of which runs here (stdio, BasicAuth, semantic search off).
+- **OSV** (`PyPI`, version `0.304.0`): `{}` for both `nextcloud-mcp-server` and `nextcloud-client`.
+- **GitHub repository advisories** (`cbcoutinho/nextcloud-mcp-server`): 22 published by 2026-12-30, none covering 0.304.0. `GHSA-x88r-fhx7-52h6` lists no patched version but affects only <= 0.126.3.
+- **A dependency:** `pip-audit` names one, `pillow` 13.0.0 (`CVE-2026-137940`, no fixed release yet): a crash in its `ImageMath`, which neither `nextcloud_mcp_server` nor `nextcloud_client` uses. 0.267.1 installed the same version.
 - `audit-integrations.mjs --only nextcloud-files` (online) runs the same OSV and GitHub lookups on every catalog audit and in the daily CVE workflow.
 
 ## Telemetry and updates
@@ -92,7 +102,7 @@ The optional extras (`documents`, `semantic`, `postgres`, `observability`) are n
 
 `runtime.args` is `["run", "--transport", "stdio", "--enable-app", "webdav", "--no-oauth"]`:
 
-- **`run`** comes first, so every caller word is read as an option of `run`. `run` takes no positional arguments. Live: `run … worker` and `run … db upgrade` exit 2 with "Got unexpected extra argument(s)".
+- **`run`** comes first, so every caller word is read as an option of `run`. `run` takes no positional arguments. Live: `run … worker`, `run … db upgrade` and `run … vector-store maintain` exit 2 with "Got unexpected extra argument(s)".
 - **`--transport stdio`** means no listener. `streamable-http` / `http` would bind uvicorn on `--host`/`--port`.
 - **`--enable-app webdav`** registers only the Files tools. The option is a Click `multiple=True`, so a caller's `-e notes` would *add* Notes on top. That is why `-e` / `--enable-app` are blocked.
 - **`--no-oauth`** forces BasicAuth. It exits if username or password is missing.
@@ -116,7 +126,7 @@ Live, with a cleared environment:
 
 ### Blocked flags and subcommands
 
-`blocked_flags` holds every option of `run` at 0.267.1, as listed by the live `run --help`:
+`blocked_flags` holds every option of `run` at 0.304.0 (the same as at 0.267.1), as listed by the live `run --help`:
 
 - **Transport and listener:** `--transport`/`-t`, `--host`/`-h`, `--port`/`-p`
 - **Apps:** `--enable-app`/`-e`
@@ -136,7 +146,7 @@ How the rules match:
 
 Pill's own pinned `--transport`, `--enable-app` and `--no-oauth` are the manifest's and are never refused.
 
-`blocked_subcommands` holds `["worker"]` (the ingest worker) and `["db"]` (Alembic migrations, including `db migrate`, which writes files). Because `run` is pinned first, neither is reachable through `run` anyway (Click exits 2). The entries keep them refused if the pin ever changes.
+`blocked_subcommands` holds `["worker"]` (the ingest worker), `["db"]` (Alembic migrations, including `db migrate`, which writes files) and `["vector-store"]` (new since 0.267.1: builds and maintains a Lance search index). With `run`, they are every command the program has. Because `run` is pinned first, none is reachable through `run` anyway (Click exits 2). The entries keep them refused if the pin ever changes.
 
 `nextcloud_files_integration.rs` checks all of this against the shipped manifest.
 
@@ -149,7 +159,7 @@ The manifest closes this itself, with two of dynaconf's own opt-outs in `runtime
 - `SETTINGS_FILE_FOR_DYNACONF: ""`: no settings file.
 - `CORE_LOADERS_FOR_DYNACONF: ""`: no file loaders at all (TOML, YAML, INI, JSON, Python), so no include can load either.
 
-It does not rely on where the server is started. No Pill host runs `stdio_mcp` servers yet: the hub refuses to run one as a one-off program (`crates/hub/src/integrations.rs`), and the stdio-MCP host that will start them is unwritten. So the manifest closes the hole ahead of hosting instead of depending on that host's future working folder. `NEXTCLOUD_MCP_SETTINGS_FILE` stays unset: it names a path, not an opt-out, and upstream fails if the file is missing.
+It does not rely on where the server is started. No Pill host runs `stdio_mcp` servers yet: the hub refuses to run one as a one-off program (`crates/hub/src/integrations/planning.rs`), and the stdio-MCP host that will start them is unwritten. So the manifest closes the hole ahead of hosting instead of depending on that host's future working folder. `NEXTCLOUD_MCP_SETTINGS_FILE` stays unset: it names a path, not an opt-out, and upstream fails if the file is missing.
 
 Live proof (vector 5 below): with both overrides set, planted settings files in the working folder have no effect. Each override alone is also enough. Without either, `settings.local.toml` loaded, its include ran, and its `MCP_DISABLED_TOOLS` removed a tool. `POLICIES['dev.pill.nextcloud-files']` fails the audit unless both are `""`.
 
@@ -217,7 +227,7 @@ Results:
 
 ## Triggers
 
-Read from the source at the pinned version, 0.267.1 (`nextcloud_mcp_server/server/webdav.py`, `models/webdav.py`, and `nextcloud_client/webdav.py`), 2026-12-26. Not yet run against a live server.
+Read from the source at 0.267.1 (`nextcloud_mcp_server/server/webdav.py`, `models/webdav.py`, and `nextcloud_client/webdav.py`), 2026-12-26. At the pinned 0.304.0 the models are unchanged, and the other two differ in log lines and in how large an answer they read. Both tools were run on 2026-12-30 against the mock, never a live server.
 
 | Trigger | Tool | Every | Reads |
 |---|---|---|---|

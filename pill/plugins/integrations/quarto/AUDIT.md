@@ -1,6 +1,6 @@
 # Quarto — integration audit
 
-Audit record for the built-in `dev.pill.quarto` manifest ([pill-plugin.json](pill-plugin.json)), 2026-12-13; levels reworked 2026-12-21 (see "Levels").
+Audit record for the built-in `dev.pill.quarto` manifest ([pill-plugin.json](pill-plugin.json)), 2026-12-13; levels reworked 2026-12-21 (see "Levels"); pin moved to 1.11.10 on 2026-12-30.
 
 ## Upstream
 
@@ -9,8 +9,8 @@ Audit record for the built-in `dev.pill.quarto` manifest ([pill-plugin.json](pil
 | Repository | https://github.com/quarto-dev/quarto-cli |
 | License (SPDX) | `MIT` — Quarto itself is MIT. The archive bundles pandoc (GPL-2.0-or-later), Typst (Apache-2.0), Deno, esbuild and dart-sass, each under its own license. |
 | Program | `quarto` |
-| Pinned version | `1.11.9` (upstream release 2026-10-30) |
-| Why this version | Latest Quarto release (`v1.11.9`). The manifest pins `1.11.9`. |
+| Pinned version | `1.11.10` (upstream release 2026-12-21) |
+| Why this version | Latest Quarto release (`v1.11.10`), and the one that fixes `GHSA-xj45-cc2m-2xpx` (see "Advisories"). |
 
 ## Provenance and checksums
 
@@ -18,20 +18,31 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
 
 | Platform | Artifact | SHA-256 |
 |---|---|---|
-| darwin_arm64 | [quarto-1.11.9-macos.tar.gz](https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-macos.tar.gz) | `9fc24881f637612d80edbf16d62f01001fc7945a9a0c6ac247199002901e0a6d` |
-| darwin_x86_64 | [quarto-1.11.9-macos.tar.gz](https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-macos.tar.gz) | `9fc24881f637612d80edbf16d62f01001fc7945a9a0c6ac247199002901e0a6d` |
-| linux_x86_64 | [quarto-1.11.9-linux-amd64.tar.gz](https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-linux-amd64.tar.gz) | `9d037baa3b38ffac7217edca1d2e53760b0fab4d5749220740a32056e03a1530` |
-| linux_arm64 | [quarto-1.11.9-linux-arm64.tar.gz](https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-linux-arm64.tar.gz) | `8a96da89026c8cba0fc2607f62d99836eae8c5b65465b5d476af16f54c10d191` |
-| windows_x86_64 | [quarto-1.11.9-win.zip](https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.9/quarto-1.11.9-win.zip) | `eda220a2f39c392f622049de013ddf7b4dfdf019ba877f251be14ce43e5734d1` |
+| darwin_arm64 | [quarto-1.11.10-macos.tar.gz](https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.10/quarto-1.11.10-macos.tar.gz) | `aa374b5a9ca579698932daa00e330bf53917f8043bf963685ce126b7d51fa86f` |
+| darwin_x86_64 | [quarto-1.11.10-macos.tar.gz](https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.10/quarto-1.11.10-macos.tar.gz) | `aa374b5a9ca579698932daa00e330bf53917f8043bf963685ce126b7d51fa86f` |
+| linux_x86_64 | [quarto-1.11.10-linux-amd64.tar.gz](https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.10/quarto-1.11.10-linux-amd64.tar.gz) | `23e95cb200c729f2b3b73269da21cc6e01e8c267c072bb5a19c1977b87bf591c` |
+| linux_arm64 | [quarto-1.11.10-linux-arm64.tar.gz](https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.10/quarto-1.11.10-linux-arm64.tar.gz) | `aec481379d209d2f26278caabebf099cd5d54ee571fe49038fe5481a79b94e45` |
+| windows_x86_64 | [quarto-1.11.10-win.zip](https://github.com/quarto-dev/quarto-cli/releases/download/v1.11.10/quarto-1.11.10-win.zip) | `05675463bafefb53e0b7f8f1bf2ea52afe3231d77d966b5dc67bf9754ac4a1d8` |
 
-- **Where each sum came from:** the release's own asset digest as GitHub publishes it (`digest: sha256:…` on each release asset of the upstream repository). Upstream's own `quarto-1.11.9-checksums.txt` is published beside them. The macOS archive is universal, so `darwin_arm64` and `darwin_x86_64` share it.
+- **Where each sum came from:** the release's own asset digest as GitHub publishes it (`digest: sha256:…` on each release asset of the upstream repository). Upstream's own `quarto-1.11.10-checksums.txt` is published beside them. The macOS archive is universal, so `darwin_arm64` and `darwin_x86_64` share it.
 - **Recomputed, not copied:** every artifact above was downloaded again in a clean cloud sandbox and its SHA-256 recomputed with `sha256sum`; all matched.
 - **Program inside the archive** (listed in the same sandbox):
   - `darwin_arm64 / darwin_x86_64 (one universal archive)`: `bin/quarto`
-  - `linux_x86_64`: `quarto-1.11.9/bin/quarto`
-  - `linux_arm64`: `quarto-1.11.9/bin/quarto`
+  - `linux_x86_64`: `quarto-1.11.10/bin/quarto`
+  - `linux_arm64`: `quarto-1.11.10/bin/quarto`
   - `windows_x86_64`: `bin/quarto.exe`
 - **`asset_pattern`:** left out. The program sits at a different path on each platform (see above) and the manifest format takes one `asset_pattern` for all platforms, so a single pattern would be wrong on some. A per-platform `asset_pattern` (or a `{target}` placeholder) is a planned follow-up.
+
+## Advisories
+
+`GHSA-xj45-cc2m-2xpx` (`CVE-2026-135889`, medium): anyone who could reach a Quarto preview's listener could control it and read its render log. It covers 1.11.9 and older, and is fixed in 1.11.10. `preview` and `serve` are blocked here, so no call could start one. It is the only advisory the repository has published.
+
+Checked on 2026-12-30 against the sha256-verified 1.11.10 linux-amd64 release, for what this file says of 1.11.9:
+
+- The commands and their options are the same; only the help text of `preview --host` changed. Of the source this file cites, nothing changed between the tags (`dotenv.ts`, `project-context.ts`, `render/pandoc.ts`, `core/process.ts`).
+- The bundled pandoc is still 3.10, still linked with `-rtsopts`, and a caller's `+RTS -S<file>` still reaches it.
+- `render` to HTML, Word, Typst and reveal.js worked. `render --no-execute` still ran a project's `pre-render`, `inspect` still wrote to its `[output]` path, and `list … --log <file>` still wrote the log.
+- New in 1.11.10: on a Mac the launcher (`bin/quarto`) stops below macOS 12, and warns on 12 and 13, where the bundled Sass compiler does not run and HTML with a theme fails. `QUARTO_SKIP_MACOS_VERSION_CHECK` turns that off; it is not set here. Read in the launcher, not run on a Mac.
 
 ## Runtime
 

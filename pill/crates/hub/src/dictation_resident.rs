@@ -5,10 +5,11 @@
 //! resident child of the hub's, readied as the member starts to speak
 //! ([`ResidentPool::warm`], from [`crate::dictation::Dictation::warm`]):
 //!
-//! - **Parakeet**: `pill-hub dictation-worker --lib <libsherpa-onnx-c-api>`
-//!   ([`crate::dictation_worker`]), spoken to over its anonymous standard
-//!   input and output pipes alone: no port, no socket, no scratch file. The
-//!   recording's samples go down the pipe.
+//! - **Parakeet**: `pill-dictation-worker --lib <libsherpa-onnx-c-api>`
+//!   ([`crate::dictation_worker`]; the hub's own program where that one is
+//!   not beside it), spoken to over its anonymous standard input and output
+//!   pipes alone: no port, no socket, no scratch file. The recording's
+//!   samples go down the pipe.
 //! - **Whisper**: `whisper-server --host <path>.sock`, which binds a Unix
 //!   domain socket (never TCP: no `0.0.0.0`, no `127.0.0.1`, so no browser
 //!   page nor any other machine can reach it) in a `0700` folder of the
@@ -113,7 +114,8 @@ pub struct ResidentKey {
 #[derive(Clone, Debug)]
 pub enum Launch {
     Parakeet {
-        /// The hub's own program, run as `dictation-worker`.
+        /// `pill-dictation-worker`, or the hub's own program
+        /// ([`crate::dictation::own_worker`]).
         worker: PathBuf,
         lib: PathBuf,
         encoder: PathBuf,
@@ -225,7 +227,7 @@ impl Worker {
     }
 }
 
-/// `pill-hub dictation-worker`, its pipes.
+/// Parakeet's worker, its pipes.
 struct ParakeetWorker {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
@@ -242,12 +244,7 @@ const SAMPLES_CHUNK: usize = 64 * 1024;
 impl ParakeetWorker {
     async fn start(spec: &ResidentSpec) -> Result<ParakeetWorker, String> {
         let Launch::Parakeet { worker, lib, encoder, decoder, joiner, tokens } = &spec.launch else { return Err("not Parakeet".into()) };
-        let mut command = tokio::process::Command::new(worker);
-        command.arg(crate::dictation_worker::SUBCOMMAND).arg("--lib").arg(lib);
-        if let Some(dir) = lib.parent() {
-            command.env(runners::LIBRARY_PATH_ENV, runners::library_path(dir));
-        }
-        crate::keys::kek::scrub(command.as_std_mut());
+        let mut command = runners::worker_command(worker, "--lib", lib);
         command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         let mut child = runners::spawn_retrying_busy(&mut command, None).await.map_err(|err| format!("the dictation worker did not start: {err}"))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("the dictation worker has no pipes".into()) };

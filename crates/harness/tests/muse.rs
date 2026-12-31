@@ -658,6 +658,301 @@ async fn a_session_muse_refuses_to_reopen_ends_the_run_in_plain_words() {
     assert!(sent(&frames, "session/start").is_empty());
 }
 
+/// A run asking for `glm-5.3-flash` in `scenario`, where Muse opens the
+/// session on `gpt-5.6-luna`.
+fn on_glm(dir: &Path, scenario: &str) -> RunRequest {
+    let mut request = request(dir, scenario, "hi");
+    request.model = Some("glm-5.3-flash".into());
+    if scenario.starts_with("resume-") {
+        request.resume = Some("old-session".into());
+    }
+    request
+}
+
+fn started_model(events: &[AgentEvent]) -> &str {
+    events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::SessionStarted { model, .. } => Some(model.as_str()),
+            _ => None,
+        })
+        .expect("SessionStarted")
+}
+
+/// A session Muse opens on another model than the run asks for, new or
+/// resumed, is put on that one before the prompt goes out. The last model
+/// Muse says this session is on counts, not an earlier one or another
+/// session's. So is one Muse names no model of (`modelId: null`).
+#[tokio::test]
+async fn a_session_opened_on_another_model_is_switched_before_the_prompt() {
+    for scenario in ["model-accepted", "resume-model-accepted", "model-unnamed"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(on_glm(dir.path(), scenario), run).await.unwrap();
+        let events = turn(&mut stream).await;
+        assert_eq!(started_model(&events), "glm-5.3-flash", "{scenario}");
+        assert_eq!(text(&events), "Hi.", "{scenario}");
+        assert_eq!(done(&events).0, DoneStatus::Completed, "{scenario}");
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        let set = sent(&frames, "session/setModel");
+        assert_eq!(set.len(), 1, "{scenario}: {frames:?}");
+        assert_eq!(set[0]["params"]["model"]["modelId"], "glm-5.3-flash", "{scenario}");
+        assert_eq!(set[0]["params"]["model"]["providerId"], "meta", "{scenario}");
+        let at = |method: &str| frames.iter().position(|f| f["method"] == method).unwrap();
+        assert!(at("session/setModel") < at("turn/start"), "{scenario}: {frames:?}");
+        if scenario == "resume-model-accepted" {
+            // The standing effort goes back to the new model's own default.
+            assert_eq!(sent(&frames, "session/setReasoningEffort")[0]["params"]["reasoningEffort"], "low");
+        }
+    }
+}
+
+/// When Muse refuses the run's model, or says the session is on another
+/// after all, the run ends with one `Done` naming both models, no prompt is
+/// sent to the other one, and no session is said, so a stored one is kept.
+#[tokio::test]
+async fn a_session_muse_keeps_on_another_model_gets_no_prompt() {
+    // Muse's reason, without the command and its id it starts with.
+    const REFUSED: &str = "Muse didn't switch this session to glm-5.3-flash (unsupported_route: \
+         provider route is not in the catalog). It is on gpt-5.6-luna, so this message wasn't \
+         answered. Pick another model or send it again";
+    for (scenario, says) in [
+        ("model-refused", REFUSED),
+        ("resume-model-refused", REFUSED),
+        (
+            "model-unnamed-refused",
+            "Muse didn't switch this session to glm-5.3-flash (unsupported_route: provider route \
+             is not in the catalog), so this message wasn't answered. Pick another model or send \
+             it again",
+        ),
+        (
+            "model-answered-other",
+            "Muse didn't switch this session to glm-5.3-flash. It is on gpt-5.6-luna, so this \
+             message wasn't answered. Pick another model or send it again",
+        ),
+        (
+            "model-changed-other",
+            "Muse didn't switch this session to glm-5.3-flash. It is on muse-spark-1.3, so this \
+             message wasn't answered. Pick another model or send it again",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(on_glm(dir.path(), scenario), run).await.unwrap();
+        let events = turn(&mut stream).await;
+        assert_eq!(events.len(), 1, "{scenario}: {events:?}");
+        assert_eq!(done(&events), (DoneStatus::Errored, Some(says.to_owned()), None), "{scenario}");
+        // Nothing follows the one Done: no second Done from the teardown.
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        assert_eq!(sent(&frames, "session/setModel").len(), 1, "{scenario}: {frames:?}");
+        assert!(sent(&frames, "turn/start").is_empty(), "{scenario}: {frames:?}");
+    }
+}
+
+/// Nor does one go out when Muse never says whether it switched.
+#[tokio::test]
+async fn a_model_switch_muse_never_answers_gets_no_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(on_glm(dir.path(), "model-unanswered"), run).await.unwrap();
+    until_sent(dir.path(), "session/setModel", 1).await;
+    // The wait is a minute long: skip it.
+    tokio::time::pause();
+    let event = stream.next().await.expect("a Done").unwrap();
+    tokio::time::resume();
+    let (status, error, session) = done(&[event]);
+    assert_eq!((status, session), (DoneStatus::Errored, None));
+    let error = error.unwrap();
+    assert!(error.contains("glm-5.3-flash (Muse did not answer in time)"), "{error}");
+    ends(stream, controls).await;
+    assert!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").is_empty());
+}
+
+/// A run on `gpt-5.6-luna`, which its first turn has answered, and a steer
+/// `two` that asks for `glm-5.3-flash`.
+async fn steered_to_glm(dir: &Path, scenario: &str) -> (Events, Controls) {
+    let mut first = request(dir, scenario, "one");
+    first.model = Some("gpt-5.6-luna".into());
+    let mut next = request(dir, scenario, "two");
+    next.model = Some("glm-5.3-flash".into());
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(first, run).await.unwrap();
+    assert_eq!(text(&turn(&mut stream).await), "One.", "{scenario}");
+    let mut steer = SteerMessage::text("two");
+    steer.config = Some(Box::new(next));
+    controls.steer.send(steer).await.unwrap();
+    (stream, controls)
+}
+
+/// A prompt that comes with another model waits for Muse to switch to it.
+#[tokio::test]
+async fn a_steer_with_another_model_is_sent_once_muse_switched() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stream, controls) = steered_to_glm(dir.path(), "steer-model-accepted").await;
+    let second = turn(&mut stream).await;
+    assert_eq!((done(&second).0, text(&second)), (DoneStatus::Completed, "Two.".to_owned()), "{second:?}");
+    ends(stream, controls).await;
+    let frames = log(dir.path(), "inbound.ndjson");
+    let methods: Vec<&str> = frames
+        .iter()
+        .filter_map(|f| f["method"].as_str())
+        .filter(|m| ["session/setModel", "turn/start"].contains(m))
+        .collect();
+    assert_eq!(methods, ["turn/start", "session/setModel", "turn/start"]);
+    assert_eq!(sent(&frames, "session/setModel")[0]["params"]["model"]["modelId"], "glm-5.3-flash");
+}
+
+/// A session Muse says went to its own `default` is on no model known to be
+/// the run's: the next prompt, on the same model, is sent once Muse is back
+/// on it.
+#[tokio::test]
+async fn a_session_that_went_to_muses_default_is_put_back_before_the_next_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = request(dir.path(), "steer-model-default", "one");
+    first.model = Some("glm-5.3-flash".into());
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(first, run).await.unwrap();
+    assert_eq!(text(&turn(&mut stream).await), "One.");
+    controls.steer.send(SteerMessage::text("two")).await.unwrap();
+    let second = turn(&mut stream).await;
+    assert_eq!((done(&second).0, text(&second)), (DoneStatus::Completed, "Two.".to_owned()), "{second:?}");
+    ends(stream, controls).await;
+    let frames = log(dir.path(), "inbound.ndjson");
+    let methods: Vec<&str> = frames
+        .iter()
+        .filter_map(|f| f["method"].as_str())
+        .filter(|m| ["session/setModel", "turn/start"].contains(m))
+        .collect();
+    assert_eq!(methods, ["turn/start", "session/setModel", "turn/start"]);
+    assert_eq!(sent(&frames, "session/setModel")[0]["params"]["model"]["modelId"], "glm-5.3-flash");
+}
+
+/// When Muse does not switch, the prompt is not sent on the model before: its
+/// turn ends with the error, the session kept. The host says a changed model
+/// once, so the next prompt, which says none, asks for it again.
+#[tokio::test]
+async fn a_steer_with_a_model_muse_does_not_switch_to_is_not_sent() {
+    for (scenario, says) in [
+        (
+            "steer-model-refused",
+            "Muse didn't switch this session to glm-5.3-flash (unsupported_route: provider route \
+             is not in the catalog). It is on gpt-5.6-luna, so this message wasn't answered. Pick \
+             another model or send it again",
+        ),
+        (
+            "steer-model-other",
+            "Muse didn't switch this session to glm-5.3-flash. It is on muse-spark-1.3, so this \
+             message wasn't answered. Pick another model or send it again",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stream, controls) = steered_to_glm(dir.path(), scenario).await;
+        let second = turn(&mut stream).await;
+        assert_eq!(second.len(), 1, "{scenario}: {second:?}");
+        let (status, error, session) = done(&second);
+        assert_eq!((status, error.as_deref()), (DoneStatus::Errored, Some(says)), "{scenario}");
+        assert!(session.is_some(), "{scenario}: the session is kept");
+        assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1, "{scenario}");
+        controls.steer.send(SteerMessage::text("three")).await.unwrap();
+        let third = turn(&mut stream).await;
+        assert_eq!((done(&third).0, text(&third)), (DoneStatus::Completed, "Three.".to_owned()), "{scenario}: {third:?}");
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        let models: Vec<&Value> = sent(&frames, "session/setModel").iter().map(|f| &f["params"]["model"]["modelId"]).collect();
+        assert_eq!(models, ["glm-5.3-flash", "glm-5.3-flash"], "{scenario}");
+        assert_eq!(sent(&frames, "turn/start").len(), 2, "{scenario}");
+    }
+}
+
+/// Nor when Muse never says whether it switched.
+#[tokio::test]
+async fn a_steer_whose_model_switch_is_never_answered_is_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stream, controls) = steered_to_glm(dir.path(), "steer-model-unanswered").await;
+    until_sent(dir.path(), "session/setModel", 1).await;
+    tokio::time::pause();
+    let event = stream.next().await.expect("a Done").unwrap();
+    tokio::time::resume();
+    let (status, error, _) = done(&[event]);
+    assert_eq!(status, DoneStatus::Errored);
+    assert!(error.unwrap().contains("glm-5.3-flash (Muse did not answer in time)"));
+    ends(stream, controls).await;
+    assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1);
+}
+
+/// A run whose first turn is under way as "two" comes with a model Muse
+/// refuses, in `scenario`.
+async fn refused_while_running(dir: &Path, scenario: &str) -> (Events, Controls) {
+    let mut first = request(dir, scenario, "one");
+    first.model = Some("gpt-5.6-luna".into());
+    let mut next = first.clone();
+    next.model = Some("glm-5.3-flash".into());
+    let (run, controls) = controls(vec![]);
+    let stream = harness().run(first, run).await.unwrap();
+    until_sent(dir, "turn/start", 1).await;
+    let mut steer = SteerMessage::text("two");
+    steer.message_id = Some("m-two".into());
+    steer.config = Some(Box::new(next));
+    controls.steer.send(steer).await.unwrap();
+    (stream, controls)
+}
+
+/// A prompt whose model is refused while a turn runs is not sent: that turn
+/// goes on to its own end, and the prompt's then ends with the error, named so
+/// the host no longer holds it.
+#[tokio::test]
+async fn a_steer_with_a_refused_model_ends_after_the_running_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stream, controls) = refused_while_running(dir.path(), "steer-model-refused-running").await;
+    let first = turn(&mut stream).await;
+    assert_eq!((done(&first).0, text(&first)), (DoneStatus::Completed, "One.".to_owned()), "{first:?}");
+    assert!(!first.iter().any(|e| matches!(e, AgentEvent::Steered { .. } | AgentEvent::Error { .. })), "{first:?}");
+    let second = turn(&mut stream).await;
+    let [AgentEvent::Steered { message_id, .. }, AgentEvent::Done { .. }] = &second[..] else {
+        panic!("{second:?}");
+    };
+    assert_eq!(message_id.as_deref(), Some("m-two"));
+    let (status, error, session) = done(&second);
+    assert_eq!(status, DoneStatus::Errored);
+    assert!(error.unwrap().contains("glm-5.3-flash (unsupported_route"), "{second:?}");
+    assert!(session.is_some(), "the session is kept");
+    ends(stream, controls).await;
+    assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1);
+}
+
+/// Stopped, the running turn takes it along: the host cancels what it holds.
+#[tokio::test]
+async fn a_steer_with_a_refused_model_goes_with_a_stopped_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stream, controls) = refused_while_running(dir.path(), "steer-model-refused-stopped").await;
+    until_sent(dir.path(), "session/setModel", 1).await;
+    controls.turn.stop_turn();
+    let first = turn(&mut stream).await;
+    assert_eq!(done(&first).0, DoneStatus::Interrupted, "{first:?}");
+    ends(stream, controls).await;
+    assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1);
+}
+
+/// A session that opens on the run's model is not told to switch.
+#[tokio::test]
+async fn a_session_opened_on_the_runs_model_is_not_switched() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = request(dir.path(), "simple", "hi");
+    request.model = Some("muse-spark-1.3-contributor".into());
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(request, run).await.unwrap();
+    let events = turn(&mut stream).await;
+    assert_eq!(started_model(&events), "muse-spark-1.3-contributor");
+    assert_eq!(done(&events).0, DoneStatus::Completed);
+    ends(stream, controls).await;
+    let frames = log(dir.path(), "inbound.ndjson");
+    assert_eq!(sent(&frames, "session/start")[0]["params"]["modelId"], "muse-spark-1.3-contributor");
+    assert!(sent(&frames, "session/setModel").is_empty(), "{frames:?}");
+    assert_eq!(sent(&frames, "turn/start").len(), 1);
+}
+
 /// A run Muse fails before its first turn (here a refused `session/start`)
 /// ends in exactly one `Done` with Muse's reason, not the engine's
 /// "harness stream ended without Done", and with no session, so nothing
@@ -1660,6 +1955,35 @@ async fn a_stored_session_is_reopened_in_the_home_folder_only_when_stored_for_it
     assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
     ends(stream, controls).await;
     assert!(sent(&log(dir.path(), "inbound.ndjson"), "session/resume").is_empty());
+}
+
+/// Muse runs the commands in a trusted folder's `.muse/hooks.json`: in an
+/// Isolated VM the folder is never trusted, opened or reopened, whatever the
+/// run's access. The member's own machine is as ever.
+#[tokio::test]
+async fn a_folder_is_trusted_on_the_machine_and_never_in_a_vm() {
+    for (vm, full_access, resume, args) in [
+        (false, false, false, &["serve", "--trust-workspace"][..]),
+        (true, false, false, &["serve"]),
+        (true, true, false, &["serve", "--disable-sandbox"]),
+        (true, false, true, &["serve"]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = request(dir.path(), if resume { "resume" } else { "simple" }, "hi");
+        request.auto_approve = full_access;
+        request.resume = resume.then(|| "old-session".into());
+        if vm {
+            request.env.insert(zeron_harness::ISOLATED_VM_ENV.into(), "vm-1".into());
+        }
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(request, run).await.unwrap();
+        assert_eq!(done(&turn(&mut stream).await).0, DoneStatus::Completed);
+        ends(stream, controls).await;
+        assert_eq!(log(dir.path(), "launch.ndjson")[0]["args"], serde_json::json!(args), "vm {vm}, full access {full_access}, resume {resume}");
+        let frames = log(dir.path(), "inbound.ndjson");
+        let opened = sent(&frames, if resume { "session/resume" } else { "session/start" })[0];
+        assert_eq!(opened["params"]["config"]["admitSessionMcpServers"], true);
+    }
 }
 
 /// In an Isolated VM the host adds the servers on the way and tells the

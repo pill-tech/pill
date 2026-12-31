@@ -37,6 +37,7 @@
   "dependencies": {
     "@f-office/core": "0.14.0",
     "@ironcalc/wasm-xlsx": "0.9.1",
+    "@novnc/novnc": "1.7.0",
     "@p10node/office-engine": "0.23.1",
     "@pierre/diffs": "1.7.3",
     "@pierre/highlights": "0.7.0",

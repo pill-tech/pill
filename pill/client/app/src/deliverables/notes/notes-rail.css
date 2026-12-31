@@ -111,6 +111,8 @@
 @media (pointer:coarse){
   .dlv-notes-list .dlv-note-rows>.dlv-note>.dlv-note-head{position:relative;min-height:44px;margin-block:-10px;padding-block:10px}
   .dlv-notes-list .dlv-link{border:6px solid transparent;background-clip:padding-box}
+  /* That border's width, for the ring round the face (deliverables.css). On its own: deliverables-v2-threaded-notes.test.mjs holds the rule over it word for word. */
+  .dlv-notes-list .dlv-link{--u-clear:6px}
   .dlv-notes-list .dlv-note-rows>.dlv-note>.dlv-row-actions{gap:0;margin-block:2px -6px}
   .dlv-notes-list .dlv-note-rows>.dlv-note>.dlv-row-actions.dlv-note-acts{gap:0;margin-block:10px -6px;padding-top:4px}
   .dlv-notes-list .dlv-replies.dlv-thread.is-queued>.dlv-row-actions.dlv-note-acts{gap:0;margin-block:-4px -6px}
@@ -146,9 +148,9 @@
 /* Under a finger the send is the same 32px face in its 44px target (a card's actions, above), its face as far in from
    the composer's end as from its foot. A phone's new note is a capsule (deliverables.css): there it fills its end. */
 @media (pointer:coarse){
-  .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-btn{margin-inline-end:-2px;border:6px solid transparent;background-clip:padding-box}
+  .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose) .dlv-btn{--u-clear:6px;margin-inline-end:-2px;border:6px solid transparent;background-clip:padding-box}
   .dlv-notes-list :is(.dlv-reply-compose,.dlv-edit-compose) .dlv-compose-end{gap:0}
-  .dlv-notes-list>.dlv-notes-field:is(.dlv[data-placement=mobile] *)>.dlv-compose-box .dlv-btn{margin-inline-end:0;border:0}
+  .dlv-notes-list>.dlv-notes-field:is(.dlv[data-placement=mobile] *)>.dlv-compose-box .dlv-btn{--u-clear:0px;margin-inline-end:0;border:0}
 }
 /* Why nothing came (`.vbw`): inside its own composer, in a band the composer opens at its foot while there is one,
    on the field's start edge: over no word, no hint and no button. */

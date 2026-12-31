@@ -8,6 +8,8 @@
 #     THIRD_PARTY_NOTICES-cua-driver.md                notices it carries
 #   Contents/MacOS                                     no cua-driver, and
 #                                                      nothing but Mach-O code
+#   Contents/MacOS/*, Contents/Helpers/*               each file executable,
+#                                                      found, never listed
 #   Contents/Info.plist                                all twelve purposes
 #                                                      (PURPOSES below), none
 #                                                      naming pill.dev
@@ -36,7 +38,10 @@
 # is also checked for what makes it the node's own app: its executable is
 # Contents/MacOS/pill-node itself (no launcher in between), its name in macOS's
 # questions and System Settings is "Pill Node", it has Pill's icon, and it is a
-# UI element (LSUIElement: no Dock icon).
+# UI element (LSUIElement: no Dock icon). Every dylib right in its
+# Contents/Frameworks is an executable file too, as package.sh packs it. Not
+# held of Pill.app: its libkrun comes from a CI artifact, which keeps no
+# modes, and macOS loads a library that is only readable.
 #
 #   pill/scripts/check-macos-app.sh <Pill.app | PillNode.app>
 #
@@ -70,14 +75,28 @@ macho() { # file
   magic="$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')"
   case "$magic" in cffaedfe | cefaedfe | feedfacf | feedface | cafebabe | cafebabf | bebafeca | bfbafeca) return 0 ;; *) return 1 ;; esac
 }
-stray=""
+# Each program also executable, found rather than listed, so a helper the app
+# gains later is held to it with no line here (pill-zoho-cliq once shipped
+# 0644, and failed with Permission denied).
+program_file() { [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ]; }
+stray="" notx=""
 if [ -d "$app/Contents/MacOS" ]; then
   for f in "$app/Contents/MacOS"/* "$app/Contents/MacOS"/.[!.]*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
-    if [ -d "$f" ] || [ -L "$f" ] || ! macho "$f"; then stray="$stray $(basename "$f")"; fi
+    if [ -d "$f" ] || [ -L "$f" ] || ! macho "$f"; then stray="$stray $(basename "$f")"; elif ! program_file "$f"; then notx="$notx MacOS/$(basename "$f")"; fi
   done
 fi
+# A folder in Helpers (a nested app) is no program itself.
+for f in "$app/Contents/Helpers"/* "$app/Contents/Helpers"/.[!.]*; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  if [ -d "$f" ] && [ ! -L "$f" ]; then continue; fi
+  program_file "$f" || notx="$notx Helpers/$(basename "$f")"
+done
 if [ -z "$stray" ]; then pass "Contents/MacOS holds Mach-O programs alone"; else fail "Contents/MacOS holds what is not a Mach-O program:$stray (licences go in Contents/Resources)"; fi
+if [ -z "$notx" ]; then pass "every program in Contents/MacOS and Contents/Helpers is an executable file"; else fail "not executable files in Contents:$notx (each would fail once run)"; fi
+for d in MacOS Helpers Frameworks; do
+  [ ! -L "$app/Contents/$d" ] || fail "Contents/$d is a symbolic link, not a folder"
+done
 
 plist="$app/Contents/Info.plist"
 # Info.plist on one line (LF or CRLF); nothing for one missing or unreadable,
@@ -120,6 +139,12 @@ if [ "$(value_of CFBundleIdentifier)" = dev.pill.node ] || [ "$(basename "$app")
     p="$app/Contents/MacOS/$helper"
     if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/MacOS/$helper is an executable file"; else fail "Contents/MacOS/$helper is missing or not an executable file"; fi
   done
+  notx=""
+  for f in "$app/Contents/Frameworks"/*.dylib "$app/Contents/Frameworks"/.[!.]*.dylib; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    program_file "$f" || notx="$notx $(basename "$f")"
+  done
+  if [ -z "$notx" ]; then pass "every dylib in Contents/Frameworks is an executable file"; else fail "not executable files in Contents/Frameworks:$notx (package.sh packs each dylib 0755)"; fi
 else
   for lang in en zh-Hans zh-Hant; do
     in="Contents/Resources/$lang.lproj"

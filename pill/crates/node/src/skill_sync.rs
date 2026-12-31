@@ -35,8 +35,8 @@
 //!   the next time too after an archive that did not come whole: those are
 //!   kept as they come, so a slow line always gets there. One the line was
 //!   too slow for is not asked for again; one that failed any other way (cut
-//!   off with the line, refused) may be once the hub welcomes the node anew
-//!   ([`Tried`]).
+//!   off with the line, refused, given up early) may be once the hub welcomes
+//!   the node anew ([`Tried`]).
 //! - **Checked once per process.** Nothing is flushed to the disk file by
 //!   file, so a crash may leave a bundle marked whole with other bytes in
 //!   it: one found on the disk has every file checked against its hash the
@@ -60,12 +60,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use pill_proto::wire::{HubFrame, NodeFrame};
 use pill_proto::{resolved_skill_check, sha256_hex, skill_archive_most, skill_cache_name, LocalSkillDetected, ReadSkillBlob, ReadSkillBundle, ResolvedSkill, SkillBlobPiece, SkillBundlePiece, SkillFileEntry, SKILL_BLOB_PIECE_MOST, SKILL_MD};
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::node::Node;
 
@@ -273,25 +274,41 @@ struct Unpacked {
 }
 
 /// One try at a bundle's archive, noted however it ends, given up with its
-/// turn too. Slow is one that was not answered in time or was given up while
-/// the line it was asked on stood throughout: asked for again on the next
-/// line, it would only take that turn's time again. One that ended any other
-/// way is forgotten at the next welcome ([`Cache::hub_packs`]).
-struct Tried<'a, U: Fn() -> bool> {
+/// turn too. Slow is one that had its time ([`PIECE_WITHIN`] since it was
+/// first asked for) on one line that still brought bytes from the hub, and
+/// did not come: asked for again on the next line, it would only take that
+/// turn's time again. One that ended any other way (its line gone, or silent
+/// and not yet found gone; its turn stopped, or nearly out of time as it
+/// began) is forgotten at the next welcome ([`Cache::hub_packs`]).
+struct Tried<'a, H: Fn() -> Option<Instant>> {
     cache: &'a Cache,
     name: &'a str,
-    /// Whether the hub is reached now.
-    up: &'a U,
+    /// When the hub was last heard on the line that stands now
+    /// ([`crate::link::Link::heard_at`]).
+    heard: &'a H,
     /// [`Unpacked::welcomes`] as it was asked for.
     welcomes: u64,
+    /// When its first piece was asked for: unset while it waits for its turn
+    /// to ask ([`PIECES_AT_ONCE`]).
+    asked: OnceLock<Instant>,
     /// Whether it ran out of time, should its line have stood: true until it
     /// is known to have ended another way.
     late: bool,
 }
 
-impl<U: Fn() -> bool> Drop for Tried<'_, U> {
+impl<H: Fn() -> Option<Instant>> Tried<'_, H> {
+    /// Whether it had its time, and the hub was heard within the last
+    /// [`PIECE_WITHIN`] of it: a line that stands brings at least the answer
+    /// to a heartbeat in that time, one cut off with no word nothing.
+    fn had_its_time(&self) -> bool {
+        let (Some(asked), Some(heard)) = (self.asked.get(), (self.heard)()) else { return false };
+        asked.elapsed() >= PIECE_WITHIN && heard.elapsed() < PIECE_WITHIN
+    }
+}
+
+impl<H: Fn() -> Option<Instant>> Drop for Tried<'_, H> {
     fn drop(&mut self) {
-        if !self.late || !(self.up)() {
+        if !self.late || !self.had_its_time() {
             return;
         }
         let mut unpacked = self.cache.unpacked();
@@ -324,13 +341,13 @@ impl Cache {
 
     /// A try at the archive of the bundle `name`, noted from now on. None
     /// when one was made already ([`Cache::unpacked`]).
-    fn try_packed<'a, U: Fn() -> bool>(&'a self, name: &'a str, up: &'a U) -> Option<Tried<'a, U>> {
+    fn try_packed<'a, H: Fn() -> Option<Instant>>(&'a self, name: &'a str, heard: &'a H) -> Option<Tried<'a, H>> {
         let mut unpacked = self.unpacked();
         if unpacked.asked.contains_key(name) {
             return None;
         }
         unpacked.asked.insert(name.to_owned(), false);
-        Some(Tried { cache: self, name, up, welcomes: unpacked.welcomes, late: true })
+        Some(Tried { cache: self, name, heard, welcomes: unpacked.welcomes, asked: OnceLock::new(), late: true })
     }
 
     fn checked(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
@@ -358,32 +375,33 @@ impl Cache {
         Fut: Future<Output = Result<SkillBlobPiece, String>>,
     {
         let never = |_: ReadSkillBundle| std::future::ready(Err(String::new()));
-        self.ensure_from(skill, fetch, never, || true, false).await.map(|(dir, _)| dir)
+        self.ensure_from(skill, fetch, never, || None, false).await.map(|(dir, _)| dir)
     }
 
     /// [`Cache::ensure`], from a hub that may send the bundle whole (a piece
     /// of its archive at a time, through `packed`), and whether anything was
-    /// fetched from the hub now (not found whole in the cache). `up` says
-    /// whether the hub is reached now: an archive that did not come in time
-    /// from one that is, all along, is not asked for again ([`Tried`]).
-    pub async fn ensure_fetched<F, Fut, B, BFut, U>(&self, skill: &ResolvedSkill, fetch: F, packed: B, up: U) -> Result<(PathBuf, bool), String>
+    /// fetched from the hub now (not found whole in the cache). `heard` says
+    /// when the hub was last heard on the line that stands now, if one does:
+    /// an archive that did not come in time from one still heard is not asked
+    /// for again ([`Tried`]).
+    pub async fn ensure_fetched<F, Fut, B, BFut, H>(&self, skill: &ResolvedSkill, fetch: F, packed: B, heard: H) -> Result<(PathBuf, bool), String>
     where
         F: Fn(ReadSkillBlob) -> Fut,
         Fut: Future<Output = Result<SkillBlobPiece, String>>,
         B: Fn(ReadSkillBundle) -> BFut,
         BFut: Future<Output = Result<SkillBundlePiece, String>>,
-        U: Fn() -> bool,
+        H: Fn() -> Option<Instant>,
     {
-        self.ensure_from(skill, fetch, packed, up, self.packs.load(Ordering::Acquire)).await
+        self.ensure_from(skill, fetch, packed, heard, self.packs.load(Ordering::Acquire)).await
     }
 
-    async fn ensure_from<F, Fut, B, BFut, U>(&self, skill: &ResolvedSkill, fetch: F, packed: B, up: U, packs: bool) -> Result<(PathBuf, bool), String>
+    async fn ensure_from<F, Fut, B, BFut, H>(&self, skill: &ResolvedSkill, fetch: F, packed: B, heard: H, packs: bool) -> Result<(PathBuf, bool), String>
     where
         F: Fn(ReadSkillBlob) -> Fut,
         Fut: Future<Output = Result<SkillBlobPiece, String>>,
         B: Fn(ReadSkillBundle) -> BFut,
         BFut: Future<Output = Result<SkillBundlePiece, String>>,
-        U: Fn() -> bool,
+        H: Fn() -> Option<Instant>,
     {
         resolved_skill_check(skill)?;
         let name = skill_cache_name(&skill.bundle_hash).ok_or("its bundle hash is no SHA-256")?;
@@ -405,12 +423,13 @@ impl Cache {
         let blobs = self.root.join(BLOBS);
         let fetching = async {
             let missing = missing_files(skill, &blobs).await?;
-            let tried = if packs && packed_pays(&missing, &skill.files) { self.try_packed(&name, &up) } else { None };
+            let tried = if packs && packed_pays(&missing, &skill.files) { self.try_packed(&name, &heard) } else { None };
             if let Some(mut tried) = tried {
                 // A read that ends with no piece at all was not answered in
                 // time (or its line went, which `tried` tells apart).
                 let unanswered = AtomicBool::new(false);
                 let asked = |req| {
+                    tried.asked.get_or_init(Instant::now);
                     let piece = packed(req);
                     let unanswered = &unanswered;
                     async move {
@@ -1044,7 +1063,7 @@ pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[
     let deadline = tokio::time::Instant::now() + LAY_OUT_WITHIN;
     let got: Vec<((ResolvedSkill, Option<PathBuf>), bool)> = futures::stream::iter(skills.iter().cloned())
         .map(|skill| async move {
-            match tokio::time::timeout_at(deadline, node.skill_cache.ensure_fetched(&skill, |req| ask_hub(node, req), |req| ask_hub_bundle(node, req), || node.link.connected())).await {
+            match tokio::time::timeout_at(deadline, node.skill_cache.ensure_fetched(&skill, |req| ask_hub(node, req), |req| ask_hub_bundle(node, req), || node.link.heard_at())).await {
                 Ok(Ok((dir, fetched))) => ((skill, Some(dir)), fetched),
                 Ok(Err(why)) => {
                     tracing::warn!(thread = %row.thread, skill = %skill.slug, "a skill the hub gave the turn could not be fetched: {why}");

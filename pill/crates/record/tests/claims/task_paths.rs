@@ -173,7 +173,7 @@ fn heavy_provider(w: &mut World) {
 fn sends(w: &mut World, thread: &ThreadId, folder: &str) -> &'static str {
     let (asks, jobs) = (w.store.all::<Ask>().unwrap().len(), w.store.all::<Job>().unwrap().len());
     let sandbox = JobSandbox { folder: Some(folder.into()), ..JobSandbox::default() };
-    match w.send(World::agent(thread), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make test".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })) {
+    match w.send(World::agent(thread), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make test".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false })) {
         Ok(applied) => match applied.output {
             Output::Created { .. } => "ran",
             Output::Raised { .. } => "asked",

@@ -539,7 +539,8 @@ impl QueueDigest {
 
     /// [`QueueDigest::line`] for a digest short of room: only the providers
     /// that are not [`ProviderQueue::quiet`] are named, the rest counted
-    /// (`, +7 quiet`, or ` — 8 quiet` with none to name).
+    /// before them (` — +7 quiet, Provider R/M ...`, or ` — 8 quiet` with
+    /// none to name), so a line cut short never loses the count.
     pub fn tight_line(&self) -> String {
         self.said(|p| !p.quiet())
     }
@@ -594,7 +595,8 @@ impl QueueDigest {
         match self.providers.len() - providers.len() {
             0 => {}
             left if providers.is_empty() => providers.push(format!("{left} quiet")),
-            left => providers.push(format!("+{left} quiet")),
+            // First: a digest cuts a long line at its end.
+            left => providers.insert(0, format!("+{left} quiet")),
         }
         if !providers.is_empty() {
             line.push_str(" — ");
@@ -5606,10 +5608,33 @@ mod tests {
         assert_eq!(quiet.tight_line(), "Sandbox queue: total 9/50 (0 queued, longest wait 0s) · thread VMs 12 live, 27 asleep — 3 quiet");
         assert!(quiet.line().contains("A 3/12") && quiet.line().contains("C 3/12") && !quiet.line().contains("quiet"), "{}", quiet.line());
         let one = queue(vec![provider(1, "A"), ProviderQueue { queued: 2, longest_wait_s: 9, ..provider(2, "B") }, provider(3, "C")]);
-        assert_eq!(one.tight_line(), "Sandbox queue: total 9/50 (0 queued, longest wait 0s) · thread VMs 12 live, 27 asleep — B 3/12 (2 queued, longest wait 9s) · thread VMs 4 live, 9 asleep, +2 quiet");
+        assert_eq!(one.tight_line(), "Sandbox queue: total 9/50 (0 queued, longest wait 0s) · thread VMs 12 live, 27 asleep — +2 quiet, B 3/12 (2 queued, longest wait 9s) · thread VMs 4 live, 9 asleep");
         let troubled = queue(vec![ProviderQueue { cooling_s: Some(30), ..provider(1, "A") }]);
         assert_eq!(troubled.tight_line(), troubled.line(), "none quiet: the same line");
         assert_eq!(queue(Vec::new()).tight_line(), queue(Vec::new()).line());
+    }
+
+    /// With many providers waiting or cooling the line is longer than a
+    /// digest says of it: how many are quiet is said before them, so it is
+    /// never what the cut takes.
+    #[test]
+    fn the_quiet_count_outlives_the_cut_of_a_long_line() {
+        let provider = |n: u8| ProviderQueue { id: id(n), name: format!("Home Sandbox Heavy {n}"), running: 3, max: 12, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting: 0, thread_vms: 4, threads_sleeping: 9, pinned_only: false, pinned_remaining_s: None };
+        for busy in [8u8, 12] {
+            let waiting = (1..=busy).map(|n| match n % 2 {
+                0 => ProviderQueue { cooling_s: Some(30), ..provider(n) },
+                _ => ProviderQueue { queued: 2, longest_wait_s: 90, ..provider(n) },
+            });
+            let providers: Vec<ProviderQueue> = waiting.chain((1..=3).map(|n| provider(busy + n))).collect();
+            let queue = QueueDigest { running: 33, max: 50, queued: 8, longest_wait_s: 90, thread_vms: 44, threads_sleeping: 99, providers, ..QueueDigest::default() };
+            let line = queue.tight_line();
+            assert!(line.chars().count() > 600, "the premise: past what a digest says of it: {} characters", line.chars().count());
+            assert_eq!(line.matches("quiet").count(), 1, "{line}");
+            let digest = pill_record::render_within(&pill_record::CheckInDigest::default(), &[line.as_str()], pill_record::DIGEST_MOST_BYTES);
+            let said = digest.lines().last().unwrap();
+            assert!(said.starts_with("  Sandbox queue: total 33/50 ") && said.ends_with('…'), "the premise: cut: {said}");
+            assert!(said.contains(" — +3 quiet, Home Sandbox Heavy 1 3/12 (2 queued"), "{said}");
+        }
     }
 
     fn shaped(a: Ask, key: &str) -> Ask {
@@ -6133,7 +6158,7 @@ mod tests {
         assert_eq!(said(2), (json!("normal"), Value::Null, Value::Null));
         let digest = s.digest_summary();
         assert_eq!(digest.providers.iter().map(|p| (p.pinned_only, p.pinned_remaining_s, p.quiet())).collect::<Vec<_>>(), [(true, Some(27 * 60 + 1), false), (true, None, false), (false, None, true)]);
-        assert_eq!(digest.tight_line(), "Sandbox queue: total 0/16 (0 queued, longest wait 0s) — A 0/1 (0 queued) pinned-only (28m left), B 0/1 (0 queued) pinned-only, +1 quiet");
+        assert_eq!(digest.tight_line(), "Sandbox queue: total 0/16 (0 queued, longest wait 0s) — +1 quiet, A 0/1 (0 queued) pinned-only (28m left), B 0/1 (0 queued) pinned-only");
         clock.set(T0 + 28 * 60_000);
         assert_eq!(said(0), (json!("normal"), Value::Null, Value::Null), "its time is up, the record told or not");
         assert!(!s.digest_summary().providers[0].pinned_only);

@@ -2284,7 +2284,9 @@ async fn another_message_in_a_plain_chat_while_an_edit_is_pending_gets_the_edit(
 /// prompt (the conversation before the edit, then the edited words last).
 /// Past the per-message replay cut (8,000 chars, which keeps a message's
 /// head) the edited words would be lost; the edit's own message keeps its
-/// tail instead, so they always reach the next fresh session.
+/// tail instead, so they always reach the next fresh session. So does the
+/// host's opening it leads with, whole (itm_01MAKG0VJY5EHWHM9GF7QRX2V3): only
+/// the oldest of the conversation between them is cut.
 #[tokio::test]
 async fn a_long_edit_still_reaches_the_next_fresh_session_with_its_edited_words() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2297,8 +2299,9 @@ async fn a_long_edit_still_reaches_the_next_fresh_session_with_its_edited_words(
         earlier.chars().count() > 40_000,
         "past even the edit's own cut"
     );
+    let opening = "<pill_instructions>\nPill put this block here.\n\nYour role.\n\nRules:\n- be brief\n</pill_instructions>\n\n";
     let forked = format!(
-        "<earlier>OLDEST-WORDS first {earlier}RECENT-WORDS</earlier> The edited message: MANGO instead"
+        "{opening}<earlier>OLDEST-WORDS first {earlier}RECENT-WORDS</earlier> The edited message: MANGO instead"
     );
     edit_restart_then_stop_with(&dir, &mock_log, &pi_log, &forked).await;
 
@@ -2315,8 +2318,12 @@ async fn a_long_edit_still_reaches_the_next_fresh_session_with_its_edited_words(
     }
     assert!(
         !switched.prompt.contains("OLDEST-WORDS"),
-        "the edit's message is cut from its head, keeping its tail"
+        "the edit's message is cut after its opening, keeping its tail"
     );
+    // As the replay writes it, in JSON.
+    let opening = serde_json::to_string(opening).unwrap();
+    let told = format!("{}[truncated] …", opening.trim_matches('"'));
+    assert_eq!(switched.prompt.matches(&told).count(), 1, "the opening whole, then the cut");
     assert!(switched.prompt.ends_with("over to pi"));
     assert_no_superseded_turns(&switched, SUPERSEDED);
     core.shutdown().await;

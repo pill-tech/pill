@@ -15,6 +15,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOVER_FLAGS, openApp } from "./browser.mjs";
 import { J, askOf, cmd, madeId, rows, sleep, waitFor } from "./asks-interactive-world.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name, fallback) => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : fallback);
@@ -129,7 +130,7 @@ for (const f of FRAMES) {
       // 2. New project: its team starts on it.
       await go(app, { project: null, screen: { kind: "none" } });
       await app.run(`(location.hash = '#/settings/projects/add', true)`);
-      const team = await app.until(`(() => { const c = [...document.querySelectorAll('.np-role .u-mp-chip')].map((x) => x.textContent); return c.length === 2 && c.every((t) => t.includes(${J(model.name)})) && c; })()`, 20_000).catch(() => app.run(`[...document.querySelectorAll('.np-role .u-mp-chip')].map((x) => x.textContent)`));
+      const team = await app.until(`${TEAM} && (() => { const c = [...document.querySelectorAll('.np-role .u-mp-chip')].map((x) => x.textContent); return c.length === 2 && c.every((t) => t.includes(${J(model.name)})) && c; })()`, 20_000).catch(() => app.run(`[...document.querySelectorAll('.np-role .u-mp-chip')].map((x) => x.textContent)`));
       check(`${at}: New project's Hive and Workhorse start on it`, team?.length === 2 && team.every((t) => t.includes(model.name)), team);
       await sleep(900);
       await shot(app, `${at}-2-new-project`);

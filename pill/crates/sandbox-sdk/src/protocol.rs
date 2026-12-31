@@ -1,5 +1,5 @@
-//! The Pill Sandbox Plugin API's answers as types, v1 through v1.6. Every
-//! v1.1 to v1.6 addition is optional and left out when empty, so what a
+//! The Pill Sandbox Plugin API's answers as types, v1 through v1.7. Every
+//! v1.1 to v1.7 addition is optional and left out when empty, so what a
 //! plugin says stays readable by a hub that predates it: a v1 hub refuses
 //! a `fields` key it does not know, and ignores keys it does not read.
 
@@ -25,7 +25,8 @@ pub struct Describe {
     pub setup_url: Option<String>,
     /// The optional options `create` takes: `project`, `ttl`; v1.1 `from`,
     /// `inbound`, `isolated`; v1.2 `size`, `vcpu`, `ram_gb`, `gpu`; v1.3
-    /// `os` (`create --os <linux|macos>`; v1.6 `windows`, `android`). A hub
+    /// `os` (`create --os <linux|macos>`; v1.6 `windows`, `android`); v1.7
+    /// `endpoint_port` (left out by a plugin with no `endpoint`). A hub
     /// passes only those it knows and the plugin declares.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub create: Vec<String>,
@@ -100,6 +101,14 @@ pub struct Capabilities {
     /// v1.6: `screen-vnc`: where a screen's VNC is reached, for the hub.
     #[serde(default, skip_serializing_if = "is_false")]
     pub screen_vnc: bool,
+    /// v1.7: `daemon`: it stays running and takes its commands as frames
+    /// ([`DaemonRequest`]). Left out when false, as the one below.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub daemon: bool,
+    /// v1.7: `upload-tar` (`upload_tar` in the daemon): an archive unpacked
+    /// into a folder of a sandbox in one call.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub upload_tar: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -595,6 +604,245 @@ pub struct ScreenStopAnswer {
     pub stopped: bool,
 }
 
+/// v1.7: why something beside the answer was not done, or why a daemon's
+/// request failed: the codes and words of a v1 command's `error`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorAnswer {
+    pub code: String,
+    #[serde(default)]
+    pub message: String,
+}
+
+impl From<crate::Fail> for ErrorAnswer {
+    fn from(fail: crate::Fail) -> ErrorAnswer {
+        // As a command's failure is before it is printed ([`crate::finish`]).
+        let fail = fail.scrubbed();
+        ErrorAnswer { code: fail.code, message: fail.message }
+    }
+}
+
+/// `create`'s answer. Once a sandbox has an id it is always answered, never
+/// an error: one whose inline endpoint could not be opened, or that still
+/// starts as the call's time runs out, would else be left running with
+/// nothing that knows of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateAnswer {
+    pub id: String,
+    /// `starting` or `running`.
+    pub state: String,
+    /// The base it started from, where the plugin says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// The private address of the port asked for (v1.7 `endpoint_port`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<EndpointAnswer>,
+    /// v1.7: why there is no `endpoint` though one was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_error: Option<ErrorAnswer>,
+}
+
+/// v1.7: how an archive given to `upload_tar` is compressed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UploadTarCompression {
+    #[default]
+    None,
+    Gzip,
+    Zstd,
+}
+
+impl UploadTarCompression {
+    /// As `--compression` and `compression` say it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UploadTarCompression::None => "none",
+            UploadTarCompression::Gzip => "gzip",
+            UploadTarCompression::Zstd => "zstd",
+        }
+    }
+
+    /// `--compression`'s value.
+    pub fn parse(raw: &str) -> Result<UploadTarCompression, crate::Fail> {
+        Ok(match crate::one_of("--compression", raw, &["none", "gzip", "zstd"])? {
+            "gzip" => UploadTarCompression::Gzip,
+            "zstd" => UploadTarCompression::Zstd,
+            _ => UploadTarCompression::None,
+        })
+    }
+}
+
+/// v1.7 `upload_tar`'s `params` in the daemon. The archive at `source_path`
+/// is the hub's: opened to read, never written, moved or removed, and there
+/// until the request's one answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadTarRequest {
+    pub sandbox_id: String,
+    /// The folder it is unpacked under ([`upload_dest`]).
+    pub dest: String,
+    #[serde(default)]
+    pub compression: UploadTarCompression,
+    pub source_path: String,
+    /// The archive's SHA-256 as it is sent (compressed), in lowercase hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+/// v1.7 `upload_tar`'s answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadTarAnswer {
+    /// The archive's bytes, as they were read (compressed).
+    pub bytes_uploaded: u64,
+    /// How long it took to unpack in the sandbox, where that is known apart
+    /// from its way there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_ms: Option<u64>,
+}
+
+/// The folder `upload_tar` unpacks under (`dest`): a full path in the
+/// sandbox, with no `..` and nothing for a shell to open up (`~`).
+pub fn upload_dest(dest: &str) -> Result<&str, crate::Fail> {
+    let plain = dest.starts_with('/') && !dest.chars().any(char::is_control) && !dest.split('/').any(|part| part == "..");
+    if plain {
+        Ok(dest)
+    } else {
+        Err(crate::Fail::invalid_input("`dest` is a full path in the sandbox, with no `..`"))
+    }
+}
+
+/// v1.7: the protocol a daemon says it speaks ([`DaemonReady`]).
+pub const DAEMON_PROTOCOL: &str = "1.7";
+
+/// v1.7: the longest line of a daemon's stdin or stdout, its line break
+/// left out: 4 MiB of stdout and of stderr in base64, with room to spare. A
+/// longer one is refused by whoever reads it.
+pub const DAEMON_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// v1.7: the error code of a request the hub cancelled before it was done.
+pub const CANCELLED: &str = crate::codes::CANCELLED;
+
+/// v1.7: the error code of an archive with an entry that would land, or
+/// lead, outside `dest`, or that is a device or a FIFO.
+pub const UNSAFE_ARCHIVE: &str = crate::codes::UNSAFE_ARCHIVE;
+
+/// v1.7: every request a daemon answers. `cancel` is none: it has no id.
+pub const DAEMON_METHODS: [&str; 17] =
+    ["ping", "create", "status", "exec", "endpoint", "endpoint_revoke", "upload_tar", "resume", "stop", "kill", "sync", "destroy", "list", "count", "warm_list", "warm_save", "warm_delete"];
+
+/// v1.7: a daemon's first line, once it can take requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonReady {
+    pub ready: bool,
+    pub api: u32,
+    pub protocol: String,
+}
+
+impl Default for DaemonReady {
+    fn default() -> DaemonReady {
+        DaemonReady { ready: true, api: API, protocol: DAEMON_PROTOCOL.into() }
+    }
+}
+
+/// v1.7: one line the hub writes to a daemon. With an `id` it is a request,
+/// answered once; with none, a notification (`cancel`, whose `params` are
+/// [`DaemonCancel`]), never answered. Its `Debug` never shows a value of
+/// `params`, which may hold what a command is given.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl std::fmt::Debug for DaemonRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let params: Vec<&str> = self.params.as_object().into_iter().flatten().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("DaemonRequest").field("id", &self.id).field("method", &self.method).field("params", &params).field("timeout_ms", &self.timeout_ms).finish()
+    }
+}
+
+/// v1.7 `cancel`'s `params`: the request to let go of. One answered already
+/// is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonCancel {
+    pub id: u64,
+}
+
+/// v1.7: a request's one answer. Its `Debug` never shows the result, which
+/// may hold an address's key or what a command printed.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonResponse {
+    pub id: u64,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorAnswer>,
+}
+
+impl DaemonResponse {
+    pub fn done(id: u64, result: Value) -> DaemonResponse {
+        DaemonResponse { id, ok: true, result: Some(result), error: None }
+    }
+
+    pub fn failed(id: u64, error: impl Into<ErrorAnswer>) -> DaemonResponse {
+        DaemonResponse { id, ok: false, result: None, error: Some(error.into()) }
+    }
+
+    /// The answer to a request cancelled before it was done. Never of a
+    /// `create` whose sandbox has its id: that is [`DaemonResponse::done`],
+    /// with its [`CreateAnswer`].
+    pub fn cancelled(id: u64) -> DaemonResponse {
+        DaemonResponse::failed(id, ErrorAnswer { code: CANCELLED.into(), message: "cancelled".into() })
+    }
+}
+
+impl std::fmt::Debug for DaemonResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonResponse").field("id", &self.id).field("ok", &self.ok).field("result", &self.result.as_ref().map(|_| "[hidden]")).field("error", &self.error).finish()
+    }
+}
+
+/// v1.7 `exec`'s `params` in the daemon. Its `Debug` never shows the
+/// command or what it is given.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecRequest {
+    pub sandbox_id: String,
+    /// The program and its arguments, as they follow the id in v1.
+    pub command: Vec<String>,
+    /// What it reads on its stdin, in base64: none, it reads nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdin_b64: Option<String>,
+}
+
+impl std::fmt::Debug for ExecRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecRequest").field("sandbox_id", &self.sandbox_id).field("command", &self.command.len()).field("stdin_b64", &self.stdin_b64.as_ref().map(String::len)).finish()
+    }
+}
+
+/// v1.7 `exec`'s answer in the daemon: a command that ran, whatever it
+/// exited with. Its `Debug` never shows what it printed.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecAnswer {
+    pub exit_code: i32,
+    #[serde(default)]
+    pub stdout_b64: String,
+    #[serde(default)]
+    pub stderr_b64: String,
+}
+
+impl std::fmt::Debug for ExecAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecAnswer").field("exit_code", &self.exit_code).field("stdout_b64", &self.stdout_b64.len()).field("stderr_b64", &self.stderr_b64.len()).finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,5 +1032,110 @@ mod tests {
         for bad in ["", "Host", "UPGRADE", "connection", "X-Pill-Sandbox-Secret", "Sec-WebSocket-Key", "Content-Length", "Transfer-Encoding", "Keep-Alive", "TE", "Trailer", "Proxy-Authorization", "a b", "a:b", "a\r\nb"] {
             assert!(!endpoint_header_allowed(bad), "{bad:?}");
         }
+    }
+
+    /// Nothing of v1.7 is said where it is not, so an older hub reads what
+    /// it always did, and an older plugin's `describe` says none of it.
+    #[test]
+    fn v1_7_is_said_only_where_it_is() {
+        assert_eq!(serde_json::to_value(Capabilities::default()).unwrap(), json!({ "endpoint": false, "resume": false }));
+        let can = Capabilities { endpoint: true, daemon: true, upload_tar: true, ..Capabilities::default() };
+        let said = json!({ "endpoint": true, "resume": false, "daemon": true, "upload_tar": true });
+        assert_eq!(serde_json::to_value(&can).unwrap(), said);
+        assert_eq!(serde_json::from_value::<Capabilities>(said).unwrap(), can);
+        for before in [json!({}), json!({ "endpoint": true, "resume": true, "renew": true }), json!({ "screen": true, "screen_vnc": true })] {
+            let read: Capabilities = serde_json::from_value(before).unwrap();
+            assert!(!read.daemon && !read.upload_tar);
+        }
+        let made = CreateAnswer { id: "sb-1".into(), state: "running".into(), ..CreateAnswer::default() };
+        assert_eq!(serde_json::to_value(&made).unwrap(), json!({ "id": "sb-1", "state": "running" }));
+    }
+
+    #[test]
+    fn a_sandbox_made_keeps_its_id_whatever_became_of_its_endpoint() {
+        let said = json!({ "id": "sb-1", "state": "running", "endpoint_error": { "code": "network", "message": "no route" } });
+        let made: CreateAnswer = serde_json::from_value(said.clone()).unwrap();
+        assert_eq!((made.id.as_str(), made.endpoint.is_none(), made.endpoint_error.as_ref().unwrap().code.as_str()), ("sb-1", true, "network"));
+        assert_eq!(serde_json::to_value(&made).unwrap(), said);
+        let open: CreateAnswer = serde_json::from_value(json!({ "id": "sb-1", "state": "running", "endpoint": { "url": "https://a", "port": 41932, "public": false } })).unwrap();
+        assert_eq!(open.endpoint.unwrap().port, Some(41932));
+    }
+
+    #[test]
+    fn an_archive_s_upload_reads_as_it_is_written() {
+        for (how, word) in [(UploadTarCompression::None, "none"), (UploadTarCompression::Gzip, "gzip"), (UploadTarCompression::Zstd, "zstd")] {
+            assert_eq!((serde_json::to_value(how).unwrap(), how.as_str()), (json!(word), word));
+            assert_eq!(UploadTarCompression::parse(word).unwrap(), how);
+            assert_eq!(serde_json::from_value::<UploadTarCompression>(json!(word)).unwrap(), how);
+        }
+        assert!(UploadTarCompression::parse("Gzip").is_err() && serde_json::from_value::<UploadTarCompression>(json!("xz")).is_err());
+        let said = json!({ "sandbox_id": "sb-1", "dest": "/workspace", "compression": "gzip", "source_path": "/tmp/a.tgz" });
+        let asked: UploadTarRequest = serde_json::from_value(said.clone()).unwrap();
+        assert_eq!((asked.compression, asked.sha256.is_none(), asked.timeout_ms), (UploadTarCompression::Gzip, true, None));
+        assert_eq!(serde_json::to_value(&asked).unwrap(), said);
+        assert_eq!(serde_json::to_value(UploadTarAnswer { bytes_uploaded: 7, extract_ms: None }).unwrap(), json!({ "bytes_uploaded": 7 }));
+        let timed: UploadTarAnswer = serde_json::from_value(json!({ "bytes_uploaded": 7, "extract_ms": 3, "host_ms": 1 })).unwrap();
+        assert_eq!(timed, UploadTarAnswer { bytes_uploaded: 7, extract_ms: Some(3) }, "a provider's own times are no matter");
+        for ok in ["/workspace", "/workspace/my repo", "/root/.pill/bin", "/a/..b"] {
+            assert_eq!(upload_dest(ok).unwrap(), ok);
+        }
+        for bad in ["", "workspace", "~/.pill/bin", "./a", "/workspace/../etc", "/..", "/a\nb", "/a\0b"] {
+            assert_eq!(upload_dest(bad).unwrap_err().code, crate::codes::INVALID_INPUT, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_daemon_s_frames_read_as_they_are_written() {
+        assert_eq!(serde_json::to_string(&DaemonReady::default()).unwrap(), r#"{"ready":true,"api":1,"protocol":"1.7"}"#);
+        let asked = DaemonRequest { id: Some(u64::MAX), method: "status".into(), params: json!({ "sandbox_id": "sb-1" }), timeout_ms: Some(30_000) };
+        let line = serde_json::to_string(&asked).unwrap();
+        assert_eq!(line, r#"{"id":18446744073709551615,"method":"status","params":{"sandbox_id":"sb-1"},"timeout_ms":30000}"#);
+        assert_eq!(serde_json::from_str::<DaemonRequest>(&line).unwrap(), asked);
+        let cancel: DaemonRequest = serde_json::from_value(json!({ "method": "cancel", "params": { "id": 7 } })).unwrap();
+        assert!(cancel.id.is_none(), "a notification has none");
+        assert_eq!(serde_json::from_value::<DaemonCancel>(cancel.params.clone()).unwrap(), DaemonCancel { id: 7 });
+        assert_eq!(serde_json::to_value(&cancel).unwrap(), json!({ "method": "cancel", "params": { "id": 7 } }));
+
+        assert_eq!(serde_json::to_value(DaemonResponse::done(7, json!({ "active": 1 }))).unwrap(), json!({ "id": 7, "ok": true, "result": { "active": 1 } }));
+        let gone = DaemonResponse::failed(8, crate::Fail::new(1, crate::codes::NOT_FOUND, "no such sandbox"));
+        assert_eq!(serde_json::to_value(&gone).unwrap(), json!({ "id": 8, "ok": false, "error": { "code": "not_found", "message": "no such sandbox" } }));
+        assert_eq!(DaemonResponse::cancelled(9).error.unwrap().code, "cancelled");
+        assert_eq!((CANCELLED, UNSAFE_ARCHIVE), ("cancelled", "unsafe_archive"));
+        let ran = ExecAnswer { exit_code: 3, stdout_b64: "aGk=".into(), stderr_b64: String::new() };
+        assert_eq!(serde_json::from_value::<ExecAnswer>(json!({ "exit_code": 3, "stdout_b64": "aGk=" })).unwrap(), ran);
+        let run: ExecRequest = serde_json::from_value(json!({ "sandbox_id": "sb-1", "command": ["true"] })).unwrap();
+        assert_eq!(serde_json::to_value(&run).unwrap(), json!({ "sandbox_id": "sb-1", "command": ["true"] }));
+        assert_eq!(DAEMON_METHODS.iter().collect::<std::collections::BTreeSet<_>>().len(), DAEMON_METHODS.len());
+    }
+
+    /// A daemon's error hides an address's key as a command's does.
+    #[test]
+    fn a_daemon_s_error_never_shows_an_address_s_key() {
+        let gone = DaemonResponse::failed(8, crate::Fail::new(1, crate::codes::NETWORK, "no way to https://a.example/?_token=s3cr3t in"));
+        let said = serde_json::to_string(&gone).unwrap();
+        assert!(said.contains("no way to https://a.example/") && !said.contains("s3cr3t"), "{said}");
+    }
+
+    /// The most an `exec` answers (4 MiB of each stream) is one line. The
+    /// number is the spec's, and the hub's own (`sandbox_daemon`'s
+    /// `MAX_LINE_BYTES`, held to it by a test there): one changed is all three.
+    #[test]
+    fn a_daemon_s_line_holds_the_most_an_exec_answers() {
+        assert_eq!(DAEMON_MAX_LINE_BYTES, 16_777_216);
+        let most = (4usize * 1024 * 1024).div_ceil(3) * 4;
+        assert!(2 * most + 1024 < DAEMON_MAX_LINE_BYTES);
+    }
+
+    #[test]
+    fn a_daemon_s_frames_never_show_what_they_carry() {
+        let run = ExecRequest { sandbox_id: "sb-1".into(), command: vec!["echo".into(), "s3cr3t".into()], stdin_b64: Some("s3cr3t".into()) };
+        let asked = DaemonRequest { id: Some(1), method: "exec".into(), params: serde_json::to_value(&run).unwrap(), timeout_ms: None };
+        let done = DaemonResponse::done(1, json!({ "url": "https://a?_token=s3cr3t" }));
+        let ran = ExecAnswer { exit_code: 0, stdout_b64: "s3cr3t".into(), stderr_b64: "s3cr3t".into() };
+        let made = CreateAnswer { id: "sb-1".into(), endpoint: Some(EndpointAnswer { url: "https://a?_token=s3cr3t".into(), port: None, public: false, headers: [("X-Key".to_owned(), "s3cr3t".to_owned())].into(), expires_at: None, lifetime: None }), ..CreateAnswer::default() };
+        for shown in [format!("{run:?}"), format!("{asked:?}"), format!("{done:?}"), format!("{ran:?}"), format!("{made:?}")] {
+            assert!(!shown.contains("s3cr3t"), "{shown}");
+        }
+        assert!(format!("{asked:?}").contains("stdin_b64"), "what it was given is named");
     }
 }

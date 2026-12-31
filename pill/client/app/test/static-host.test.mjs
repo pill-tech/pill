@@ -122,9 +122,9 @@ test("dist/ is what Pages needs: _headers with the security and cache headers, h
   // Stricter than a hub's own pages (front.rs APP_CSP, which frames Google's Docs, Sheets and Slides paths for DL-4's
   // live view): here no Google page is framed, and the live view opens on its panel (`ProviderAdapter.tsx`).
   assert.ok(!csp["frame-src"].some((s) => s.includes("google")), "no Google page is framed from the static host");
-  // A live view (Browser Use's viewer, a Run Cloud simulator's signed viewer) frames here too: those hosts alone, never
+  // A live view (Browser Use's viewer, a Run Cloud simulator's signed viewer, a cloud sandbox's screen) frames here too: those hosts alone, never
   // the bare run.cloud, and no other wildcard.
-  assert.deepEqual(csp["frame-src"].filter((s) => /^https:/.test(s)), ["https://live.browser-use.com", "https://*.run.cloud"]);
+  assert.deepEqual(csp["frame-src"].filter((s) => /^https:/.test(s)), ["https://live.browser-use.com", "https://*.run.cloud", "https://dashboard.instabox.sh"]);
   assert.ok(csp["script-src"].includes("'wasm-unsafe-eval'"), "the Markdown parser is WebAssembly");
   assert.ok(!csp["script-src"].includes("'unsafe-eval'"), "no eval for JavaScript");
   // No inline script in the app's page: one injected into it never runs. Views and diagrams run theirs in the sandbox

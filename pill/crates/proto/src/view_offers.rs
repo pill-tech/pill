@@ -269,14 +269,17 @@ pub struct ViewOfferRespondArgs {
     pub whole_workflow: bool,
 }
 
-/// `view_offer.preview_bundle`: a stock template's read-only sample.
+/// `view_offer.preview_bundle`: a stock template's read-only sample. The
+/// answer's `kit` is the one its `html` is made with, which may be newer than
+/// the hub offers; a hub from before it was said leaves it out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ViewOfferPreviewArgs {
     pub template_id: String,
 }
 
 /// `view_offer.updates`: every built-in View the hub ships a newer version
-/// of. It takes nothing.
+/// of. One made with a newer kit than the hub offers is not listed. It takes
+/// nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ViewOfferUpdatesArgs {}
 

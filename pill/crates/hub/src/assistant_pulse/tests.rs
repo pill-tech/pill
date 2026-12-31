@@ -485,7 +485,7 @@ async fn what_a_retention_policy_bounds_is_never_told() {
     w.answers("Wren", "canary-wren").await;
     has(&w.told("Tara"), &["canary-wren"]);
     let wren = w.talk("Wren").id;
-    let gone = EntryBody::Action { label: REDACTED_ACTION_LABEL.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
+    let gone = EntryBody::Action { label: REDACTED_ACTION_LABEL.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
     w.piece(&wren, Some(gone), None).await;
     lacks(&w.told("Tara"), &["canary-wren", "Redacted per"]);
 }
@@ -1189,7 +1189,7 @@ async fn a_cleared_or_purged_taint_keeps_the_assistants_words_back() {
     // history let go of. What is left is the marker.
     let mut w = World::new("purged");
     let rae = w.talk("Rae").id;
-    let gone = EntryBody::Action { label: REDACTED_ACTION_LABEL.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
+    let gone = EntryBody::Action { label: REDACTED_ACTION_LABEL.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() };
     w.says("Rae", "Rae", "look it up").await;
     w.piece(&rae, Some(gone), None).await;
     w.ends(&rae).await;

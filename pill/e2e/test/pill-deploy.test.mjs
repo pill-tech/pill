@@ -618,14 +618,14 @@ test("dry runs plan each command and call no home-rust, ssh or scp", { skip: noT
   assert.match(out.stdout, /git archive of the commit, by home-rust new/);
   assert.match(out.stdout, /pill\/scripts\/home-rust new --size large \(waits up to 600 s for room\), from the warm base pill-deploy-warm, else cold \(only when there is none\)/);
   assert.match(out.stdout, /by home-rust get, checked here/);
-  assert.match(out.stdout, /targets: {2}hub cli sendblue linq photon whatsapp telegram sandbox-boat sandbox-instabox sandbox-daytona sandbox-e2b sandbox-boxd sandbox-sprites sandbox-modal sandbox-blaxel sandbox-morph web/);
+  assert.match(out.stdout, /targets: {2}hub dictation-worker cli sendblue linq photon whatsapp telegram sandbox-boat sandbox-instabox sandbox-daytona sandbox-e2b sandbox-boxd sandbox-sprites sandbox-modal sandbox-blaxel sandbox-morph web/);
   for (const p of ["sendblue", "linq", "photon", "whatsapp", "telegram"]) {
     assert.match(out.stdout, new RegExp(`build: {4}pill-${p} \\(--bin pill-${p}\\) -> \\S+/bin/pill-${p}; plugins/${p} -> \\S+/plugins/${p}\n`));
   }
   for (const p of ["boat", "instabox", "daytona", "e2b", "boxd", "sprites", "modal", "blaxel", "morph"]) {
     assert.match(out.stdout, new RegExp(`build: {4}pill-sandbox-${p} \\(--bin pill-sandbox-${p}\\) -> \\S+/bin/pill-sandbox-${p}\n`));
   }
-  assert.match(out.stdout, /-p pill-hub -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub/);
+  assert.match(out.stdout, /-p pill-hub -p pill-dictation-worker -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub/);
   assert.match(out.stdout, /HUP to the one pill-hub in pill-hub's cgroup \(not its main process, not the gateway\)/);
   assert.match(out.stdout, /health: {3}http:\/\/127\.0\.0\.1:7420\/healthz ok and healthy, and again 0s later/);
   assert.match(out.stdout, /the newest 5 kept/);
@@ -767,7 +767,7 @@ test("warm builds a cold Home Sandbox VM from the exported commit, saves the war
   assert.ok(read(join(r.fake, "scripts.log")).includes(`export PILL_GIT_SHA=${r.sha.slice(0, 12)} PILL_BUILD_COMMIT=${r.sha} PILL_BUILD_DIRTY=false;`));
   const builds = of(r, "cargo").filter((c) => c.startsWith("cargo build "));
   assert.equal(builds.length, 1);
-  assert.match(builds[0], /^cargo build --release --locked -p pill-hub -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub --bin pill --bin pill-sendblue --bin pill-linq --bin pill-photon --bin pill-whatsapp --bin pill-telegram --bin pill-sandbox-boat --bin pill-sandbox-instabox --bin pill-sandbox-daytona --bin pill-sandbox-e2b --bin pill-sandbox-boxd --bin pill-sandbox-sprites --bin pill-sandbox-modal --bin pill-sandbox-blaxel --bin pill-sandbox-morph @/);
+  assert.match(builds[0], /^cargo build --release --locked -p pill-hub -p pill-dictation-worker -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub --bin pill-dictation-worker --bin pill --bin pill-sendblue --bin pill-linq --bin pill-photon --bin pill-whatsapp --bin pill-telegram --bin pill-sandbox-boat --bin pill-sandbox-instabox --bin pill-sandbox-daytona --bin pill-sandbox-e2b --bin pill-sandbox-boxd --bin pill-sandbox-sprites --bin pill-sandbox-modal --bin pill-sandbox-blaxel --bin pill-sandbox-morph @/);
   assert.equal(of(r, "npm").filter((c) => c.startsWith("npm ci ")).length, 2);
   assert.deepEqual(hr.slice(-2), [`home-rust save hsb_1 --base pill-deploy-warm --drop ${r.box}/.pill-deploy`, "home-rust delete hsb_1"]);
   const base = join(r.fake, "bases/pill-deploy-warm/pill-src");
@@ -856,7 +856,7 @@ test("hub --targets sandbox-modal,sandbox-morph builds and installs those provid
   assert.equal(out.status, 0, out.stderr);
   const builds = of(r, "cargo").filter((c) => c.startsWith("cargo build "));
   assert.equal(builds.length, 1);
-  assert.match(builds[0], /^cargo build --release --locked -p pill-hub -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-sandbox-modal --bin pill-sandbox-morph @/);
+  assert.match(builds[0], /^cargo build --release --locked -p pill-hub -p pill-dictation-worker -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-sandbox-modal --bin pill-sandbox-morph @/);
   assert.match(out.stderr, /every program runs here/);
   for (const p of ["modal", "morph"]) assert.match(read(join(r.bin, `pill-sandbox-${p}`)), new RegExp(`^# fake pill-sandbox-${p} new`, "m"));
   assert.equal(read(join(r.bin, "pill-hub")), "old hub\n");
@@ -878,7 +878,7 @@ test("hub builds only the targets named with warm's packages, keeps a manifest b
   assert.equal(out.status, 0, out.stderr);
   const builds = of(r, "cargo").filter((c) => c.startsWith("cargo build "));
   assert.equal(builds.length, 1);
-  assert.match(builds[0], /^cargo build --release --locked -p pill-hub -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub --bin pill-sendblue @/);
+  assert.match(builds[0], /^cargo build --release --locked -p pill-hub -p pill-dictation-worker -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub --bin pill-sendblue @/);
   assert.equal(of(r, "npm").length, 0, "no web build");
 
   const hr = of(r, "home-rust");
@@ -933,7 +933,7 @@ test("hub with no --targets builds and installs every channel plugin's program a
   assert.equal(out.status, 0, out.stderr);
   const builds = of(r, "cargo").filter((c) => c.startsWith("cargo build "));
   assert.equal(builds.length, 1);
-  assert.match(builds[0], /^cargo build --release --locked -p pill-hub -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub --bin pill --bin pill-sendblue --bin pill-linq --bin pill-photon --bin pill-whatsapp --bin pill-telegram --bin pill-sandbox-boat --bin pill-sandbox-instabox --bin pill-sandbox-daytona --bin pill-sandbox-e2b --bin pill-sandbox-boxd --bin pill-sandbox-sprites --bin pill-sandbox-modal --bin pill-sandbox-blaxel --bin pill-sandbox-morph @/);
+  assert.match(builds[0], /^cargo build --release --locked -p pill-hub -p pill-dictation-worker -p pill-plugin -p pill-sandbox-boat -p pill-sandbox-instabox -p pill-sandbox-daytona -p pill-sandbox-e2b -p pill-sandbox-boxd -p pill-sandbox-sprites -p pill-sandbox-modal -p pill-sandbox-blaxel -p pill-sandbox-morph --bin pill-hub --bin pill-dictation-worker --bin pill --bin pill-sendblue --bin pill-linq --bin pill-photon --bin pill-whatsapp --bin pill-telegram --bin pill-sandbox-boat --bin pill-sandbox-instabox --bin pill-sandbox-daytona --bin pill-sandbox-e2b --bin pill-sandbox-boxd --bin pill-sandbox-sprites --bin pill-sandbox-modal --bin pill-sandbox-blaxel --bin pill-sandbox-morph @/);
   assert.match(out.stderr, /every program runs here/);
   const ts = tsOf(out.stdout);
   assert.ok(ts, out.stdout);

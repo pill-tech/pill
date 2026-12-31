@@ -44,7 +44,8 @@ import { Select } from "../Select";
 import { Ic, str } from "../ui";
 import { LChoice, LSwitch, LWords, SelectIn, Why, uid } from "./Form";
 import type { Wrote } from "./Form";
-import { PILL_UPDATES, UPDATES, minuteOptions, minuteWords, prefsOf } from "./notificationsModel";
+import { prefsHere } from "./channelsApart";
+import { PILL_UPDATES, UPDATES, categoryOnFor, channelOnFor, minuteOptions, minuteWords } from "./notificationsModel";
 import type { Prefs } from "./notificationsModel";
 import { BUILT_IN, MOBILE_APP, MobileOtaSection } from "./MobileOtaSection";
 import { otaState } from "../shell/mobileOta";
@@ -82,7 +83,7 @@ export const autoLine = (a: AutoUpdate, app = false): string =>
 
 /** How a release found reaches the member: "In-app", "In-app · Push", "Push" or "Off". */
 export function updatesSaid(p: Prefs): string {
-  return [p.updatesInApp ? t("settings.updates.app") : "", p.enabled && p.categories[UPDATES] ? t("settings.updates.push") : ""].filter(Boolean).join(" · ") || t("settingsInline.advancedWords.off");
+  return [p.updatesInApp ? t("settings.updates.app") : "", p.enabled && channelOnFor(p, null, "push") && categoryOnFor(p, null, null, "push", UPDATES) ? t("settings.updates.push") : ""].filter(Boolean).join(" · ") || t("settingsInline.advancedWords.off");
 }
 /** A span of the day, as a schedule says it: "02:00–05:00". */
 export const spanWords = (w: readonly [number, number]): string => `${minuteWords(w[0])}–${minuteWords(w[1])}`;
@@ -1338,7 +1339,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
               </div>
             </li>
             <Show when={controls()}>
-              <LRow find="Notifications" name={t("settings.updates.notifications")} value={me() === undefined ? "" : updatesSaid(prefsOf(me()))} detailKey="update-notifications" onOpen={() => (props.go("notifications", []), reveal(PILL_UPDATES, ".us-page"))} />
+              <LRow find="Notifications" name={t("settings.updates.notifications")} value={me() === undefined ? "" : updatesSaid(prefsHere(me()))} detailKey="update-notifications" onOpen={() => (props.go("notifications", []), reveal(PILL_UPDATES, ".us-page"))} />
             </Show>
           </LRows>
           {/* Above the release it may find, and still there once it has: focus stays on it. aria-disabled, never

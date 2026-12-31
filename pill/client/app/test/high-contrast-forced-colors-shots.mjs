@@ -46,6 +46,8 @@ export async function at(app, { width, height, finger, mode, scheme, forced, has
   await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600 });
   // From a blank page: a move to another `#` alone keeps the document, and the stylesheets BEFORE took rules out of.
   await app.send("Page.navigate", { url: "about:blank" });
+  // Waited on: Chrome never answers a second `Page.navigate` sent while it is still leaving a page that asks first (a save is out).
+  await app.until(`location.href === "about:blank"`, 10_000);
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}${hash}` });
   await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
   await app.until(`matchMedia('(forced-colors: active)').matches === ${!!forced}`, 5_000);

@@ -127,7 +127,8 @@ test("a first catch-up comes in parts: the first screen is whole before the thre
     const project = world.projects[0] as string;
     const statuses: Array<{ first: boolean; caughtUp: boolean }> = [];
     const parts: Array<{ part: string; threads: number; asks: number; items: number; outcomes: number }> = [];
-    const { pill, engine, close } = await startLocal({ url: hub.url, token: hub.token, project, offline: true, ...quick });
+    // No idle fill: on a slow machine it would make rows whole before they are counted as cut.
+    const { pill, engine, close } = await startLocal({ url: hub.url, token: hub.token, project, offline: true, fillEvery: 60_000, ...quick });
     try {
       // What the copy holds as each part is said to be whole.
       const caughtUp = engine.copy.caughtUp.bind(engine.copy);

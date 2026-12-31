@@ -133,10 +133,13 @@ The shared form, with what it declares before it runs:
   (`active_count`, `live_sandboxes`, `owning_thread`, `image`, `age`,
   `resources`, `stop_action`, `warm_bases`). `create` lists the options
   `create` takes (`project`, `ttl`, `from`, `inbound`, `isolated`, `size`,
-  `vcpu`, `ram_gb`, `gpu`, `os`, `job`, `ephemeral`).
+  `vcpu`, `ram_gb`, `gpu`, `os`, `job`, `ephemeral`, `endpoint_port`).
   `endpoint` and `resume` are the v1.1 thread-sandbox commands.
   `closed_inbound` is its most closed inbound mode; naming one means
-  `create` takes `inbound`. `describe` stays the truth at run time.
+  `create` takes `inbound`. `bind_all_interfaces` (v1.2) says its edge
+  reaches only a server that listens on every interface, and
+  `endpoint_revoke` (v1.4) that it takes `endpoint-revoke`. `describe` stays
+  the truth at run time.
 - **auth** (shared form, optional): named fields of kind `secret`, `oauth`
   or `pairing`, as a channel's. Never a webhook secret, and never `verify`.
 - **permissions**: `network` (the hosts it reaches) and `files` (outside
@@ -164,6 +167,7 @@ stdout. The full protocol is
 | `destroy -- <id>` | `{id, state: "destroyed"}`, idempotent |
 | `count`, `list`, `stop`, `kill`, `warm list`, `warm save`, `warm delete` | only for the `fields` it declares |
 | `endpoint -- <id> --port <p> [--public]`, `resume -- <id>` | only for the `capabilities` it declares (v1.1) |
+| `endpoint-revoke -- <id> --port <p> [--public]` | only when it declares `endpoint_revoke` (v1.4) |
 
 A command for something it did not declare exits 3 with
 `{"error": {"code": "unsupported"}}`.

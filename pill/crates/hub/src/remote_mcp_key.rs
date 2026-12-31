@@ -104,7 +104,9 @@ pub fn kept_key(key: &str, url: &str) -> Result<RemoteMcpTokens, String> {
 /// integration is a hosted server and its way in an API key: `None` for any
 /// other, left to the machine that keeps it. Asked for a thread (`by`), a
 /// plugin still in test is told as one that is not there
-/// ([`crate::remote_mcp_oauth::known_to`]).
+/// ([`crate::remote_mcp_oauth::known_to`]), and so is a profile the thread
+/// does not see ([`crate::reads::thread_sees_integration_profile`]), looked
+/// at in the read that finds it, before anything of its way in is told.
 pub async fn key_target(way: &WayIn, args: &Value, by: Option<&pill_proto::ThreadId>) -> Result<Option<KeyTarget>, Rejected> {
     let Some(integration) = crate::integrations::opt_text(args, "integration_id")?.map(|id| id.to_lowercase()) else { return Ok(None) };
     let Some(entry) = crate::remote_mcp_oauth::known_to(way, by).get(&integration).cloned() else { return Ok(None) };
@@ -112,11 +114,16 @@ pub async fn key_target(way: &WayIn, args: &Value, by: Option<&pill_proto::Threa
         return Ok(None);
     }
     let Some(named) = crate::integrations::opt_text(args, "profile_id")? else { return Err(Rejected::invalid("name the `profile_id`")) };
-    let key = entry.id.clone();
+    let (key, thread) = (entry.id.clone(), by.cloned());
     let (row, at) = way
         .record
         .read(move |store| {
             let Some(row) = store.integration_profiles_of(&key)?.into_iter().find(|p| p.id.as_str() == named || p.slug == named) else { return Ok(None) };
+            if let Some(thread) = &thread {
+                if !crate::reads::thread_sees_integration_profile(store, thread, &row)? {
+                    return Ok(None);
+                }
+            }
             let at = crate::integrations::health::checked_at(store, &row)?;
             Ok(Some((row, at)))
         })
@@ -142,11 +149,17 @@ fn sign_in_key(target: &KeyTarget) -> String {
 /// The owner's setup command `name` for a hosted server's API-key profile,
 /// answered at the hub; `None` for any other profile, left to its machine.
 /// The owner alone (checked by the caller).
-pub async fn setup(way: &WayIn, _actor: &Actor, name: &str, args: &Value) -> Result<Option<Output>, Rejected> {
+pub async fn setup(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Result<Option<Output>, Rejected> {
+    setup_by(way, actor, None, name, args).await
+}
+
+/// [`setup`] for a thread's step run for the owner (`by`), the profile looked
+/// up as the thread sees it ([`key_target`]), or his own screen's (none).
+pub async fn setup_by(way: &WayIn, _actor: &Actor, by: Option<&pill_proto::ThreadId>, name: &str, args: &Value) -> Result<Option<Output>, Rejected> {
     if ![SECRET_SET_COMMAND, SECRET_CLEAR_COMMAND, TEST_COMMAND].contains(&name) {
         return Ok(None);
     }
-    let Some(target) = key_target(way, args, None).await? else { return Ok(None) };
+    let Some(target) = key_target(way, args, by).await? else { return Ok(None) };
     let output = match name {
         SECRET_SET_COMMAND => {
             let Some(Value::Object(given)) = args.get("secrets") else { return Err(Rejected::invalid("`secrets` is an object of each secret's name to its value")) };
@@ -360,7 +373,13 @@ async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
 /// profile: `{ "keys": { <name>: <kept> } }`, never a value; `None` for any
 /// other.
 pub async fn secrets_status(way: &WayIn, args: &Value) -> Result<Option<Value>, String> {
-    let Some(target) = key_target(way, args, None).await.map_err(|why| why.to_string())? else { return Ok(None) };
+    secrets_status_by(way, None, args).await
+}
+
+/// [`secrets_status`] for a thread (`by`), the profile looked up as the
+/// thread sees it ([`key_target`]), or the owner's own screen's (none).
+pub async fn secrets_status_by(way: &WayIn, by: Option<&pill_proto::ThreadId>, args: &Value) -> Result<Option<Value>, String> {
+    let Some(target) = key_target(way, args, by).await.map_err(|why| why.to_string())? else { return Ok(None) };
     let held = store(way).holds(&sign_in_key(&target));
     Ok(Some(json!({ "keys": { target.key.secret.clone(): held } })))
 }

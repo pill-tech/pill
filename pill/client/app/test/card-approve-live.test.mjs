@@ -340,14 +340,14 @@ test("a card's share is answered on the form that ships, over a real hub's /e2e"
           forms.line.down = true;
           try {
             await wide.press("allow_once");
-            await wide.page.waitForSelector(".cs-form > .vf-err:not([hidden])", { timeout: 60_000 });
+            await wide.page.waitForSelector("#cs-password-h:not([hidden])", { timeout: 60_000 });
           } finally {
             forms.line.down = false;
           }
           assert.match(await wide.words(), /No answer from your hub/);
           assert.ok(wide.cutTold() > 0, "its tunnel was cut");
           await wide.page.waitForTimeout(500);
-          const seen = await wide.page.evaluate(`(() => { const b = document.querySelector(".cs-form > .vf-err").getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; })()`);
+          const seen = await wide.page.evaluate(`(() => { const b = document.querySelector("#cs-password-h").getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; })()`);
           assert.ok(seen, `${at}: what went wrong is in view`);
           // As the phone shows it, never at the page's whole height.
           if (OUT) await wide.page.screenshot({ path: join(OUT, `${at}-failed-answer.png`) });

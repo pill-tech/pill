@@ -113,7 +113,7 @@ test("Thread: a settled message reads its block, Edit, Copy and the dictated mar
   assert.equal(t.match(/<Said text=\{meShown\(\)\} mentions=\{\(t\(\) as Extract<Turn, \{ kind: "me" \}>\)\.mentions\} thread=\{props\.id\} messageable=\{messageable\(\)\} files=\{meFiles\(\)\} allowAttached=\{meAttachable\(\)\} allowInline=\{meInline\(\)\} allowDictated=\{meDictatable\(\)\} \/>/g)?.length, 1);
   assert.match(t, /<BriefedWords\s+brief=\{b\(\)\}\s+target=\{briefDeliverable\(meText\(\)\)\}\s+mentions=\{\(t\(\) as Extract<Turn, \{ kind: "me" \}>\)\.mentions\}\s+thread=\{props\.id\}\s+messageable=\{messageable\(\)\}\s+files=\{meFiles\(\)\}\s+allowAttached=\{meAttachable\(\)\}\s+allowInline=\{meInline\(\)\}\s+allowDictated=\{meDictatable\(\)\}/);
   assert.match(t, /allowDictated\?: boolean;\s*onOpen: \(d: BriefDeliverableTarget\) => void;\s*\}\): JSX\.Element \{\s*return \(\s*<>\s*<Show when=\{props\.brief\.words\}>\s*<Said text=\{props\.brief\.words\} mentions=\{props\.mentions\} thread=\{props\.thread\} messageable=\{props\.messageable\} files=\{props\.files\} allowAttached=\{props\.allowAttached\} allowInline=\{props\.allowInline\} allowDictated=\{props\.allowDictated\} \/>/);
-  assert.equal(t.match(/<Said\s/g)?.length, 5, "the settled fallback, BriefedWords', an agent's message, a system row and the bubble drawn as sent: no other Said");
+  assert.equal(t.match(/<Said\s/g)?.length, 6, "the settled fallback, BriefedWords', an agent's message, each of several agents' in one queued row, a system row and the bubble drawn as sent: no other Said");
   // A system row is only ever the hub's or one this thread sent itself, never one a line brought in (#41155): a message
   // with a `via` is the member's side, gated as above, and so is an old one in a channel's or a contact's thread.
   const b = code(src("thread/blocks.ts"));
@@ -130,6 +130,9 @@ test("Thread: a settled message reads its block, Edit, Copy and the dictated mar
   // An agent's message keeps its block only where `thread.send_attached` wrote it (#44299 N6); never its dictation mark.
   assert.match(t, /<Said text=\{props\.turn\.text\} mentions=\{props\.turn\.mentions\} thread=\{props\.thread\} messageable=\{props\.messageable\} allowAttached=\{attachable\(\)\} allowDictated=\{false\} files=\{props\.turn\.files\} filesLast \/>/);
   assert.match(t, /const attachable = \(\) => mayCarryAttached\(props\.turn\);/);
+  // Several agents' in one queued row: each under the same gate, which its row hands on.
+  assert.match(t, /<AgentParts parts=\{several\(\)\}[^>]*? allowAttached=\{attachable\(\)\} /);
+  assert.match(t, /<Said text=\{p\.text\} mentions=\{tags\(i\(\)\)\} thread=\{props\.thread\} messageable=\{props\.messageable\} allowAttached=\{props\.allowAttached\} allowDictated=\{false\} \/>/);
   // A channel's thread: its first message came from its contact, never with a brief.
   assert.match(t, /remoteBriefSeq: str\(\(row\(\)\?\.origin as Row \| undefined\)\?\.kind\) !== "channel" && \(!row\(\)\?\.project \|\| role\(\)\?\.project_role === "hive"\) \? r\.firstMessageSeq : null,/);
 });

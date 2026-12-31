@@ -1,5 +1,5 @@
 // Views and pinned Deliverables on the sidebar (Sidebar Pages S4), their rules with no page: which rows a sidebar draws
-// and in what order, the cap (five, three on a phone) and the open row kept in sight past it, `All views (N)`, a
+// and in what order, every pinned one with no cap, `All views (N)`, a
 // reorder's one command, the actions waiting for their machine's owner, the words a row and an Inbox ask say, and the
 // addresses (`#/view/<slug>`, `#/views`, each in a project too). Also the dock stepping aside on a View and the phone's
 // Home column drawing its list once anything is pinned there.
@@ -68,71 +68,51 @@ test("a sidebar's own rows: pinned, its scope only, Views and Deliverables inter
   assert.equal(M.scopeOf({ project: null }), null);
 });
 
-test("the slot: five rows on the desktop, three on a phone, the open one kept past the fold, All views (N)", () => {
-  assert.equal(M.viewCap(false), 5);
-  assert.equal(M.viewCap(true), 3);
-  assert.equal(M.VIEW_CAP_DESK, 5);
-  assert.equal(M.VIEW_CAP_PHONE, 3);
-  const seven = M.viewsOf(Array.from({ length: 7 }, (_, i) => row(`spg_${i}`, { rank: `00000${i}` })));
-  const desk = M.slotOf(seven, null, 5, null);
-  assert.deepEqual(ids(desk.rows), ["spg_0", "spg_1", "spg_2", "spg_3", "spg_4"]);
-  assert.equal(desk.all, 7, "every row of the scope");
-  const phone = M.slotOf(seven, null, 3, null);
-  assert.deepEqual(ids(phone.rows), ["spg_0", "spg_1", "spg_2"]);
-  assert.equal(phone.all, 7);
-  const open = M.slotOf(seven, null, 3, "spg_6");
-  assert.deepEqual(ids(open.rows), ["spg_0", "spg_1", "spg_6"], "the open row stays in sight past the cap, in the cap's last place");
-  assert.equal(open.all, 7);
-  // The slot keeps its height whichever row is open (#23868): never a row more than the cap, on a desktop or a phone.
-  for (const cap of [3, 5]) {
-    const shut = M.slotOf(seven, null, cap, null).rows.length;
-    for (let i = 0; i < 7; i++) {
-      const at = M.slotOf(seven, null, cap, `spg_${i}`);
-      assert.equal(at.rows.length, shut, `cap ${cap}, spg_${i} open: ${ids(at.rows)}`);
-      assert.ok(ids(at.rows).includes(`spg_${i}`), `cap ${cap}: spg_${i} open is in sight`);
-      assert.equal(at.all, 7);
-    }
+test("the slot: every pinned row in the member's order, however many, and All views (N) for what is hidden or suggested", () => {
+  for (const gone of ["VIEW_CAP_DESK", "VIEW_CAP_PHONE", "viewCap"]) assert.equal(M[gone], undefined, `no cap: ${gone}`);
+  // Past the five a desktop once kept and the three a phone did, up to the most a sidebar's record holds (200).
+  for (const n of [1, 3, 4, 5, 6, 12, 200]) {
+    const many = M.viewsOf(Array.from({ length: n }, (_, i) => row(`spg_${i}`, { rank: String(i).padStart(6, "0") })).reverse());
+    const want = Array.from({ length: n }, (_, i) => `spg_${i}`);
+    assert.deepEqual(ids(M.slotOf(many, null).rows), want, `${n} pinned: a phone's Home draws them all`);
+    assert.equal(M.slotOf(many, null).all, null, `${n} pinned, nothing left out: no All views on a phone's Home`);
+    assert.deepEqual(ids(M.slotOf(many, null, true).rows), want, `${n} pinned: a desktop's Home`);
+    assert.equal(M.slotOf(many, null, true).all, n, "a desktop's or an iPad's Home always keeps it");
+    const mine = many.map((v) => ({ ...v, project: "prj_1" }));
+    assert.deepEqual(M.slotOf(mine, "prj_1", false, true), { rows: M.pinnedIn(mine, "prj_1"), all: null }, `${n} pinned in a project: the rows alone`);
   }
-  const deskOpen = M.slotOf(seven, null, 5, "spg_5");
-  assert.deepEqual(ids(deskOpen.rows), ["spg_0", "spg_1", "spg_2", "spg_3", "spg_5"], "the sixth open on a desktop takes the fifth's place");
-  // Six pinned and a hidden one at the desktop's cap: the sixth open still keeps five rows.
-  const sixHidden = M.viewsOf([...Array.from({ length: 6 }, (_, i) => row(`spg_${i}`, { rank: `00000${i}` })), row("spg_h", { status: "archived" })]);
-  assert.equal(M.slotOf(sixHidden, null, 5, "spg_5").rows.length, 5);
-  assert.equal(M.slotOf(sixHidden, null, 5, "spg_5").all, 7);
-  assert.deepEqual(ids(M.slotOf(seven, null, 3, "spg_1").rows), ["spg_0", "spg_1", "spg_2"], "an open row already shown is not drawn twice");
-  // Under the cap with nothing hidden: no All views row.
+  // Views, Deliverables and Wiki docs interleaved by rank, none left out for its kind.
+  const kinds = M.viewsOf(Array.from({ length: 9 }, (_, i) => row(`spg_${i}`, { project: "prj_1", rank: `00000${i}`, ...(i % 3 === 1 ? { deliverable: `del_${i}` } : i % 3 === 2 ? { wiki_page: `wk_${i}` } : {}) })));
+  assert.deepEqual(ids(M.slotOf(kinds, "prj_1", false, true).rows), Array.from({ length: 9 }, (_, i) => `spg_${i}`));
+  // The slot is never told which View is open, so opening one adds, drops and swaps no row (#23868).
+  assert.equal(M.slotOf.length, 2, "rows and project, then the two ways to keep All views");
+  // Nothing hidden: no All views row.
   const two = M.viewsOf([row("spg_a"), row("spg_b", { rank: "000011" })]);
-  assert.deepEqual(M.slotOf(two, null, 5, null), { rows: M.pinnedIn(two, null), all: null });
-  // Under the cap with a hidden View and a suggestion: All views counts them too.
+  assert.deepEqual(M.slotOf(two, null), { rows: M.pinnedIn(two, null), all: null });
+  // A hidden View and a suggestion: All views counts them too, after every pinned row.
   const some = M.viewsOf([row("spg_a"), row("spg_h", { status: "archived" }), row("spg_d", { status: "draft" })]);
-  assert.equal(M.slotOf(some, null, 5, null).all, 3);
+  assert.equal(M.slotOf(some, null).all, 3);
+  const sevenHidden = M.viewsOf([...Array.from({ length: 7 }, (_, i) => row(`spg_${i}`, { rank: `00000${i}` })), row("spg_h", { status: "archived" })]);
+  assert.equal(M.slotOf(sevenHidden, null).rows.length, 7);
+  assert.equal(M.slotOf(sevenHidden, null).all, 8);
   // Nothing pinned: nothing at all, not even All views for a hidden one.
-  assert.deepEqual(M.slotOf(M.viewsOf([row("spg_h", { status: "archived" })]), null, 5, null), { rows: [], all: null });
+  assert.deepEqual(M.slotOf(M.viewsOf([row("spg_h", { status: "archived" })]), null), { rows: [], all: null });
   // Hive #22269 (P2-4): Home on a desktop or an iPad keeps All views alone for hidden or suggested rows; never empty.
-  assert.deepEqual(M.slotOf(M.viewsOf([row("spg_h", { status: "archived" }), row("spg_d", { status: "draft" })]), null, 5, null, true), { rows: [], all: 2 });
-  assert.deepEqual(M.slotOf([], null, 5, null, true), { rows: [], all: null });
-  // And with some pinned, under the cap: Home on a desktop or an iPad still draws All views (N), its only way there.
-  const three = M.viewsOf([row("spg_a"), row("spg_b"), row("spg_c")]);
-  assert.equal(M.slotOf(three, null, 5, null, true).all, 3);
-  assert.equal(M.slotOf(three, null, 5, null).all, null, "a project's (or the phone's) slot keeps it for when something is left out");
+  assert.deepEqual(M.slotOf(M.viewsOf([row("spg_h", { status: "archived" }), row("spg_d", { status: "draft" })]), null, true), { rows: [], all: 2 });
+  assert.deepEqual(M.slotOf([], null, true), { rows: [], all: null });
   // Another scope's rows never count.
   const mixed = M.viewsOf([row("spg_a"), row("spg_p", { project: "prj_1" }), row("spg_q", { project: "prj_1", status: "archived" })]);
-  assert.equal(M.slotOf(mixed, null, 5, null).all, null);
-  assert.equal(M.slotOf(mixed, "prj_1", 5, null).all, 2);
+  assert.equal(M.slotOf(mixed, null).all, null);
+  assert.equal(M.slotOf(mixed, "prj_1").all, 2);
   // A project's slot (`hiddenAll`, owner 19 Dec 2026: Views left the project's `…` menu): its only way to All views.
-  assert.deepEqual(M.slotOf([], "prj_1", 5, null, false, true), { rows: [], all: null }, "no rows: nothing drawn");
-  assert.deepEqual(M.slotOf(M.viewsOf([row("spg_p")]), "prj_1", 5, null, false, true), { rows: [], all: null }, "another scope's rows: nothing drawn");
+  assert.deepEqual(M.slotOf([], "prj_1", false, true), { rows: [], all: null }, "no rows: nothing drawn");
+  assert.deepEqual(M.slotOf(M.viewsOf([row("spg_p")]), "prj_1", false, true), { rows: [], all: null }, "another scope's rows: nothing drawn");
   const hidden = M.viewsOf([row("spg_h", { project: "prj_1", status: "archived" }), row("spg_d", { project: "prj_1", status: "draft" })]);
-  assert.deepEqual(M.slotOf(hidden, "prj_1", 5, null, false, true), { rows: [], all: 2 }, "hidden or suggested alone: All views (N) alone, never orphaned");
-  assert.deepEqual(M.slotOf(hidden, "prj_1", 5, null), { rows: [], all: null }, "without hiddenAll, as before");
-  const pinned2 = M.viewsOf([row("spg_a", { project: "prj_1" }), row("spg_b", { project: "prj_1", rank: "000011" })]);
-  assert.deepEqual(M.slotOf(pinned2, "prj_1", 5, null, false, true), { rows: M.pinnedIn(pinned2, "prj_1"), all: null }, "pinned under the cap, nothing hidden: the pinned rows alone");
+  assert.deepEqual(M.slotOf(hidden, "prj_1", false, true), { rows: [], all: 2 }, "hidden or suggested alone: All views (N) alone, never orphaned");
+  assert.deepEqual(M.slotOf(hidden, "prj_1"), { rows: [], all: null }, "without hiddenAll, as before");
   const pinnedHidden = M.viewsOf([row("spg_a", { project: "prj_1" }), row("spg_h", { project: "prj_1", status: "archived" })]);
-  assert.deepEqual(ids(M.slotOf(pinnedHidden, "prj_1", 5, null, false, true).rows), ["spg_a"]);
-  assert.equal(M.slotOf(pinnedHidden, "prj_1", 5, null, false, true).all, 2, "pinned and hidden: All views (N)");
-  const four = M.viewsOf(Array.from({ length: 4 }, (_, i) => row(`spg_${i}`, { project: "prj_1", rank: `00000${i}` })));
-  assert.deepEqual(ids(M.slotOf(four, "prj_1", 3, null, false, true).rows), ["spg_0", "spg_1", "spg_2"]);
-  assert.equal(M.slotOf(four, "prj_1", 3, null, false, true).all, 4, "past the cap: All views (N)");
+  assert.deepEqual(ids(M.slotOf(pinnedHidden, "prj_1", false, true).rows), ["spg_a"]);
+  assert.equal(M.slotOf(pinnedHidden, "prj_1", false, true).all, 2, "pinned and hidden: All views (N)");
 });
 
 test("a View by its address, a Deliverable's one pin, the addresses", () => {

@@ -316,12 +316,12 @@ pub(crate) fn materialize(data: &Path) -> Result<PathBuf, String> {
     // one's look and its own `mkdir`, or remove its temporary file as a
     // stray: tried again, and at the last what is there is taken only as
     // shipped, in real folders.
-    let mut made = super::uber_guard::materialize_source_in(data, Some(&folder_name()), FILE, POLICY_SOURCE, WHAT);
+    let mut made = super::uber_guard::materialize_source_in(data, &[&folder_name()], FILE, POLICY_SOURCE, WHAT);
     for _ in 0..3 {
         if made.is_ok() {
             break;
         }
-        made = super::uber_guard::materialize_source_in(data, Some(&folder_name()), FILE, POLICY_SOURCE, WHAT);
+        made = super::uber_guard::materialize_source_in(data, &[&folder_name()], FILE, POLICY_SOURCE, WHAT);
     }
     let file = match made {
         Ok(file) => file,
@@ -998,7 +998,8 @@ mod tests {
         fn a_folder_name_is_one_component() {
             let data = scratch("names");
             for bad in ["", ".", "..", "a/b", "a\\b"] {
-                assert!(super::super::super::uber_guard::materialize_source_in(&data, Some(bad), FILE, POLICY_SOURCE, "x").is_err(), "{bad:?}");
+                assert!(super::super::super::uber_guard::materialize_source_in(&data, &[bad], FILE, POLICY_SOURCE, "x").is_err(), "{bad:?}");
+                assert!(super::super::super::uber_guard::materialize_source_in(&data, &["ok", bad], FILE, POLICY_SOURCE, "x").is_err(), "ok/{bad:?}");
             }
         }
     }

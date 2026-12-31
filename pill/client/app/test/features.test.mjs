@@ -69,7 +69,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "vault_sync_ui", stage: "Stable" },
     { id: "vault_lease", stage: "Stable" },
     { id: "vault_password", stage: "Stable" },
-    { id: "vault_ask_replace_unlock", stage: "Redpill" },
+    { id: "vault_ask_replace_unlock", stage: "Stable" },
     { id: "agent_vault_writes", stage: "Stable" },
     { id: "vault_login_anywhere", stage: "Stable" },
     { id: "disk_retention_ui", stage: "Stable" },
@@ -103,6 +103,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "appearance_customization", stage: "Stable" },
     { id: "ask_dismiss_attachments", stage: "Stable" },
     { id: "update_controls_v2", stage: "Stable" },
+    { id: "notification_channels", stage: "Redpill" },
     { id: "roles_ux_v2", stage: "Stable" },
     { id: "linux_appimage_integration", stage: "Stable" },
     { id: "deliverables_library_v2", stage: "Stable" },
@@ -112,13 +113,15 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "integration_remote_browser_calls", stage: "Stable" },
     { id: "device_last_active", stage: "Stable" },
     { id: "cross_project_settings_propose", stage: "Stable" },
-    { id: "i18n_chinese", stage: "Redpill" },
+    { id: "i18n_chinese", stage: "Stable" },
     { id: "view_references", stage: "Stable" },
     { id: "antigravity_verification", stage: "Stable" },
-    { id: "views_kit_3", stage: "Redpill" },
+    { id: "views_kit_3", stage: "Stable" },
     { id: "asks_notices_ux_v2", stage: "Stable" },
     { id: "vault_card_save", stage: "Stable" },
-    { id: "sandbox_provider_pinned_only", stage: "Redpill" },
+    { id: "sandbox_screens", stage: "Redpill" },
+    { id: "sandbox_provider_pinned_only", stage: "Stable" },
+    { id: "project_overview_v2", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -407,7 +410,7 @@ test("Inbox History: its link, its page and search's entry each wait for the hub
     assert.doesNotMatch(code.replace(/^const drawnAs = .*$/m, ""), /\b(?:s|screen)\.history\b|\)\.history\b/, `${file} reads the address alone`);
   }
   const search = source("search/Search.tsx");
-  assert.match(search, /const screenOffered = \(screen: Screen\): boolean => !terminalAway\(screen\) && \(!\(screen\.kind === "needs" && screen\.history\) \|\| hasFeature\("inbox_history"\)\);/);
+  assert.match(search, /const screenOffered = \(screen: Screen\): boolean => !terminalAway\(screen\) && \(screen\.kind !== "overview" \|\| overviewOffered\(\)\) && \(!\(screen\.kind === "needs" && screen\.history\) \|\| hasFeature\("inbox_history"\)\);/);
   assert.match(search, /screens: SCREENS\.filter\(\(\[, screen\]\) => screenOffered\(screen\)\)\.map\(/, "Go to");
   assert.match(search, /if \(!baseName \|\| !screen \|\| !screenOffered\(screen\)\) return null;/, "Recent");
 });

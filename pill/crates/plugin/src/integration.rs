@@ -2422,6 +2422,16 @@ pub struct ProfileSpec {
     /// call points the tool at another file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_config_file: Option<ProfileSecretConfigFile>,
+    /// A config file of the manifest's own fixed text the hosting machine
+    /// writes for each run alone, its path put after `flag` (Conftest's
+    /// `conftest --config-file <file>`): for a tool that otherwise reads
+    /// the config of the folder it runs in, where a repository's own could
+    /// make it fetch and run something. Nothing of the profile's is in it,
+    /// so it asks for no secret. The flag is one `runtime.blocked_flags`
+    /// keeps from every caller. Never beside `secret_config_file`, and only
+    /// for an audited built-in Pill ships ([`PINNED_CONFIG_FILE_BUILT_IN_ONLY`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_config_file: Option<ProfilePinnedConfigFile>,
     /// `HOME` is the profile's own folder on macOS too, as it always is on
     /// Linux (left out, `false`: macOS keeps the person's own). For a CLI
     /// that keeps state under `~` whatever its XDG folders say (Contabo's
@@ -2446,6 +2456,22 @@ pub struct ProfileSecretConfigFile {
     /// a kept text secret (`{"secret": "client_secret"}`) or a non-secret
     /// field, port or preset (`{"field": "client_id"}`).
     pub entries: BTreeMap<String, SecretConfigSource>,
+}
+
+/// A profile's pinned config file (`profiles.pinned_config_file`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfilePinnedConfigFile {
+    /// The flag its path follows (`--config-file`; `--config-file=` joins
+    /// it).
+    pub flag: String,
+    /// The file's extension (`toml`), which many tools choose their reader
+    /// by.
+    pub extension: String,
+    /// The file's whole text, written as it is: nothing in it is filled in.
+    /// Left out, the file is empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content: String,
 }
 
 /// Where one entry of a secret config file gets its value.
@@ -4675,6 +4701,11 @@ pub const RUN_FOLDER_BUILT_IN_ONLY: &str = "runtime.run_folder is only for audit
 /// `runtime.remote_browser`.
 pub const REMOTE_BROWSER_BUILT_IN_ONLY: &str = "runtime.remote_browser is only for audited built-in packages Pill ships: a custom manifest's program, called from another machine or a sandbox, reaches only the hosts it names";
 
+/// Why a manifest that is no audited built-in may not name
+/// `profiles.pinned_config_file`: its text can steer the program, and nothing
+/// the owner approves a plugin by shows it.
+pub const PINNED_CONFIG_FILE_BUILT_IN_ONLY: &str = "profiles.pinned_config_file is only for audited built-in packages Pill ships: approving a custom manifest does not show the text its program would be given on every run";
+
 /// Why a manifest that is no audited built-in may not name address ranges.
 pub const NETWORK_CIDRS_BUILT_IN_ONLY: &str = "permissions.network_cidrs is only for audited built-in packages Pill ships: a custom manifest names its hosts in permissions.network";
 
@@ -4876,7 +4907,7 @@ pub const SANDBOX_FIELDS: &[&str] = &["active_count", "live_sandboxes", "owning_
 /// What a sandbox provider's `create` may take (`SandboxCapabilities`): the
 /// hub's own `CREATE_OPTIONS` (`crates/hub/src/sandboxes.rs`), held to it by
 /// `tests/schema_validation.rs`.
-pub const SANDBOX_CREATE: &[&str] = &["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral"];
+pub const SANDBOX_CREATE: &[&str] = &["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral", "endpoint_port"];
 
 /// How a place plugin's program starts, from the package's folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -4905,6 +4936,12 @@ pub struct PlaceCapabilities {
     /// How a sandbox created with `inbound` refuses the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_inbound: Option<String>,
+    /// v1.2: its edge reaches only a server that listens on every interface.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bind_all_interfaces: bool,
+    /// v1.4: it takes `endpoint-revoke`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub endpoint_revoke: bool,
 }
 
 /// How a place's sign-in field is kept. No webhook secret.
@@ -6075,6 +6112,14 @@ impl IntegrationManifest {
         Ok(Some(SecretConfigFileSpec { flag: config.flag.clone(), format: config.format, entries }))
     }
 
+    /// The manifest's pinned config file as the hosting machine writes it
+    /// (`profiles.pinned_config_file`): the same for every profile and way
+    /// in. None where the manifest names no file.
+    pub fn pinned_config_file(&self) -> Option<pill_proto::integrations_exec::PinnedConfigFileSpec> {
+        let config = self.profiles.as_ref()?.pinned_config_file.as_ref()?;
+        Some(pill_proto::integrations_exec::PinnedConfigFileSpec { flag: config.flag.clone(), extension: config.extension.clone(), content: config.content.clone() })
+    }
+
     /// The variables non-secret inputs reach the program in, over every
     /// way in: each field's `env` and each port's.
     pub fn field_envs(&self) -> BTreeSet<String> {
@@ -7150,6 +7195,9 @@ impl IntegrationManifest {
         if let Some(config) = &profiles.secret_config_file {
             self.check_secret_config_file(profiles, config, wrong);
         }
+        if let Some(config) = &profiles.pinned_config_file {
+            self.check_pinned_config_file(profiles, config, allow_built_in, wrong);
+        }
         if profiles.isolate_home {
             self.check_isolate_home(profiles, allow_built_in, wrong);
         }
@@ -7225,27 +7273,25 @@ impl IntegrationManifest {
         }
     }
 
-    /// `profiles.secret_config_file`: a `cli`'s run (never an MCP server's:
-    /// the hub hands a `stdio_mcp` one to its machine with no check that it
-    /// writes the file, and a remote one runs no program), its flag one
+    /// The flag a run's own config file follows (`here`:
+    /// `profiles.secret_config_file` or `profiles.pinned_config_file`), and
+    /// what may have one: a `cli`'s run (never an MCP server's: the hub
+    /// hands a `stdio_mcp` one to its machine with no check that it writes
+    /// the file, and a remote one runs no program), its flag one
     /// `runtime.blocked_flags` keeps from every caller at every level and no
     /// other profile flag, bound argument, pinned `runtime.args` or
     /// `runtime.tier_runtime` word or word of an owner's step (by another
     /// spelling too under `runtime.normalize_blocked_flags`, and after `=`
-    /// under `runtime.argparse_clusters`, as the node holds it), and 1 to
-    /// [`pill_proto::integrations_exec::SECRET_CONFIG_ENTRIES_MOST`] flat
-    /// keys, no two the same in any case, at least one of them a text
-    /// secret, every field one the ways in declare and never a secret.
-    fn check_secret_config_file(&self, profiles: &ProfileSpec, config: &ProfileSecretConfigFile, wrong: &mut Vec<String>) {
-        use pill_proto::integrations_exec::{secret_config_flag_token, secret_config_key_check, SECRET_CONFIG_ENTRIES_MOST};
-        let here = "profiles.secret_config_file";
+    /// under `runtime.argparse_clusters`, as the node holds it).
+    fn check_config_file_flag(&self, profiles: &ProfileSpec, here: &str, flag: &str, wrong: &mut Vec<String>) {
+        use pill_proto::integrations_exec::secret_config_flag_token;
         match self.runtime.mode {
             RuntimeMode::Cli => {}
             RuntimeMode::RemoteMcp => wrong.push(format!("{here}: a remote MCP server runs no program to give a file to")),
             RuntimeMode::StdioMcp => wrong.push(format!("{here} is for a cli: a stdio MCP server's machine is not checked to write the file before it is sent one")),
         }
-        check_flag(&format!("{here}.flag"), &config.flag, wrong);
-        match secret_config_flag_token(&config.flag) {
+        check_flag(&format!("{here}.flag"), flag, wrong);
+        match secret_config_flag_token(flag) {
             Err(why) => wrong.push(format!("{here}.flag: {why}")),
             Ok(token) => {
                 let short = !token.starts_with("--");
@@ -7322,6 +7368,40 @@ impl IntegrationManifest {
                 }
             }
         }
+    }
+
+    /// `profiles.pinned_config_file`: an audited built-in's alone, for a
+    /// `cli`'s run and a flag of its own, as
+    /// a secret config file's is ([`Self::check_config_file_flag`]), never
+    /// beside one (a run has one config file), with an extension and a text
+    /// the hosting machine takes.
+    fn check_pinned_config_file(&self, profiles: &ProfileSpec, config: &ProfilePinnedConfigFile, allow_built_in: bool, wrong: &mut Vec<String>) {
+        use pill_proto::integrations_exec::{pinned_config_content_check, pinned_config_extension_check};
+        let here = "profiles.pinned_config_file";
+        if !(allow_built_in && self.built_in && self.tier != IntegrationTier::Custom) {
+            wrong.push(PINNED_CONFIG_FILE_BUILT_IN_ONLY.into());
+        }
+        self.check_config_file_flag(profiles, here, &config.flag, wrong);
+        if profiles.secret_config_file.is_some() {
+            wrong.push(format!("{here} and profiles.secret_config_file: a run has one config file"));
+        }
+        if let Err(why) = pinned_config_extension_check(&config.extension) {
+            wrong.push(format!("{here}.extension: {why}"));
+        }
+        if let Err(why) = pinned_config_content_check(&config.content) {
+            wrong.push(format!("{here}.content: {why}"));
+        }
+    }
+
+    /// `profiles.secret_config_file`: a `cli`'s run and a flag of its own
+    /// ([`Self::check_config_file_flag`]), and 1 to
+    /// [`pill_proto::integrations_exec::SECRET_CONFIG_ENTRIES_MOST`] flat
+    /// keys, no two the same in any case, at least one of them a text
+    /// secret, every field one the ways in declare and never a secret.
+    fn check_secret_config_file(&self, profiles: &ProfileSpec, config: &ProfileSecretConfigFile, wrong: &mut Vec<String>) {
+        use pill_proto::integrations_exec::{secret_config_key_check, SECRET_CONFIG_ENTRIES_MOST};
+        let here = "profiles.secret_config_file";
+        self.check_config_file_flag(profiles, here, &config.flag, wrong);
         if config.entries.is_empty() || config.entries.len() > SECRET_CONFIG_ENTRIES_MOST {
             wrong.push(format!("{here}.entries names {} keys: 1 to {SECRET_CONFIG_ENTRIES_MOST}", config.entries.len()));
         }

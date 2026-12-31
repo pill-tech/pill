@@ -16,10 +16,11 @@ export interface LiveCheck<T> {
 }
 
 /**
- * `fault` names the fault the hub reports now ("" for none, `faultOf`). `ask` sends the check, of the channel as it is
- * then: null when it could not be made. `failed` tells of a check the member asked for that failed.
+ * `fault` names the fault the hub reports now ("" for none, `faultOf`), `foundAt` when it last found it (`faultFoundAt`).
+ * `ask` sends the check, of the channel as it is then: null when it could not be made. `failed` tells of a check the
+ * member asked for that failed.
  */
-export function liveCheck<T extends { ok: boolean }>(p: { fault: Accessor<string>; can: () => boolean; ask: () => Promise<T | null>; failed: () => void }): LiveCheck<T> {
+export function liveCheck<T extends { ok: boolean }>(p: { fault: Accessor<string>; foundAt: Accessor<string>; can: () => boolean; ask: () => Promise<T | null>; failed: () => void }): LiveCheck<T> {
   const [checked, setChecked] = createSignal<T | null>(null, { ownedWrite: true });
   const [checking, setChecking] = createSignal(false, { ownedWrite: true });
   // Beside the signal, which reads as it was until the next flush.
@@ -51,7 +52,7 @@ export function liveCheck<T extends { ok: boolean }>(p: { fault: Accessor<string
     out = false;
     setChecking(false);
     // Passed: over the fault the member asked about, never one they did not. Failed: not once the hub says it is well.
-    if (got && (got.ok ? now && now !== by : of && !now)) return;
+    if (got && (got.ok ? now && now !== by : !now)) return;
     if (got) setChecked(() => got);
     if (!got?.ok && by !== null) p.failed();
   };
@@ -59,6 +60,12 @@ export function liveCheck<T extends { ok: boolean }>(p: { fault: Accessor<string
     // A new fault overtakes any answer, a passed one too; a recovery only one that failed.
     setChecked((was) => (now || !was?.ok ? null : was));
     if (now) void check(true);
+  });
+  createEffect(p.foundAt, (at) => {
+    // The same fault, found again after a check passed: it is not over, and is asked about as a new one is.
+    if (!at || !checked()?.ok) return;
+    setChecked(null);
+    void check(true);
   });
   return { checked, checking, check };
 }

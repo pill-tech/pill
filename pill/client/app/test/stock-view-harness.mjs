@@ -3,7 +3,8 @@
 // a clock the test moves by hand. No browser, no kit: `pill.ui` helpers are stand-ins that record what they were asked
 // (the kit's own tests hold the helpers). What it is for: a View's behaviour against its data (sample or a source,
 // paging, retries, what the page store may and may not override, what a brief carries), as the Findings reference
-// package does in builtin-views-kit2.test.mjs. Every niche package can run its bundle the same way.
+// package does in builtin-views-kit2.test.mjs. Every niche package can run its bundle the same way, kit 2's or kit 3's
+// (stock-view-harness.test.mjs holds the stand-ins to the kit's own names and refusals).
 
 import vm from "node:vm";
 
@@ -130,6 +131,13 @@ class Elem extends Node {
   }
   appendChild(n) {
     this.append(n);
+    return n;
+  }
+  insertBefore(n, at) {
+    if (!at) return this.appendChild(n);
+    const i = this.childNodes.indexOf(at);
+    if (i < 0) throw new Error("insertBefore: not a child of this element");
+    this.append(n, ...this.childNodes.slice(i).filter((c) => c !== n));
     return n;
   }
   prepend(...nodes) {
@@ -314,6 +322,141 @@ export async function settle(turns = 8) {
 }
 
 /**
+ * `pill.ui.ago` (`src/sidebar-pages/ui.ts`): a short time since `at`, `now` being the test's clock's when left out.
+ */
+function agoAt(at, now) {
+  const t = typeof at === "number" ? at : Date.parse(at);
+  if (!Number.isFinite(t) || typeof now !== "number" || !Number.isFinite(now)) return "–";
+  const s = Math.max(0, (now - t) / 1000);
+  const said = (per, unit) => `${Math.floor(s / per)}${unit}`;
+  return s < 60 ? "now" : s < 3600 ? said(60, "m") : s < 86400 ? said(3600, "h") : s < 604800 ? said(86400, "d") : s < 31536000 ? said(604800, "w") : said(31536000, "y");
+}
+
+/**
+ * Kit 3's helpers (`Ui3` in `src/sidebar-pages/ui.ts`) as stand-ins: options the kit refuses are refused in its words;
+ * the rest is kept as `opts`, each `update` merged in, for a test to read and to call (`opts.onSelect("a")`) as a person
+ * would. Nothing is drawn, but for the panels `tabs` shows and hides (`active`: the tab chosen; `pick(id)` presses one of
+ * its tabs), each put back as it was once a tab no longer holds it or the tabs are destroyed.
+ * `groupedList` keeps the `groups` it was last given; `select(id)` presses one of their rows.
+ */
+function kit3StandIns(ui, clock) {
+  const handle = (kept, name, list, more = () => ({})) => (el, first) => {
+    if (!el || !first || typeof first.label !== "string" || !first.label || (list && !Array.isArray(first[list]))) throw new Error(`pill.ui: ${name}(element, { label${list ? `, ${list}` : ""} })`);
+    const h = { el, opts: { ...first }, destroyed: false, update(next) { Object.assign(h.opts, next); }, focus() {}, destroy() { h.destroyed = true; } };
+    Object.assign(h, more(h));
+    kept.push(h);
+    return h;
+  };
+  return {
+    groupedList: handle(ui.groupedLists, "groupedList", "groups", (h) => ({
+      groups: h.opts.groups,
+      selected: h.opts.selected ?? null,
+      update(next) {
+        Object.assign(h.opts, next);
+        h.groups = h.opts.groups;
+        if (next.selected !== undefined) h.selected = next.selected;
+      },
+      select(id) {
+        if (!h.groups.some((g) => g.rows?.some((r) => r.id === id))) throw new Error(`no row ${JSON.stringify(id)} in the list "${h.opts.label}"`);
+        h.selected = id;
+        h.opts.onSelect?.(id);
+      },
+    })),
+    tabs: handle(ui.tabs, "tabs", "tabs", (h) => {
+      const has = (id) => h.opts.tabs.some((t) => t.id === id);
+      /** Each panel held, and whether it was hidden before. */
+      const panels = new Map();
+      const letGo = (p) => {
+        p.hidden = panels.get(p);
+        panels.delete(p);
+      };
+      const show = (id) => {
+        h.active = has(id) ? id : (h.opts.tabs[0]?.id ?? null);
+        const held = new Set();
+        for (const { id: tab, panel } of h.opts.tabs) {
+          if (!panel) continue;
+          held.add(panel);
+          if (!panels.has(panel)) panels.set(panel, panel.hidden);
+          panel.hidden = tab !== h.active;
+        }
+        for (const p of [...panels.keys()]) if (!held.has(p)) letGo(p);
+      };
+      show(h.opts.active);
+      return {
+        update(next) {
+          Object.assign(h.opts, next);
+          show(next.active ?? h.active);
+        },
+        pick(id) {
+          if (!has(id)) throw new Error(`no tab ${JSON.stringify(id)} in the tabs "${h.opts.label}"`);
+          const other = id !== h.active;
+          show(id);
+          if (other) h.opts.onChange?.(id);
+        },
+        destroy() {
+          h.destroyed = true;
+          for (const p of [...panels.keys()]) letGo(p);
+        },
+      };
+    }),
+    splitButton: handle(ui.splitButtons, "splitButton"),
+    checksLedger: handle(ui.checksLedgers, "checksLedger", "checks"),
+    agentActivity: handle(ui.agentActivities, "agentActivity"),
+    patchViewer: handle(ui.patchViewers, "patchViewer", "files", (h) => ({ wentTo: null, goTo(path) { h.wentTo = path; } })),
+    ago: (at, now = clock.now()) => agoAt(at, now),
+  };
+}
+
+/** What the app's `oneLine` (`src/sidebar-pages/bridge.ts`) makes of a hint: one line, with nothing hidden in it. */
+const oneLine = (v) => v.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim().replace(/ {2,}/g, " ");
+
+/**
+ * `pill.menu` as the app takes it (`menuLines` in `src/sidebar-pages/bridge.ts`): a list, or `{ items, anchor }`, `"-"`
+ * for a rule, each item's `danger`, `disabled`, `checked` and `hint`; what the app refuses is refused in its words. Each
+ * is kept in `ui.menus` as `{ items, anchor }`, `anchor` being the element (or box) it opens under, or null. The test's
+ * own `menu(items, anchor)` says which id is chosen; one that is not there, or is disabled, cannot be: that is null.
+ */
+function menuStandIn(ui, choose) {
+  const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  const bad = (what) => {
+    throw Object.assign(new Error(`pill.menu: expected ${what}`), { code: "bad_args" });
+  };
+  const text = (v, what) => (typeof v === "string" && v.length > 0 && v.length <= 80 ? v : bad(what));
+  const lines = (given) => {
+    const out = [];
+    for (const it of given) {
+      if (it === "-") {
+        if (out.length && out[out.length - 1] !== "-") out.push("-");
+        continue;
+      }
+      if (!isObj(it)) bad("menu items as { id, label }");
+      const hint = typeof it.hint === "string" ? Array.from(oneLine(it.hint)).slice(0, 40).join("").trim() : "";
+      out.push({
+        id: text(it.id, "a menu item id"),
+        label: text(it.label, "a menu item label"),
+        ...(it.danger === true ? { danger: true } : {}),
+        ...(it.disabled === true ? { disabled: true } : {}),
+        ...(typeof it.checked === "boolean" ? { checked: it.checked } : {}),
+        ...(hint ? { hint } : {}),
+      });
+    }
+    if (out[out.length - 1] === "-") out.pop();
+    return out.length ? out : bad("a menu with an item to choose");
+  };
+  const under = (a) => (a instanceof Elem ? a : isObj(a) && [a.x, a.y, a.w, a.h].every(Number.isFinite) ? { x: a.x, y: a.y, w: Math.max(0, a.w), h: Math.max(0, a.h) } : null);
+  return async (given) => {
+    const other = isObj(given) ? Object.keys(given).find((k) => k !== "items" && k !== "anchor") : undefined;
+    if (other !== undefined) bad(`{ items } with only \`items\`, \`anchor\` (not \`${other}\`)`);
+    const list = isObj(given) ? given.items : given;
+    const items = lines(Array.isArray(list) && list.length > 0 && list.length <= 40 ? list : bad("a list of 1 to 40 menu items"));
+    const anchor = isObj(given) ? under(given.anchor) : null;
+    ui.menus.push({ items, anchor });
+    const id = (await choose?.(items, anchor)) ?? null;
+    return items.some((i) => i !== "-" && i.id === id && !i.disabled) ? id : null;
+  };
+}
+
+/**
  * Runs a stock View's `index.html` with `pill` (the test's stub) at a frame `width`. Answers its document, its window,
  * the clock, and `ui` (what the kit stand-ins were asked). The bundle's `<style>` is skipped; its one `<script>` runs.
  */
@@ -322,7 +465,7 @@ export async function runBundle(html, pill, { width = 1440, clock = handClock(),
   const markup = html.replace(/<style>[\s\S]*?<\/style>/g, "").replace(/<script>[\s\S]*?<\/script>/g, "");
   parseInto(doc, doc.body, markup);
   const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
-  const ui = { splitPanes: [], filterBars: [], diffs: [], timelines: [] };
+  const ui = { splitPanes: [], filterBars: [], diffs: [], timelines: [], groupedLists: [], tabs: [], splitButtons: [], checksLedgers: [], agentActivities: [], patchViewers: [], menus: [] };
   const kit = {
     filterBar(el, o) {
       const h = { opts: o, update(n) { Object.assign(h.opts, n); }, focus() {}, destroy() {} };
@@ -344,13 +487,14 @@ export async function runBundle(html, pill, { width = 1440, clock = handClock(),
       ui.timelines.push(o);
       return { update() {}, destroy() {} };
     },
+    ...kit3StandIns(ui, clock),
   };
   const win = new Node(null);
   Object.assign(win, {
     document: doc,
     innerWidth: width,
     innerHeight: 900,
-    pill: { ...pill, ui: { ...kit, ...(pill.ui ?? {}) } },
+    pill: { ...pill, menu: menuStandIn(ui, pill.menu), ui: { ...kit, ...(pill.ui ?? {}) } },
     setTimeout: (fn, ms) => clock.set(fn, ms),
     clearTimeout: (id) => clock.clear(id),
     CSS: { escape: (s) => String(s).replace(/["\\]/g, "\\$&") },

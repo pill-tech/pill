@@ -27,7 +27,8 @@
 //!
 //! Both ephemeral keys are fresh for every stream, so each stream has its
 //! own keys (forward secrecy): learning the hub's long-term key later does
-//! not open recorded traffic.
+//! not open recorded traffic. That holds for version 3's early data too, from
+//! a day after the hub made the key it is sealed to (below).
 //!
 //! The relay sees the two ephemeral public keys, the signature and the
 //! sizes and timing of frames. It cannot read, change, reorder, drop
@@ -62,8 +63,49 @@
 //! `PLK2` hello to a `PLK1` one with the same `e_c`, and the hub's signed
 //! version 1 reply is taken (or it closes the stream, as a version 1 hub
 //! would). Never anything weaker than version 1.
+//!
+//! ## Version 3 (`PLK3`)
+//!
+//! Version 2 with the device's first messages in its hello, so the hub's
+//! first answer to them comes with its reply:
+//!
+//! ```text
+//! device → hub   HELLO = HEAD || early
+//!                HEAD  = "PLK3" || 0x01 || e_c || max_fragment (u32 BE) || ts (u64 BE) || id   (57 bytes)
+//! hub → device   REPLY = "PLK3" || 0x02 || e_h || fragment (u32 BE) || taken (u8) || sig       (106 bytes)
+//!
+//! K, id = a short-lived X25519 key of the hub's and its 8-byte name, handed to
+//!         the device on an earlier stream
+//! es    = X25519(e_c, K)
+//! k     = HKDF-SHA256(salt = SHA-256("pill-link/v3/e2e-early" || hub_key || K || HEAD), ikm = es,
+//!                     info = "pill-link/v3 early", 32)
+//! early = AES-256-GCM(k, nonce = 0, aad = HEAD, (len (u32 BE) || message)*)
+//!
+//! th   = SHA-256("pill-link/v3/e2e-transcript" || hub_key || SHA-256(HELLO) || e_h || fragment || taken)
+//! sig  = Ed25519(hub's key, "pill-link/v3/e2e-signature" || th)
+//! ee   = X25519(e_c, e_h)
+//! c2h, h2c, sid as version 2, with "pill-link/v3 …" labels and
+//!      ikm = ee || es when taken is 1, ee when it is 0
+//! ```
+//!
+//! Every frame after the handshake is version 2's, under these keys.
+//!
+//! The hub's early keys ([`EarlyKeys`]) are only ever in its process's memory:
+//! it hands each out for twelve hours, and wipes it twelve hours after that.
+//! Until then, someone who steals it from that memory can read early data
+//! sealed to it, though nothing after. From then on nobody can, whoever holds
+//! the hub's long-term key too.
+//!
+//! Whoever carries early data can send it again while the key lives. The keys
+//! remember each hello read, and none far from the hub's clock is read, so a
+//! hub reads each once. It must still act on nothing there that may not happen
+//! twice. `taken` says, under the signature, whether it was read. A hub that
+//! does not know `id` (it started again, or the key's time is up) says 0 and
+//! goes on: the device says the same again as ordinary frames, and nothing else
+//! is lost.
 
 mod channel;
+mod early;
 mod handshake;
 mod identity;
 
@@ -71,7 +113,13 @@ mod identity;
 mod vectors;
 
 pub use channel::{Event, MessageOpener, MessageSealer, Opener, Sealer, Session, Suite};
-pub use handshake::{Initiator, respond, respond_limited, respond_limited_with_secret, respond_with_secret};
+pub use early::{
+    EARLY_KEY_ID_LEN, EARLY_KEY_TURN, EARLY_WINDOW_MS, EarlyKey, EarlyKeys, MAX_EARLY, MAX_EARLY_MESSAGES,
+};
+pub use handshake::{
+    Initiator, Responded, respond, respond_early, respond_early_with_secret, respond_limited,
+    respond_limited_with_secret, respond_with_secret,
+};
 
 /// The largest sealed frame for fragments of `fragment` bytes.
 pub const fn sealed_len(fragment: usize) -> usize {
@@ -93,6 +141,12 @@ pub const MAGIC_V2: &[u8; 4] = b"PLK2";
 pub const HELLO_V2_LEN: usize = 41;
 /// Length of a version 2 reply.
 pub const REPLY_V2_LEN: usize = 105;
+/// [`MAGIC`] of version 3 (version 2, with early data).
+pub const MAGIC_V3: &[u8; 4] = b"PLK3";
+/// Length of a version 3 hello before its early data.
+pub const HELLO_V3_LEN: usize = 57;
+/// Length of a version 3 reply.
+pub const REPLY_V3_LEN: usize = 106;
 /// The smallest fragment version 2 agrees: version 1's.
 pub const MIN_FRAGMENT: usize = MAX_FRAGMENT;
 /// The largest fragment version 2 agrees: a power of two, so a hub halves it

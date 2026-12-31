@@ -4,7 +4,7 @@
   "publisher": "pill.dev",
   "built_in": true,
   "icon": "icon.svg",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "id": "dev.pill.conftest",
   "name": "Conftest",
   "aliases": ["OPA policy tests", "Open Policy Agent"],
@@ -80,7 +80,11 @@
   "profiles": {
     "multi_profile": false,
     "isolation": "xdg_env",
-    "default_profile": "default"
+    "default_profile": "default",
+    "pinned_config_file": {
+      "flag": "--config-file",
+      "extension": "toml"
+    }
   },
   "auth": {
     "flow": "none"
@@ -94,7 +98,9 @@
     "quick_examples": ["conftest test -p /absolute/path/policy /absolute/path/deploy.yaml", "conftest test -p /absolute/path/policy -o json /absolute/path/k8s/", "conftest verify -p /absolute/path/policy", "conftest parse /absolute/path/Dockerfile"],
     "safety_notes": [
       "pull, push, plugin and test --update fetch or publish policies over the network: blocked, and so is -c/--config-file (another config file).",
-      "Always pass -p /absolute/path/to/policy and absolute file paths: conftest looks for its policy folder and conftest.toml in the working folder, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends, so with no -p it finds no policies, and a repository's own conftest.toml is not read.",
+      "Always pass -p /absolute/path/to/policy and absolute file paths: every Pill run starts in a fresh, empty working folder that is deleted when the call ends, so with no -p it finds no policies.",
+      "A repository's own Conftest config (conftest.toml, .yaml, .json or .env) is never read, so nothing it names is fetched. Before test, read it yourself and pass what it sets as flags: -p, --namespace or --all-namespaces, --fail-on-warn, -o.",
+      "Skipping that can pass a check that should fail: without the repository's namespace, test can check nothing and still exit 0 (0 tests), and without its --fail-on-warn, warnings exit 0. Never report 0 tests as a pass.",
       "fmt and doc write files: Standard only.",
       "A policy may call http.send; review policies from outside the repo before testing with them."
     ]

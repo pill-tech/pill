@@ -14,7 +14,7 @@
 .dla-tool{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:32px;height:var(--u-tap,32px);padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
 /* Pointed at, a step up, only where a pointer hovers; pressed, under a finger or a mouse, that same step, and a tool
    with a face gives a little while it is held (the surface's own grammar, deliverables.css). */
-@media (hover:hover){.dla-tool:hover:not(:disabled,[aria-pressed="true"]){background-color:var(--dlv-over,var(--u-control))}}
+@media (hover:hover){.dla-tool:hover:not(:disabled,[aria-pressed="true"]){--u-wash:transparent;background-color:var(--dlv-over,var(--u-control))}}
 .dla-tool:active:not(:disabled,[aria-pressed="true"]){background-color:var(--dlv-over,var(--u-control))}
 .dla-tool[aria-pressed="true"]{background-color:var(--dlv-on,var(--u-control));color:var(--u-text)}
 .dla-tool:disabled{opacity:.52;cursor:default}
@@ -81,6 +81,16 @@
 .dla-search{display:inline-flex;align-items:center;gap:2px;margin-inline-start:auto;padding-inline-start:8px}
 .dla-search input{width:min(200px,36vw)}
 .dla-filter input{width:min(240px,40vw)}
+/* Windows' High Contrast: a search has an edge inside it, 2px in the selection's colour while it is typed in, and its glyph
+   is the field's own ink. Opted out, a finger's clear border on it (archive.css) stays clear. */
+@media (forced-colors:active){
+  .dla input[type="search"]{forced-color-adjust:none;background-color:Field;color:FieldText;caret-color:FieldText;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)}
+  .dla input[type="search"]:focus-visible{--_fw:2px;--_fl:Highlight}
+  .dla input[type="search"]::placeholder{color:GrayText;opacity:1}
+  .dla-field>.ic{forced-color-adjust:none;color:FieldText}
+  /* The page's zoom, in the system's face whatever it is over and whichever of its parts has the keyboard. */
+  .dla-zoomer::before{background:ButtonFace!important}
+}
 
 /* Inset 16px from a narrow view's edges (a 439px Side Panel, a 390px phone), never edge to edge (`#38144` Step 3). */
 .dla-notice{display:grid;gap:8px;justify-items:start;box-sizing:border-box;width:min(520px,calc(100% - 32px));max-width:520px;margin:32px auto;padding:20px 24px;border-radius:var(--u-r-panel);background:var(--u-panel)}
@@ -210,6 +220,10 @@
   .dla-pdf-page{--textglide-color:Highlight;--textglide-opacity:.35}
   .dla-pdf-page .textLayer ::selection{background:color-mix(in srgb,Highlight 35%,transparent)}
   .dla-words{forced-color-adjust:none;background:color-mix(in srgb,Highlight 35%,transparent)}
+}
+/* And the paper has an edge: its shadow is not drawn, and white stands on white. */
+@media (forced-colors:active){
+  .dla-pdf-page{outline:1px solid CanvasText}
 }
 .dla-pdf-page .textLayer br::selection{background:transparent}
 .dla-pdf-page .textLayer .endOfContent{display:block;position:absolute;inset:100% 0 0;z-index:0;cursor:default;user-select:none}
@@ -443,10 +457,17 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
    and a mark that is both shows both (its plate 4px then, a size up with it, clear of the words). A resolved one's fill
    steps up on the plate and stays a grey. */
 .dla-md-sheet .dla-mk[data-selected]{transform:translateY(-50%) scale(1.25)}
-.dla-md-sheet .dla-mk:focus-visible{--_plate:6px;box-sizing:border-box;min-width:calc(20px + 2*var(--_plate));height:calc(20px + 2*var(--_plate));margin-inline-start:calc(-1*var(--_plate));border:var(--_plate) solid transparent;outline:0;background:linear-gradient(var(--_num,var(--u-button)),var(--_num,var(--u-button))) padding-box,color-mix(in srgb,var(--u-text) 20%,var(--u-ground)) border-box}
-.dla-md-sheet .dla-mk[data-selected]:focus-visible{--_plate:4px}
+.dla-md-sheet .dla-mk:focus-visible{--_plate:6px;--u-clear:6px;box-sizing:border-box;min-width:calc(20px + 2*var(--_plate));height:calc(20px + 2*var(--_plate));margin-inline-start:calc(-1*var(--_plate));border:var(--_plate) solid transparent;outline:0;background:linear-gradient(var(--_num,var(--u-button)),var(--_num,var(--u-button))) padding-box,color-mix(in srgb,var(--u-text) 20%,var(--u-ground)) border-box}
+.dla-md-sheet .dla-mk[data-selected]:focus-visible{--_plate:4px;--u-clear:4px}
 .dla-md-sheet .dla-mk[data-resolved]:focus-visible{--_num:color-mix(in srgb,var(--u-text) 40%,var(--u-ground));color:var(--u-text)}
 @media (pointer:coarse){.dla-md-sheet .dla-mk::before{content:"";position:absolute;inset:calc(50% - var(--_above,22px)) auto calc(50% - var(--_below,22px)) 50%;width:44px;transform:translateX(-50%)}}
+/* Windows' High Contrast: a number is the system's button, resolved or not, its plate clear (it is a border, a thick ring
+   there) and the keyboard's ring 2px off the number itself. `.dla-mk` twice: over the resolved one's own tones, above. */
+@media (forced-colors:active){
+  .dla-md-sheet .dla-mk{forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .dla-md-sheet .dla-mk:is(.dla-mk,[data-resolved]:focus-visible){background:ButtonFace padding-box;color:ButtonText}
+  .dla-md-sheet .dla-mk:focus-visible{outline-offset:calc(2px - var(--u-clear,0px))}
+}
 /* A picture in the document whose note is picked in Notes: the picture itself framed (never its caption), its own
    corners followed, close enough to stay inside the page's gutter on a phone. */
 .dla-md-body .limg-v[data-picked] .limg-b{outline:2px solid var(--u-text);outline-offset:2px}
@@ -613,8 +634,8 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
    neither step moves under the pointer. */
 .dla-zoomer{--_h:min(36px,var(--u-tap,32px));position:relative;isolation:isolate;display:inline-flex;flex:none;align-items:center;gap:0;height:var(--u-tap,32px)}
 .dla-zoomer::before{content:"";position:absolute;z-index:-1;inset:calc((var(--u-tap,32px) - var(--_h)) / 2) 0;border-radius:var(--u-r-pill,999px);background:var(--u-step)}
-.dlv .dla-zoomer>.dlv-tool.is-icon{width:var(--u-tap,32px);min-width:var(--u-tap,32px);height:var(--u-tap,32px);padding:calc((var(--u-tap,32px) - var(--_h)) / 2);background-clip:content-box;border-radius:var(--u-r-pill,999px);background-color:transparent;color:var(--u-text-2)}
-.dla-zoomer-n{min-width:44px;height:var(--u-tap,32px);margin:0;padding:calc((var(--u-tap,32px) - var(--_h)) / 2) 0;border:0;border-radius:var(--u-r-pill,999px);background:none content-box;color:var(--u-text);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap;cursor:pointer}
+.dlv .dla-zoomer>.dlv-tool.is-icon{--u-clear:calc((var(--u-tap,32px) - var(--_h)) / 2);width:var(--u-tap,32px);min-width:var(--u-tap,32px);height:var(--u-tap,32px);padding:calc((var(--u-tap,32px) - var(--_h)) / 2);background-clip:content-box;border-radius:var(--u-r-pill,999px);background-color:transparent;color:var(--u-text-2)}
+.dla-zoomer-n{--u-clear:calc((var(--u-tap,32px) - var(--_h)) / 2);min-width:44px;height:var(--u-tap,32px);margin:0;padding:calc((var(--u-tap,32px) - var(--_h)) / 2) 0;border:0;border-radius:var(--u-r-pill,999px);background:none content-box;color:var(--u-text);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap;cursor:pointer}
 .dla-zoomer-n:disabled{cursor:default}
 .dla-zoomer-n:active:not(:disabled){background-color:var(--dlv-over)}
 .dlv .dla-zoomer>:disabled{opacity:var(--u-dim,.45)}

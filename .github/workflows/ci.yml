@@ -24,6 +24,8 @@
 #   that this run needs passed. The single check a ruleset requires, for
 #   every pull request alike.
 # - rust-node: pill-node's own workspace (pill/crates/node).
+# - hub-stamped: the User-Agent a hub built as a release is
+#   (PILL_BUILD_VERSION) sends, which no other build here can tell.
 # - harness-contracts: zeron-harness's library unit tests, then the
 #   harnesses' pins and session contracts, offline (its harness_contracts
 #   test; harness-smoke.yml is the live half).
@@ -298,6 +300,39 @@ jobs:
           PILL_REQUIRE_MOUNT_TESTS: "1"
         run: cargo test --locked
 
+  # What a hub sends releases.pill.dev and pill.link as its User-Agent is its
+  # release only when PILL_BUILD_VERSION stamped the build, and every other
+  # job builds it unstamped: there it is always pill-hub/0.1.0, and one that
+  # had stopped naming its release would pass. So the real program, stamped,
+  # with and without PILL_HUB_DEMO_SEATS=1
+  # (crates/hub/tests/fleet/outbound_user_agent.rs). A job of its own, as the
+  # stamp builds pill-hub again; an integration test, as pill-hub's unit tests
+  # need more than 16 GB to build (pill/scripts/boat-rust-env.sh).
+  hub-stamped:
+    name: Stamped hub's User-Agent
+    runs-on: ${{ github.event.repository.private && 'boat-large' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: pill
+    env:
+      # As boat-rust-env.sh holds a 16 GB machine to.
+      CARGO_BUILD_JOBS: "2"
+      PILL_BUILD_VERSION: "1.0.1"
+      TEST: outbound_user_agent::a_stamped_hub_names_its_release_unless_run_with_demo_seats
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: bash scripts/ci/setup-rust.sh
+      # A name that matches no test passes too, so it is looked for.
+      - name: The User-Agent it sends
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pill-hub --test fleet -- --exact "$TEST" | tee "$RUNNER_TEMP/hub-stamped.txt"
+          grep -Fqx "test $TEST ... ok" "$RUNNER_TEMP/hub-stamped.txt" || { echo "::error::$TEST did not run and pass"; exit 1; }
+
   # The harnesses' contracts, offline and at no spend: every built-in harness
   # in pill/packaging/harness-pins.json and its pins matching the code's own
   # (crates/harness, pill-node's ANTIGRAVITY_MIN_VERSION), each harness's
@@ -437,7 +472,8 @@ jobs:
       - name: Web app unit tests (no browser)
         run: npm --prefix pill/client/app run test:unit
       # The web app in an iOS or Android app older than it, over
-      # pill/mobile/bridge-contract.json. In src/, where test:unit does not look.
+      # pill/mobile/bridge-contract.json. test:unit runs both too;
+      # here by name, so one that is moved or gone fails.
       - name: Web app in an older mobile app
         working-directory: pill/client/app
         run: |

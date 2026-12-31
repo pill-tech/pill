@@ -45,6 +45,7 @@ import {
   dashboardName,
   declared,
   faultAction,
+  faultFoundAt,
   faultOf,
   featureOf,
   isSelfOnly,
@@ -657,6 +658,7 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
   // `missing`, `invalid` and `conflict`, sent with no secrets as the wizard sends it when it resumes (8.2).
   const { checked, checking, check } = liveCheck<PageCheck>({
     fault: createMemo(() => faultOf(props.c, health())),
+    foundAt: createMemo(() => faultFoundAt(props.c, health())),
     can: () => !!pluginId() && !away(),
     ask: async () => {
       const now = savedHere && savedHere.over === props.c.rev ? savedHere.settings : settings();

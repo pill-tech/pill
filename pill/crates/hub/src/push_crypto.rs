@@ -449,6 +449,7 @@ mod tests {
             sound: Some(NotificationSound::Subtle.wire().into()),
             quick_approve: None,
             quick_reply: Some(QuickReply { channel: crate::in_app::NAME.into(), reply_label: "Reply".into(), placeholder: "Message Robin".into() }),
+            channel: None,
         };
         let plain = fit(&ours, PUSH_ENVELOPE_MOST - ENVELOPE_OVERHEAD).expect("fits uncut");
         assert_eq!(std::str::from_utf8(&plain).unwrap(), text(v, "plaintext"));
@@ -561,6 +562,7 @@ mod tests {
             sound: Some("default".into()),
             quick_approve: None,
             quick_reply: None,
+            channel: None,
         };
         let envelope = seal_notification(&pk, "hub", "dev", &payload).unwrap();
         assert!(envelope.len() <= PUSH_ENVELOPE_MOST, "{}", envelope.len());

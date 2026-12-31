@@ -28,6 +28,7 @@ import { composing } from "../shell/inlineRename";
 import { typingIn } from "../shell/typing";
 import { paneOwnsKey } from "./paneScope";
 import { onPark, whileShown } from "./parked";
+import { besideGone, coverPane, focusInto, keepOpener, openerNow } from "./besideFocus";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/thread";
 import "./thread-lineage.css";
@@ -181,21 +182,7 @@ export function LineageFrame(props: { layout: ThreadLayout; children: JSX.Elemen
   // Over the pane: everything else in the pane is inert while the panel is up.
   // Keyed on a memo (M1): a resize that leaves the panel where it is changes nothing.
   const over = createMemo(() => props.layout.mode() === "over");
-  createEffect(
-    over,
-    (over) => {
-      const pane = box?.parentElement;
-      if (!pane) return;
-      for (const el of pane.children) {
-        if (el === box || el.classList.contains("lnp-scrim")) continue;
-        if (over) el.setAttribute("inert", "");
-        else el.removeAttribute("inert");
-      }
-      return () => {
-        for (const el of pane.children) el.removeAttribute("inert");
-      };
-    },
-  );
+  createEffect(over, (over) => (over && box ? coverPane(box) : undefined));
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || e.defaultPrevented || composing(e) || props.layout.mode() !== "over") return;
     // Two threads side by side (Wave N12): only the pane the Escape is meant for closes its panel.
@@ -262,8 +249,9 @@ export { fileWidth, fileWidthSettled };
 /**
  * The file beside the thread: the thread's one side region (11.2), placed at the pane's end. Its start edge is a
  * separator (`role="separator"`, its width as its value): dragged, or moved 16 at a time with the arrow keys. Under
- * 900px of host it lies over the pane's end with a scrim, and Escape closes it. Closing returns the focus to what
- * opened it. Expanded in place, Escape goes back to the Side Panel.
+ * 900px of host it lies over the pane's end with a scrim, and Escape closes it. Expanded in place, Escape goes back to
+ * the Side Panel. Over the pane or Expanded, the rest of the pane is inert and the focus comes into the file; however it
+ * is closed, the focus goes back to what opened it (`besideFocus.ts`).
  */
 export function FileFrame(props: {
   host: Accessor<number>;
@@ -276,14 +264,29 @@ export function FileFrame(props: {
   onCollapse?: () => void | Promise<void>;
   children: JSX.Element;
 }): JSX.Element {
-  const opener = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+  const opener = typeof document !== "undefined" ? openerNow() : null;
   let box: HTMLDivElement | undefined;
   const width = () => panelWidth(fileWidth(), props.host());
   const m = () => (props.expanded ? "expanded" : fileMode(props.host(), props.phone));
-  const close = async () => {
-    if (!(await props.onClose())) return;
-    queueMicrotask(() => opener?.isConnected && opener.focus({ preventScroll: true }));
-  };
+  // A pane not measured yet (0) says "over" for a moment: on a desktop nothing is taken from the thread for it.
+  const covers = createMemo(() => (m() === "beside" ? false : props.phone || !!props.expanded || props.host() > 0 ? true : null));
+  const covering = () => covers() === true;
+  // Whether it has stood beside the pane: from there on, covering it is a turn (a window narrowed, Expanded), no opening.
+  let stood = false;
+  createEffect(covers, (on) => {
+    if (on === false) stood = true;
+    if (!on || !box) return;
+    focusInto(box, stood);
+    return coverPane(box);
+  });
+  onSettled(() => {
+    const pane = box?.parentElement;
+    if (!pane) return;
+    keepOpener(pane, opener);
+    // Once what was inert is not, and the frame is off the page (or the next file's is on it).
+    return () => queueMicrotask(() => besideGone(pane));
+  });
+  const close = () => props.onClose();
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || e.defaultPrevented || composing(e) || m() === "beside") return;
     if (!paneOwnsKey(box, e)) return;
@@ -445,6 +448,7 @@ export function FileFrame(props: {
       <div
         class="dlp"
         ref={(el: HTMLDivElement) => ((box = el), (dlp = el))}
+        tabindex={covering() ? -1 : undefined}
         data-mode={m()}
         data-dragging={held() !== null ? "" : undefined}
         style={{ width: m() === "expanded" ? "100%" : m() === "over" ? `min(100%, ${width()}px)` : `${width()}px`, "--dl-hold": held() !== null ? `${held()}px` : undefined }}

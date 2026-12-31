@@ -4,7 +4,8 @@
 
 | | |
 |---|---|
-| Upstream | https://github.com/expo/appdrop (folder `packages/appdrop`) |
+| Upstream | https://github.com/expo/appdrop (folder `packages/appdrop`), as npm names it; not public, so the link answers 404 (see [Provenance](#provenance)) |
+| Source read | https://www.npmjs.com/package/appdrop/v/0.14.1 (the published package) |
 | License | `MIT` |
 | Program | `appdrop` (a Node script, `cli.mjs`) |
 | Pinned | `0.14.1` via `npm` (`appdrop`) |
@@ -24,7 +25,9 @@ npm `appdrop@0.14.1`, whose `package.json` names https://github.com/expo/appdrop
 
 Tarball SHA-256 `d11984dda2479f9b6e52d48ded450df25b0e52cacb0da0f1b653289d8bde23bb`, re-computed from the registry download and matched.
 
-That repository is not public: GitHub answers 404 for it (checked 2026-12-29), and npm carries no provenance attestation for this version. What was read is the published package itself, which is plain, unminified JavaScript under the MIT license.
+That repository is not public: GitHub answers 404 for it (checked 2026-12-31), and npm carries no provenance attestation for this version. What was read is the published package itself, which is plain, unminified JavaScript under the MIT license.
+
+The tier stays `open_source_cli`: the program that runs is MIT licensed and its whole source is in the package, where anyone can read it. What is missing is the repository's history and any proof that the package was built from it. `upstream_repo` stays as npm names it: it credits the publisher, and the daily audit asks that repository every time. Revisit both if Expo opens the repository, names another one or changes the license.
 
 The package has **zero npm dependencies**: nine files (`cli.mjs`, `lib.mjs`, `chat.mjs`, `chat-image.mjs`, `android.mjs`, `artifact-types.mjs`, `macos.mjs`, `agent-chat.md`, `README.md`), all read in full. It needs Node 18 or later (`engines.node`).
 

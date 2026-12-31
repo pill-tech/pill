@@ -72,7 +72,7 @@ exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1
     if [ -f "$here/push-fails" ] && [ "${0##*/}" = pill-sandbox-mock ]; then
       echo '{"error":{"code":"unauthorized","message":"the key was refused"}}'; exit 1; fi ;;
   *'pill-node" --version'*) exit 127 ;;
-  *) cat > "$root/$id/secret" ;;
+  *) cat > /dev/null ;;
   esac ;;
 resume) shift; id="$1"; sleep "$(cat "$here/resume-wait" 2>/dev/null || echo 0.2)"; echo "$id" >> "$here/resumes"
   [ -d "$root/$id" ] || gone; echo running > "$root/$id/state"; echo "{\"id\":\"$id\",\"state\":\"running\"}" ;;

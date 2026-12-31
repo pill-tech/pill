@@ -2032,8 +2032,12 @@ fn unasked_on_member(
 /// time or on an event alone (a park on `job.ended:<job>` is due at no
 /// time: `wake_due` does not tell of it). An open one the ledger holds now
 /// is Hive's known, as in [`unasked_on_member`]; a parked one cannot be held
-/// ([`still_held`]), so only a wake or a wait quiets it. A routine that names the item
-/// is no wake: a run leaves a task still owed as it is
+/// ([`still_held`]), so only a wake or a wait quiets it. Nor is one a Hive
+/// thread places now or is about to (`hub::Placers::being_placed`: the
+/// worker its wake opened, or its owner told of it): that thread parks it
+/// again or lets go of it, never a check-in beside it, and left with
+/// nothing to wake it, it is named once that turn ends. A routine that
+/// names the item is no wake: a run leaves a task still owed as it is
 /// (`reduce::routine`). Only items the digest sees (`behind_seen`), with the
 /// ledger's seen holds, and an ask it does not see quiets nothing, so what
 /// it names, or leaves out, hints at nothing hidden.
@@ -2046,10 +2050,16 @@ fn unscheduled_outside(
     behind_seen: &mut BehindSight<'_>,
 ) -> R<Vec<UnscheduledOutside>> {
     let mut items: Vec<Item> = Vec::new();
+    let mut placers = hub::Placers::default();
     for which in ["state = 'open' AND holder_kind = 'outside'", "state = 'later'"] {
         for item in ctx.list::<Item>(&format!("project = ? AND {which} AND IFNULL(waits_open, 0) = 0 AND wake_due IS NULL"), &[Sql::Text(project.to_string())])? {
             let held = ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0);
-            if !held && item.open_waits().next().is_none() && behind_seen.sees(ctx, &item)? && !hub::has_pending_wake(ctx, &item.id)? {
+            if !held
+                && item.open_waits().next().is_none()
+                && behind_seen.sees(ctx, &item)?
+                && !placers.being_placed(ctx, &item)?
+                && !hub::has_pending_wake(ctx, &item.id)?
+            {
                 items.push(item);
             }
         }
@@ -3243,44 +3253,25 @@ impl Laps {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn digest_inner(
-    ctx: &Ctx,
-    project: &Project,
-    since: Option<Revision>,
-    since_at: Option<Millis>,
-    caller: Option<&dyn Fn(&ThreadId) -> bool>,
-    board: Option<&crate::board::ReadGate>,
-    reaches: Option<&dyn Fn(&Reach) -> bool>,
-    sees_routine: Option<&dyn Fn(&Routine) -> bool>,
-    why: Option<WhyTold<'_>>,
-    known_ready: Option<&[Item]>,
-    counted: Option<&HashSet<ItemId>>,
-    filter: Option<&ReadyFilter>,
-    sees_rules: bool,
-) -> R<CheckInDigest> {
-    let id = &project.id;
-    let mut laps = Laps::start();
-    // The role a filter asks for, checked before anything else is read: a
-    // blank one asks for none, and one naming no role in scope is refused
-    // at once.
-    let roles_asked = match filter.and_then(ReadyFilter::role_asked) {
-        Some(asked) => Some(roles_named(ctx, id, &asked)?),
-        None => None,
-    };
-    let mut seen = AskSight::new(id, caller);
-    let mut behind_seen = BehindSight::new(id, caller);
-    // The asks the ledger waits on, as its open asks are: only those seen
-    // (`seen`), one no longer there never. The project's own row keeps
-    // them all (the member's too), for `open_periodic` to prune.
+/// The project's ledger as a digest tells it, its reader's sight its own
+/// (`seen`, `behind_seen`), with the state of each `release_item` it names:
+/// what the whole digest and a read of the ledger alone
+/// ([`ledger_alone`]) both say. Read by key alone: the asks and the items
+/// it names, never a table.
+///
+/// The project's own row keeps them all (the member's too), for
+/// `open_periodic` to count down and prune.
+fn seen_ledger(ctx: &Ctx, project: &Project, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<(CheckInLedger, HashMap<ItemId, ItemState>)> {
     let mut ledger = project.check_in_ledger.clone();
     // One whose time is up, the periodic check-in off, reads as expired
-    // everywhere below.
+    // everywhere.
     for hold in &mut ledger.holds {
         if !crate::check_in_ops::hold_lasts(project, hold, ctx.now) {
             hold.remaining_check_ins = 0;
         }
     }
+    // The asks the ledger waits on, as the digest's open asks are: only
+    // those seen (`seen`), one no longer there never.
     let mut waiting = Vec::with_capacity(ledger.pending_asks.len());
     for pending in std::mem::take(&mut ledger.pending_asks) {
         if let Some(ask) = ctx.get::<Ask>(pending.ask.as_str())? {
@@ -3292,12 +3283,11 @@ fn digest_inner(
     ledger.pending_asks = waiting;
     // The holds the ledger keeps, alike: only those on an item seen
     // (`behind_seen`), one no longer there never, so no unseen item's id,
-    // reason or recheck condition is told. The project's own row keeps
-    // them all (the member's too), for `open_periodic` to count down and
-    // prune. The lists below that a hold keeps an item out of
-    // (`needs_recovery`, `unasked_on_member`, `unscheduled_outside`) read
-    // these seen holds: they name only seen items, and a hold is seen exactly when its item is
-    // (one cache), so hiding a hold never puts its item there.
+    // reason or recheck condition is told. The digest's lists that a hold
+    // keeps an item out of (`needs_recovery`, `unasked_on_member`,
+    // `unscheduled_outside`) read these seen holds: they name only seen
+    // items, and a hold is seen exactly when its item is (one cache), so
+    // hiding a hold never puts its item there.
     // A kept hold names the item whose close ends it (`release_item`) only
     // when that item is seen the same way: one held from the work or the
     // caller is left out, the hold told without it.
@@ -3323,6 +3313,221 @@ fn digest_inner(
         }
     }
     ledger.holds = held;
+    Ok((ledger, release_item_states))
+}
+
+/// The stalled claims a digest names, and how many of all of them failed:
+/// failed claims first (at most [`FAILED_MOST`]), never crowded out by
+/// healthy ones past their own cap ([`STALLED_MOST`]).
+fn kept_stalled(stalled: Vec<StalledClaim>) -> (Vec<StalledClaim>, usize) {
+    let (failed, healthy): (Vec<StalledClaim>, Vec<StalledClaim>) = stalled.into_iter().partition(|s| s.failed);
+    let failed_count = failed.len();
+    (failed.into_iter().take(FAILED_MOST).chain(healthy.into_iter().take(STALLED_MOST)).collect(), failed_count)
+}
+
+/// What is under way, as this reader is told it: for a caller, only what
+/// it sees too, so what is ready, each conflict, the counts of both, each
+/// role's placeable work, the friction and the lanes all say one thing and
+/// none is backed by work kept from it. The hub's own starts weigh
+/// `Busy::of`, whoever reads.
+fn busy_told(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<hub::Busy> {
+    match behind_seen.caller {
+        Some(_) => hub::Busy::seen_by(ctx, project, seen, behind_seen),
+        None => hub::Busy::of(ctx, project),
+    }
+}
+
+/// The bounded roles, each with its free room: the most turns it takes
+/// among the placeable ready items ([`ranked_ready`]).
+fn role_turns(roles: &[RoleRoom]) -> HashMap<RoleId, u32> {
+    roles
+        .iter()
+        .filter(|r| r.at_once.is_some())
+        .filter_map(|r| r.free.map(|free| (r.role.clone(), u32::try_from(free.max(0)).unwrap_or(u32::MAX))))
+        .collect()
+}
+
+/// The ids of the roles a filter asks for ([`roles_named`]): none when it
+/// asks for no role, one naming no role in scope refused.
+fn roles_asked(ctx: &Ctx, project: &ProjectId, filter: &ReadyFilter) -> R<Option<HashSet<RoleId>>> {
+    filter.role_asked().map(|asked| roles_named(ctx, project, &asked)).transpose()
+}
+
+/// How many ready items the digest sees, and how many of them of each kind,
+/// as [`CheckInDigest`]'s fields of the same names say them: of every one,
+/// whatever a [`ReadyFilter`] pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ReadyCounts {
+    pub ready_count: usize,
+    pub ready_actionable_count: usize,
+    pub ready_noted_count: usize,
+    pub ready_held_count: usize,
+    pub ready_conflicted_count: usize,
+}
+
+impl ReadyCounts {
+    fn of(ranked: &[RankedReady]) -> ReadyCounts {
+        let count = |of: fn(&ReadyItem) -> bool| ranked.iter().filter(|r| of(&r.row)).count();
+        ReadyCounts {
+            ready_count: ranked.len(),
+            ready_actionable_count: count(ReadyItem::actionable),
+            ready_noted_count: count(ReadyItem::noted_alone),
+            ready_held_count: count(|row| row.held.is_some()),
+            ready_conflicted_count: count(|row| row.conflict.is_some() || row.overlaps.is_some()),
+        }
+    }
+}
+
+/// The page of the ranked ready items `filter` asks for (`roles_asked`: its
+/// role's ids, [`roles_asked`]), and where it stands among those that match.
+fn paged_ready(
+    ctx: &Ctx,
+    seen: &mut AskSight<'_>,
+    behind_seen: &mut BehindSight<'_>,
+    ranked: Vec<RankedReady>,
+    filter: &ReadyFilter,
+    roles_asked: Option<&HashSet<RoleId>>,
+) -> R<(Vec<ReadyItem>, ReadyPage)> {
+    let matching: Vec<RankedReady> = ranked
+        .into_iter()
+        .filter(|r| !filter.actionable_only || r.row.actionable())
+        .filter(|r| roles_asked.is_none_or(|ids| r.role.as_ref().is_some_and(|role| ids.contains(role))))
+        .collect();
+    let total = matching.len();
+    let offset = usize::try_from(filter.offset.unwrap_or(0)).unwrap_or(usize::MAX);
+    let limit = filter.limit.map_or(READY_MOST, |n| usize::try_from(n.clamp(1, READY_PAGE_MOST)).unwrap_or(READY_MOST));
+    let rows: Vec<RankedReady> = matching.into_iter().skip(offset).take(limit).collect();
+    let page = ReadyPage { ready_total_matching: total, ready_offset: offset, ready_limit: limit, ready_has_more: offset.saturating_add(rows.len()) < total };
+    Ok((kept_ready(ctx, seen, behind_seen, rows)?, page))
+}
+
+// ------------------------------------------------ one section, read alone
+//
+// `project.check_in_state` with a `section`: what the whole digest says of
+// it, worked out by the same functions under the same sight, and none of
+// the rest read. Each is bounded by the digest's own caps.
+
+/// The stalled claims and stuck items, as [`CheckInDigest`]'s fields of the
+/// same names say them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StalledSection {
+    pub stalled_count: usize,
+    pub failed_count: usize,
+    pub stuck_count: usize,
+    pub nudge_after_ms: Millis,
+    pub stalled: Vec<StalledClaim>,
+    pub stuck: Vec<StuckItem>,
+}
+
+/// Each role's room and the lanes, as [`CheckInDigest`]'s fields of the
+/// same names say them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RolesSection {
+    pub free_slots: u32,
+    pub roles: Vec<RoleRoom>,
+    pub lanes: Vec<LaneLoad>,
+}
+
+/// A page of the ready items, where it stands and how many there are, as a
+/// filtered [`CheckInDigest`] says them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ReadySection {
+    #[serde(flatten)]
+    pub counts: ReadyCounts,
+    #[serde(flatten)]
+    pub page: ReadyPage,
+    pub ready: Vec<ReadyItem>,
+}
+
+/// The digest's ledger alone ([`seen_ledger`]): reads by key, no table.
+pub(crate) fn ledger_alone(ctx: &Ctx, project: &Project, caller: Option<&dyn Fn(&ThreadId) -> bool>) -> R<CheckInLedger> {
+    let id = &project.id;
+    Ok(seen_ledger(ctx, project, &mut AskSight::new(id, caller), &mut BehindSight::new(id, caller))?.0)
+}
+
+/// The digest's items to recover alone, and how many there are: those the
+/// ledger holds left out, as there.
+pub(crate) fn needs_recovery_alone(ctx: &Ctx, project: &Project, caller: Option<&dyn Fn(&ThreadId) -> bool>) -> R<(Vec<RecoveryItem>, usize)> {
+    let id = &project.id;
+    let (mut seen, mut behind_seen) = (AskSight::new(id, caller), BehindSight::new(id, caller));
+    let (ledger, _) = seen_ledger(ctx, project, &mut seen, &mut behind_seen)?;
+    needs_recovery(ctx, id, &ledger, &mut seen, &mut behind_seen)
+}
+
+/// The digest's stalled claims and stuck items alone. `why`: why a claim's
+/// thread failed, as the caller is told it ([`WhyTold`]).
+pub(crate) fn stalled_alone(ctx: &Ctx, project: &Project, caller: Option<&dyn Fn(&ThreadId) -> bool>, why: Option<WhyTold<'_>>) -> R<StalledSection> {
+    let id = &project.id;
+    let (mut seen, mut behind_seen) = (AskSight::new(id, caller), BehindSight::new(id, caller));
+    let stalled = stalled(ctx, id, &project.check_in_policy, &mut seen, &mut behind_seen, why)?;
+    let stalled_count = stalled.len();
+    let (stalled, failed_count) = kept_stalled(stalled);
+    let stuck = stuck(ctx, id, &mut seen, &mut behind_seen)?;
+    Ok(StalledSection {
+        stalled_count,
+        failed_count,
+        stuck_count: stuck.len(),
+        nudge_after_ms: crate::check_in_ops::stalled_after(&project.check_in_policy),
+        stalled,
+        stuck: stuck.into_iter().take(STUCK_MOST).collect(),
+    })
+}
+
+/// The digest's role rooms, free slots and lanes alone.
+pub(crate) fn roles_alone(ctx: &Ctx, project: &Project, caller: Option<&dyn Fn(&ThreadId) -> bool>) -> R<RolesSection> {
+    let id = &project.id;
+    let (mut seen, mut behind_seen) = (AskSight::new(id, caller), BehindSight::new(id, caller));
+    let (ledger, _) = seen_ledger(ctx, project, &mut seen, &mut behind_seen)?;
+    let busy = busy_told(ctx, id, &mut seen, &mut behind_seen)?;
+    let roles = role_rooms(ctx, id, &ledger, &busy, &mut behind_seen, &mut Notes::new(project))?;
+    let lanes = lane_loads_of(ctx, project, &busy, Some(&mut behind_seen))?;
+    Ok(RolesSection { free_slots: slots_free(&roles), roles, lanes })
+}
+
+/// The digest's ready items alone, the page `filter` asks for: always
+/// paged, its first [`READY_MOST`] when `filter` asks for nothing.
+pub(crate) fn ready_alone(ctx: &Ctx, project: &Project, caller: Option<&dyn Fn(&ThreadId) -> bool>, filter: &ReadyFilter) -> R<ReadySection> {
+    let id = &project.id;
+    let asked = roles_asked(ctx, id, filter)?;
+    let (mut seen, mut behind_seen) = (AskSight::new(id, caller), BehindSight::new(id, caller));
+    let (ledger, _) = seen_ledger(ctx, project, &mut seen, &mut behind_seen)?;
+    let busy = busy_told(ctx, id, &mut seen, &mut behind_seen)?;
+    let mut notes = Notes::new(project);
+    let roles = role_rooms(ctx, id, &ledger, &busy, &mut behind_seen, &mut notes)?;
+    let ranked = ranked_ready(ctx, id, &ledger, &mut behind_seen, &mut notes, &busy, None, &role_turns(&roles))?;
+    let counts = ReadyCounts::of(&ranked);
+    let (ready, page) = paged_ready(ctx, &mut seen, &mut behind_seen, ranked, filter, asked.as_ref())?;
+    Ok(ReadySection { counts, page, ready })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn digest_inner(
+    ctx: &Ctx,
+    project: &Project,
+    since: Option<Revision>,
+    since_at: Option<Millis>,
+    caller: Option<&dyn Fn(&ThreadId) -> bool>,
+    board: Option<&crate::board::ReadGate>,
+    reaches: Option<&dyn Fn(&Reach) -> bool>,
+    sees_routine: Option<&dyn Fn(&Routine) -> bool>,
+    why: Option<WhyTold<'_>>,
+    known_ready: Option<&[Item]>,
+    counted: Option<&HashSet<ItemId>>,
+    filter: Option<&ReadyFilter>,
+    sees_rules: bool,
+) -> R<CheckInDigest> {
+    let id = &project.id;
+    let mut laps = Laps::start();
+    // The role a filter asks for, checked before anything else is read: a
+    // blank one asks for none, and one naming no role in scope is refused
+    // at once.
+    let roles_asked = match filter {
+        Some(filter) => roles_asked(ctx, id, filter)?,
+        None => None,
+    };
+    let mut seen = AskSight::new(id, caller);
+    let mut behind_seen = BehindSight::new(id, caller);
+    let (ledger, release_item_states) = seen_ledger(ctx, project, &mut seen, &mut behind_seen)?;
     laps.end("ledger");
     let open = project_open_asks(ctx, id)?;
     let (asks_for_hive, member_asks, asked_items) = open_asks(ctx, &open, &mut seen)?;
@@ -3341,10 +3546,7 @@ fn digest_inner(
     let policy = &project.check_in_policy;
     let nudge_after_ms = crate::check_in_ops::stalled_after(policy);
     let (stalled_governed, stalled_longest) = stalled_governed(&stalled, nudge_after_ms);
-    let failed_count = stalled.iter().filter(|s| s.failed).count();
-    // Failed claims first, never crowded out by healthy ones past their cap.
-    let (failed, healthy): (Vec<StalledClaim>, Vec<StalledClaim>) = stalled.into_iter().partition(|s| s.failed);
-    let stalled: Vec<StalledClaim> = failed.into_iter().take(FAILED_MOST).chain(healthy.into_iter().take(STALLED_MOST)).collect();
+    let (stalled, failed_count) = kept_stalled(stalled);
     let stuck = stuck(ctx, id, &mut seen, &mut behind_seen)?;
     let (needs_recovery, needs_recovery_count) = needs_recovery(ctx, id, &ledger, &mut seen, &mut behind_seen)?;
     laps.end("recovery");
@@ -3352,15 +3554,7 @@ fn digest_inner(
     let stale_days = project.check_in_policy.stale_days();
     let stale = stale(ctx, id, stale_days, &mut behind_seen)?;
     laps.end("due");
-    // What is under way, as this reader is told it: for a caller, only what
-    // it sees too, so what is ready, each conflict, the counts of both,
-    // each role's placeable work, the friction and the lanes all say one
-    // thing and none is backed by work kept from it. The hub's own starts
-    // weigh `Busy::of`, whoever reads.
-    let busy = match caller {
-        Some(_) => hub::Busy::seen_by(ctx, id, &mut seen, &mut behind_seen)?,
-        None => hub::Busy::of(ctx, id)?,
-    };
+    let busy = busy_told(ctx, id, &mut seen, &mut behind_seen)?;
     laps.end("busy");
     // Each role's room, read once: the free slots are its bounded roles'
     // free room summed, as [`free_slots`] counts them, and the bounded
@@ -3370,19 +3564,11 @@ fn digest_inner(
     let roles = role_rooms(ctx, id, &ledger, &busy, &mut behind_seen, &mut notes)?;
     laps.end("roles");
     let free_slots = slots_free(&roles);
-    let turns: HashMap<RoleId, u32> = roles
-        .iter()
-        .filter(|r| r.at_once.is_some())
-        .filter_map(|r| r.free.map(|free| (r.role.clone(), u32::try_from(free.max(0)).unwrap_or(u32::MAX))))
-        .collect();
+    let turns = role_turns(&roles);
     // Each ready item's `held` from the seen holds alone (`ledger`).
     let ranked = ranked_ready(ctx, id, &ledger, &mut behind_seen, &mut notes, &busy, known_ready, &turns)?;
     laps.end("ready");
-    let ready_count = ranked.len();
-    let ready_actionable_count = ranked.iter().filter(|r| r.row.actionable()).count();
-    let ready_noted_count = ranked.iter().filter(|r| r.row.noted_alone()).count();
-    let ready_held_count = ranked.iter().filter(|r| r.row.held.is_some()).count();
-    let ready_conflicted_count = ranked.iter().filter(|r| r.row.conflict.is_some() || r.row.overlaps.is_some()).count();
+    let ReadyCounts { ready_count, ready_actionable_count, ready_noted_count, ready_held_count, ready_conflicted_count } = ReadyCounts::of(&ranked);
     let board_gate = board;
     let board = match board_gate {
         Some(gate) => board_depth(ctx, id, gate)?,
@@ -3407,17 +3593,8 @@ fn digest_inner(
     let (ready, ready_page) = match filter {
         None => (kept_ready(ctx, &mut seen, &mut behind_seen, ranked.into_iter().take(READY_MOST).collect())?, None),
         Some(filter) => {
-            let matching: Vec<RankedReady> = ranked
-                .into_iter()
-                .filter(|r| !filter.actionable_only || r.row.actionable())
-                .filter(|r| roles_asked.as_ref().is_none_or(|ids| r.role.as_ref().is_some_and(|role| ids.contains(role))))
-                .collect();
-            let total = matching.len();
-            let offset = usize::try_from(filter.offset.unwrap_or(0)).unwrap_or(usize::MAX);
-            let limit = filter.limit.map_or(READY_MOST, |n| usize::try_from(n.clamp(1, READY_PAGE_MOST)).unwrap_or(READY_MOST));
-            let rows: Vec<RankedReady> = matching.into_iter().skip(offset).take(limit).collect();
-            let page = ReadyPage { ready_total_matching: total, ready_offset: offset, ready_limit: limit, ready_has_more: offset.saturating_add(rows.len()) < total };
-            (kept_ready(ctx, &mut seen, &mut behind_seen, rows)?, Some(page))
+            let (ready, page) = paged_ready(ctx, &mut seen, &mut behind_seen, ranked, filter, roles_asked.as_ref())?;
+            (ready, Some(page))
         }
     };
     let failed = failed_routines(ctx, id, since_at, &mut seen, &mut behind_seen, sees_routine, why)?;
@@ -4415,12 +4592,15 @@ pub(crate) struct Line {
     tail: Option<String>,
     /// The entries [`fit_lines`] keeps while another line can give one up.
     floor: usize,
+    /// Its entries said shorter, one for each: what a digest held to few
+    /// bytes says of them before it gives any up ([`give_up`]).
+    compact: Option<Vec<String>>,
 }
 
 impl Line {
     pub(crate) fn of(label: impl Into<std::borrow::Cow<'static, str>>, entries: Vec<String>, total: usize) -> Line {
         let more = total.saturating_sub(entries.len());
-        Line { label: label.into(), entries, more, tail: None, floor: 0 }
+        Line { label: label.into(), entries, more, tail: None, floor: 0, compact: None }
     }
 
     /// This line, its first `floor` entries given up only once no other
@@ -4428,6 +4608,21 @@ impl Line {
     pub(crate) fn with_floor(mut self, floor: usize) -> Line {
         self.floor = floor;
         self
+    }
+
+    /// This line, its entries said as `compact` (one for each) before any
+    /// is given up, where the digest is held to few bytes ([`give_up`]).
+    fn with_compact(mut self, compact: Vec<String>) -> Line {
+        debug_assert_eq!(compact.len(), self.entries.len());
+        self.compact = Some(compact);
+        self
+    }
+
+    /// Gives up its last entry, counted in its `+N more`.
+    fn drop_last(&mut self) {
+        if self.entries.pop().is_some() {
+            self.more += 1;
+        }
     }
 
     fn render(&self) -> String {
@@ -4480,7 +4675,9 @@ pub fn with_hub_lines(digest: &CheckInDigest, lines: &[&str]) -> String {
 /// So small an answer never gives up the last entry of a section a Hive
 /// acts on ([`PROTECTED_LAST`]: a claim to recover, an ask to refresh, a
 /// ready item, a hold) while one that only informs it (its last check-ins,
-/// its playbooks, the board's posts) still has an entry to give.
+/// its playbooks, the board's posts) still has an entry to give. Nor does
+/// it cut the roles' room while one of [`BEFORE_ROLES`] has any, and then it
+/// says each role's free slots alone before it leaves one out.
 pub fn render_within(digest: &CheckInDigest, lines: &[&str], most: usize) -> String {
     render_hub_lines(digest, lines, most.min(DIGEST_MOST_BYTES), true)
 }
@@ -4523,6 +4720,19 @@ const PROTECTED_LAST: &[&str] = &[
     HELD_LABEL,
 ];
 
+/// The digest's line of each role's room.
+const ROLES_LABEL: &str = "Roles";
+const BOARD_LABEL: &str = "Board";
+const PLAYBOOKS_LABEL: &str = "Playbooks";
+const EFFICIENCY_MARKS_LABEL: &str = "Efficiency marks";
+const LAST_CHECK_INS_LABEL: &str = "Last check-ins, newest first";
+
+/// The sections that only inform a Hive, each of whose entries
+/// [`render_within`] gives up before it cuts the roles' room
+/// ([`ROLES_LABEL`]): where there is room to place work is acted on. The
+/// roles themselves come after every section of [`PROTECTED_LAST`].
+const BEFORE_ROLES: &[&str] = &[PLAYBOOKS_LABEL, ACTIVE_OUTCOMES_LABEL, BOARD_ACTIVITY_LABEL, EFFICIENCY_MARKS_LABEL, LAST_CHECK_INS_LABEL, BOARD_LABEL];
+
 fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect_last: bool) -> String {
     let head = DIGEST_HEAD.to_owned();
     let mut lines: Vec<Line> = Vec::new();
@@ -4535,8 +4745,17 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             _ => format!("{} {}/unlimited, {}", r.name, r.active, ready_of(r)),
         })
         .collect();
+    // Held to few bytes, each role's free slots alone.
+    let room: Vec<String> = digest
+        .roles
+        .iter()
+        .map(|r| match (r.at_once, r.free) {
+            (Some(_), Some(free)) => format!("{} {free} free", r.name),
+            _ => format!("{} unlimited", r.name),
+        })
+        .collect();
     let total = roles.len();
-    let mut line = Line::of("Roles", roles, total);
+    let mut line = Line::of(ROLES_LABEL, roles, total).with_compact(room);
     line.tail = Some(format!(". Free slots: {}", digest.free_slots));
     lines.push(line);
 
@@ -4544,7 +4763,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
     let mut board = vec![format!("tasks {} open, {} claimed, {} blocked", b.open, b.claimed, b.blocked), format!("{} live leases", b.leases)];
     board.extend(b.ready_threads.iter().map(|(path, n)| format!("`{path}` {n} status=ready")));
     let total = board.len();
-    lines.push(Line::of("Board", board, total));
+    lines.push(Line::of(BOARD_LABEL, board, total));
 
     match &digest.delta {
         Some(d) => {
@@ -4838,7 +5057,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
     // Said only when the project keeps playbooks of its own: 0 B otherwise.
     if digest.playbooks_count > 0 {
         let playbooks = digest.playbooks.iter().map(playbook_entry).collect();
-        lines.push(Line::of("Playbooks", playbooks, digest.playbooks_count));
+        lines.push(Line::of(PLAYBOOKS_LABEL, playbooks, digest.playbooks_count));
     }
     // Said whole or not at all, right after Playbooks: its label says no
     // `wiki_read` is needed, so it is never cut to `+N more`. Placed below
@@ -4916,7 +5135,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
         let marks: Vec<String> = active.chain(refused.iter().take(DECLINED_MARKS_SHOWN).map(|m| format!("{} (declined)", m.key))).collect();
         let total = marks.len() + refused.len().saturating_sub(DECLINED_MARKS_SHOWN);
         if total > 0 {
-            lines.push(Line::of("Efficiency marks", marks, total));
+            lines.push(Line::of(EFFICIENCY_MARKS_LABEL, marks, total));
         }
     }
     if !digest.scorecards.is_empty() {
@@ -4941,7 +5160,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
                 )
             })
             .collect();
-        lines.push(Line::of("Last check-ins, newest first", cards, digest.scorecards.len()));
+        lines.push(Line::of(LAST_CHECK_INS_LABEL, cards, digest.scorecards.len()));
     }
 
     // A Horizon check is said last, never cut for the sections: 0 B on any
@@ -5003,7 +5222,8 @@ pub(crate) fn fit_lines(head: &str, lines: Vec<Line>, last: Option<&str>, most: 
 }
 
 /// [`fit_lines`], where a line labeled in `keep_last` gives up its last
-/// entry only once no other line has one to give.
+/// entry only once no other line has one to give, and, when any is, the
+/// roles' room is cut only as [`give_up`] says.
 fn fit_lines_keeping(head: &str, mut lines: Vec<Line>, last: Option<&str>, most: usize, keep_last: &[&str]) -> String {
     let size = |lines: &[Line]| lines_size(head, lines, last);
     let kept = |l: &Line| l.entries.len() == 1 && keep_last.contains(&l.label.as_ref());
@@ -5012,9 +5232,11 @@ fn fit_lines_keeping(head: &str, mut lines: Vec<Line>, last: Option<&str>, most:
         let open = |l: &Line| !l.entries.is_empty() && (!gives || !kept(l));
         let longest_of = |pick: &dyn Fn(&Line) -> bool| lines.iter().enumerate().filter(|(_, l)| pick(l)).max_by_key(|(_, l)| l.render().len()).map(|(at, _)| at);
         let Some(at) = longest_of(&|l: &Line| open(l) && l.entries.len() > l.floor).or_else(|| longest_of(&open)) else { break };
-        let longest = &mut lines[at];
-        longest.entries.pop();
-        longest.more += 1;
+        if keep_last.is_empty() {
+            lines[at].drop_last();
+        } else {
+            give_up(&mut lines, at);
+        }
     }
     let mut text = head.to_owned();
     for line in &lines {
@@ -5034,6 +5256,25 @@ fn fit_lines_keeping(head: &str, mut lines: Vec<Line>, last: Option<&str>, most:
         text.truncate(end);
     }
     text
+}
+
+/// The line at `at` gives something up, in a digest held to few bytes: its
+/// last entry, but for the roles' room ([`ROLES_LABEL`]). In its stead the
+/// longest of [`BEFORE_ROLES`] with an entry left gives up its last; with
+/// none, the roles are said shorter ([`Line::compact`]); then they too give
+/// up their last.
+fn give_up(lines: &mut [Line], at: usize) {
+    if lines[at].label != ROLES_LABEL {
+        return lines[at].drop_last();
+    }
+    let informs = lines.iter().enumerate().filter(|(_, l)| !l.entries.is_empty() && BEFORE_ROLES.contains(&l.label.as_ref())).max_by_key(|(_, l)| l.render().len()).map(|(at, _)| at);
+    if let Some(informs) = informs {
+        return lines[informs].drop_last();
+    }
+    match lines[at].compact.take() {
+        Some(compact) => lines[at].entries = compact,
+        None => lines[at].drop_last(),
+    }
 }
 
 /// A length of time in its two largest units: `3d4h`, `5h12m`, `3m10s`, `40s`.
@@ -6062,6 +6303,51 @@ mod tests {
             spent |= bare > 0;
         }
         assert!(squeezed && spent, "both ends of the squeeze are reached");
+    }
+
+    /// Held to few bytes, the roles' room is cut only once nothing that
+    /// merely informs has an entry left, first to each role's free slots
+    /// alone and only then to `+N more`; and none of it is kept at the cost
+    /// of the last entry of a section a Hive acts on.
+    #[test]
+    fn the_roles_room_gives_way_after_what_informs_and_before_what_is_acted_on() {
+        use super::{fit_lines, fit_lines_keeping, Line, BEFORE_ROLES, PROTECTED_LAST, ROLES_LABEL};
+        assert!(BEFORE_ROLES.iter().all(|label| !PROTECTED_LAST.contains(label)) && !PROTECTED_LAST.contains(&ROLES_LABEL));
+        let lines = || {
+            let full = (0..8).map(|n| format!("role-{n} 4/15 (11 free), 3 ready (2 actionable)")).collect();
+            let mut roles = Line::of(ROLES_LABEL, full, 8).with_compact((0..8).map(|n| format!("role-{n} 11 free")).collect());
+            roles.tail = Some(". Free slots: 88".to_owned());
+            let told = BEFORE_ROLES.iter().map(|label| Line::of(*label, (0..4).map(|n| format!("told {n}")).collect(), 4));
+            let acted = PROTECTED_LAST.iter().map(|label| Line::of(*label, vec![format!("act {}", "x".repeat(60)), "act too".to_owned()], 2));
+            std::iter::once(roles).chain(told).chain(acted).collect::<Vec<_>>()
+        };
+        let whole = fit_lines_keeping("Head", lines(), None, usize::MAX, PROTECTED_LAST);
+        let (mut full, mut compact, mut cut, mut gone) = (false, false, false, false);
+        for most in (400..whole.len()).rev() {
+            let text = fit_lines_keeping("Head", lines(), None, most, PROTECTED_LAST);
+            assert!(text.len() <= most, "{} B in {most}", text.len());
+            let roles = text.lines().find(|l| l.starts_with("  Roles: ")).unwrap();
+            let named = roles.matches("role-").count();
+            let told = text.matches("told ").count();
+            if named == 8 && roles.contains("4/15") {
+                full = true;
+                assert!(!roles.contains(" more"), "{roles}");
+            } else {
+                assert_eq!(told, 0, "cut beside {told} informational entries at {most} B: {text}");
+                assert!(!roles.contains("4/15"), "each said short before one is left out: {roles}");
+                compact |= named == 8;
+                cut |= (1..8).contains(&named);
+                gone |= named == 0;
+            }
+            assert!(named == 8 || roles.contains(&format!("+{} more", 8 - named)), "{roles}");
+            let bare = PROTECTED_LAST.iter().filter(|label| text.contains(&format!("  {label}: +"))).count();
+            assert!(bare == 0 || named == 0, "{bare} actionable sections name nothing beside {named} roles at {most} B: {text}");
+        }
+        assert!(full && compact && cut && gone, "every step of the squeeze is reached: {full} {compact} {cut} {gone}");
+        // A digest with its whole room (a check-in's own) keeps to the
+        // longest line's turn, never said short.
+        let text = fit_lines("Head", lines(), None, whole.len() - 200);
+        assert!(text.contains("role-0 4/15") && text.contains("told 3"), "{text}");
     }
 
     /// As reported live on `1.0.2-redpill.3`: one item to recover, one
@@ -7413,7 +7699,7 @@ mod digest_read_tests {
 
     use pill_proto::command::{Command, Envelope};
     use pill_proto::reads::CheckInStateArgs;
-    use pill_proto::{Actor, ItemId, Output, ProjectId, ProjectRole, Role, Scope};
+    use pill_proto::{Actor, ItemId, Output, ProjectId, ProjectRole, Role, Scope, ThreadId};
     use rusqlite::{ffi, Connection};
     use serde_json::json;
 
@@ -7581,6 +7867,61 @@ mod digest_read_tests {
         let waits = "EXISTS (SELECT 1 FROM json_each(body, '$.waits_on') w WHERE json_extract(w.value, '$.on.kind') = 'hold')";
         assert_eq!(count(&format!("SELECT COUNT(*) FROM r_item WHERE {waits}")), 2, "the premise: two items wait on the hold");
         assert_eq!(count(&format!("SELECT COUNT(*) FROM r_item WHERE {waits} AND ({}) = 1", crate::schema::ITEM_HOLD_WAITS)), 2, "each is on the index");
+    }
+
+    /// The ledger read alone looks up what it names by key: no table
+    /// scanned, and none of the project's items, asks or threads listed.
+    /// Its ledger takes every way there: an ask raised by a thread about an
+    /// item it owes, a hold on that item, and one its close releases; and
+    /// so for a caller who does not see that thread, told of none of them.
+    #[test]
+    fn the_ledger_alone_is_read_by_key() {
+        let (mut store, project, ready) = scene();
+        let owner = Actor::Member { member: store.all::<pill_proto::Member>().unwrap().remove(0).id };
+        let mut sent = 0;
+        let mut did = |store: &mut SqliteStore, actor: &Actor, name: &str, args: serde_json::Value| -> Output {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
+            store.apply(&Envelope::new(format!("ledger{sent}"), actor.clone(), command), 3_000).unwrap_or_else(|e| panic!("{name}: {e:?}")).output
+        };
+        let Output::Created { row: desk } = did(&mut store, &owner, "thread.create", json!({ "project": project, "title": "Proofs desk" })) else { panic!("no thread made") };
+        let desk: ThreadId = desk.id.parse().unwrap();
+        let Output::Filed { item: owed, .. } = did(&mut store, &owner, "item.file", json!({ "thread": desk, "title": "Check the proofs", "auto_dispatch": false })) else { panic!("no item filed") };
+        let mut part = pill_proto::PartKind::Approve.example();
+        part["id"] = "p1".into();
+        let Output::Raised { ask } = did(&mut store, &Actor::Thread { thread: desk.clone() }, "ask.raise", json!({ "thread": desk, "item": owed, "title": "Print them?", "parts": [part], "context": "A thread asks so its work can go on: this ask is a test fixture." })) else { panic!("no ask raised") };
+        did(&mut store, &owner, "project.set_check_in_ledger", json!({
+            "project": project, "commitments": ["Ship the kit by Friday"], "pending_asks": [{ "ask": ask.id }],
+            "upsert_holds": [
+                { "item": ready, "reason": "the proofs first", "recheck_condition": "the proofs are back", "release_item": owed },
+                { "item": owed, "reason": "the paper is late", "recheck_condition": "the paper is here" },
+            ],
+        }));
+        let (digest, whole) = read(&store, &project);
+        let everyone = |_: &ThreadId| true;
+        let blind = |thread: &ThreadId| *thread != desk;
+        type Caller<'a> = Option<&'a dyn Fn(&ThreadId) -> bool>;
+        let callers: [(Caller<'_>, bool); 3] = [(None, true), (Some(&everyone), true), (Some(&blind), false)];
+        for (caller, sees) in callers {
+            ran(store.test_conn());
+            let ledger = store.check_in_ledger_filtered(&project, 100_000_000, caller).unwrap();
+            let ran = ran(store.test_conn());
+            let holds: Vec<_> = ledger.holds.iter().map(|hold| (&hold.item, hold.release_item.as_ref())).collect();
+            if sees {
+                assert_eq!((holds, ledger.pending_asks.len(), &ledger), (vec![(&ready, Some(&owed)), (&owed, None)], 1, &digest.ledger));
+            } else {
+                assert_eq!((holds, ledger.pending_asks.len(), ledger.commitments.len()), (vec![(&ready, None)], 0, 1), "what the desk owes and asks is not told");
+            }
+            assert!(ran.len() * 4 < whole.len(), "{} statements, the whole digest {}", ran.len(), whole.len());
+            for table in ["r_item", "r_ask", "r_thread"] {
+                assert!(ran.keys().any(|sql| sql.contains(&format!("FROM {table} "))), "the premise: {table} is read, {ran:?}");
+            }
+            for sql in ran.keys() {
+                assert!(scans(store.test_conn(), sql).is_empty(), "{sql}");
+                let listed = ["r_item", "r_ask", "r_thread"].iter().any(|table| sql.contains(&format!("FROM {table} "))) && !sql.contains("id = ?");
+                assert!(!listed, "a list is read: {sql}");
+            }
+        }
     }
 
     #[test]

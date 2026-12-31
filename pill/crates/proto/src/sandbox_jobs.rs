@@ -5,8 +5,8 @@
 //! machine. The hub makes the sandbox, sends it the thread's folder, runs
 //! the command there, reads what it prints into the job's output and
 //! destroys the sandbox when the job ends, unless it is kept. A job names
-//! its provider, or runs on the workspace's provider for heavy jobs
-//! (`use_for_heavy_jobs`).
+//! its provider, or the ones it may run on in order (`providers`), or runs
+//! on the workspace's provider for heavy jobs (`use_for_heavy_jobs`).
 //!
 //! Plain data and pure checks: the record checks a job's sandbox when it
 //! takes it, the hub runs it (`hub::jobs`, `hub::sandboxes`).
@@ -61,6 +61,60 @@ pub const PULL_SAID: &str = "pill-pull";
 /// The first word of the line a thread's machine prints once it packed a
 /// folder: `pill-pack <size> <sha256> <path>`.
 pub const PACK_SAID: &str = "pill-pack";
+/// The first word of the line a pack prints beside [`PACK_SAID`] where the
+/// node's program kept what it packed under a name ([`PackSyncHint::next_id`]):
+/// `pill-pack-id <next_id>`. The next pack of that folder may name it as its
+/// base. Every line of a synced pack starts with [`PACK_SAID`] and a `-`, so
+/// each is read with the space after its first word.
+pub const PACK_ID_SAID: &str = "pill-pack-id";
+/// ... in [`PACK_SAID`]'s place where nothing in the folder changed since its
+/// base ([`PackSyncHint::base_id`]) was packed: `pill-pack-unchanged
+/// <base_id>`. No archive is written: the hub has it.
+pub const PACK_UNCHANGED_SAID: &str = "pill-pack-unchanged";
+/// ... in [`PACK_SAID`]'s place where only what changed since its base was
+/// packed: `pill-pack-delta <base_id> <next_id> <size> <sha256> <path>`.
+pub const PACK_DELTA_SAID: &str = "pill-pack-delta";
+/// ... in [`PACK_SAID`]'s place where the folder is a clean Git tree the hub
+/// holds already ([`PackSyncHint::clean_trees`]): `pill-pack-clean-hit <tree>
+/// <signature>`. Nothing is packed.
+pub const PACK_CLEAN_HIT_SAID: &str = "pill-pack-clean-hit";
+/// The first word of the line a synced pack of a clean Git tree prints beside
+/// what it says of its archive: `pill-pack-clean <tree> <signature>`
+/// ([`PACK_CLEAN_TREE`]), so the hub, once it checked that the archive is
+/// that tree, may name it to the next pack.
+pub const PACK_CLEAN_SAID: &str = "pill-pack-clean";
+/// The variable a synced pack gives the node's program
+/// ([`SANDBOX_PACKER_VAR`]) with the folder the manifests of what it packed
+/// are kept in. All it is told beside its list is told by variables: a
+/// program from before knows none of them and packs the folder whole, where
+/// it would refuse one more argument.
+pub const PACK_MANIFEST_DIR_VAR: &str = "PILL_PACK_MANIFEST_DIR";
+/// ... the real path of the folder it packs.
+pub const PACK_FOLDER_REAL_VAR: &str = "PILL_PACK_FOLDER_REAL";
+/// ... the pack the hub still has, where it has one.
+pub const PACK_BASE_ID_VAR: &str = "PILL_PACK_BASE_ID";
+/// ... what this pack is kept under.
+pub const PACK_NEXT_ID_VAR: &str = "PILL_PACK_NEXT_ID";
+/// ... and the file it says in what it wrote to its standard output: one line,
+/// `full <next_id>`, `delta <base_id> <next_id>` or `unchanged <base_id>`. No
+/// file: a whole archive that was not kept.
+pub const PACK_RESULT_FILE_VAR: &str = "PILL_PACK_RESULT_FILE";
+/// How the name of a pack's manifest begins ([`PACK_MANIFEST_DIR_VAR`]):
+/// `pack-manifest-<id>.bin`.
+pub const PACK_MANIFEST_PREFIX: &str = "pack-manifest-";
+/// How long, in minutes, a manifest is kept past its last use: well past how
+/// long the hub keeps the archive it is of.
+pub const PACK_MANIFEST_STALE_MINUTES: u64 = 120;
+/// The entries of a delta archive that say what it is of, and which files
+/// are gone (their names, a NUL after each); and what the name of each file
+/// it holds begins with, so none can be taken for those.
+pub const PACK_DELTA_INFO: &str = "m/info";
+pub const PACK_DELTA_DELETES: &str = "m/deletes";
+pub const PACK_DELTA_FILES: &str = "f/";
+/// The most characters of an id a synced pack is given.
+pub const PACK_SYNC_ID_MOST: usize = 80;
+/// The most clean trees one pack is told of.
+pub const PACK_CLEAN_TREES_MOST: usize = 32;
 /// The first word of the line a pack of a folder in a Git working tree
 /// prints just before [`PACK_SAID`]: `pill-git <head> <tree> <dirty>`, its
 /// `HEAD` commit, that commit's root tree (each `-` on an unborn `HEAD`)
@@ -185,23 +239,38 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// `{}`: new heavy-job sandbox, sent the folder (in Git, what Git keeps; no
-/// `.git` or secret files like `.npmrc`; `PILL_JOB_GIT_*` set), destroyed after.
+/// `.git` or secrets like `.npmrc`; `PILL_JOB_GIT_HEAD/TREE/DIRTY` set), destroyed after.
 ///
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobSandbox {
-    /// Default: the heavy-job provider.
+    /// Its id (`sbx_…`) or name (`boat.dev`). Default: heavy-job provider.
     ///
     /// The workspace's own, in its order of preference.
+    // A name too (`hub::tools::sandbox_provider_named` makes it the id
+    // before the record reads it): the schema says a string, never the
+    // id's pattern, as `JobStart::node`'s does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<SandboxProviderId>,
-    /// A running sandbox's id; left out: a new one.
+    /// Only these ids, in order; not with `provider`/`sandbox`.
+    ///
+    /// Any of them, taking heavy jobs or not, in place of the workspace's
+    /// own: failing over and overflow stay within them. Not a pin: each
+    /// one's caps, budget and overflow policy hold as for any heavy job
+    /// ([`JobSandbox::allows_provider`], [`job_providers_for`]).
+    // Strings in the schema, the id's form said once, by `provider`: it is
+    // in every tier's core list, held to its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<String>>")]
+    pub providers: Option<Vec<SandboxProviderId>>,
+    /// A running sandbox's id; else a new one.
     ///
     /// A sandbox named here is never destroyed by the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
-    /// A folder on the thread's machine to upload, not a path in the
-    /// sandbox. Omits `.git` (`PILL_JOB_GIT_*` set). Never with `upload: false`.
+    /// Folder on the thread's machine to upload, not a path in the
+    /// sandbox. Omits `.git` (`PILL_JOB_GIT_HEAD` set). Never with `upload: false`.
     ///
     /// Absolute or under `~`. Left out: the thread's own.
     ///
@@ -250,18 +319,18 @@ pub struct JobSandbox {
     /// so a job still moves on to any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshots: Option<bool>,
-    /// Seconds it may run (default 3600, most 21600).
+    /// Seconds it may run (default 3600, max 21600).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_s: Option<u32>,
     /// False: never move providers when full.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub overflow: bool,
-    /// A warm base to boot from.
+    /// Warm base to boot.
     ///
     /// By name or id. Passed as `create --from`; refused where the provider keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// Seconds a new sandbox lives (600-28800): >= `timeout_s` (default 3600) + 900s with `pull`. Unasked `keep` needs built-in providers that destroy on TTL.
+    /// Seconds a new sandbox lives (600-28800): >= `timeout_s` (default 3600) + 900s with `pull`.
     ///
     /// At least `timeout_s`, and the most a pull takes beside it when it
     /// brings files back.
@@ -275,7 +344,7 @@ pub struct JobSandbox {
     /// The job fails if they cannot be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull: Option<JobPull>,
-    /// A named size, within the max job size.
+    /// Named size, within the max job size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,15 +354,18 @@ pub struct JobSandbox {
     /// GPU type, where allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
-    /// Default true: reuse this tree/cmd/base's newest run if a pass <24h old. False if more than the folder decides it.
+    /// False if more than the folder matters.
+    ///
+    /// Left out, true: reuses the newest run of its tree, command and base
+    /// where that passed under a day ago, as `job_start` says of itself.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub reuse_verified: bool,
-    /// True: run anyway; its result is newest.
+    /// True: rerun; its result is newest.
     ///
     /// Red or green: a later job reads this run's, never an older one's.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force: bool,
-    /// `macos` where allowed; unset: Linux.
+    /// macos, windows, android; unset: Linux.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
 }
@@ -418,7 +490,7 @@ pub struct JobPlacement {
 /// As `{}` reads: a new sandbox, sent the folder, destroyed once it ends.
 impl Default for JobSandbox {
     fn default() -> Self {
-        JobSandbox { provider: None, sandbox: None, folder: None, upload: true, image: None, keep: false, snapshots: None, timeout_s: None, overflow: true, from: None, ttl_s: None, pull: None, size: None, vcpu: None, ram_gb: None, gpu: None, reuse_verified: true, force: false, os: None }
+        JobSandbox { provider: None, providers: None, sandbox: None, folder: None, upload: true, image: None, keep: false, snapshots: None, timeout_s: None, overflow: true, from: None, ttl_s: None, pull: None, size: None, vcpu: None, ram_gb: None, gpu: None, reuse_verified: true, force: false, os: None }
     }
 }
 
@@ -494,14 +566,24 @@ impl JobSandbox {
     }
 
     /// The environment a receipt is for, beside its tree and command: the
-    /// provider it was pinned to (`auto` for the workspace's providers for
-    /// heavy jobs), the base its sandbox starts from and the warm base it
-    /// boots from (`from`), by name: a base whose content changes under
-    /// one name is the caller's to opt out of (`reuse_verified: false`).
+    /// provider it was pinned to, or the ones it was held to (`providers`,
+    /// whatever their order; one alone reads as a pin to it), else `auto`
+    /// for the workspace's providers for heavy jobs; the base its sandbox
+    /// starts from and the warm base it boots from (`from`), by name: a base
+    /// whose content changes under one name is the caller's to opt out of
+    /// (`reuse_verified: false`).
     /// A size, vCPUs, RAM, GPU or an OS other than Linux asked for is part of
     /// it too: such a run never stands in for a default or Linux one.
     pub fn receipt_env(&self) -> String {
-        let provider = self.provider.as_ref().map(|p| p.to_string()).unwrap_or_else(|| "auto".into());
+        let provider = match (&self.provider, &self.providers) {
+            (Some(named), _) => named.to_string(),
+            (None, Some(listed)) => {
+                let mut ids: Vec<&str> = listed.iter().map(|id| id.as_str()).collect();
+                ids.sort_unstable();
+                ids.join(",")
+            }
+            (None, None) => "auto".into(),
+        };
         let named = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
         let mut env = format!("{provider}|{}", self.image());
         if let Some(from) = named(&self.from) {
@@ -580,6 +662,39 @@ impl JobSandbox {
         !self.snapshots.unwrap_or(self.keep)
     }
 
+    /// Whether the job as asked may run on `provider`: the one it names,
+    /// else one of those it lists (`providers`), else any.
+    pub fn allows_provider(&self, provider: &SandboxProviderId) -> bool {
+        match (&self.provider, &self.providers) {
+            (Some(named), _) => named == provider,
+            (None, Some(listed)) => listed.contains(provider),
+            (None, None) => true,
+        }
+    }
+
+    /// Why its `providers`, where it lists any, is no list to hold it to:
+    /// beside a `provider` or a running `sandbox` (each on one provider
+    /// already), empty, too long, or naming one twice.
+    fn providers_ok(&self) -> Result<(), String> {
+        let Some(listed) = &self.providers else { return Ok(()) };
+        if self.provider.is_some() {
+            return Err("name `provider` or `providers`, not both".into());
+        }
+        if self.sandbox.is_some() {
+            return Err("a sandbox already running is on one provider: name `provider`, not `providers`".into());
+        }
+        if listed.is_empty() {
+            return Err("name at least one provider in `providers`, or leave it out".into());
+        }
+        if listed.len() > crate::targets::SANDBOX_CHAIN_MOST {
+            return Err(format!("`providers` names at most {} providers", crate::targets::SANDBOX_CHAIN_MOST));
+        }
+        if let Some((_, twice)) = listed.iter().enumerate().find(|(at, id)| listed[..*at].contains(id)) {
+            return Err(format!("`providers` names `{twice}` more than once"));
+        }
+        Ok(())
+    }
+
     /// What a job's sandbox must be, before anything is made: a sandbox id
     /// a plugin cannot take for an option, a folder a task could name, a
     /// base's name on one line, and a time it may run within the most.
@@ -606,6 +721,7 @@ impl JobSandbox {
         if let Some(id) = &self.sandbox {
             sandbox_id_ok(id)?;
         }
+        self.providers_ok()?;
         if let Some(folder) = &self.folder {
             crate::node_files::task_paths_ok_for(std::slice::from_ref(folder), own_thread).map_err(|why| format!("the folder sent to a sandbox: in `sandbox.folder`, {why}"))?;
             // Its pack refuses one by its real path, whoever gave it: never
@@ -1088,8 +1204,78 @@ const PACK_NO_METADATA: &str =
 /// archive itself as it exits, with the list it was made from: only one
 /// that said where it is leaves it for the hub to read.
 pub fn pack_line(folder: Option<&str>, thread: &str, archive: &str) -> String {
-    pack_line_within(folder, thread, archive, SANDBOX_ARCHIVE_MOST)
+    pack_line_within(folder, thread, archive, SANDBOX_ARCHIVE_MOST, None)
 }
+
+/// What the hub still has of a folder it asks to be packed, so only what it
+/// lacks is packed and read ([`pack_line_with_sync`]). Each id is letters,
+/// digits, `_` and `-` alone ([`is_pack_sync_id`]): one that is not is left out,
+/// and the folder is packed as if it had not been named.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PackSyncHint<'a> {
+    /// The pack of this folder the hub has. Only with a `next_id`.
+    pub base_id: Option<&'a str>,
+    /// What this pack is kept under, for the next to name as its base.
+    pub next_id: Option<&'a str>,
+    /// The signatures of the clean Git trees the hub has
+    /// ([`PACK_CLEAN_TREE`]); at most [`PACK_CLEAN_TREES_MOST`] are told.
+    pub clean_trees: &'a [String],
+}
+
+/// Whether `id` may be named in a synced pack: 1 to [`PACK_SYNC_ID_MOST`]
+/// letters, digits, `_` and `-`, so it is one word to a shell and one name
+/// in a folder.
+pub fn is_pack_sync_id(id: &str) -> bool {
+    (1..=PACK_SYNC_ID_MOST).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// As [`pack_line`], told what the hub still has of the folder (`sync`; none:
+/// exactly [`pack_line`]). Every refusal and every filter of a pack comes
+/// first, as ever: the folder is found and guarded, Git confined, its state
+/// read, and the names listed and filtered. Only then may it end sooner:
+///
+/// - the folder is a clean Git tree the hub has: [`PACK_CLEAN_HIT_SAID`];
+/// - nothing changed since the pack the hub has: [`PACK_UNCHANGED_SAID`];
+/// - little did: what changed alone is packed, [`PACK_DELTA_SAID`].
+///
+/// Else, and always on a node from before or one that packs with `tar`, the
+/// folder is packed whole ([`PACK_SAID`]), with [`PACK_ID_SAID`] where the next
+/// pack may start from it. Where in Git it was packed from is said in each.
+pub fn pack_line_with_sync(folder: Option<&str>, thread: &str, archive: &str, sync: Option<&PackSyncHint<'_>>) -> String {
+    pack_line_within(folder, thread, archive, SANDBOX_ARCHIVE_MOST, sync)
+}
+
+/// How a synced pack signs a clean Git tree: the shell function `cl` leaves in
+/// `cs` the SHA-256 (in hex) of the tree's id and a line for each file the
+/// pack would send, or nothing where the folder may not be told by one. A
+/// line is its name in the folder, its permissions and its size as they are
+/// on the disk (`ls -ldn`; a link's: `l`, and its target's length) and its
+/// object's id in Git's index, parted by `\001`. So one signature is one set of
+/// files: a file whose bytes on the disk are not Git's (line endings, a
+/// filter) differs in size from one that has Git's, and the hub, which
+/// reckons the same signature from an archive's own bytes before it is ever
+/// named, keeps no archive whose files are not the objects they are said to
+/// be. Whoever writes a folder can so mislead its own packs alone.
+///
+/// None for a folder that is not clean, has no commit, sends nothing, or is
+/// sparse, nor where Git was told not to look at some file
+/// (`assume-unchanged`, `skip-worktree`) or to go by less than all it knows of
+/// each (`core.trustctime` off, `core.checkStat=minimal`), so that it may call
+/// clean what is not; nor where anything errs, or a file
+/// is not in the index.
+const PACK_CLEAN_TREE: &str = r#"cl() { cs=; [ "$ig" = 1 ] && [ "$gd" = 0 ] && [ "$gt" != - ] && [ -s "$t" ] || return 1
+[ "$(git config --type=bool --get core.sparsecheckout 2>/dev/null)" != true ] && [ "$(git config --type=bool --get core.trustctime 2>/dev/null)" != false ] || return 1
+case "$(git config --get core.checkstat 2>/dev/null)" in [Mm][Ii][Nn]*) return 1;; esac
+if { git ls-files -v 2>/dev/null || echo S; } | LC_ALL=C grep -q '^[a-zS]'; then return 1; fi
+LC_ALL=C sort "$t" > "$t.look" && git ls-files -s -z 2>/dev/null | LC_ALL=C tr '\n\000' '\001\n' > "$t.tree" && [ -s "$t.tree" ] || return 1
+{ printf 'tree %s\n' "$gt"; LC_ALL=C tr '\n' '\000' < "$t.look" | LC_ALL=C xargs -0 -n 500 ls -ldn 2>/dev/null | LC_ALL=C awk '
+FNR == 1 { f++ }
+f == 1 { i = index($0, "\t"); if (!i || split(substr($0, 1, i - 1), w, " ") != 3 || w[3] != "0") bad = 1; o["./" substr($0, i + 1)] = w[2]; next }
+f == 2 { name[++n] = $0; next }
+{ k++; c = substr($1, 1, 1); if ((c != "-" && c != "l") || !(name[k] in o)) bad = 1; printf "%s\001%s\001%s\001%s\n", substr(name[k], 3), (c == "l" ? "l" : substr($1, 1, 10)), $5, o[name[k]] }
+END { if (bad || !n || k != n) exit 1 }' "$t.tree" "$t.look" -; } > "$t.sum" || return 1
+cs=$( { sha256sum 2>/dev/null || shasum -a 256; } < "$t.sum" | cut -c1-64); case "$cs" in ''|*[!0-9a-f]*) cs=;; esac; }
+"#;
 
 /// The `case` that refuses a whole volume, over `$l` (the folder's real
 /// path, from [`real_path_fn`], lowered): `/volumes/<disk>` or
@@ -1449,6 +1635,18 @@ n = split("file ext fd https http ssh git", w, " "); for (i = 1; i <= n; i++) pr
 printf "[lfs]\n\turl = file:///dev/null/none\n\tpushurl = file:///dev/null/none\n\tskipDownloadErrors = true\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n"
 if (part) printf "[extensions]\n\tpartialclone = pill-none\n[remote \"pill-none\"]\n\turl = file:///dev/null/none\n\tpromisor = true\n" }' "#;
 
+/// What a pack runs its two long steps with, packing and hashing, in `lp`:
+/// after whatever else wants the machine's processors and its disk, as the
+/// thread's own commands do, on a machine that may have two processors.
+/// `nice`, then `ionice` (Linux) within it, each only where it runs a program
+/// and says nothing: where it is not there, or may not (a `nice` that is
+/// refused says so, and runs the program all the same), what it says would be
+/// among what `tar` says ([`TAR_FILE_CHANGED`]). Both run the program in their
+/// own place, so how it exits is how they do. Left unquoted, as `$u` is: with
+/// neither it is nothing, and the program is run as it is.
+const PACK_LOW_PRIORITY: &str = "lp=; if n=$( { nice -n 10 true; } 2>&1) && [ -z \"$n\" ]; then lp='nice -n 10'; fi; \
+if n=$( { $lp ionice -c 3 true; } 2>&1) && [ -z \"$n\" ]; then lp=\"$lp ionice -c 3\"; fi; ";
+
 /// How `gi` ([`PACK_GIT_CONFINE`]) ends: the config is put in the folder of
 /// our own, the copy of its excludes file named in it by Git itself, the rest
 /// of the repository linked beside it, and every Git from here on told of it.
@@ -1493,14 +1691,19 @@ const PACK_NAMES_WITHIN: &str = r#"ql=.; qb=0; qi() { case "$1/" in */../*|*/.[g
 /// under it is told apart ([`PACK_FILE_CHANGED`]). A Mac's `tar` (bsdtar)
 /// ends a name in its list at a carriage return too, so that `foo\r/etc`
 /// would be sent as `foo` and `/etc`: it is given the list with a NUL after
-/// each name (`--null`), and ends one nowhere else.
-fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64) -> String {
+/// each name (`--null`), and ends one nowhere else. It is packed and hashed
+/// after the machine's other work ([`PACK_LOW_PRIORITY`]).
+///
+/// With `sync` ([`pack_line_with_sync`]) it is told what the hub has, and says
+/// so in its own lines; with none, not a byte of it differs from what it was.
+fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64, sync: Option<&PackSyncHint<'_>>) -> String {
     let refuse = |why: &str| format!("{{ pe \"the folder $p {why}\"; exit {PACK_REFUSED}; }}");
+    let synced = sync.map(SyncedPack::new).unwrap_or_default();
     format!(
         "{dir}; {guard}\
 (umask 077 && mkdir -p \"$o\") || exit 1; a=\"$o\"/{archive}; t=\"$a.list\"; \
-k=0; gp=; trap 'rm -f \"$t\" \"$t.nul\" \"$t.err\" \"$t.bad\" \"$t.drop\"; [ -z \"$gp\" ] || rm -rf \"$gp\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; trap 'exit {hup}' HUP; trap 'exit {int}' INT; trap 'exit {term}' TERM; \
-find \"$o\" -maxdepth 1 -name 'sandbox-job_*.tgz*' -mmin +{stale} -exec rm -rf {{}} + 2>/dev/null; \
+k=0; gp=; trap 'rm -f \"$t\" \"$t.nul\" \"$t.err\" \"$t.bad\" \"$t.drop\"{sync_files}; [ -z \"$gp\" ] || rm -rf \"$gp\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; trap 'exit {hup}' HUP; trap 'exit {int}' INT; trap 'exit {term}' TERM; \
+find \"$o\" -maxdepth 1 -name 'sandbox-job_*.tgz*' -mmin +{stale} -exec rm -rf {{}} + 2>/dev/null; {sync_sweep}\
 {confine}{config}{confined}\
 ir=0; ig=0; gi; case $? in 0) ir=1; ig=1;; 1) ;; 3) ir=1;; *) exit {PACK_REFUSED};; esac; \
 [ -z \"$gp\" ] || find \"${{gp%/*}}\" -mindepth 1 -maxdepth 1 -type d -name 'pill-git-??????????' -user \"$(id -u)\" -mmin +{stale} -exec rm -rf {{}} + 2>/dev/null; \
@@ -1513,26 +1716,27 @@ pl=$(printf '%s/' \"$p\" | LC_ALL=C tr '\\n' '?'); \
 {within}pn() {{ rm -f \"$t.drop\"; while IFS= read -r f; do qi \"$f\" || continue; if [ -f \"$f\" ] || [ -L \"$f\" ]; then printf '%s%s\\n' \"$pl\" \"${{f#./}}\"; fi; done \
 | LC_ALL=C P=\"$pl\" RE={re} QRE={quiet} DROP=\"$t.drop\" awk {names} > \"$t\"; }}; \
 if [ \"$ig\" = 1 ]; then git ls-files -z -co --exclude-standard | LC_ALL=C tr '\\n\\000' '\\001\\n' | LC_ALL=C sed 's|^|./|' | pn; elif [ \"$ir\" = 1 ]; then : > \"$t\"; else pw | pn; fi; \
-{ignored}if [ -n \"${SANDBOX_PACKER_VAR}\" ]; then tp() {{ \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}; else \
+{ignored}{sync_clean}{low}if [ -n \"${SANDBOX_PACKER_VAR}\" ]; then tp() {{ {sync_env}$lp \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}; else \
 if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; \
 elif tar --null --version > /dev/null 2>&1; then u=--null; LC_ALL=C tr '\\n' '\\000' < \"$t\" > \"$t.nul\" && mv -f \"$t.nul\" \"$t\" || exit 1; else u=; fi; \
 {meta} \
-tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES=C LANGUAGE= COPYFILE_DISABLE=1 tar $u $x -czf - -T \"$t\"; }}; fi; \
+tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES=C LANGUAGE= COPYFILE_DISABLE=1 $lp tar $u $x -czf - -T \"$t\"; }}; fi; \
 {{ tp 2> \"$t.err\" || printf '%s\\n' \"$?\" > \"$t.bad\"; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; \
 s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; {big}; fi; \
 cat \"$t.err\" >&2; if [ -e \"$t.bad\" ]; then rm -f \"$a\"; \
 if [ \"$(cat \"$t.bad\")\" = 1 ] && LC_ALL=C grep -qE '{TAR_FILE_CHANGED}' \"$t.err\" && ! LC_ALL=C grep -qvE '^$|{TAR_FILE_CHANGED}' \"$t.err\"; then exit {PACK_FILE_CHANGED}; fi; exit 1; fi; \
 if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; \
-d=$( (sha256sum \"$a\" 2>/dev/null || shasum -a 256 \"$a\") | cut -d' ' -f1); \
+d=$( ($lp sha256sum \"$a\" 2>/dev/null || $lp shasum -a 256 \"$a\") | cut -d' ' -f1); \
 if [ \"$ig\" = 1 ]; then gh2=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh2=; [ -n \"$gh2\" ] || gh2=-; [ \"$gh2\" = \"$gh\" ] || gd=1; \
 if [ \"$gd\" = 0 ]; then {dirty} fi; \
 printf '{PACK_GIT_SAID} %s %s %s\\n' \"$gh\" \"$gt\" \"$gd\"; fi; \
-printf '{PACK_SAID} %s %s %s\\n' \"$s\" \"$d\" \"$a\" && k=1 && \
+{sync_said}printf '{PACK_SAID} %s %s %s\\n' \"$s\" \"$d\" \"$a\" && k=1{sync_said_end} && \
 if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk '{{ print \"{PACK_GIT_DIRTY_SAID} \" substr($0, 1, {entry_most}) }}' || :; fi",
         dir = pack_dir_or_refuse(PACK_NO_STATE_SAID),
         guard = folder_guard(&pack_locate(folder), thread, ""),
         meta = PACK_NO_METADATA,
         ignored = PACK_GIT_IGNORED,
+        low = PACK_LOW_PRIORITY,
         confine = PACK_GIT_CONFINE,
         config = PACK_GIT_CONFIG,
         confined = PACK_GIT_CONFINED,
@@ -1549,7 +1753,74 @@ if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk
         hup = PACK_SIGNALLED_HUP,
         int = PACK_SIGNALLED_INT,
         term = PACK_SIGNALLED_TERM,
+        sync_files = synced.files,
+        sync_sweep = synced.sweep,
+        sync_clean = synced.clean,
+        sync_env = synced.env,
+        sync_said = synced.said,
+        sync_said_end = synced.said_end,
     )
+}
+
+/// What a synced pack's line has over a plain one's ([`pack_line_within`]),
+/// each part where it goes in it: nothing, for a plain one.
+#[derive(Default)]
+struct SyncedPack {
+    /// The files of its own it removes as it exits.
+    files: &'static str,
+    /// Manifests no pack will name again, removed.
+    sweep: String,
+    /// The clean tree signed, once its names are filtered; and, where the
+    /// hub has it, its end. Its Git state is read again first, as a pack's is
+    /// once it packed: changed meanwhile, it is packed after all.
+    clean: String,
+    /// What the node's program is told.
+    env: String,
+    /// What it says of its archive before, and around, a whole one's line.
+    said: String,
+    said_end: &'static str,
+}
+
+impl SyncedPack {
+    fn new(sync: &PackSyncHint<'_>) -> SyncedPack {
+        let next = sync.next_id.filter(|id| is_pack_sync_id(id));
+        let base = sync.base_id.filter(|id| next.is_some() && is_pack_sync_id(id));
+        let trees = sync.clean_trees.iter().map(String::as_str).filter(|id| is_pack_sync_id(id)).take(PACK_CLEAN_TREES_MOST).collect::<Vec<_>>().join(" ");
+        let clean = format!(
+            "{PACK_CLEAN_TREE}cl || cs=; if [ -n \"$cs\" ]; then case ' {trees} ' in *\" $cs \"*) \
+gh2=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh2=; if [ \"$gh2\" = \"$gh\" ]; then {PACK_GIT_DIRTY} if [ \"$gd\" = 0 ]; then \
+if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; \
+printf '{PACK_GIT_SAID} %s %s 0\\n{PACK_CLEAN_HIT_SAID} %s %s\\n' \"$gh\" \"$gt\" \"$gt\" \"$cs\"; exit 0; fi; fi; cs=;; esac; fi; "
+        );
+        let env = next.map(|next| {
+            let base = base.unwrap_or_default();
+            format!("{PACK_MANIFEST_DIR_VAR}=\"$o\" {PACK_FOLDER_REAL_VAR}=\"$p\" {PACK_BASE_ID_VAR}='{base}' {PACK_NEXT_ID_VAR}='{next}' {PACK_RESULT_FILE_VAR}=\"$a.mode\" ")
+        });
+        // Anything but what it was asked for is no pack: never an archive
+        // that is not whole said as one that is.
+        let mut kinds = String::new();
+        if let Some(next) = next {
+            if let Some(base) = base {
+                kinds.push_str(&format!("'unchanged {base} ') printf '{PACK_UNCHANGED_SAID} {base}\\n';; "));
+                kinds.push_str(&format!("'delta {base} {next}') printf '{PACK_DELTA_SAID} {base} {next} %s %s %s\\n' \"$s\" \"$d\" \"$a\" && k=1;; "));
+            }
+            kinds.push_str(&format!("'full {next} ') printf '{PACK_ID_SAID} {next}\\n{PACK_SAID} %s %s %s\\n' \"$s\" \"$d\" \"$a\" && k=1;; "));
+        }
+        SyncedPack {
+            files: " \"$t.look\" \"$t.tree\" \"$t.sum\" \"$a.mode\"",
+            sweep: format!("find \"$o\" -maxdepth 1 -name '{PACK_MANIFEST_PREFIX}*' -mmin +{PACK_MANIFEST_STALE_MINUTES} -exec rm -f {{}} + 2>/dev/null; rm -f \"$a.mode\"; "),
+            clean,
+            env: env.unwrap_or_default(),
+            // What packed it said nothing (a file left out, a warning), and
+            // it is clean still: all of the tree is in it.
+            said: format!(
+                "if [ -n \"$cs\" ] && [ \"$gd\" = 0 ] && [ ! -s \"$t.err\" ]; then printf '{PACK_CLEAN_SAID} %s %s\\n' \"$gt\" \"$cs\"; fi; \
+mo=; mb=; mn=; if [ -f \"$a.mode\" ]; then read -r mo mb mn < \"$a.mode\" || mo=unread; fi; \
+case \"$mo $mb $mn\" in {kinds}'  ') "
+            ),
+            said_end: ";; *) exit 1;; esac",
+        }
+    }
 }
 
 /// The most bytes of one piece of a pulled archive the hub sends a
@@ -1712,18 +1983,82 @@ pub fn pull_clean_line(archive: &str) -> String {
 /// as a job of the hub's own, in the thread's folder, however the pack
 /// went.
 pub fn pack_clean_line(archive: &str) -> String {
-    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.list \"$o\"/{a}.list.nul \"$o\"/{a}.list.err \"$o\"/{a}.list.bad \"$o\"/{a}.list.drop", pack_dir("exit 0"), a = sh_quote(archive))
+    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.list \"$o\"/{a}.list.nul \"$o\"/{a}.list.err \"$o\"/{a}.list.bad \"$o\"/{a}.list.drop \"$o\"/{a}.list.look \"$o\"/{a}.list.tree \"$o\"/{a}.list.sum \"$o\"/{a}.mode", pack_dir("exit 0"), a = sh_quote(archive))
 }
 
 /// What a pack said once it packed: the archive's size, its SHA-256 (in
 /// hex) and where it is on the thread's machine.
 pub fn pack_said(stdout: &str) -> Option<(u64, String, String)> {
-    let line = stdout.lines().rev().find(|l| l.starts_with(PACK_SAID))?;
-    let mut parts = line[PACK_SAID.len()..].trim_start().splitn(3, ' ');
+    archive_said(said_after(stdout, PACK_SAID)?)
+}
+
+/// What the last line of `stdout` that starts with the word `said` says after
+/// it: the word whole, never one it only begins ([`PACK_SAID`] begins each of
+/// a synced pack's).
+fn said_after<'a>(stdout: &'a str, said: &str) -> Option<&'a str> {
+    stdout.lines().rev().find_map(|l| l.strip_prefix(said)?.strip_prefix(' ')).map(|rest| rest.trim_end_matches(['\r', '\n']))
+}
+
+/// `<size> <sha256> <path>`.
+fn archive_said(said: &str) -> Option<(u64, String, String)> {
+    let mut parts = said.trim_start().splitn(3, ' ');
     let size = parts.next()?.parse().ok()?;
     let sha = parts.next()?.to_ascii_lowercase();
-    let path = parts.next()?.trim_end_matches(['\r', '\n']).to_owned();
+    let path = parts.next()?.to_owned();
     (sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit()) && path.starts_with('/')).then_some((size, sha, path))
+}
+
+/// What a synced pack kept its folder under ([`PACK_ID_SAID`]).
+pub fn pack_id_said(stdout: &str) -> Option<String> {
+    said_after(stdout, PACK_ID_SAID).filter(|id| is_pack_sync_id(id)).map(str::to_owned)
+}
+
+/// The pack a folder has not changed since ([`PACK_UNCHANGED_SAID`]).
+pub fn pack_unchanged_said(stdout: &str) -> Option<String> {
+    said_after(stdout, PACK_UNCHANGED_SAID).filter(|id| is_pack_sync_id(id)).map(str::to_owned)
+}
+
+/// An archive of what changed in a folder since a pack of it
+/// ([`PACK_DELTA_SAID`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackDelta {
+    pub base: String,
+    pub next: String,
+    pub size: u64,
+    /// In lowercase hex.
+    pub sha: String,
+    /// Where it is on the thread's machine.
+    pub path: String,
+}
+
+/// What a pack of what changed alone said ([`PACK_DELTA_SAID`]).
+pub fn pack_delta_said(stdout: &str) -> Option<PackDelta> {
+    let mut parts = said_after(stdout, PACK_DELTA_SAID)?.splitn(3, ' ');
+    let (base, next) = (parts.next()?, parts.next()?);
+    if !is_pack_sync_id(base) || !is_pack_sync_id(next) {
+        return None;
+    }
+    let (size, sha, path) = archive_said(parts.next()?)?;
+    Some(PackDelta { base: base.to_owned(), next: next.to_owned(), size, sha, path })
+}
+
+/// The clean Git tree a folder is, and its signature, where the hub has it
+/// and nothing was packed ([`PACK_CLEAN_HIT_SAID`]).
+pub fn pack_clean_hit_said(stdout: &str) -> Option<(String, String)> {
+    clean_tree_said(said_after(stdout, PACK_CLEAN_HIT_SAID)?)
+}
+
+/// The clean Git tree a folder just packed is, and its signature
+/// ([`PACK_CLEAN_SAID`]).
+pub fn pack_clean_said(stdout: &str) -> Option<(String, String)> {
+    clean_tree_said(said_after(stdout, PACK_CLEAN_SAID)?)
+}
+
+/// `<tree> <signature>`: 40 or 64 hex digits, and 64.
+fn clean_tree_said(said: &str) -> Option<(String, String)> {
+    let hex = |word: &str| word.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let (tree, signature) = said.split_once(' ')?;
+    ((tree.len() == 40 || tree.len() == 64) && signature.len() == 64 && hex(tree) && hex(signature)).then(|| (tree.to_owned(), signature.to_owned()))
 }
 
 /// Where in Git a pack's folder was packed from, as its last
@@ -1810,7 +2145,8 @@ pub fn job_provider<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox) ->
 /// the one it names alone (a job pinned to a provider never moves to
 /// another); for a job run in a sandbox already running (`sandbox`), the
 /// first provider the workspace sends heavy jobs to, alone (a sandbox is
-/// one provider's, so it never moves either); else every provider the
+/// one provider's, so it never moves either); else those it lists
+/// (`providers`), in its order, and no other; else every provider the
 /// workspace sends heavy jobs to, in the order the workspace keeps them
 /// (`sandbox_provider.reorder`). Never empty when it is `Ok`.
 pub fn job_providers<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox) -> Result<Vec<&'a SandboxProvider>, String> {
@@ -1869,6 +2205,12 @@ pub fn no_template_in_reach(image: &str) -> String {
     format!("no heavy-job sandbox provider in reach of this work offers the template `{}`: name another `image`, or set who may use one that does in Places first", image.escape_debug())
 }
 
+/// Why a job held to its `providers` has nowhere to start the built-in
+/// template `image`: none of them offers it.
+fn no_template_listed(image: &str) -> String {
+    format!("none of `providers` offers the template `{}`: name another `image`, or a provider that offers it", image.escape_debug())
+}
+
 /// Why a job with no provider named finds no heavy-job provider whose
 /// reach covers its work, though some take heavy jobs.
 pub const NO_HEAVY_PROVIDER_REACHES: &str = "no heavy-job sandbox provider reaches this work: set who may use one in Places first, or name a provider that does (`provider`)";
@@ -1878,9 +2220,15 @@ pub const NO_HEAVY_PROVIDER_REACHES: &str = "no heavy-job sandbox provider reach
 /// provider whose reach leaves the work out
 /// ([`crate::targets::provider_covers`]) is never one it runs on. Named,
 /// it is refused; for heavy jobs, it is passed over, and with none left
-/// that covers the work it is refused, never run on one out of reach.
+/// that covers the work it is refused, never run on one out of reach. Held
+/// to its own `providers`, any of them out of reach refuses it alike
+/// ([`listed_providers`]).
 pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox, reaching: Option<&crate::rows::Reaching>) -> Result<Vec<&'a SandboxProvider>, String> {
     let covers = |p: &SandboxProvider| crate::targets::provider_covers(reaching, p);
+    if let Some(listed) = &asked.providers {
+        asked.providers_ok()?;
+        return listed_providers(providers, asked, listed, covers);
+    }
     match &asked.provider {
         Some(id) => {
             let provider = providers.iter().find(|p| &p.id == id).ok_or_else(|| "no such sandbox provider: add it in Places first".to_owned())?;
@@ -1984,6 +2332,41 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
             })
         }
     }
+}
+
+/// The providers a job held to `listed` (its `providers`) may run on, in
+/// its order: never one it does not list. One not set up, or whose reach
+/// leaves the work out (`covers`), refuses the job by the id asked alone, as
+/// a `provider` named does; so any of them, taking heavy jobs or not. One
+/// that cannot take the job (its size, GPU or OS) is passed over, as for any
+/// heavy job; with none left it is refused for each one's reason.
+fn listed_providers<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox, listed: &[SandboxProviderId], covers: impl Fn(&SandboxProvider) -> bool) -> Result<Vec<&'a SandboxProvider>, String> {
+    let mut found = Vec::with_capacity(listed.len());
+    for id in listed {
+        let provider = providers.iter().find(|p| &p.id == id).ok_or_else(|| format!("no such sandbox provider `{id}`: add it in Places first"))?;
+        if !covers(provider) {
+            return Err(job_unreached(id));
+        }
+        found.push(provider);
+    }
+    // A template goes only where it is offered, never to one that would
+    // start another base in its place: one of pill.dev's own that none
+    // listed offers is refused. A base none offers (a Docker image) goes to
+    // each in order.
+    let image = asked.image();
+    let own_base = asked.target_os() == SandboxOs::Linux && asked.gpu.is_none() && image != SANDBOX_IMAGE_DEFAULT;
+    if own_base && (found.iter().any(|p| p.has_template(image)) || crate::places::built_in_template(image)) {
+        found.retain(|p| p.has_template(image));
+        if found.is_empty() {
+            return Err(no_template_listed(image));
+        }
+    }
+    let mut refused = Vec::new();
+    found.retain(|p| p.check_job_request(asked).map_err(|why| refused.push(why)).is_ok());
+    if found.is_empty() {
+        return Err(refused.join("; "));
+    }
+    Ok(found)
 }
 
 /// The provider a `sandboxes.list` read lists: the one it names, else the
@@ -2430,6 +2813,146 @@ mod tests {
         assert!(job_providers(&[], &JobSandbox::default()).unwrap_err().contains("no sandbox provider is set up"));
     }
 
+    fn held_to(ids: &[&str]) -> JobSandbox {
+        JobSandbox { providers: Some(ids.iter().map(|id| SandboxProviderId::parse(id).unwrap()).collect()), ..JobSandbox::default() }
+    }
+
+    /// A job's `providers` are one to sixteen, each once, and never beside a
+    /// `provider` or a running `sandbox`; the resolver refuses the same,
+    /// whoever did not check first.
+    #[test]
+    fn a_jobs_providers_list_is_checked_before_anything_is_made() {
+        let many: Vec<String> = (0..=crate::targets::SANDBOX_CHAIN_MOST).map(|n| format!("sbx_01JD00000000000000000001{n:02}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let most = &many[..crate::targets::SANDBOX_CHAIN_MOST];
+        for ok in [&[A][..], &[B, A], most] {
+            assert_eq!(held_to(ok).check(), Ok(()), "{ok:?}");
+        }
+        let id = SandboxProviderId::parse(A).unwrap();
+        let everywhere = [provider(A, "Lab", true), provider(B, "Fly", true)];
+        for (bad, says) in [
+            (JobSandbox { provider: Some(id.clone()), ..held_to(&[A]) }, "name `provider` or `providers`, not both".to_owned()),
+            (JobSandbox { sandbox: Some("sb-1".into()), ..held_to(&[A]) }, "a sandbox already running is on one provider: name `provider`, not `providers`".into()),
+            (held_to(&[]), "name at least one provider in `providers`, or leave it out".into()),
+            (held_to(&many), "`providers` names at most 16 providers".into()),
+            (held_to(&[A, B, A]), format!("`providers` names `{A}` more than once")),
+        ] {
+            assert_eq!(bad.check().unwrap_err(), says);
+            assert_eq!(job_providers(&everywhere, &bad).unwrap_err(), says, "the resolver refuses it alike");
+        }
+        // Left out, nothing is written; given, in the order it was.
+        assert_eq!(serde_json::to_value(held_to(&[B, A])).unwrap(), serde_json::json!({ "providers": [B, A] }));
+        assert_eq!(serde_json::from_value::<JobSandbox>(serde_json::json!({ "providers": null })).unwrap(), JobSandbox::default());
+        assert!(serde_json::from_value::<JobSandbox>(serde_json::json!({ "providers": ["boat.dev"] })).is_err(), "ids, never names");
+    }
+
+    /// Held to its `providers`, a job runs on those alone, in its own order
+    /// and not the workspace's, taking heavy jobs or not; one not set up is
+    /// refused by its id. One that cannot take the job is passed over, and
+    /// with none left it is refused for each one's reason.
+    #[test]
+    fn a_job_held_to_its_providers_runs_on_those_alone_in_its_order() {
+        const C: &str = "sbx_01JD0000000000000000000003";
+        const GONE: &str = "sbx_01JD0000000000000000000009";
+        let names = |v: Vec<&SandboxProvider>| v.into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let providers = [provider(A, "Lab", true), provider(B, "Spare", false), provider(C, "Fly", true)];
+        assert_eq!(names(job_providers(&providers, &held_to(&[C, A])).unwrap()), ["Fly", "Lab"]);
+        assert_eq!(names(job_providers(&providers, &held_to(&[B, C])).unwrap()), ["Spare", "Fly"], "one taking no heavy jobs too");
+        assert_eq!(names(job_providers(&providers, &held_to(&[B])).unwrap()), ["Spare"]);
+        assert_eq!(names(job_providers(&providers[1..2], &held_to(&[B])).unwrap()), ["Spare"], "though none takes heavy jobs");
+        assert_eq!(job_providers(&providers, &held_to(&[A, GONE])).unwrap_err(), format!("no such sandbox provider `{GONE}`: add it in Places first"));
+
+        // Its size: past one's max job size, that one is passed over; past
+        // every one's, refused, though one not listed would take it.
+        let sizes = [("small", 2, 4), ("medium", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)].map(|(n, c, r)| SandboxSizeSpec::new(n, c, r)).to_vec();
+        let sized = |id: &str, name: &str, most: &str| {
+            let mut p = provider(id, name, true);
+            p.resources = SandboxResources { sizes: sizes.clone(), default_vcpu: Some(4), default_ram_gb: Some(RamGb::gib(8)), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() };
+            p.sizing.max_size = Some(most.into());
+            p
+        };
+        let providers = [sized(A, "Wide", "xlarge"), sized(B, "Narrow", "large"), sized(C, "Slim", "medium")];
+        let xlarge = |ids: &[&str]| JobSandbox { size: Some("xlarge".into()), ..held_to(ids) };
+        assert_eq!(names(job_providers(&providers, &xlarge(&[B, A])).unwrap()), ["Wide"]);
+        let why = job_providers(&providers, &xlarge(&[B, C])).unwrap_err();
+        assert!(why.contains("Narrow") && why.contains("; ") && why.contains("Slim") && !why.contains("Wide"), "{why}");
+        // Its GPU and OS alike.
+        for asked in [JobSandbox { gpu: Some("L4".into()), ..held_to(&[A, B]) }, JobSandbox { os: Some("macos".into()), ..held_to(&[A, B]) }] {
+            let why = job_providers(&providers, &asked).unwrap_err();
+            assert!(why.contains("Wide") && why.contains("Narrow") && !why.contains("Slim"), "{why}");
+        }
+        let mut mac = provider(C, "Mac", false);
+        mac.resources.macos = Some(crate::places::SandboxMacosSpec::default());
+        mac.sizing.allow_macos = true;
+        let with_mac = [provider(A, "Linux", true), mac];
+        assert_eq!(names(job_providers(&with_mac, &JobSandbox { os: Some("macos".into()), ..held_to(&[A, C]) }).unwrap()), ["Mac"]);
+    }
+
+    /// Any of a job's `providers` out of its reach refuses it by the id it
+    /// was asked by, never the provider's name, whatever the others are:
+    /// never passed over in silence.
+    #[test]
+    fn a_job_listing_a_provider_out_of_its_reach_is_refused_by_its_id_alone() {
+        let names = |v: Vec<&SandboxProvider>| v.into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let (mine, other) = (work_in(P1, None, false), work_in(P2, None, false));
+        let providers = [reaching_only(provider(A, "Secret Lab", true), &[P1]), provider(B, "boat.dev", true)];
+        for ids in [&[A][..], &[A, B], &[B, A]] {
+            let asked = held_to(ids);
+            assert_eq!(job_providers_for(&providers, &asked, Some(&other)).unwrap_err(), job_unreached(&SandboxProviderId::parse(A).unwrap()), "{ids:?}");
+            assert_eq!(job_providers_for(&providers, &asked, Some(&mine)).unwrap().len(), ids.len(), "{ids:?}");
+            assert_eq!(job_providers_for(&providers, &asked, None).unwrap().len(), ids.len(), "the member: every provider");
+        }
+        assert!(!job_unreached(&SandboxProviderId::parse(A).unwrap()).contains("Secret"));
+        assert_eq!(names(job_providers_for(&providers, &held_to(&[B]), Some(&other)).unwrap()), ["boat.dev"]);
+    }
+
+    /// A template goes only to those of a job's `providers` that offer it;
+    /// one of pill.dev's own that none of them offers is refused, never
+    /// started from another base, though one not listed offers it. A Docker
+    /// image goes to each.
+    #[test]
+    fn a_template_job_held_to_its_providers_goes_only_where_it_is_offered() {
+        const C: &str = "sbx_01JD0000000000000000000003";
+        let names = |v: Vec<&SandboxProvider>| v.into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let mut insta = provider(B, "Insta", true);
+        insta.resources.templates = vec!["t3os".into()];
+        let providers = [provider(A, "Linux", true), insta, provider(C, "Fly", true)];
+        let on = |image: &str, ids: &[&str]| JobSandbox { image: Some(image.into()), ..held_to(ids) };
+        assert_eq!(names(job_providers(&providers, &on("t3os", &[A, B])).unwrap()), ["Insta"]);
+        let why = job_providers(&providers, &on("t3os", &[A, C])).unwrap_err();
+        assert!(why.contains("none of `providers` offers the template `t3os`") && !why.contains("Insta"), "{why}");
+        for image in ["ubuntu:24.04", "pill-rust", "default"] {
+            assert_eq!(names(job_providers(&providers, &on(image, &[C, A])).unwrap()), ["Fly", "Linux"], "{image}");
+        }
+    }
+
+    /// A run held to its `providers` is a receipt for that set alone,
+    /// whatever order they were in: never the workspace's (`auto`), nor
+    /// another set's. One alone is as a pin to it.
+    #[test]
+    fn a_receipts_environment_is_the_set_of_its_providers() {
+        assert_eq!(held_to(&[B, A]).receipt_env(), format!("{A},{B}|default"));
+        assert_eq!(held_to(&[A, B]).receipt_env(), held_to(&[B, A]).receipt_env());
+        let pinned = JobSandbox { provider: Some(SandboxProviderId::parse(A).unwrap()), ..JobSandbox::default() };
+        assert_eq!(held_to(&[A]).receipt_env(), pinned.receipt_env());
+        let envs = [JobSandbox::default(), held_to(&[A]), held_to(&[B]), held_to(&[A, B])].map(|s| s.receipt_env());
+        assert_eq!(envs.iter().collect::<std::collections::HashSet<_>>().len(), envs.len(), "{envs:?}");
+        let with = |id: &str, image: Option<&str>| SandboxProvider { default_image: image.map(str::to_owned), ..provider(id, "Lab", true) };
+        let on = [with(A, None), with(B, Some("t3os"))];
+        assert_eq!(held_to(&[B, A]).receipt_env_on(&on), format!("{A},{B}|default|default@{B}=t3os"));
+        assert_eq!(held_to(&[B, A]).receipt_env_on(&on), held_to(&[A, B]).receipt_env_on(on.iter().rev()));
+    }
+
+    #[test]
+    fn a_job_allows_the_provider_it_names_else_those_it_lists_else_any() {
+        let id = |s: &str| SandboxProviderId::parse(s).unwrap();
+        let pinned = JobSandbox { provider: Some(id(A)), ..JobSandbox::default() };
+        assert!(pinned.allows_provider(&id(A)) && !pinned.allows_provider(&id(B)));
+        assert!(held_to(&[A]).allows_provider(&id(A)) && !held_to(&[A]).allows_provider(&id(B)));
+        assert!(held_to(&[A, B]).allows_provider(&id(B)));
+        assert!(JobSandbox::default().allows_provider(&id(A)));
+    }
+
     /// A size asked by either name of the standard one, or by numbers,
     /// leaves every heavy-job provider that has it to overflow to.
     #[test]
@@ -2722,7 +3245,8 @@ mod tests {
 
     /// What a model reads of `keep`, `ttl_s` and `pull` (the first paragraph
     /// alone, at most 160 characters) says when a kept sandbox is asked, the
-    /// least time to live a job needs, and that a pull needs no `keep`.
+    /// least time to live a job needs, and that a pull needs no `keep`. What
+    /// an unasked `keep` needs is said by `keep` alone.
     #[test]
     fn keep_ttl_and_pull_say_what_is_asked_and_the_least_time_to_live() {
         let schema = serde_json::to_value(schemars::schema_for!(JobSandbox)).unwrap();
@@ -2738,7 +3262,7 @@ mod tests {
         let adds = format!("adds {pull_most} to min `ttl_s`");
         for (field, says) in [
             ("keep", vec!["Asked unless `ttl_s` bounds it", "every provider it may run on destroys on TTL", "custom plugins always ask"]),
-            ("ttl_s", vec![lives.as_str(), default.as_str(), with_pull.as_str(), "Unasked `keep` needs built-in providers that destroy on TTL"]),
+            ("ttl_s", vec![lives.as_str(), default.as_str(), with_pull.as_str()]),
             ("pull", vec!["runs before destroy", "needs no `keep`", adds.as_str()]),
         ] {
             let text = first(field);
@@ -2770,7 +3294,7 @@ mod tests {
         }
         // It is where a caller names a repository, so it says itself that no
         // `.git` goes with it, and what says where the files came from.
-        assert!(folder.contains("Omits `.git`") && folder.contains("`PILL_JOB_GIT_*`"), "{folder}");
+        assert!(folder.contains("Omits `.git`") && folder.contains(&format!("`{JOB_GIT_HEAD_VAR}`")), "{folder}");
         let upload = first("upload");
         assert!(upload.chars().count() <= 160, "{} chars: {upload}", upload.chars().count());
         assert!(upload.contains("leave out `folder`"), "{upload}");
@@ -2785,8 +3309,12 @@ mod tests {
         assert!(sandbox.chars().count() <= 160, "{} chars: {sandbox}", sandbox.chars().count());
         assert!(sandbox.contains("in Git, what Git keeps"), "{sandbox}");
         // ... and that no `.git` goes with it (a script's `git` finds no
-        // repository there), only `PILL_JOB_GIT_*` saying where it came from.
-        assert!(sandbox.contains("no `.git`") && sandbox.contains("PILL_JOB_GIT_*"), "{sandbox}");
+        // repository there), only three variables saying where it came from,
+        // each by its name (`HEAD/TREE/DIRTY` after what they share).
+        assert!(sandbox.contains("no `.git`"), "{sandbox}");
+        let shared = "PILL_JOB_GIT_";
+        let [head, tree, dirty] = [JOB_GIT_HEAD_VAR, JOB_GIT_TREE_VAR, JOB_GIT_DIRTY_VAR].map(|name| name.strip_prefix(shared).unwrap());
+        assert!(sandbox.contains(&format!("`{shared}{head}/{tree}/{dirty}` set")), "{sandbox}");
         // ... nor a file named as a secret is, tracked by Git or not.
         assert!(sandbox.contains(".npmrc"), "{sandbox}");
 
@@ -2845,6 +3373,269 @@ mod tests {
         assert_eq!(pack_said("pill-pack 12 nothex /x"), None);
         assert_eq!(pack_said(&format!("pill-pack 12 {sha} relative/x")), None);
         assert_eq!(pack_said(""), None);
+    }
+
+    /// Each line of a synced pack is read by its whole first word, so none
+    /// is taken for a plain pack's, whose word begins them all.
+    #[test]
+    fn a_synced_packs_lines_are_read_strictly() {
+        let (sha, tree) = ("a1".repeat(32), "c3".repeat(20));
+        let plain = format!("pill-pack 12 {sha} /o/a b.tgz\n");
+        let synced = format!("pill-git {tree} {tree} 1\npill-pack-clean {tree} {sha}\npill-pack-id job_1-2\n{plain}pill-git-dirty ?? x\n");
+        assert_eq!(pack_said(&synced), Some((12, sha.clone(), "/o/a b.tgz".into())));
+        assert_eq!((pack_id_said(&synced), pack_clean_said(&synced)), (Some("job_1-2".into()), Some((tree.clone(), sha.clone()))));
+        assert_eq!(pack_git_said(&synced).unwrap().dirty_paths, ["?? x"], "past every line of the pack's");
+        assert_eq!((pack_unchanged_said(&synced), pack_delta_said(&synced), pack_clean_hit_said(&synced)), (None, None, None));
+
+        let delta = format!("pill-pack-delta p1 p2 7 {} /o/a b.tgz\r\n", sha.to_uppercase());
+        assert_eq!(pack_delta_said(&delta), Some(PackDelta { base: "p1".into(), next: "p2".into(), size: 7, sha: sha.clone(), path: "/o/a b.tgz".into() }));
+        assert_eq!(pack_unchanged_said("pill-pack-unchanged p1\n").as_deref(), Some("p1"));
+        assert_eq!(pack_clean_hit_said(&format!("pill-pack-clean-hit {tree} {sha}\n")), Some((tree.clone(), sha.clone())));
+        for alone in [&delta, "pill-pack-unchanged p1\n", &format!("pill-pack-clean-hit {tree} {sha}\n"), "pill-pack-id p1\n"] {
+            assert_eq!(pack_said(alone), None, "{alone}");
+        }
+        assert_eq!(pack_clean_said(&format!("pill-pack-clean-hit {tree} {sha}\n")), None);
+
+        for bad in ["pill-pack-unchanged", "pill-pack-unchanged ", "pill-pack-unchanged a b", "pill-pack-unchanged ../a", "pill-pack-unchangedp1"] {
+            assert_eq!(pack_unchanged_said(bad), None, "{bad}");
+        }
+        for bad in [format!("pill-pack-delta p1 7 {sha} /o/a"), format!("pill-pack-delta p1 p/2 7 {sha} /o/a"), format!("pill-pack-delta p1 p2 7 {sha} o/a"), "pill-pack-delta p1 p2 7 beef /o/a".into(), format!("pill-pack-delta p1 p2 -7 {sha} /o/a")] {
+            assert_eq!(pack_delta_said(&bad), None, "{bad}");
+        }
+        for bad in [tree.clone(), format!("{tree} {sha} x"), format!("- {sha}"), format!("{} {sha}", tree.to_uppercase()), format!("{tree} {tree}")] {
+            assert_eq!(pack_clean_hit_said(&format!("pill-pack-clean-hit {bad}")), None, "{bad}");
+        }
+    }
+
+    /// What a pack is told of others is one word each, whoever named it: what
+    /// is not is left out, and the pack is a plain or a whole one.
+    #[test]
+    fn what_a_pack_is_told_of_others_is_one_word_each() {
+        for good in ["a", "job_01JD-2", &"x".repeat(PACK_SYNC_ID_MOST)] {
+            assert!(is_pack_sync_id(good), "{good}");
+        }
+        for bad in ["", "a b", "a/b", "..", "a'b", "$(x)", "a\n", "é", &"x".repeat(PACK_SYNC_ID_MOST + 1)] {
+            assert!(!is_pack_sync_id(bad), "{bad}");
+        }
+        let line = |sync: Option<&PackSyncHint<'_>>| pack_line_with_sync(Some("/w"), SELF, "sandbox-job_x.tgz", sync);
+        assert_eq!(line(None), pack_line(Some("/w"), SELF, "sandbox-job_x.tgz"));
+        assert!(!line(None).contains("PILL_PACK_") && !line(None).contains(PACK_ID_SAID) && !line(None).contains(PACK_MANIFEST_PREFIX));
+        let told = line(Some(&PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &[] }));
+        assert!(told.contains(&format!("{PACK_MANIFEST_DIR_VAR}=\"$o\" {PACK_FOLDER_REAL_VAR}=\"$p\" {PACK_BASE_ID_VAR}='p1' {PACK_NEXT_ID_VAR}='p2' {PACK_RESULT_FILE_VAR}=\"$a.mode\" $lp \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}")), "by variables, its arguments as they were");
+        // No base without a name of its own for what is packed.
+        for (base, next) in [(Some("p1"), None), (Some("p1"), Some("'; id; '")), (None, Some("../p2"))] {
+            let line = line(Some(&PackSyncHint { base_id: base, next_id: next, clean_trees: &[] }));
+            assert!(!line.contains("PILL_PACK_") && !line.contains("; id;") && !line.contains("../p2") && !line.contains(PACK_UNCHANGED_SAID), "{base:?} {next:?}");
+        }
+        let bad_base = line(Some(&PackSyncHint { base_id: Some("'; id; '"), next_id: Some("p2"), clean_trees: &[] }));
+        assert!(bad_base.contains(&format!("{PACK_BASE_ID_VAR}='' ")) && !bad_base.contains("; id;"));
+        let mut trees = vec!["*".to_owned(), "a' b".to_owned()];
+        trees.extend((0..PACK_CLEAN_TREES_MOST + 5).map(|n| format!("t{n}")));
+        let all = line(Some(&PackSyncHint { base_id: None, next_id: None, clean_trees: &trees }));
+        let last = PACK_CLEAN_TREES_MOST - 1;
+        assert!(all.contains("case ' t0 t1 ") && all.contains(&format!(" t{last} ' in *")), "{all}");
+        assert!(all.len() < 100 * 1024, "well under what one argument may be: {}", all.len());
+    }
+
+    /// A folder packed with each shell here by a stand-in for the node's
+    /// program that does `does`, told `sync`.
+    #[cfg(unix)]
+    fn packed_synced(dir: &Scratch, folder: &std::path::Path, does: &str, sync: &PackSyncHint<'_>) -> Vec<(Option<i32>, String, String)> {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, node) = (dir.0.join("home"), dir.0.join("node"));
+        std::fs::create_dir_all(&home).unwrap();
+        let packer = dir.write("packer", format!("#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = {SANDBOX_PACKER_ARG} ] || exit 2\n{does}\n").as_bytes());
+        std::fs::set_permissions(&packer, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (state, packs) = node_folders(&node);
+        shells()
+            .into_iter()
+            .map(|shell| {
+                let _ = std::fs::remove_dir_all(&packs);
+                let line = pack_line_with_sync(Some(&folder.to_string_lossy()), SELF, "sandbox-job_S.tgz", Some(sync));
+                // Run by its own shell, so a program just written is never
+                // found busy.
+                let mut command = pack_command(shell, &line, &dir.0, &home, Some(&state), Some(&packs));
+                let out = loop {
+                    let out = command.env(SANDBOX_PACKER_VAR, &packer).output().unwrap();
+                    if !String::from_utf8_lossy(&out.stderr).contains("Text file busy") {
+                        break out;
+                    }
+                };
+                let (said, err) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+                // Only an archive the hub is told of is left.
+                let archive = pack_said(&said).map(|(_, _, path)| path).or(pack_delta_said(&said).map(|delta| delta.path));
+                let left: Vec<String> = names_in(&packs).into_iter().filter(|name| !name.starts_with(PACK_MANIFEST_PREFIX)).collect();
+                assert_eq!(left, archive.iter().map(|_| "sandbox-job_S.tgz".to_owned()).collect::<Vec<_>>(), "{shell}: {said} {err}");
+                (out.status.code(), said, err)
+            })
+            .collect()
+    }
+
+    /// The stand-in packs its list whole, as a node's program from before.
+    #[cfg(unix)]
+    const PACKS_WHOLE: &str = "tar -czf - --no-recursion -T \"$2\"";
+
+    /// What the node's program says it wrote is what the pack says; one that
+    /// says nothing, as one from before, packed the folder whole; and one that
+    /// says what it was not asked for packed nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_synced_pack_says_what_the_nodes_program_wrote() {
+        let dir = Scratch::new("synced");
+        let work = dir.0.join("work");
+        dir.write("work/a.txt", b"a");
+        dir.write("work/.npmrc", b"secret");
+        let hint = PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &[] };
+        let sum = |bytes: &[u8]| bytes.len() as u64;
+        let each = |does: &str, check: &dyn Fn(Option<i32>, &str, &str)| {
+            for (code, out, err) in packed_synced(&dir, &work, does, &hint) {
+                check(code, &out, &err);
+            }
+        };
+        // Told by variables alone, after the names were filtered.
+        let told = format!("grep -q npmrc \"$2\" && exit 2; [ \"${PACK_FOLDER_REAL_VAR}\" = '{}' ] && [ -d \"${PACK_MANIFEST_DIR_VAR}\" ] && [ \"${PACK_BASE_ID_VAR} ${PACK_NEXT_ID_VAR}\" = 'p1 p2' ] || exit 2", work.display());
+        each(&format!("{told}; echo unchanged p1 > \"${PACK_RESULT_FILE_VAR}\""), &|code, out, err| {
+            assert_eq!((code, pack_unchanged_said(out).as_deref(), pack_said(out)), (Some(0), Some("p1"), None), "{out} {err}");
+            assert!(err.contains("1 secret-named file was not sent: .npmrc"), "{err}");
+        });
+        each(&format!("printf 'some of it'; echo delta p1 p2 > \"${PACK_RESULT_FILE_VAR}\""), &|code, out, err| {
+            let delta = pack_delta_said(out).unwrap_or_else(|| panic!("{code:?} {out} {err}"));
+            assert_eq!((delta.base.as_str(), delta.next.as_str(), delta.size), ("p1", "p2", sum(b"some of it")));
+        });
+        each(&format!("{PACKS_WHOLE}; echo full p2 > \"${PACK_RESULT_FILE_VAR}\""), &|code, out, err| {
+            assert_eq!((code, pack_id_said(out).as_deref()), (Some(0), Some("p2")), "{out} {err}");
+            assert_eq!(listed(&pack_said(out).unwrap().2), ["a.txt"]);
+        });
+        // One from before, and one that kept nothing.
+        each(PACKS_WHOLE, &|code, out, err| {
+            assert_eq!((code, pack_id_said(out), pack_clean_said(out)), (Some(0), None, None), "{out} {err}");
+            assert_eq!(listed(&pack_said(out).unwrap().2), ["a.txt"]);
+        });
+        for wrong in ["unchanged p0", "unchanged", "delta p1 p3", "delta p0 p2", "full p1", "full p2 x", "other", "unchanged p1 p2"] {
+            each(&format!("printf x; echo {wrong} > \"${PACK_RESULT_FILE_VAR}\""), &|code, out, _| assert_eq!((code, pack_said(out), pack_unchanged_said(out), pack_delta_said(out)), (Some(1), None, None, None), "{wrong}: {out}"));
+        }
+        // What fails fails as ever, whatever it says it wrote.
+        each(&format!("echo unchanged p1 > \"${PACK_RESULT_FILE_VAR}\"; echo 'pill-node: ./a.txt: file changed as we read it' >&2; exit 1"), &|code, out, _| assert_eq!((code, out), (Some(PACK_FILE_CHANGED), "")));
+        each(&format!("echo unchanged p1 > \"${PACK_RESULT_FILE_VAR}\"; exit 2"), &|code, out, _| assert_eq!((code, out), (Some(1), "")));
+        // Nor is a folder that is never sent looked at.
+        dir.write("home/.ssh/id", b"key");
+        for (code, out, err) in packed_synced(&dir, &dir.0.join("home/.ssh"), &format!("echo unchanged p1 > \"${PACK_RESULT_FILE_VAR}\""), &hint) {
+            assert_eq!((code, out.as_str()), (Some(PACK_REFUSED), ""), "{err}");
+        }
+    }
+
+    /// A clean Git tree is signed by its files' names, modes, sizes and
+    /// objects; where the hub has one so signed nothing is packed, though all
+    /// a pack checks is checked; and any doubt that it is clean leaves it
+    /// unsigned.
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_tree_the_hub_has_is_not_packed() {
+        use std::os::unix::fs::PermissionsExt;
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("clean-tree");
+        let repo = dir.0.join("my repo");
+        dir.write("my repo/src/lib.rs", b"pub fn a() {}");
+        dir.write("my repo/src/two words.rs", b"");
+        dir.write("my repo/.npmrc", b"token");
+        std::os::unix::fs::symlink("src/lib.rs", repo.join("link")).unwrap();
+        // Said by each, as a machine's own Git config may say otherwise.
+        for args in [&["init", "-q"][..], &["config", "core.quotepath", "true"], &["config", "core.trustctime", "true"], &["config", "core.checkStat", "default"], &["add", "-A"], &["commit", "-q", "-m", "one"]] {
+            git_in(&repo, args);
+        }
+        let tree = git_in(&repo, &["rev-parse", "HEAD^{tree}"]);
+        let signed = |folder: &std::path::Path| {
+            let mut seen: Vec<Option<(String, String)>> = packed_synced(&dir, folder, PACKS_WHOLE, &PackSyncHint::default()).into_iter().map(|(code, out, err)| {
+                assert!(pack_said(&out).is_some(), "{code:?} {out} {err}");
+                pack_clean_said(&out)
+            }).collect();
+            seen.dedup();
+            assert_eq!(seen.len(), 1, "every shell signs it alike: {seen:?}");
+            seen.remove(0)
+        };
+        let (of, signature) = signed(&repo).expect("a clean tree is signed");
+        assert_eq!(of, tree);
+
+        // Had by the hub, among others: nothing is packed, and all is said.
+        let had = ["f".repeat(64), signature.clone()];
+        let hint = PackSyncHint { base_id: Some("p1"), next_id: Some("p2"), clean_trees: &had };
+        let hits = |folder: &std::path::Path| {
+            packed_synced(&dir, folder, "exit 9", &hint).into_iter().all(|(code, out, err)| {
+                if pack_clean_hit_said(&out).is_none() {
+                    return false;
+                }
+                assert_eq!((code, pack_clean_hit_said(&out)), (Some(0), Some((tree.clone(), signature.clone()))));
+                assert_eq!(pack_git_said(&out).map(|git| (git.tree, git.dirty)), Some((Some(tree.clone()), false)), "{out}");
+                assert!(err.contains("1 secret-named file was not sent: .npmrc"), "{err}");
+                true
+            })
+        };
+        assert!(hits(&repo));
+        // Another checkout of it, elsewhere, is the same one.
+        git_in(&dir.0, &["clone", "-q", "-c", "core.trustctime=true", "-c", "core.checkStat=default", &repo.to_string_lossy(), "other"]);
+        assert!(hits(&dir.0.join("other")));
+
+        // Not once it is not clean, nor by a file Git would not say changed.
+        dir.write("other/new.txt", b"new");
+        assert!(!hits(&dir.0.join("other")) && signed(&dir.0.join("other")).is_none());
+        std::fs::remove_file(dir.0.join("other/new.txt")).unwrap();
+        for (mark, unmark) in [("--assume-unchanged", "--no-assume-unchanged"), ("--skip-worktree", "--no-skip-worktree")] {
+            git_in(&dir.0.join("other"), &["update-index", mark, "src/lib.rs"]);
+            assert!(!hits(&dir.0.join("other")) && signed(&dir.0.join("other")).is_none(), "{mark}");
+            git_in(&dir.0.join("other"), &["update-index", unmark, "src/lib.rs"]);
+        }
+        git_in(&dir.0.join("other"), &["config", "core.sparseCheckout", "true"]);
+        assert!(signed(&dir.0.join("other")).is_none());
+        git_in(&dir.0.join("other"), &["config", "core.sparseCheckout", "false"]);
+        assert!(hits(&dir.0.join("other")));
+        // Nor where Git may call clean what is not.
+        for (key, less, more) in [("core.trustctime", "false", "true"), ("core.checkStat", "minimal", "default"), ("core.checkStat", "Minimal", "default")] {
+            git_in(&dir.0.join("other"), &["config", key, less]);
+            assert!(!hits(&dir.0.join("other")) && signed(&dir.0.join("other")).is_none(), "{key}={less}");
+            git_in(&dir.0.join("other"), &["config", key, more]);
+            assert!(hits(&dir.0.join("other")), "{key}={more}");
+        }
+        // Clean to Git, but not the files it was: signed otherwise.
+        std::fs::set_permissions(repo.join("src/lib.rs"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_ne!(signed(&repo).unwrap().1, signature);
+        assert!(!hits(&repo));
+        // A folder of it is another set of files.
+        assert_ne!(signed(&dir.0.join("other/src")).unwrap().1, signature);
+        // What packed it said something, so it may not be all of it.
+        for (_, out, _) in packed_synced(&dir, &dir.0.join("other"), &format!("echo left one out >&2; {PACKS_WHOLE}"), &PackSyncHint::default()) {
+            assert!(pack_said(&out).is_some() && pack_clean_said(&out).is_none(), "{out}");
+        }
+        // Outside Git, and with no commit yet: none.
+        dir.write("plain/a.txt", b"a");
+        assert_eq!(signed(&dir.0.join("plain")), None);
+        dir.write("unborn/a.txt", b"a");
+        git_in(&dir.0.join("unborn"), &["init", "-q"]);
+        assert_eq!(signed(&dir.0.join("unborn")), None);
+    }
+
+    /// Manifests no pack names any more are swept with the archives left
+    /// behind; a late one is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_synced_pack_sweeps_the_manifests_left_behind() {
+        let dir = Scratch::new("sweep-manifests");
+        dir.write("work/a.txt", b"a");
+        let (home, node) = (dir.0.join("home"), dir.0.join("node"));
+        std::fs::create_dir_all(&home).unwrap();
+        let (_, packs) = node_folders(&node);
+        std::fs::create_dir_all(&packs).unwrap();
+        for (name, minutes) in [("pack-manifest-old.bin", PACK_MANIFEST_STALE_MINUTES + 5), ("pack-manifest-late.bin", PACK_MANIFEST_STALE_MINUTES - 5)] {
+            let file = std::fs::File::create(packs.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60)).unwrap();
+        }
+        let line = pack_line_with_sync(Some(&dir.0.join("work").to_string_lossy()), SELF, "sandbox-job_S.tgz", Some(&PackSyncHint { next_id: Some("p1"), ..PackSyncHint::default() }));
+        let (code, out, err) = run_pack(&line, &dir.0, &home, &node);
+        assert!(code == Some(0) && pack_said(&out).is_some(), "{out} {err}");
+        assert_eq!(names_in(&packs), ["pack-manifest-late.bin", "sandbox-job_S.tgz"]);
+        let (code, _, err) = run_pack(&pack_clean_line("sandbox-job_S.tgz"), &dir.0, &home, &node);
+        assert_eq!((code, names_in(&packs)), (Some(0), vec!["pack-manifest-late.bin".to_owned()]), "{err}");
     }
 
     #[test]
@@ -3525,7 +4316,7 @@ mod tests {
         // One Git runs by its bare name and no machine has, as `git-lfs` where
         // it is not installed: an entry after the system's finds it.
         const HELPER: &str = "pill-test-absent-helper";
-        const PLANTED: [&str; 14] = ["git", "find", "tar", "tr", "sed", "awk", "wc", "grep", "head", "mktemp", "sha256sum", "shasum", "rm", HELPER];
+        const PLANTED: [&str; 17] = ["nice", "ionice", "true", "git", "find", "tar", "tr", "sed", "awk", "wc", "grep", "head", "mktemp", "sha256sum", "shasum", "rm", HELPER];
         let dir = Scratch::new("planted");
         let work = dir.0.join("work");
         let ran = dir.0.join("ran");
@@ -5012,7 +5803,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         let most = 64 * 1024;
         let node = dir.0.join("node");
         let (_, packs) = node_folders(&node);
-        let (code, out, err) = run_pack(&pack_line_within(Some(&dir.0.join("big").to_string_lossy()), SELF, "sandbox-job_CAP.tgz", most), &thread, &home, &node);
+        let (code, out, err) = run_pack(&pack_line_within(Some(&dir.0.join("big").to_string_lossy()), SELF, "sandbox-job_CAP.tgz", most, None), &thread, &home, &node);
         assert_eq!(code, Some(PACK_REFUSED), "{out} {err}");
         assert_eq!(pack_said(&out), None);
         assert!(err.contains("packs past 65536 bytes, the most a sandbox is sent"), "{err}");
@@ -5025,7 +5816,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         assert_eq!(code, Some(0), "{err}");
         assert!(names_in(&packs).is_empty(), "the clean-up left: {:?}", names_in(&packs));
         // Under the most: packed whole.
-        let (code, out, err) = run_pack(&pack_line_within(Some(&dir.0.join("small").to_string_lossy()), SELF, "sandbox-job_OK.tgz", most), &thread, &home, &node);
+        let (code, out, err) = run_pack(&pack_line_within(Some(&dir.0.join("small").to_string_lossy()), SELF, "sandbox-job_OK.tgz", most, None), &thread, &home, &node);
         let (size, _, archive) = pack_said(&out).unwrap_or_else(|| panic!("{code:?} {err}"));
         assert!(size <= most);
         assert_eq!(listed(&archive), ["notes.md"]);
@@ -5061,7 +5852,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         let script = format!("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && PATH={} exec tar \"$@\"; done\n{fake}\n", sh_quote(&path));
         stand_in_tar(&bin, &script);
         let (state, packs) = node_folders(&node);
-        let line = pack_line_within(Some(&dir.0.join(folder).to_string_lossy()), SELF, "sandbox-job_T.tgz", most);
+        let line = pack_line_within(Some(&dir.0.join(folder).to_string_lossy()), SELF, "sandbox-job_T.tgz", most, None);
         let mut sh = pack_command(shell, &line, &thread, &home, Some(&state), Some(&packs));
         sh.env("PATH", format!("{}:{path}", bin.display())).envs(env.iter().copied());
         let out = sh.output().unwrap();
@@ -5159,6 +5950,101 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         }
     }
 
+    /// A pack packs and hashes with what lowers a program's priority, where
+    /// that is there and may: else as it would without. However it is, what the
+    /// packer writes, says and exits with is the pack's own, none of it what
+    /// `nice` or `ionice` said.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_gives_way_to_other_work_where_it_can_and_is_the_same_where_it_cannot() {
+        let dir = Scratch::new("low-priority");
+        dir.write("work/a.txt", b"x");
+        let path = std::env::var("PATH").unwrap();
+        let (bin, ran) = (dir.0.join("bin"), dir.0.join("ran"));
+        let put = |name: &str, script: &str| {
+            let wrote = std::process::Command::new("sh").args(["-c", "mkdir -p \"${2%/*}\" && printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", script]).arg(bin.join(name)).status().unwrap();
+            assert!(wrote.success());
+        };
+        let here = |name: &str| format!("PATH={} exec {name}", sh_quote(&path));
+        // Each says it ran, and with what, then runs what it was given.
+        let works = |name: &str| format!("#!/bin/sh\necho \"{name} $*\" >> {}\nshift 2\nexec \"$@\"\n", sh_quote(&ran.to_string_lossy()));
+        // As GNU `nice` where it is refused: says so, and runs it all the same.
+        let warns = "#!/bin/sh\necho 'nice: cannot set niceness: Permission denied' >&2\nshift 2\nexec \"$@\"\n";
+        // As `ionice` where it is refused, and as a shell of what is not there.
+        let refused = "#!/bin/sh\necho 'ionice: ioprio_set failed: Operation not permitted' >&2\nexit 1\n";
+        let gone = "#!/bin/sh\necho 'not found' >&2\nexit 127\n";
+        let (nice, ionice) = (works("nice"), works("ionice"));
+        let cases: [(&str, &str, &str, &[&str]); 6] = [
+            ("both", &nice, &ionice, &["nice -n 10 ionice -c 3 "]),
+            ("no ionice", &nice, gone, &["nice -n 10 "]),
+            ("ionice refused", &nice, refused, &["nice -n 10 "]),
+            ("no nice", gone, &ionice, &["ionice -c 3 "]),
+            ("nice refused", warns, &ionice, &["ionice -c 3 "]),
+            ("neither", gone, gone, &[]),
+        ];
+        let changed = "tar: ./a.txt: file changed as we read it\n";
+        put("sha256sum", &format!("#!/bin/sh\n{} \"$@\"\n", here("sha256sum")));
+        for shell in shells() {
+            for (what, nice, ionice, with) in cases {
+                put("nice", nice);
+                put("ionice", ionice);
+                let said = || std::fs::read_to_string(&ran).unwrap_or_default();
+                for packer in ["tar", "the node's program"] {
+                    let what = format!("{shell}: {what}: {packer}");
+                    let own = dir.0.join("packer");
+                    // What it packs with, saying `says`, writing `out`, exiting `exits`.
+                    let pack = |out: &str, says: &str, exits: i32| {
+                        let _ = std::fs::remove_file(&ran);
+                        let body = format!("printf '%s' {}; printf '%s' {} >&2; exit {exits}", sh_quote(out), sh_quote(says));
+                        if packer == "tar" {
+                            return packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, &body, &[]);
+                        }
+                        let wrote = std::process::Command::new("sh").args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &body]).arg(&own).status().unwrap();
+                        assert!(wrote.success());
+                        packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, "exit 9", &[(SANDBOX_PACKER_VAR, &own.to_string_lossy())])
+                    };
+                    let (code, out, err, _) = pack("an archive", "", 0);
+                    let (size, sha, archive) = pack_said(&out).unwrap_or_else(|| panic!("{what}: {code:?} {err}"));
+                    assert_eq!((code, err.as_str(), size), (Some(0), "", 10), "{what}");
+                    assert_eq!(std::fs::read_to_string(&archive).unwrap(), "an archive", "{what}");
+                    assert_eq!(sha, "9e691d5adacf0e102f203100842ffaba4e2a7dfe3dbd536827d3c0db8c7e88f1", "{what}");
+                    // The packing, and the hashing, each with all there is.
+                    let (ran, program) = (said(), if packer == "tar" { "tar ".to_owned() } else { format!("{} {SANDBOX_PACKER_ARG} ", own.display()) });
+                    for program in [program.as_str(), "sha256sum "] {
+                        assert_eq!(ran.lines().any(|line| with.iter().any(|with| line.starts_with(&format!("{with}{program}")))), !with.is_empty(), "{what}: {program}: {ran}");
+                    }
+                    assert!(!with.is_empty() || ran.is_empty(), "{what}: {ran}");
+                    // Told apart by its exit code and its words, all of them.
+                    for (says, exits, code) in [(changed, 1, PACK_FILE_CHANGED), (changed, 2, 1), ("pill-node: no such file\n", 2, 1), ("", 1, 1)] {
+                        let (got, out, err, left) = pack("half an archive", says, exits);
+                        assert_eq!((got, pack_said(&out), err.as_str()), (Some(code), None, says), "{what}: exits {exits}");
+                        assert!(left.is_empty(), "{what}: left {left:?}");
+                    }
+                    let _ = std::fs::remove_dir_all(dir.0.join("node"));
+                }
+            }
+        }
+    }
+
+    /// And by the machine's own `nice`, what packs runs ten nicer than the pack.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pack_is_ten_nicer_than_what_runs_it() {
+        let nice = |sh: &str| std::process::Command::new("sh").args(["-c", sh]).output().unwrap();
+        let (own, tried) = (nice("nice"), nice("nice -n 10 true"));
+        if !own.status.success() || !tried.status.success() || !tried.stderr.is_empty() {
+            return;
+        }
+        let own: i32 = String::from_utf8_lossy(&own.stdout).trim().parse().unwrap();
+        let dir = Scratch::new("nicer");
+        dir.write("work/a.txt", b"x");
+        for shell in shells() {
+            let (code, out, err, _) = packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, "nice", &[]);
+            let (_, _, archive) = pack_said(&out).unwrap_or_else(|| panic!("{shell}: {code:?} {err}"));
+            assert_eq!(std::fs::read_to_string(&archive).unwrap().trim(), (own + 10).min(19).to_string(), "{shell}");
+        }
+    }
+
     /// An archive past the most is refused as ever, though files changed as
     /// `tar` read them: packing it again would never make it fit.
     #[cfg(unix)]
@@ -5239,7 +6125,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
     #[test]
     fn a_files_extended_attributes_are_never_packed() {
         let line = pack_line(None, SELF, "a.tgz");
-        assert!(line.contains("x=; for w in --no-xattrs --no-acls --no-mac-metadata --no-fflags; do tar $w --version > /dev/null 2>&1 && x=\"$x $w\"; done; tp() {") && line.contains("COPYFILE_DISABLE=1 tar $u $x -czf -"), "{line}");
+        assert!(line.contains("x=; for w in --no-xattrs --no-acls --no-mac-metadata --no-fflags; do tar $w --version > /dev/null 2>&1 && x=\"$x $w\"; done; tp() {") && line.contains("COPYFILE_DISABLE=1 $lp tar $u $x -czf -"), "{line}");
         let (home, work, node) = (Scratch::new("xattrs-home"), Scratch::new("xattrs-work"), Scratch::new("xattrs-node"));
         let file = work.write("src/a.txt", b"x");
         let marked = if cfg!(target_os = "macos") {

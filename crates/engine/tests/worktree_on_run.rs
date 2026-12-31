@@ -448,6 +448,74 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
     core.shutdown().await;
 }
 
+/// An agent's run in another chat stays in that chat's folder, though it
+/// names a worktree and the project whose setup Action would run in it: no
+/// checkout is made, the person's command does not run (it would, outside any
+/// sandbox, on whatever base the agent named), and the chat keeps its folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_run_makes_no_worktree_and_starts_no_setup() {
+    use zeron_rpc::{Caller, RpcReply, RpcService, methods, with_caller};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "init"]);
+    let (own, worktrees, ran) = (root.join("own"), root.join("worktrees"), root.join("setup-ran"));
+    std::fs::create_dir(&own).unwrap();
+    let own = own.to_string_lossy().to_string();
+
+    let cwds: Arc<Mutex<Vec<String>>> = Arc::default();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(RecordingHarness { cwds: cwds.clone() }));
+    let core = EngineCore::assemble(&root.join("data"), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.workspace
+        .create_space("space", &core.device_id, &repo.to_string_lossy(), Some("Repo".into()), true)
+        .unwrap();
+    let rpc = core.rpc_service();
+    let config = |sandbox: &str| serde_json::json!({ "harness": "mock", "sandbox": sandbox, "access": "full-access" });
+    for (method, params) in [
+        (methods::SET_WORKTREE_SETTINGS, serde_json::json!({ "useCustomDirectory": true, "customDirectory": worktrees })),
+        (methods::UPSERT_PROJECT_ACTION, serde_json::json!({ "spaceId": "space", "action": ProjectActionDraft {
+            name: "Setup".into(),
+            command: format!("touch '{}'", ran.display()),
+            icon: ProjectActionIcon::Configure,
+            run_on_worktree_create: true,
+        } })),
+        (methods::MUTATE, serde_json::json!({ "op": "createChat", "chatId": CHAT, "deviceId": core.device_id, "cwd": own, "config": config("workspace-write") })),
+        (methods::MUTATE, serde_json::json!({ "op": "createChat", "chatId": "asker", "deviceId": core.device_id, "cwd": own, "config": config("read-only") })),
+    ] {
+        rpc.handle(method, params).await.unwrap_or_else(|err| panic!("{method}: {err}"));
+    }
+    core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
+    let branch = core.workspace.chat(CHAT).unwrap().unwrap().branch;
+
+    let command = run_payload("m", &repo.to_string_lossy(), Some("space"));
+    let sent = with_caller(
+        Caller::Agent { chat: Some("asker".into()) },
+        rpc.handle(methods::QUEUE_COMMAND, serde_json::json!({ "chatId": CHAT, "command": command })),
+    )
+    .await;
+    let Ok(RpcReply::Value(sent)) = sent else { panic!("the run was not taken") };
+    wait_for(|| complete_assistant_count(&core) == 1, "the agent's run").await;
+
+    let setup = core.project_actions.take_setup_handoff(sent["commandId"].as_str().unwrap(), CHAT);
+    let chat = core.workspace.chat(CHAT).unwrap().unwrap();
+    // Before anything is asserted: a setup that did start has a terminal,
+    // which a failed test would otherwise leave open.
+    core.shutdown().await;
+
+    let ran_in = cwds.lock().unwrap().clone();
+    assert_eq!(ran_in, vec![own.clone()], "it runs in the chat's own folder");
+    assert!(setup.is_none(), "no setup was started: {setup:?}");
+    assert!(!ran.exists(), "the project's setup command ran");
+    assert!(!worktrees.join("repo").exists(), "a worktree was made");
+    assert_eq!(chat.cwd, Some(own), "the chat keeps its folder");
+    assert_eq!(chat.branch, branch, "and its branch");
+}
+
 /// Long file paths are supported inside a checkout whose working directory
 /// fits Win32's process-start limit, regardless of global Git configuration.
 #[cfg(windows)]

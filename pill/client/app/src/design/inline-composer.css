@@ -13,10 +13,11 @@
 .comp .rte::-webkit-scrollbar{display:none}
 .comp .rte:focus-visible{outline:0}
 /* No ring round the box while its field has the focus, by pointer or keyboard: the caret says where the words go
-   (`mobile-composer-fixes.css`). Send fills once there are words. Their copies for the design screens' scopes too. */
-.scr .comp:has(.rte:not([data-empty])) .snd{background:var(--button);color:var(--on-button)}
-.scr .cmp:has(.rte:not([data-empty])) .snd:where(.s10e, .s10e *){background:var(--button);color:var(--on-button)}
-.scr .comp:has(.rte:not([data-empty])) .snd:where(.s10f, .s10f *){background:var(--button);color:var(--on-button)}
+   (`mobile-composer-fixes.css`). Send fills once there are words, and then takes a filled button's step under the pointer
+   (`--u-wash`, hover-fill.css). Their copies for the design screens' scopes too. */
+.scr .comp:has(.rte:not([data-empty])) .snd{background:var(--button);color:var(--on-button);--u-wash:var(--u-wash-pri)}
+.scr .cmp:has(.rte:not([data-empty])) .snd:where(.s10e, .s10e *){background:var(--button);color:var(--on-button);--u-wash:var(--u-wash-pri)}
+.scr .comp:has(.rte:not([data-empty])) .snd:where(.s10f, .s10f *){background:var(--button);color:var(--on-button);--u-wash:var(--u-wash-pri)}
 .comp .rte[data-empty]::before{content:attr(aria-placeholder);color:var(--text-2);pointer-events:none}
 .comp .rte::selection,.comp .rte *::selection{background:color-mix(in srgb,var(--text) 22%,transparent);color:var(--text)}
 .th .comp .rte-w{flex:1 1 120px;min-width:120px}

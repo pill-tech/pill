@@ -43,6 +43,8 @@ struct World {
     mkdir_fails: bool,
     /// A sandbox's look refused with this status, this many times (`u32::MAX`: always).
     get_refused: Option<(u16, u32)>,
+    /// Deletes are refused with this status.
+    delete_refused: Option<u16>,
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -129,6 +131,7 @@ fn handle(world: &Shared, req: &Seen) -> Reply {
             }
             None => Reply::json(404, json!({ "statusCode": 404, "message": "Sandbox not found", "error": "Not Found" })),
         },
+        ("DELETE", ["sandbox", _]) if w.delete_refused.is_some() => Reply::json(w.delete_refused.unwrap(), json!({ "statusCode": 500, "message": "not now", "error": "Refused" })),
         ("DELETE", ["sandbox", id]) if w.delete_later && w.sandboxes.contains_key(*id) => {
             let s = w.sandboxes.get_mut(*id).unwrap();
             s["state"] = json!("destroying");
@@ -818,6 +821,8 @@ struct V2World {
     create_lost_once: Option<u16>,
     /// The status a new sandbox is made in (else `pending`).
     made_status: Option<String>,
+    /// Deletes are refused with this status.
+    delete_refused: Option<u16>,
     /// Ports made public already, by hand.
     public_ports: std::collections::BTreeSet<u16>,
     /// The region's API refuses every search.
@@ -900,6 +905,7 @@ fn v2_handle(world: &V2Shared, at: &str, req: &Seen) -> Reply {
             }
             Reply::json(200, shown)
         }
+        ("DELETE", ["sandboxes", _]) if w.delete_refused.is_some() => v2_error(w.delete_refused.unwrap(), "refused", "not now"),
         ("DELETE", ["sandboxes", id]) => {
             if !here(&w, id) {
                 return not_found();
@@ -1431,4 +1437,32 @@ fn a_region_s_search_that_fails_never_fails_the_count() {
     assert_eq!(plugin.run(&["count"]).json, json!({ "active": 2 }), "the global answer holds both");
     let ids: Vec<String> = plugin.run(&["list"]).json["sandboxes"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_owned()).collect();
     assert_eq!(ids, ["sb-a", "sb-b"]);
+}
+
+#[test]
+fn a_failed_sandbox_that_cannot_be_deleted_is_starting() {
+    let create = ["create", "--image", "default", "--thread", "t"];
+    let (mock, plugin, world) = daytona();
+    for (made, mkdir_fails) in [(Some("build_failed"), false), (None, true)] {
+        {
+            let mut w = world.lock().unwrap();
+            (w.made_state, w.mkdir_fails, w.delete_refused) = (made.map(str::to_owned), mkdir_fails, Some(500));
+            w.sandboxes.clear();
+        }
+        mock.forget();
+        let out = plugin.run(&create);
+        let id = world.lock().unwrap().sandboxes.keys().next().unwrap().clone();
+        assert_eq!((out.code, &out.json), (0, &json!({ "id": id, "state": "starting", "image": "default" })), "{}", out.stdout);
+        assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+        assert_eq!(seen(&mock, "DELETE", &format!("/sandbox/{id}")).len(), 1);
+    }
+    let (home, _eu, plugin, world) = daytona_v2();
+    {
+        let mut w = world.lock().unwrap();
+        (w.made_status, w.delete_refused) = (Some("failed".into()), Some(500));
+    }
+    let out = plugin.run(&create);
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": "sb-1", "state": "starting", "image": "default" })), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+    assert_eq!(seen(&home, "DELETE", "/sandboxes/sb-1").len(), 1);
 }

@@ -46,7 +46,7 @@
 /* One filled action, Open thread; after it icons of one weight and one tone (Snooze, Copy ID, More), and Open thread as
    one of them where it is an icon too. */
 .bd .akv-acts>.akv-sz{justify-content:center;width:var(--u-tap);padding:0;background:none;color:var(--u-text-2)}
-.bd .akv-acts>.akv-sz:is(:hover,[aria-expanded=true]){background:var(--u-step);color:var(--u-text)}
+.bd .akv-acts>.akv-sz:is(:hover,[aria-expanded=true]){--u-wash:transparent;background:var(--u-step);color:var(--u-text)}
 .bd .akv-acts>.akv-sz .ic.s,.bd .pgh>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}
 @container (max-width:599.98px){.bd .akv-tr>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}}
 .bd .akv-acts :is(.akd-more .ic.s,.akv-pop .ic.s,.akn-ways .u-ic){width:18px;height:18px;stroke-width:var(--ic-w,2)}
@@ -421,7 +421,7 @@ html[data-mode="paper"] .akn-tray{--dlv-over:color-mix(in srgb,var(--u-text) 9%,
 /* While updates wait, the tray's Send is the notice's one primary and Dismiss steps back, wherever the tray is drawn in
    the notice: under the file in the Desktop and iPad column, above the actions in the phone's. Expanded, the file's
    own foot does the same (`.dlv-host-foot.has-tray`, deliverables.css). With nothing waiting Dismiss stays filled. */
-.akn-focus:has(.dlv-tray-foot .dlv-btn.is-primary) .akn-actions .btn.pri{background:var(--u-step);color:var(--u-text)}
+.akn-focus:has(.dlv-tray-foot .dlv-btn.is-primary) .akn-actions .btn.pri{background:var(--u-step);color:var(--u-text);--u-wash:inherit}
 /* A comment on the whole notice (`NoticeCommentBox`): its field over the actions, in the page's foot or, Expanded, in the
    file's own foot (a line of its own beside the tray). */
 .akn-foot>.nc-box,.dlv-host-foot>.nc-box{margin-bottom:12px}

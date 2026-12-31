@@ -2417,6 +2417,14 @@
         "A2.CH02.worker-loop"
       ]
     },
+    "item_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.rewrite-spec"
+      ]
+    },
     "item_wait": {
       "kind": "command",
       "core": null,
@@ -3814,6 +3822,24 @@
       "flat": false,
       "exempt": "Registers, changes or reorders a paid cloud sandbox provider with real credentials: spend and network, absent from the isolated world (remove and reorder need one registered)."
     },
+    "sandbox_screen_action": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives a cloud sandbox's screen; the bench runs none (no sandbox provider, no network)."
+    },
+    "sandbox_screen_start": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives a cloud sandbox's screen; the bench runs none (no sandbox provider, no network)."
+    },
+    "sandbox_screen_stop": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives a cloud sandbox's screen; the bench runs none (no sandbox provider, no network)."
+    },
     "sandbox_stop": {
       "kind": "command",
       "core": null,
@@ -3965,6 +3991,12 @@
       "scenarios": [
         "A1.sidebar.view-kept-rows"
       ]
+    },
+    "sidebar_page_customize": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Changes a View's settings; hidden until its panel is whole, and no scenario has a View that declares any: a probe for the bench's next version."
     },
     "sidebar_page_dataset_get": {
       "kind": "read",
@@ -4731,6 +4763,12 @@
         "A1.wiki.doc-watch-check",
         "A2.CH05.wiki-upkeep"
       ]
+    },
+    "wiki_clear_review": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Withdraws a review mark a mistaken path check made; it came after WayBench's scenarios were frozen, so none covers it: a probe for the bench's next version."
     },
     "wiki_flag_stale": {
       "kind": "command",

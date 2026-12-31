@@ -912,6 +912,65 @@ test("Fable is Claude's: never offered to Muse Code, Codex, Antigravity or Codex
   assert.ok(runs.includes("opencode"));
 });
 
+// Muse Code off its own account (the hub's `source_grants`, `pill_router_model_default_for`): what pill-router names it
+// for over the Responses API, on a subscription at once, by API key once it is turned on; on an API provider, all it serves.
+test("Muse Code on pill-router runs what it is named for, whatever maker's: subscriptions on, API keys off until turned on", () => {
+  const wires = ["openai_responses", "openai_chat"];
+  const mine = ["muse", "codex", "opencode"];
+  const list = [
+    { id: "gpt-sub", wires, harnesses: mine, tier_kinds: ["subscription"] },
+    { id: "gpt-both", wires, harnesses: mine, tier_kinds: ["api", "subscription"] },
+    { id: "gpt-api", wires, harnesses: mine, tier_kinds: ["api"] },
+    { id: "gpt-off", wires, harnesses: mine, tier_kinds: ["api"], enabled: false },
+    { id: "gpt-chat", wires: ["openai_chat"], harnesses: mine, tier_kinds: ["subscription"] },
+    { id: "glm-5.3", wires, harnesses: ["opencode"], tier_kinds: ["subscription"] },
+  ];
+  const PR = router(list);
+  const harnesses = { muse: { mode: "pill_router" }, codex: { mode: "pill_router" }, opencode: { mode: "pill_router" } };
+  const authOf = (h) => H.effectiveAuth(h, [], { harnesses });
+  const rows = list.map((m) => routedRow(m.id));
+  const picked = (h, pr = PR, harness_models = {}) => M.pickerRows(rows, ["muse", "codex", "opencode"], [], authOf, pr, { harnesses, harness_models }).filter((r) => r.harness === h).map((r) => r.model.name);
+  const panel = (h, pr = PR, harness_models = {}) => list.map((m) => m.id).filter((id) => M.pillRouterOffers(pr, id, h, { harness_models }));
+  assert.deepEqual(picked("muse"), ["gpt-sub", "gpt-both"]);
+  assert.deepEqual(picked("codex"), ["gpt-sub", "gpt-both", "gpt-api"], "the default is Muse Code's alone");
+  const words = { muse: { pill_router: { "gpt-api": true, "gpt-sub": false } } };
+  assert.deepEqual(picked("muse", PR, words), ["gpt-both", "gpt-api"]);
+  // No model's tiers said: the member's switch decides.
+  const old = router(list.map(({ tier_kinds, ...m }) => m));
+  assert.deepEqual(picked("muse", old), ["gpt-sub", "gpt-both", "gpt-api"]);
+  // Its page's panel counts what the picker offers.
+  for (const [pr, hm] of [[PR, {}], [PR, words], [old, {}]]) for (const h of ["muse", "codex"]) assert.deepEqual(panel(h, pr, hm), picked(h, pr, hm), h);
+  // Its Models section lists, off, the one an API key alone serves; never one the member has off, or it is not named for.
+  const waits = (h, pr = PR) => rows.filter((r) => M.offByDefault(r, h, [], authOf(h), pr)).map((r) => r.name);
+  assert.deepEqual(waits("muse"), ["gpt-api"]);
+  assert.deepEqual([waits("codex"), waits("opencode"), waits("muse", old), waits("muse", { ...PR, enabled: false })], [[], [], [], []]);
+  // Meta's own on an API key alone is on; another maker's, or one of no maker's family, waits.
+  const mixed = [{ id: "muse-spark-1.3", wires, harnesses: mine, tier_kinds: ["api"] }, { id: "gpt-6-mini", wires, harnesses: mine, tier_kinds: ["api"] }, { id: "glm-5.3", wires, harnesses: mine, tier_kinds: ["api"] }, list[0]];
+  assert.deepEqual(mixed.filter((m) => M.pillRouterModelDefaultFor(router(mixed), "muse", m)).map((m) => m.id), ["muse-spark-1.3", "gpt-sub"]);
+  assert.deepEqual(mixed.filter((m) => M.offByDefault(routedRow(m.id), "muse", [], authOf("muse"), router(mixed))).map((m) => m.id), ["gpt-6-mini", "glm-5.3"]);
+  // A row named with space around it is still the one pill-router routes.
+  assert.ok(M.offByDefault(routedRow(" gpt-api "), "muse", [], authOf("muse"), PR));
+  // On its own account, none of them, pill-router connected or not.
+  const own = discoveredSignIn("Muse", "muse", ["muse-spark-1.3"]);
+  const onOwn = { muse: { mode: "account" } };
+  const all = [...rows, ...ownRows("Muse", ["muse-spark-1.3"])];
+  assert.deepEqual(M.pickerRows(all, ["muse"], [own], (h) => H.effectiveAuth(h, [own], { harnesses: onOwn }), PR, { harnesses: onOwn }).map((r) => r.model.name), ["muse-spark-1.3"]);
+  assert.ok(!all.some((r) => M.offByDefault(r, "muse", [own], { mode: "account", account: own, explicit: true }, PR)));
+});
+
+test("Muse Code on an API provider runs whatever maker's model it serves, unless names leave it out", () => {
+  const lab = api("Lab", "openai_compatible", ["muse", "codex"], ["gpt-6-sol", "claude-opus-5-5", "glm-5.3", "for-pi"]);
+  const harnesses = { muse: { mode: "api", provider: "Lab" }, codex: { mode: "api", provider: "Lab" } };
+  const own = signIn("Muse", "muse", ["muse-spark-1.3"]);
+  const rows = [lab, own];
+  const authOf = (h) => H.effectiveAuth(h, rows, { harnesses });
+  const models = [model("gpt-6-sol"), model("claude-opus-5-5"), model("glm-5.3"), model("for-pi", ["pi"]), model("gpt-6-luna"), { ...model("muse-spark-1.3"), from_harness: "muse" }];
+  const picked = (h, harness_models = {}) => M.pickerRows(models, ["muse", "codex"], rows, authOf, null, { harnesses, harness_models }).filter((r) => r.harness === h).map((r) => r.model.name);
+  assert.deepEqual(picked("muse"), ["gpt-6-sol", "claude-opus-5-5", "glm-5.3"]);
+  assert.deepEqual(picked("codex"), ["gpt-6-sol", "glm-5.3"]);
+  assert.deepEqual(picked("muse", { muse: { "api:Lab": { "claude-opus-5-5": false } } }), ["gpt-6-sol", "glm-5.3"]);
+});
+
 const namedHarnessesOf = (m) => m.names?.harnesses ?? [];
 
 test("a sign-in's hidden models count only on Codex's, and only while not switched off; Muse Code's hidden image models never", () => {

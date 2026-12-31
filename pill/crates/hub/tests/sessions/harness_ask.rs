@@ -9,12 +9,13 @@
 
 use crate::common;
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use pill_hub::asker::{AskJob, Choice, InTurn, JobKind};
-use pill_hub::{Config, Hub, ManualClock};
+use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::wire::{AskHarness, HarnessAnswer, Heartbeat, HubFrame, JobProgress, NodeFrame, TurnAuth};
 use pill_proto::{NodeId, Reaching};
 use serde_json::json;
@@ -80,10 +81,27 @@ async fn asked(node: &mut StandIn) -> AskHarness {
     .await
 }
 
-/// Waits until the hub says the node is connected and runs system jobs.
-async fn wait_connected(hub: &Hub, id: &str) {
-    let node = NodeId::parse(id).unwrap();
-    said_connected_when(hub, &node, "harness_ask_bare", |nodes| nodes.says(&node, "harness_ask_bare")).await;
+/// Waits until `look` holds, looking every 10 ms.
+async fn until_so(what: &str, look: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !look() {
+        assert!(Instant::now() < deadline, "waited 10 s for {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until the hub says `node` is connected and runs system jobs, and
+/// all its welcome brings is on its way to it, ahead of any job asked from
+/// here on. Its settings are sent after its welcome; settings that came
+/// behind a job would be answered by the node while it is to be silent, and
+/// it would be heard from.
+async fn wait_connected(hub: &Hub, node: &mut StandIn) {
+    let id = node.node.clone();
+    said_connected_when(hub, &id, "harness_ask_bare", |nodes| nodes.says(&id, "harness_ask_bare")).await;
+    // Its frames are read only once the hub has sent it all of its welcome.
+    beats(hub, node).await;
+    // Whatever the record's changes before this have the runner send it.
+    hub.settle().await;
 }
 
 /// Memory goes to the node that has the harness, with the model, the
@@ -96,7 +114,7 @@ async fn memory_runs_on_the_chosen_harness_at_the_members_effort_and_is_waited_f
     let (id, key) = pair(&mut started, 1);
     let hub = &started.hub;
     let mut node = StandIn::welcomed_asking(&format!("ws://{}", hub.node_address()), &id, &key, &["claude-code"]).await;
-    wait_connected(hub, &id).await;
+    wait_connected(hub, &mut node).await;
     // Naming's wait shortened: Memory's is not touched by it.
     hub.asker.within_for_tests(JobKind::Naming, Duration::from_secs(1));
 
@@ -160,7 +178,7 @@ async fn a_node_that_goes_away_or_cannot_run_system_jobs_is_said() {
 
     let (id, key) = pair(&mut started, 3);
     let mut node = StandIn::welcomed_asking(&hub_address, &id, &key, &["claude-code"]).await;
-    wait_connected(&started.hub, &id).await;
+    wait_connected(&started.hub, &mut node).await;
     let pending = ask(&started.hub, job(JobKind::Memory, None), "Question: who?");
     let _frame = asked(&mut node).await;
     node.close().await;
@@ -177,7 +195,7 @@ async fn a_job_nobody_waits_for_is_stopped_on_its_node() {
     let (id, key) = pair(&mut started, 1);
     let hub = &started.hub;
     let mut node = StandIn::welcomed_asking(&format!("ws://{}", hub.node_address()), &id, &key, &["claude-code"]).await;
-    wait_connected(hub, &id).await;
+    wait_connected(hub, &mut node).await;
     let pending = ask(hub, job(JobKind::Memory, None), "Question: who?");
     let frame = asked(&mut node).await;
     pending.abort();
@@ -199,7 +217,7 @@ async fn a_paused_node_takes_no_job_and_an_unnamed_harness_falls_to_one_that_can
     let mut started = start("ask-paused").await;
     let (id, key) = pair(&mut started, 1);
     let mut node = StandIn::welcomed_asking(&format!("ws://{}", started.hub.node_address()), &id, &key, &["claude-code"]).await;
-    wait_connected(&started.hub, &id).await;
+    wait_connected(&started.hub, &mut node).await;
     // Not named: Codex first (no node has it), then Claude Code.
     let choice = Choice { candidates: vec!["codex".into(), "claude-code".into()], ..Choice::named("codex", "test-model-x", None) };
     let pending = ask(&started.hub, (JobKind::Memory, choice.clone()), "Question: who?");
@@ -228,19 +246,36 @@ async fn a_paused_node_takes_no_job_and_an_unnamed_harness_falls_to_one_that_can
     node.close().await;
 }
 
-/// A heartbeat from `node`, taken in by the hub before this returns: it is
-/// heard from now, by the hub's clock.
-async fn beats(node: &mut StandIn) {
-    node.send(&NodeFrame::Heartbeat(Heartbeat { at: T0, ..Heartbeat::default() })).await;
+/// A heartbeat from `node`, taken in by the hub before this returns, as is
+/// all the node sent before it: it is heard from now, by the hub's clock.
+async fn beats(hub: &Hub, node: &mut StandIn) {
+    beats_saying(hub, node, Heartbeat::default()).await;
+}
+
+/// [`beats`], the heartbeat saying what `beat` does. Its time is its own, so
+/// that it is told from every one before it.
+async fn beats_saying(hub: &Hub, node: &mut StandIn, beat: Heartbeat) {
+    static BEATS: AtomicI64 = AtomicI64::new(T0);
+    let at = BEATS.fetch_add(1, Ordering::Relaxed);
+    node.send(&NodeFrame::Heartbeat(Heartbeat { at, ..beat })).await;
+    until_so("the heartbeat, read by the hub", || hub.nodes.beat(&node.node).is_some_and(|(_, beat)| beat.at == at)).await;
+}
+
+/// Time for the hub to look, several times over, at how silent each node is
+/// (every 50 ms here) while its clock stands still: a try it would wrongly
+/// give up on is given up on before this returns.
+async fn looked_at() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
 /// 61 s of the hub's clock with `busy` silent and `other` heard from half
 /// way: a try on `busy` stalls past the 60 s limit, and `other` is not
-/// already silent when the next try is picked.
-async fn stall_keeping(clock: &ManualClock, other: &mut StandIn) {
+/// already silent when the next try is picked. What `busy` sent before is
+/// read before the clock moves: read after, it would be heard from then.
+async fn stall_keeping(hub: &Hub, clock: &ManualClock, busy: &mut StandIn, other: &mut StandIn) {
+    beats(hub, busy).await;
     clock.advance(31_000);
-    beats(other).await;
+    beats(hub, other).await;
     clock.advance(30_000);
 }
 
@@ -264,9 +299,9 @@ async fn a_failed_or_stalled_try_fails_over_to_the_next_harness_and_every_failur
     hub.asker.stall_for_tests(Duration::from_secs(60), Duration::from_millis(50));
     let address = format!("ws://{}", hub.node_address());
     let mut one = StandIn::welcomed_asking(&address, &id1, &key1, &["claude-code"]).await;
-    wait_connected(hub, &id1).await;
+    wait_connected(hub, &mut one).await;
     let mut two = StandIn::welcomed_asking(&address, &id2, &key2, &["codex"]).await;
-    wait_connected(hub, &id2).await;
+    wait_connected(hub, &mut two).await;
     let both = Choice { candidates: vec!["claude-code".into(), "codex".into()], ..Choice::named("claude-code", "test-model-x", None) };
     let within = Duration::from_secs(20);
 
@@ -288,12 +323,13 @@ async fn a_failed_or_stalled_try_fails_over_to_the_next_harness_and_every_failur
     let first = asked(&mut one).await;
     for _ in 0..4 {
         clock.advance(50_000);
-        one.send(&NodeFrame::Heartbeat(Heartbeat { at: T0, ..Heartbeat::default() })).await;
-        beats(&mut two).await;
+        beats(hub, &mut one).await;
+        beats(hub, &mut two).await;
+        looked_at().await;
     }
     assert!(!pending.is_finished(), "a node still heard from is waited for: 200 s and on");
     // Then silent past the limit: stalled, stopped on its node, and the next harness answers.
-    stall_keeping(&clock, &mut two).await;
+    stall_keeping(hub, &clock, &mut one, &mut two).await;
     assert_eq!(cancelled(&mut one).await, first.id, "the stalled try is stopped on its node");
     let second = asked(&mut two).await;
     assert_eq!(second.harness, "codex");
@@ -302,7 +338,7 @@ async fn a_failed_or_stalled_try_fails_over_to_the_next_harness_and_every_failur
     assert_eq!((answered.text.as_str(), answered.harness.as_str()), ("Rex.", "codex"));
 
     // Every one fails: each failure is said, in order, naming its harness.
-    beats(&mut one).await;
+    beats(hub, &mut one).await;
     let pending = ask(hub, (JobKind::Memory, both.clone()), "Question: and now?");
     let first = asked(&mut one).await;
     answers(&mut one, &first.id, None, Some("401 from the provider")).await;
@@ -342,9 +378,9 @@ async fn a_node_streaming_frames_is_never_stalled_and_one_that_stalled_is_not_tr
     let address = format!("ws://{}", hub.node_address());
     // Node one connects first, so it is picked first for either harness.
     let mut one = StandIn::welcomed_asking(&address, &id1, &key1, &["claude-code", "codex"]).await;
-    wait_connected(hub, &id1).await;
+    wait_connected(hub, &mut one).await;
     let mut two = StandIn::welcomed_asking(&address, &id2, &key2, &["codex"]).await;
-    wait_connected(hub, &id2).await;
+    wait_connected(hub, &mut two).await;
     let both = Choice { candidates: vec!["claude-code".into(), "codex".into()], ..Choice::named("claude-code", "test-model-x", None) };
 
     let pending = ask(hub, (JobKind::Memory, both), "Question: who?");
@@ -356,11 +392,14 @@ async fn a_node_streaming_frames_is_never_stalled_and_one_that_stalled_is_not_tr
     for seq in 1..=4 {
         clock.advance(50_000);
         one.send(&NodeFrame::Entry(text_piece(&streaming, seq, seq, false, "still writing"))).await;
-        beats(&mut two).await;
+        let now = clock.now();
+        until_so("the piece, read by the hub", || hub.nodes.heard(&one.node) == Some(now)).await;
+        beats(hub, &mut two).await;
+        looked_at().await;
     }
     assert!(!pending.is_finished(), "a node still sending frames is waited for, heartbeat or not");
     // Then nothing at all past the limit: stalled, stopped on its node.
-    stall_keeping(&clock, &mut two).await;
+    stall_keeping(hub, &clock, &mut one, &mut two).await;
     assert_eq!(cancelled(&mut one).await, first.id);
     // The next harness goes to node two: node one has it too, and was
     // picked first so far, but it stalled on this job.
@@ -391,16 +430,16 @@ async fn a_node_that_stalls_or_goes_away_has_the_same_harness_tried_on_the_next_
     let address = format!("ws://{}", hub.node_address());
     // Node one connects first, so it is picked first; only it has codex.
     let mut one = StandIn::welcomed_asking(&address, &id1, &key1, &["claude-code", "codex"]).await;
-    wait_connected(hub, &id1).await;
+    wait_connected(hub, &mut one).await;
     let mut two = StandIn::welcomed_asking(&address, &id2, &key2, &["claude-code"]).await;
-    wait_connected(hub, &id2).await;
+    wait_connected(hub, &mut two).await;
     let within = Duration::from_secs(20);
 
     // The member's harness alone, its node stalls: the same harness on node two answers.
     let pending = ask(hub, job(JobKind::Memory, None), "Question: who?");
     let first = asked(&mut one).await;
     assert_eq!(first.harness, "claude-code");
-    stall_keeping(&clock, &mut two).await;
+    stall_keeping(hub, &clock, &mut one, &mut two).await;
     assert_eq!(cancelled(&mut one).await, first.id, "the stalled try is stopped on its node");
     let second = asked(&mut two).await;
     assert_eq!(second.harness, "claude-code", "the same harness, on the next node that has it");
@@ -412,11 +451,11 @@ async fn a_node_that_stalls_or_goes_away_has_the_same_harness_tried_on_the_next_
 
     // Every node that has claude-code stalls, each tried once; codex's only
     // node stalled on this job, so codex is said set aside, not missing.
-    beats(&mut one).await;
+    beats(hub, &mut one).await;
     let both = Choice { candidates: vec!["claude-code".into(), "codex".into()], ..Choice::named("claude-code", "test-model-x", None) };
     let pending = ask(hub, (JobKind::Memory, both), "Question: and now?");
     let first = asked(&mut one).await;
-    stall_keeping(&clock, &mut two).await;
+    stall_keeping(hub, &clock, &mut one, &mut two).await;
     assert_eq!(cancelled(&mut one).await, first.id);
     let second = asked(&mut two).await;
     assert_eq!(second.harness, "claude-code");
@@ -435,8 +474,8 @@ async fn a_node_that_stalls_or_goes_away_has_the_same_harness_tried_on_the_next_
     assert!(hub.nodes.asks().is_empty());
 
     // The node gone mid-try: the same harness on the next node answers.
-    beats(&mut one).await;
-    beats(&mut two).await;
+    beats(hub, &mut one).await;
+    beats(hub, &mut two).await;
     let pending = ask(hub, job(JobKind::Memory, None), "Question: last?");
     let _first = asked(&mut one).await;
     one.close().await;
@@ -465,27 +504,28 @@ async fn a_live_node_whose_job_makes_no_progress_fails_over_and_one_making_progr
     hub.asker.job_quiet_for_tests(Duration::from_secs(300));
     let address = format!("ws://{}", hub.node_address());
     let mut one = StandIn::welcomed_asking(&address, &id1, &key1, &["claude-code"]).await;
-    wait_connected(hub, &id1).await;
+    wait_connected(hub, &mut one).await;
     let mut two = StandIn::welcomed_asking(&address, &id2, &key2, &["claude-code"]).await;
-    wait_connected(hub, &id2).await;
+    wait_connected(hub, &mut two).await;
 
     let pending = ask(hub, job(JobKind::Memory, None), "Question: who?");
     let first = asked(&mut one).await;
     let beat = |id: &str, running_ms: u64, quiet_ms: u64, heard: bool| {
-        NodeFrame::Heartbeat(Heartbeat { at: T0, every_ms: Some(15_000), jobs: vec![JobProgress { id: id.to_owned(), running_ms, quiet_ms, heard }], ..Heartbeat::default() })
+        Heartbeat { every_ms: Some(15_000), jobs: vec![JobProgress { id: id.to_owned(), running_ms, quiet_ms, heard }], ..Heartbeat::default() }
     };
     // 400 s of the hub's clock, past the quiet limit, its run saying
     // something all along: waited for, never cut.
     for n in 1..=8u64 {
         clock.advance(50_000);
-        one.send(&beat(&first.id, n * 50_000, 2_000, true)).await;
-        beats(&mut two).await;
+        beats_saying(hub, &mut one, beat(&first.id, n * 50_000, 2_000, true)).await;
+        beats(hub, &mut two).await;
+        looked_at().await;
     }
     assert!(!pending.is_finished(), "a run still making progress is waited for, however long");
     // Its node still beats, but nothing at all has come from its run for
     // past the limit: hung, stopped on its node, the same harness on node two.
     clock.advance(15_000);
-    one.send(&beat(&first.id, 415_000, 301_000, false)).await;
+    beats_saying(hub, &mut one, beat(&first.id, 415_000, 301_000, false)).await;
     assert_eq!(cancelled(&mut one).await, first.id, "the hung try is stopped on its node");
     let second = asked(&mut two).await;
     assert_eq!(second.harness, "claude-code");
@@ -527,9 +567,9 @@ async fn a_nodes_own_trouble_or_hung_run_sets_aside_only_that_harness_there() {
     hub.asker.job_quiet_for_tests(Duration::from_secs(300));
     let address = format!("ws://{}", hub.node_address());
     let mut one = StandIn::welcomed_asking(&address, &id1, &key1, &["claude-code", "codex"]).await;
-    wait_connected(hub, &id1).await;
+    wait_connected(hub, &mut one).await;
     let mut two = StandIn::welcomed_asking(&address, &id2, &key2, &["claude-code"]).await;
-    wait_connected(hub, &id2).await;
+    wait_connected(hub, &mut two).await;
     let within = Duration::from_secs(20);
 
     // The member's harness alone: node one stops mid-job, the same harness answers on node two.
@@ -590,11 +630,11 @@ async fn a_node_already_silent_is_passed_over_at_once_until_heard_from() {
     hub.asker.stall_for_tests(Duration::from_secs(60), Duration::from_millis(50));
     let address = format!("ws://{}", hub.node_address());
     let mut one = StandIn::welcomed_asking(&address, &id1, &key1, &["claude-code"]).await;
-    wait_connected(hub, &id1).await;
+    wait_connected(hub, &mut one).await;
     let mut two = StandIn::welcomed_asking(&address, &id2, &key2, &["claude-code"]).await;
-    wait_connected(hub, &id2).await;
+    wait_connected(hub, &mut two).await;
     // Node one says nothing for 61 s; node two is heard from on the way.
-    stall_keeping(&clock, &mut two).await;
+    stall_keeping(hub, &clock, &mut one, &mut two).await;
     let within = Duration::from_secs(10);
 
     // No clock moves from here: a try sent to node one would never end.
@@ -612,7 +652,7 @@ async fn a_node_already_silent_is_passed_over_at_once_until_heard_from() {
     assert_eq!(answered.node.as_str(), id2);
 
     // Heard from again: chosen first again, and this is the first job it was ever sent.
-    beats(&mut one).await;
+    beats(hub, &mut one).await;
     let pending = ask(hub, job(JobKind::Memory, None), "Question: awake?");
     let third = asked(&mut one).await;
     assert!(third.prompt.contains("awake?"), "node one was never sent the jobs before: {}", third.prompt);
@@ -640,13 +680,13 @@ async fn a_naming_try_whose_time_runs_out_on_a_silent_node_is_the_nodes_stall() 
     hub.asker.within_for_tests(JobKind::Naming, Duration::from_secs(10));
     let address = format!("ws://{}", hub.node_address());
     let mut one = StandIn::welcomed_asking(&address, &id1, &key1, &["claude-code"]).await;
-    wait_connected(hub, &id1).await;
+    wait_connected(hub, &mut one).await;
     let mut two = StandIn::welcomed_asking(&address, &id2, &key2, &["claude-code"]).await;
-    wait_connected(hub, &id2).await;
+    wait_connected(hub, &mut two).await;
 
     let pending = ask(hub, job(JobKind::Naming, None), "<message>\nfix the login\n</message>");
     let first = asked(&mut one).await;
-    stall_keeping(&clock, &mut two).await;
+    stall_keeping(hub, &clock, &mut one, &mut two).await;
     assert_eq!(cancelled(&mut one).await, first.id);
     let second = asked(&mut two).await;
     assert_eq!(second.harness, "claude-code", "the node's stall: the same harness on the next node");
@@ -656,7 +696,7 @@ async fn a_naming_try_whose_time_runs_out_on_a_silent_node_is_the_nodes_stall() 
 
     // A node heard from whose harness is late is the harness's lateness, as before.
     hub.asker.within_for_tests(JobKind::Naming, Duration::from_secs(2));
-    beats(&mut one).await;
+    beats(hub, &mut one).await;
     let pending = ask(hub, job(JobKind::Naming, None), "<message>\nagain\n</message>");
     let _late = asked(&mut one).await;
     let why = tokio::time::timeout(Duration::from_secs(10), pending).await.unwrap().unwrap().unwrap_err();
@@ -699,7 +739,7 @@ async fn a_job_on_a_switched_off_sign_in_is_refused_there_and_runs_on_the_next_h
     started.member.done("account.turn_off", json!({ "account": "Claude Max" }));
     let (id, key) = pair(&mut started, 1);
     let mut node = StandIn::welcomed_asking(&format!("ws://{}", started.hub.node_address()), &id, &key, &["claude-code", "codex"]).await;
-    wait_connected(&started.hub, &id).await;
+    wait_connected(&started.hub, &mut node).await;
     let both = Choice { candidates: vec!["claude-code".into(), "codex".into()], ..Choice::named("claude-code", "test-model-x", None) };
 
     // Refused on Claude Code, its grant taken back once; run on Codex.
@@ -748,9 +788,9 @@ async fn a_job_that_fails_on_its_own_model_falls_back_on_the_next_at_its_effort(
     let hub = &started.hub;
     let address = format!("ws://{}", hub.node_address());
     let mut one = StandIn::welcomed_asking(&address, &id1, &key1, &["claude-code"]).await;
-    wait_connected(hub, &id1).await;
+    wait_connected(hub, &mut one).await;
     let mut two = StandIn::welcomed_asking(&address, &id2, &key2, &["codex"]).await;
-    wait_connected(hub, &id2).await;
+    wait_connected(hub, &mut two).await;
     let within = Duration::from_secs(20);
     let choices = || vec![Choice::named("claude-code", "test-model-x", Some("medium")), Choice::named("codex", "test-model-y", Some("xhigh"))];
     let in_turn = |prompt: &'static str| {
@@ -815,9 +855,9 @@ async fn an_own_model_that_runs_out_its_time_leaves_its_fallback_a_whole_window(
     let hub = &started.hub;
     let address = format!("ws://{}", hub.node_address());
     let mut one = StandIn::welcomed_asking(&address, &id1, &key1, &["claude-code"]).await;
-    wait_connected(hub, &id1).await;
+    wait_connected(hub, &mut one).await;
     let mut two = StandIn::welcomed_asking(&address, &id2, &key2, &["codex"]).await;
-    wait_connected(hub, &id2).await;
+    wait_connected(hub, &mut two).await;
     let within = Duration::from_secs(2);
     hub.asker.within_for_tests(JobKind::Naming, within);
     let one_window = pill_hub::asker::window(within);
@@ -828,13 +868,13 @@ async fn an_own_model_that_runs_out_its_time_leaves_its_fallback_a_whole_window(
 
     // The own model never answers: its time runs out, and its fallback is
     // asked; the fallback answers once a single window has gone by.
-    let began = std::time::Instant::now();
+    let began = Instant::now();
     let pending = in_turn(vec![Choice::named("claude-code", "test-model-x", None), Choice::named("codex", "test-model-y", Some("low"))]);
     let first = asked(&mut one).await;
     let second = asked(&mut two).await;
     assert!(began.elapsed() >= within, "the fallback only once the own model's time ran out: {:?}", began.elapsed());
     assert_eq!(cancelled(&mut one).await, first.id, "the own model's try is stopped on its node");
-    let late = (began + one_window + Duration::from_millis(500)).saturating_duration_since(std::time::Instant::now());
+    let late = (began + one_window + Duration::from_millis(500)).saturating_duration_since(Instant::now());
     tokio::time::sleep(late).await;
     assert!(!pending.is_finished(), "still waiting on the fallback past one window");
     answers(&mut two, &second.id, Some("Login fix"), None).await;
@@ -844,7 +884,7 @@ async fn an_own_model_that_runs_out_its_time_leaves_its_fallback_a_whole_window(
 
     // Four models, none answering: done within three windows, each model's
     // failure said in turn.
-    let began = std::time::Instant::now();
+    let began = Instant::now();
     let pending = in_turn(vec![
         Choice::named("claude-code", "test-model-x", None),
         Choice::named("codex", "test-model-y", None),

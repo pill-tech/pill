@@ -53,8 +53,8 @@ pub use deliverables_touched::deliverables_touched_sql;
 pub use wiki::ContactTurnWikis;
 pub use zone::known as timezone_known;
 pub use curated::{
-    is_doc_id as curated_is_doc_id, match_query as curated_match_query, CatalogueEntry, CircleReach, CuratedHit, CuratedReach, EnrichSource, Enriched, PageMeta, Superseded, BY_IDS_MOST as CURATED_BY_IDS_MOST,
-    BackfillAt as CuratedBackfillAt, CuratedKindStats, CuratedStats, ENRICH_KINDS as CURATED_ENRICH_KINDS, KINDS as CURATED_KINDS, REPLACES_MOST as CURATED_REPLACES_MOST, SUPERSEDABLE_KINDS as CURATED_SUPERSEDABLE_KINDS,
+    copy_database, is_doc_id as curated_is_doc_id, filled as curated_filled, match_query as curated_match_query, CatalogueEntry, CatalogueOf, CircleReach, CuratedHealth, CuratedHit, CuratedPage, CuratedReach, CuratedState, EnrichSource, Enriched, PageMeta, Superseded, BY_IDS_MOST as CURATED_BY_IDS_MOST,
+    BackfillAt as CuratedBackfillAt, CuratedKindStats, CuratedStats, ENRICH_KINDS as CURATED_ENRICH_KINDS, KINDS as CURATED_KINDS, READ_MOST as CURATED_READ_MOST, REPLACES_MOST as CURATED_REPLACES_MOST, SUPERSEDABLE_KINDS as CURATED_SUPERSEDABLE_KINDS,
 };
 /// Who wrote in a group, told apart the one way everywhere.
 pub use pill_proto::{resolve_group_sender, GroupSender};
@@ -72,7 +72,7 @@ pub use check_in::{
     render_within, with_hub_lines, with_queue_line, BoardDepth, CheckInDigest, Delta, DigestRulesPage, LaneLoad, OpenAsk, ReadyItem, RoleRoom, StaleItem, StalledClaim, WentWrong, WhyTold, DIGEST_HEAD, DIGEST_MOST_BYTES, RULES_INLINE_MOST_BYTES, READY_LINE, UNASKED_ON_MEMBER_LABEL, UNSCHEDULED_OUTSIDE_LABEL, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS,
 };
 pub use check_in_ops::{CLOSE_BURST_MOST, CLOSE_BURST_WINDOW_MS, MICRO_DIGEST_HEAD, MICRO_DIGEST_MOST_BYTES, NUDGE_HEAD, OVER_LIMIT_NOTE, SANDBOX_FAILURES_MOST, SANDBOX_FAILURE_QUIET_MS, SANDBOX_FAILURE_WINDOW_MS};
-pub use hub::{CHECK_IN, CHECK_IN_LINE, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, EVENT_COALESCE_MS, JOB_ENDED_MSG, MICRO_CHECK_IN_LINE, OWNER_REACT_LINE, PEER_ANSWER_MSG, REACT_LINE, ROUTINE_REACT_LINE, ROUTINE_SCOPED_OVERFLOW, SCOPED_FANOUT, TOLD};
+pub use hub::{words_to_name, CHECK_IN, CHECK_IN_LINE, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, EVENT_COALESCE_MS, JOB_ENDED_MSG, MICRO_CHECK_IN_LINE, OWNER_REACT_LINE, PEER_ANSWER_MSG, REACT_LINE, ROUTINE_REACT_LINE, ROUTINE_SCOPED_OVERFLOW, SCOPED_FANOUT, TOLD};
 pub use migrate::{
     migrate_to, migrate_with, report_progress, user_version, Progress, Create, MigrateError, Migration, CURRENT_SCHEMA_VERSION,
     MIGRATIONS,
@@ -94,7 +94,7 @@ pub use reduce::item::covered_by_parent;
 pub use reduce::upkeep::{hub_move_already_done, hub_move_refused};
 pub use reduce::registry::reminder as registry_reminder;
 pub use reduce::swept::SweptWorkers;
-pub use reduce::run::{CUT_SHORT, QUIET};
+pub use reduce::run::{withdrawal_told, CUT_SHORT, QUIET};
 pub use reduce::why_told::{stands_in, UNTOLD_RUN, UNTOLD_TURN, UNTOLD_WATCH};
 pub use registry::{cursor_of as index_cursor, Preamble, RegistrationSummary};
 pub use retention::{Pruned, Retention, HISTORY_KEPT, HISTORY_KEPT_FOR, HISTORY_PER_ROW};

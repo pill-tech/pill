@@ -3710,16 +3710,25 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
 /// pack and its pull take.
 const PACK_KEEP: Duration = Duration::from_secs(pill_proto::sandbox_jobs::PACK_STALE_MINUTES * 60);
 
-/// Whether a file's name is one a pack writes: its archive
-/// (`sandbox-job_<id>.tgz`) and the list it was made from beside it.
-fn pack_file(name: &str) -> bool {
-    name.starts_with("sandbox-job_") && name.contains(".tgz")
+/// How long what a pack wrote its folder down in is kept past its last use
+/// ([`pill_proto::sandbox_jobs::PACK_MANIFEST_STALE_MINUTES`]): as the thread's
+/// next pack would keep it, were there one.
+const PACK_MANIFEST_KEEP: Duration = Duration::from_secs(pill_proto::sandbox_jobs::PACK_MANIFEST_STALE_MINUTES * 60);
+
+/// How long a file a pack writes is kept, by its name: its archive
+/// (`sandbox-job_<id>.tgz`) and the list it was made from beside it, and what
+/// the folder was, written down (`pack-manifest-<id>.bin`). None for any other.
+fn pack_file(name: &str) -> Option<Duration> {
+    if name.starts_with(pill_proto::sandbox_jobs::PACK_MANIFEST_PREFIX) {
+        return Some(PACK_MANIFEST_KEEP);
+    }
+    (name.starts_with("sandbox-job_") && name.contains(".tgz")).then_some(PACK_KEEP)
 }
 
 /// Archives packed for threads' sandboxes that their pack, pull or the
 /// hub's clean-up left behind (a pack stopped by a signal it could not
 /// answer, a machine too busy to run the clean-up): each untouched for
-/// [`PACK_KEEP`], and never within [`Config::active_grace`], goes, in each thread's own folder for them
+/// [`PACK_KEEP`] (what it wrote its folder down in, [`PACK_MANIFEST_KEEP`]), and never within [`Config::active_grace`], goes, in each thread's own folder for them
 /// (`sandbox-packs/<thread>`) and in `.pill` of each thread's own folder,
 /// where packs from before wrote them. A folder for archives of a thread
 /// the node no longer has goes whole once untouched as long: no job runs
@@ -3778,15 +3787,14 @@ fn sweep_packs(data: &Path, store: &Store, config: &Config, now: SystemTime, mod
     }
 }
 
-/// The files a pack wrote in `dir` untouched for `keep`: removed as files
+/// The files a pack wrote in `dir` untouched for `keep`, or as long as each is
+/// kept ([`pack_file`]) where that is longer: removed as files
 /// (a link as a link, never followed).
 fn sweep_pack_files(dir: &Path, keep: Duration, now: SystemTime, mode: SweepMode, swept: &mut Swept) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !pack_file(&name) {
-            continue;
-        }
+        let Some(keep) = pack_file(&name).map(|its| its.max(keep)) else { continue };
         let path = entry.path();
         let Ok(meta) = path.symlink_metadata() else { continue };
         if meta.is_dir() || age(now, meta.modified().unwrap_or(now)) < keep {
@@ -5885,6 +5893,20 @@ mod pack_tests {
         assert!(!packs.join(gone.as_str()).exists(), "a gone thread's folder goes whole");
         assert!(packs.join(mine.as_str()).is_dir(), "a thread's own folder stays");
         assert_eq!((swept.packs, swept.bytes, swept.errors), (3, 40, 0), "{swept:?}");
+
+        // What its packs wrote their folders down in goes past its own time,
+        // though the thread never packs again.
+        let manifest = write(format!("sandbox-packs/{mine}/pack-manifest-job_A-1.bin"));
+        let part = write(format!("sandbox-packs/{mine}/pack-manifest-job_A-2.7.part"));
+        let mut swept = Swept::default();
+        sweep_packs(&data, &store, &config, later, SweepMode::Apply, &mut swept);
+        assert!(manifest.exists() && part.exists() && swept == Swept::default(), "{swept:?}");
+        let later = SystemTime::now() + PACK_MANIFEST_KEEP + Duration::from_secs(60);
+        sweep_packs(&data, &store, &Config { active_grace: PACK_MANIFEST_KEEP * 2, ..Config::default() }.floored(), later, SweepMode::Apply, &mut swept);
+        assert!(manifest.exists() && swept == Swept::default(), "within the grace: {swept:?}");
+        sweep_packs(&data, &store, &config, later, SweepMode::Apply, &mut swept);
+        assert!(!manifest.exists() && !part.exists() && other.exists());
+        assert_eq!((swept.packs, swept.bytes, swept.errors), (0, 20, 0), "{swept:?}");
 
         // A removed thread's folder of archives goes with it.
         write(format!("sandbox-packs/{mine}/sandbox-job_E.tgz"));

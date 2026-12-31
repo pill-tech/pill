@@ -1223,7 +1223,8 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
       await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id } })}), true)`);
       await app.until(`location.hash.includes(${J(id)}) && !!document.querySelector('.th:not(.fresh,.home-th) > .cmp #msg')`, 20_000);
       made(app, "thread.send", { thread: id, text: "show me live work" });
-      await app.until(`(${ends}).includes('Stop') && __pill.the().row('thread', ${J(id)})?.state === 'running'`, 40_000).catch(say(app, ends));
+      // Held only once the hub has said what the turn takes: until then the head of the queue may be the turn's, and is drawn as sent, never on the strip.
+      await app.until(`(${ends}).includes('Stop') && (({ state, turn_unsaid } = {}) => state === 'running' && !turn_unsaid)(__pill.the().row('thread', ${J(id)}) ?? {})`, 40_000).catch(say(app, ends));
       await app.run(`(__keep(${J(id)}, ${J({ ...as, state: "running", queued: [] })}), __still(${J(id)}))`);
       return id;
     };
@@ -1270,7 +1271,28 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
     await shut();
     await app.run(`__keep(${J(work)}, ${J(last)})`);
 
-    step("the turn over with it open over the composer: it stays where it stands");
+    /** The last queued message sent with a picker open on its strip: the picker comes down onto the composer, and is as wide as that is from then on. */
+    const drained = async (at, id, gap, from) => {
+      await size(false, from, 900);
+      const strip = `!!${FORM}.parentElement.querySelector(':scope > .qs')?.getClientRects().length`;
+      await app.run(`__keep(${J(id)}, ${J({ queued: [{ id: "qm_strip", text: "Then check the delivery dates", by: { kind: "member", member: rows(app.hub, "member")[0].id }, at: Date.now() }] })})`);
+      await app.until(strip, 5_000).catch(say(app, `[(({ queued, turn_message, turn_unsaid }) => ({ queued, turn_message, turn_unsaid }))(__pill.the().row('thread', ${J(id)})), ${FORM}.parentElement.innerHTML.slice(0, 300)]`));
+      const on = await slash(WORDS), form = `(({ left, right, top }) => ({ l: Math.round(left), r: Math.round(right), t: Math.round(top) }))(${FORM}.getBoundingClientRect())`;
+      assert.ok(on.chip === null && on.shape.t < (await app.run(form)).t, `${at}: its chip stepped out, on the strip: ${J(on)}`);
+      assert.equal(on.shape.t - on.b, gap, `${at}: over the strip: ${J(on)}`);
+      await app.run(`__keep(${J(id)}, { queued: [] })`);
+      await app.until(`!(${strip})`, 5_000);
+      const down = await unmoved(app, PICKER), f = await app.run(form);
+      assert.ok(down && down.focus, `${at}: open still, with the focus: ${J(down)}`);
+      assert.deepEqual([f.t - down.b, down.l], [gap, f.l], `${at}: come down onto the composer: ${J(down)}, ${J(f)}`);
+      await size(false, 620, 900);
+      const less = await unmoved(app, PICKER), n = await app.run(form);
+      assert.ok(n.r - n.l < f.r - f.l && less && less.l === n.l && less.r <= n.r, `${at}: held to the composer as that narrows: ${J(f)} to ${J(n)}, ${J(less)}`);
+      assert.equal(await app.run(`parseFloat(${OPEN}.style.maxWidth)`), await app.run(`${FORM}.offsetWidth`), `${at}: its width is the composer's to say`);
+      await shut();
+    };
+    let home = null;
+    step("the turn over with it open over the composer: it stays where it stands; what is queued sent: it comes down onto the composer");
     for (const [at, text] of [["a project", WORDS], ["Home", WORDS]]) {
       const id = at === "Home" ? await (async () => { await size(false, 1440, 900); return begin("Home, a mouse", null, astra); })() : work;
       await size(false, 620, 900);
@@ -1279,10 +1301,12 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
       await app.run(`__keep(${J(id)}, { state: "asleep" })`);
       await app.until(`(${ends}).join() === 'Send'`, 5_000).catch(say(app, ends));
       const now = await unmoved(app, PICKER);
+      if (at === "Home") home = id;
       assert.ok(now?.chip, `${at}: its chip is back: ${J(now)}`);
       assert.deepEqual([now.l, now.r, now.b], [stood.l, stood.r, stood.b], `${at}: ${J(stood)} to ${J(now)}`);
       await shut();
       await app.run(`__keep(${J(id)}, { state: "running" })`);
+      await drained(at, id, ...(at === "Home" ? [4, 632] : [8, 664]));
     }
 
     /** The window narrowed and widened under a picker over the composer: never wider than the composer is by then. */
@@ -1302,6 +1326,7 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
     await narrowed("model", 632);
 
     step("its row put away under it, as dictation does: closed, on the composer or on its chip, and not back with the row");
+    const inWords = `document.activeElement === ${M}`;
     const hide = (on) => app.run(`(${FORM}.querySelector('.comp-r').style.display = ${J(on ? "none" : "")}, true)`);
     const putAway = async (why) => {
       await hide(true);
@@ -1311,6 +1336,17 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
       assert.equal(await app.run(`!!${OPEN}`), false, `${why}: back with its row`);
     };
     await putAway("the model picker over the composer");
+
+    step("a dictation takes the row from under what /model opened: closed, the focus the recording's, not the words'");
+    await slash(WORDS);
+    await app.run(`__pill.dictation.stage("recording")`);
+    await app.until(`!!${FORM}.querySelector('.comp-bar > .vcb')`, 5_000);
+    await gone("under a recording");
+    await sleep(400);
+    assert.deepEqual(await app.run(`[${inWords}, !!document.activeElement?.closest('.vcb')]`), [false, true], await app.run("document.activeElement?.outerHTML.slice(0, 200)"));
+    await app.run(`__pill.dictation.stage(null)`);
+    await app.until(`!${FORM}.querySelector('.comp-bar > .vcb') && ${FORM}.querySelector('.comp-r').getClientRects().length > 0`, 5_000);
+    assert.equal(await app.run(`!!${OPEN}`), false, "and not back with the row");
     await words(app, "");
     await size(false, 1440, 900);
     await unmoved(app, ACTS);
@@ -1319,6 +1355,8 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
       await app.until(`!!${OPEN}`, 5_000);
       await unmoved(app, PICKER);
       await putAway(`on its chip, ${chip}`);
+      // Its row away, there is nothing for it to move onto: it never stood on the composer, so the words are given nothing.
+      assert.equal(await app.run(inWords), false, `on its chip, ${chip}: the words took the focus`);
     }
     await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id: work } })}), true)`);
     await app.until(`location.hash.includes(${J(work)}) && !!document.querySelector('.cmp .comp-r > .u-mp-place')`, 20_000);
@@ -1326,8 +1364,8 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
     await putAway("Where it runs over the composer");
 
     /** Goes to the thread's Lineage and back, with Where it runs open: on another address, and on the same thread's own again. */
-    const lineage = async (id, on) => {
-      await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id, ...(on ? { lineage: true } : {}) } })}), true)`);
+    const lineage = async (id, on, of = project) => {
+      await app.run(`(__pill.go(${J({ project: of, screen: { kind: "thread", id, ...(on ? { lineage: true } : {}) } })}), true)`);
       await app.until(`location.hash.includes('lineage') === ${on}`, 10_000);
     };
     const kinds = [["the list", last, ".u-mp-place:not(.pkc-lock)"], ["the locked place's note", { target: studio.replace("node:", "vm:") }, ".pkc-lock"]];
@@ -1353,8 +1391,21 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
     assert.deepEqual(stayed, [], "still open on another address");
     await app.run(`__keep(${J(work)}, ${J(last)})`);
 
+    step("the address changed under what /model opened, the composer in sight: closed, and the words not given the focus");
+    for (const [what, id, of] of [["the model picker", home, null], ["the list", work, project]]) {
+      await lineage(id, false, of);
+      await app.until(`location.hash.includes(${J(id)}) && !!${M}`, 10_000);
+      await slash("");
+      await lineage(id, true, of);
+      await gone(`${what}, on another address`);
+      await sleep(400);
+      assert.deepEqual(await app.run(`[${M}.getClientRects().length > 0, ${inWords}]`), [true, false], `${what}: the words took the focus`);
+      await lineage(id, false, of);
+    }
+
     step("a finger, a tablet's narrow window and a phone: on the place chosen, each row 44 at least");
     await size(true, 834, 1194);
+    const touchedHome = await begin("Home, a finger", null, astra);
     const touched = await begin("Many places, a finger", project, last);
     for (const [width, height, text] of [[615, 700, DRAFT], [390, 560, WORDS]]) {
       await size(true, width, height);
@@ -1380,18 +1431,13 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
 
     step("a phone: once the address has closed what /model opened, the chip's own sheet gives the focus back to its chip, never to the words, which would bring the keyboard up");
     await size(true, 390, 844);
-    for (const [what, as, chip] of kinds) {
+    /** The turn over, its chip is back beside the words, which have not the focus; its own sheet, opened and shut, gives the focus back to it. */
+    const toChip = async (what, id, chip) => {
       const at = `.cmp .comp-r > ${chip}`;
-      await app.run(`__keep(${J(touched)}, ${J({ ...as, state: "running" })})`);
-      await slash(WORDS);
-      await lineage(touched, true);
-      await gone(`${what}, on another address`);
-      await lineage(touched, false);
-      // The turn over, its chip is back beside the words.
-      await app.run(`__keep(${J(touched)}, { state: "asleep" })`);
+      await app.run(`__keep(${J(id)}, { state: "asleep" })`);
       await app.until(`!!document.querySelector(${J(at)})?.getClientRects().length`, 10_000).catch(say(app, ACTS));
       await unmoved(app, ACTS);
-      assert.equal(await app.run(`document.activeElement === ${M}`), false, `${what}: the words took the focus as the address came back`);
+      assert.equal(await app.run(inWords), false, `${what}: the words took the focus`);
       await tap(app, at);
       await app.until(`!!${OPEN}`, 5_000).catch(say(app, ACTS));
       await unmoved(app, PICKER);
@@ -1399,16 +1445,53 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
       await sleep(400);
       const focus = await app.run(`(() => { const e = document.activeElement; return { words: e === ${M}, chip: e === document.querySelector(${J(at)}), is: e?.className ?? null }; })()`);
       assert.deepEqual([focus.words, focus.chip], [false, true], `${what}: ${J(focus)}`);
+    };
+    for (const [what, as, chip, id, of] of [...kinds.map((k) => [...k, touched, project]), ["the model picker", astra, ".u-mp-chip", touchedHome, null]]) {
+      await lineage(id, false, of);
+      await app.until(`location.hash.includes(${J(id)}) && !!${M}`, 10_000);
+      await app.run(`__keep(${J(id)}, ${J({ ...as, state: "running" })})`);
+      await slash(WORDS);
+      await lineage(id, true, of);
+      await gone(`${what}, on another address`);
+      await lineage(id, false, of);
+      await toChip(what, id, chip);
+    }
+
+    step("a phone: the place locked, or free again, under what /model opened: closed, the words not given the focus, and the next close the chip's own");
+    await lineage(touched, false);
+    await app.until(`location.hash.includes(${J(touched)}) && !!${M}`, 10_000);
+    for (const [[what, as], [, then, chip]] of [[kinds[0], kinds[1]], [kinds[1], kinds[0]]]) {
+      await app.run(`__keep(${J(touched)}, ${J({ ...as, state: "running" })})`);
+      await slash(WORDS);
+      assert.equal(await app.run(`${OPEN}.matches('.pkp-lock')`), as === kinds[1][1], `${what} is what opened`);
+      await app.run(`__keep(${J(touched)}, ${J(then)})`);
+      await gone(`${what}, its chip gone`);
+      await sleep(400);
+      assert.equal(await app.run(`!!${OPEN}`), false, `${what}: nothing opened in its place`);
+      await toChip(`${what}, its chip gone`, touched, chip);
     }
 
     step("a phone: a task's holders, more than there is room for, which share these lists' rules: scrolled to the one chosen, out to the popover's own edges");
-    const scope = { kind: "project", project }, held = ["Researcher", "Copy editor", "Data analyst", "Bookkeeper", "Translator", "Release manager", "Support", "Archivist"].map((name, i) => made(app, "role.create", { scope, name, harness: i % 2 ? "codex" : "claude-code" }));
+    const LONG_ROLE = "Release changelog and upgrade notes writer";
+    const scope = { kind: "project", project }, held = ["Researcher", "Copy editor", "Data analyst", "Bookkeeper", "Translator", "Release manager", "Support", "Archivist", LONG_ROLE].map((name, i) => made(app, "role.create", { scope, name, harness: i % 2 ? "codex" : "claude-code" }));
     const task = rows(app.hub, "item").find((i) => i.title === "Restart the dashboard proxy on dev"), outcome = rows(app.hub, "outcome").find((o) => o.title === "Companion app v1");
     made(app, "item.hold", { item: task.id, holder: { kind: "agent", role: held[6] }, auto_dispatch: false });
     await app.run(`(__pill.go(${J({ project, screen: { kind: "outcome", id: outcome.id, item: task.id } })}), true)`);
     await app.until(`document.querySelector('.itm .chip')?.textContent.includes('Support')`, 20_000).catch(say(app, `document.querySelector('.itm')?.textContent`));
-    await app.run(`(document.querySelector('.itm .chip').click(), true)`);
-    await app.until(`[...document.querySelectorAll('.hdp[data-open] [role=option]')].some((r) => r.textContent.includes('Archivist'))`, 10_000);
+    const holdersOpen = async () => {
+      await app.run(`(document.querySelector('.itm .chip').click(), true)`);
+      await app.until(`[...document.querySelectorAll('.hdp[data-open] [role=option]')].some((r) => r.textContent.includes('Archivist'))`, 10_000);
+    };
+    const holdersShut = async () => {
+      await key(app, "Escape");
+      await app.until(`!document.querySelector('.hdp')`, 5_000);
+    };
+    /** The task on a screen of this size, its chip saying `held`: a phone's and a wider one's are two panels, so what was open on the one is gone on the other. */
+    const taskAt = async (width, height, held) => {
+      await size(true, width, height);
+      await app.until(`!!document.querySelector('.app.phn') === ${width <= 600} && !!document.querySelector('.itm .chip')?.textContent.includes(${J(held)})`, 10_000).catch(say(app, `document.querySelector('.itm')?.textContent`));
+    };
+    await holdersOpen();
     const holders = await unmoved(app, `(() => {
       const p = document.querySelector('.hdp[data-open]'), list = p.querySelector('.pkl'), on = list.querySelector('[role=option][aria-selected=true]'), c = getComputedStyle(list);
       const n = (x) => Math.round(x * 10) / 10, [P, L, R] = [p, list, on].map((e) => e?.getBoundingClientRect());
@@ -1417,6 +1500,79 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
     assert.ok(holders.long && holders.at > 0 && holders.panel === 0 && holders.chosen === "Support" && holders.seen, `its list scrolled to the holder chosen: ${J(holders)}`);
     assert.deepEqual([holders.top, holders.right], [0, 0], `the list's top and right edges are the popover's: ${J(holders)}`);
     assert.ok(holders.gutter >= 8 && !holders.fades, `the scrollbar clear of the rows, which fade under nothing: ${J(holders)}`);
+
+    step("a holder of a long name: it wraps between its words where it has no room, and every harness keeps its own whole, on one line and one edge");
+    await holdersShut();
+    for (const [width, height, wraps] of [[390, 844, true], [320, 700, true], [834, 1194, false]]) {
+      await taskAt(width, height, "Support");
+      await holdersOpen();
+      const m = await unmoved(app, `(() => {
+        const p = document.querySelector('.hdp[data-open]'), list = p.querySelector('.pkl'), L = list.getBoundingClientRect();
+        /** How many lines each of its words is on. */
+        const words = (e) => {
+          const all = [];
+          for (const walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT); walk.nextNode(); )
+            for (const w of walk.currentNode.data.matchAll(/\\S+/g)) {
+              const r = document.createRange();
+              r.setStart(walk.currentNode, w.index), r.setEnd(walk.currentNode, w.index + w[0].length);
+              const rects = [...r.getClientRects()];
+              all.push({ w: w[0], lines: new Set(rects.map((b) => Math.round(b.top))).size, t: Math.round(rects[0].top), l: Math.round(rects[0].left), r: Math.max(...rects.map((b) => b.right)) });
+            }
+          return all;
+        };
+        const rows = [...list.querySelectorAll('[role=option]')].map((o) => ({ o: o.getBoundingClientRect(), n: words(o.querySelector('.pkn')), a: o.querySelector('.pka') && words(o.querySelector('.pka')) }));
+        const long = rows.find((r) => r.n.map((w) => w.w).join(' ') === ${J(LONG_ROLE)});
+        const roles = rows.filter((r) => r.a), lines = (ws) => new Set(ws.map((w) => w.t)).size;
+        return {
+          long: long && { lines: lines(long.n), under: new Set(long.n.filter((w, i, all) => !i || w.t !== all[i - 1].t).map((w) => w.l)).size === 1, h: long.o.height },
+          broken: rows.flatMap((r) => [...r.n, ...(r.a ?? [])]).filter((w) => w.lines !== 1).map((w) => w.w), wrapped: roles.filter((r) => lines(r.a) !== 1).length,
+          edges: new Set(roles.map((r) => r.a[0].l)).size, over: rows.filter((r) => r.a && Math.max(...r.n.map((w) => w.r)) > r.a[0].l).length, past: rows.flatMap((r) => [...r.n, ...(r.a ?? [])]).filter((w) => w.r > L.right - 8).length,
+          least: Math.min(...rows.map((r) => r.o.height)), sideways: list.scrollWidth - list.clientWidth, roles: roles.length,
+        };
+      })()`);
+      assert.ok(m.long && m.roles > held.length - 1, `${width}: listed: ${J(m)}`);
+      assert.deepEqual([m.broken, m.wrapped, m.edges, m.over, m.past, m.sideways], [[], 0, 1, 0, 0, 0], `${width}: each word whole: ${J(m)}`);
+      assert.equal(m.long.lines > 1, wraps, `${width}: ${J(m)}`);
+      assert.ok(m.long.under && m.long.h >= m.long.lines * 20 && m.least >= 44, `${width}: its lines under each other, in its row: ${J(m)}`);
+      await holdersShut();
+    }
+
+    step("held by the role of the long name: its chip keeps the name inside its pill, cut short before the chevron only where it has no room, and then the pill ends where the row's rule does");
+    /**
+     * The task's chip as painted: its border is clear, so its pill ends before its box does. `own`: as wide as its words
+     * ask, by its box with no cap. `sideways`: what round it could be scrolled sideways, the page with it.
+     */
+    const CHIP = `(() => {
+      const chip = document.querySelector('.itm .chip'), [name, ic] = [chip.querySelector('.hdn'), chip.lastElementChild], [C, N, I, R] = [chip, name, ic, chip.closest('.tkfd')].map((e) => e.getBoundingClientRect());
+      const n = (x) => Math.round(x * 100) / 100, pill = C.right - parseFloat(getComputedStyle(chip).borderInlineEndWidth), sideways = [];
+      for (let e = chip.parentElement; e; e = e.parentElement) if ((e === document.documentElement || /auto|scroll/.test(getComputedStyle(e).overflowX)) && e.scrollWidth > e.clientWidth) sideways.push([e.className || e.tagName, e.scrollWidth - e.clientWidth]);
+      const seen = { pill: n(pill), rule: n(R.right), cut: name.scrollWidth > name.clientWidth, dots: getComputedStyle(name).textOverflow, clear: I.left >= N.right, inside: I.width > 0 && I.right <= pill, lines: Math.round(N.height / 20), sideways };
+      const cap = chip.style.maxWidth;
+      chip.style.maxWidth = 'none';
+      const own = Math.abs(chip.getBoundingClientRect().width - C.width) < 0.5;
+      chip.style.maxWidth = cap;
+      return { ...seen, own };
+    })()`;
+    const chipHolds = async (what, cut) => {
+      const c = await unmoved(app, CHIP);
+      assert.ok(c.pill <= c.rule + 0.5 && c.clear && c.inside && c.lines === 1 && c.dots === "ellipsis", `${what}: the chip holds its name and chevron: ${J(c)}`);
+      assert.deepEqual([c.cut, c.own, c.sideways], [cut, !cut, []], `${what}: ${J(c)}`);
+      if (cut) assert.ok(Math.abs(c.pill - c.rule) <= 0.5, `${what}: a cut name's pill ends where the row's rule does: ${J(c)}`);
+    };
+    for (const [width, height] of [[390, 844], [320, 700]]) {
+      await taskAt(width, height, "Support");
+      await chipHolds(`${width}, a short name`, false);
+    }
+    made(app, "item.hold", { item: task.id, holder: { kind: "agent", role: held.at(-1) }, auto_dispatch: false });
+    await app.until(`document.querySelector('.itm .chip')?.textContent.includes(${J(LONG_ROLE)})`, 10_000);
+    for (const [width, height, cut] of [[390, 844, true], [320, 700, true], [834, 1194, false]]) {
+      await taskAt(width, height, LONG_ROLE);
+      await chipHolds(`${width}`, cut);
+    }
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await size(false, 960, 900);
+    await app.until(`!matchMedia('(pointer: coarse)').matches && !document.querySelector('.app.phn') && !!document.querySelector('.itm .chip')?.textContent.includes(${J(LONG_ROLE)})`, 10_000).catch(say(app, `document.querySelector('.itm')?.textContent`));
+    await chipHolds("960, a mouse, the task in a narrow pane", true);
   } finally {
     chain?.done();
     await app.close();

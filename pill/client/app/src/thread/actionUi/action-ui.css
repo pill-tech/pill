@@ -1,0 +1,288 @@
+/* Native action drawers (thread/actionUi). A line and what it opens are one soft surface: opened, the line's row and its
+   drawer stand on one panel, never a bar with a box under it. Inside, depth is a tone step alone: a chip or a control a
+   step up (--u-control), what a program or a person wrote a step down (--u-ground). No outline, no ring, no shadow.
+
+   One left edge runs through all of it: a mark (the line's icon, a record's state, a result's place) in the first 20px,
+   words from 28px. What is wide by nature (code, a change) keeps that edge on a wide pane and takes the drawer's whole
+   width on a narrow one.
+
+   The widths are the pane's own marks (`data-pw`, shell/viewport.ts), never a container query: WebKit restyles a query
+   container's subtree every frame of a resize, and moves the thread's scroller while a turn streams in. */
+
+.th :is(.na,.na-chip){--na-go:var(--u-added,#3db06c);--na-stop:var(--u-deleted,#eb5a78);--na-done:#a78bfa}
+:is(html[data-mode=paper],.pd[data-mode=paper]) .th :is(.na,.na-chip){--na-go:var(--u-added,#1a6b3a);--na-stop:var(--u-deleted,#b42d4b);--na-done:#6b41d8}
+html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-added,#3db06c);--na-stop:var(--u-deleted,#eb5a78);--na-done:#a78bfa}
+
+/* ── The collapsed line ─────────────────────────────────────────────────────────────────────────────────────────────
+
+   Its words, then one chip: what it was about, then how much came back. A chip here is read, not pressed: quieter words
+   and no open mark, unlike a file's.
+
+   The words keep their room and the chip gives way, whole parts at a time, never to a cut name. Its two parts are a row
+   that wraps, one line tall and packed to its end: where both do not fit, the count goes to the line below and that is
+   the line that shows. Each part has its own ground and the first runs under the second's round end, so the two read as
+   one capsule and the count alone as a whole one. The chip shrinks a million times as readily as the words: at a
+   thousand they still lost a hundredth of a pixel to it, which is enough to end them in an ellipsis. */
+.th .al[data-na]>.alh:not(.alh-file)>.ax{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;min-width:0}
+.th .al[data-na]>.alh:not(.alh-file)>.ax>.alt{flex:0 1 auto;min-width:0}
+.th .al[data-na]:not([data-open])>.alh:not(.alh-file)>.ax>.alt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.th .na-chip{--na-cap:var(--u-control-g);display:flex;flex-wrap:wrap;align-content:flex-end;flex:0 1000000 auto;min-width:72px;max-width:100%;height:20px;overflow:hidden;color:var(--u-text-2);font:var(--u-t-small);line-height:20px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.th .na-chip>span{box-sizing:border-box;flex:none;max-width:100%;height:20px;padding-inline:8px;overflow:hidden;text-overflow:ellipsis;border-radius:var(--u-r-pill,999px);background:var(--na-cap);transition:background-color .12s}
+.th .na-chip>.na-chip-t:not(:last-child){position:relative;z-index:1;margin-inline-end:-8px;padding-inline-end:0;border-start-end-radius:0;border-end-end-radius:0}
+.th .na-chip>.na-chip-t:not(:last-child)::after{content:"·";margin-inline:5px}
+.th .al:hover>.alh .na-chip,.th .alh:focus-visible .na-chip{--na-cap:color-mix(in srgb,var(--u-text) 7%,var(--u-control-g))}
+.th .alh-file .na-chip{flex:none;min-width:0}
+.th .al[data-na] .alf{border-radius:var(--u-r-pill,999px);padding-inline:9px 8px}
+.th .na-delta{display:inline-flex;gap:6px;font-variant-numeric:tabular-nums}
+.th .na-add{color:var(--na-go)}
+.th .na-del{color:var(--na-stop)}
+
+/* ── Opened ─────────────────────────────────────────────────────────────────────────────────────────────────────── */
+.th .al[data-na][data-open]{margin-block:2px 6px;border-radius:var(--u-r-panel,12px);background:var(--u-panel)}
+.th .al[data-na][data-open]>.alh,.th .al[data-na][data-open]>.alh:hover{background:none;color:var(--u-text)}
+.th .al[data-na][data-open]>.alh :is(.alt,.alv){color:var(--u-text);font:var(--u-t-name)}
+/* Failed ends where every line's time does: in the last column always, not the one before it with the time's own left empty
+   (where nothing hovers a folded line has no time). When it ran and that it failed are two things, with room between. */
+.th .al[data-na]>.alh[data-as]>.as{grid-column:4}
+.th .al[data-na]>.alh[data-as]>.alts{padding-inline-end:6px}
+.th .na{display:grid;gap:10px;margin:0;padding-block:0 12px;padding-inline:var(--al-bleed,8px);border-radius:0;background:none;color:var(--u-text);font:var(--u-t-ui)}
+.th .na :is(.na-tally,.na-title,.na-body,.na-bubble,.na-at,.na-rows,.na-files,.na-grid){margin:0;padding:0}
+.th .na :is(.na-grid dd,.na-rawh>h4){margin:0}
+.th .na :is(.na-rows,.na-files){list-style:none}
+.th .na .na-mono{font-family:var(--u-mono);font-size:12px;font-weight:400;letter-spacing:0}
+
+/* The strip: what it was about, what it was given, and Raw at the end. It wraps; Raw keeps its corner. All of it is one
+   height (--na-ctl), so its first row and Raw stand on one line however much wraps under it. */
+.th .na{--na-ctl:24px}
+.th .na-h{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;column-gap:12px;padding-inline-start:28px}
+.th .na-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0;min-height:var(--na-ctl)}
+.th .na-strip>*{min-height:var(--na-ctl);box-sizing:border-box}
+.th .na-subj{display:inline-flex;align-items:center;min-width:0;font:var(--u-t-name);overflow-wrap:anywhere}
+.th .na-subj>bdi{min-width:0}
+.th .na-subj .na-mono{font-size:12.5px;font-weight:500}
+.th .na-cmd{color:var(--u-text-2)}
+.th .na-cmd .na-mono{font-size:12px;font-weight:400}
+.th .na-strip>.na-delta{align-items:center;padding-inline:9px;border-radius:12px;background:var(--u-control);font:var(--u-t-small)}
+.th .na-link{position:relative;gap:5px;color:inherit;text-decoration:none}
+.th .na-link>.ic{width:12px;height:12px;flex:none;color:var(--u-text-2)}
+/* What was searched for is what the action was about, so it is words as every subject is, its mark in the rail: in a
+   capsule it read as one more thing the call was given, and on a phone it wrapped into one with two bulging ends. */
+.th .na-query{position:relative;padding-block:calc((var(--na-ctl) - 20px)/2)}
+.th .na-strip>:is(.na-query,.na-status:first-child)>.ic{position:absolute;inset-block-start:calc((var(--na-ctl) - 14px)/2);inset-inline-start:-25px;width:14px;height:14px}
+.th .na-query>.ic{color:var(--u-text-2)}
+/* A fact is short and its chip one line, a capsule. One that is not (a text given to a command as a flag) takes two at most,
+   with room over and under them and its name on the first: the whole of it is Raw's. */
+.th .na-fact{display:inline-flex;align-items:flex-start;gap:5px;min-width:0;max-width:100%;padding-block:calc((var(--na-ctl) - 16px)/2);padding-inline:10px;border-radius:calc(var(--na-ctl)/2);background:var(--u-control);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.th .na-k{flex:none;color:var(--u-text-2)}
+.th .na-v{display:-webkit-box;min-width:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+.th .na-status{position:relative;display:inline-flex;align-items:center;gap:4px;color:var(--u-text-2);font:var(--u-t-small)}
+.th .na-status>.ic{width:13px;height:13px;color:var(--na-go)}
+.th .na-flag{white-space:nowrap}
+
+/* A face stands in the rail too, centred on it: the name and the address keep the words' edge however they wrap, and the
+   name stays on Raw's line with the address under it. */
+.th .na-person{position:relative;display:inline-flex;align-items:center;flex-wrap:wrap;gap:0 8px;min-width:0}
+.th .na-person>.na-subj{min-height:var(--na-ctl)}
+.th .na-face{position:absolute;inset-block-start:calc((var(--na-ctl) - 24px)/2);inset-inline-start:-30px;display:grid;place-items:center;width:24px;height:24px;border-radius:var(--u-r-pill,999px);background:var(--u-control);color:var(--u-text-2);font:600 10px/1 var(--u-sans);letter-spacing:.02em}
+.th .na-face>.ic{width:13px;height:13px}
+.th .na-addr{color:var(--u-text-2);overflow-wrap:anywhere}
+
+/* Its controls: pills, a tone up from the panel. Raw turned on is the one solid thing in the drawer. */
+.th .na-btn{position:relative;display:inline-flex;align-items:center;gap:5px;height:var(--na-ctl);margin:0;padding:0 10px;border:0;border-radius:var(--u-r-pill,999px);background:var(--u-control);color:var(--u-text-2);font:var(--u-t-small);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background-color .12s,color .12s}
+.th .na-btn:is(:active,:focus-visible){background:color-mix(in srgb,var(--u-text) 12%,var(--u-control));color:var(--u-text)}
+@media (hover:hover){.th .na-btn:hover{background:color-mix(in srgb,var(--u-text) 8%,var(--u-control));color:var(--u-text)}}
+.th .na-btn>.ic{width:12px;height:12px}
+.th .na-raw[aria-pressed=true],.th .na-raw[aria-pressed=true]:is(:hover,:active,:focus-visible){background:var(--u-button);color:var(--u-on-button)}
+.th .na-more{justify-self:start;height:28px;padding-inline:12px}
+
+/* Why it failed, as a row is drawn: the mark in the rail, what went wrong as its name, the rest quieter under it. The
+   mark is the drawer's one fault colour and leaves the line above as this opens (Thread.tsx `toldWhy`); no tint, no edge. */
+.th .na-err{display:grid;grid-template-columns:20px minmax(0,1fr);grid-template-areas:"g t" ". s";column-gap:8px;align-items:start}
+.th .na-err>.na-g{color:var(--u-fault)}
+.th .na-err>:is(.na-t,.na-snip){margin:0;padding:0}
+.th .na-err>.na-t{font:var(--u-t-name)}
+.th .na-err>.na-snip{display:block;margin-top:2px;text-wrap:pretty}
+
+.th .na-sec{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.th .na-sec>.na-more{margin-inline-start:28px}
+.th .na .na-tally{display:flex;flex-wrap:wrap;padding-inline-start:28px;color:var(--u-text-2);font:var(--u-t-small)}
+.th .na-tally>span:not(:last-child)::after{content:"·";margin-inline:6px}
+.th .na-when{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* Words in their own direction, at the page's edge: a title in English on a right-to-left page still starts by its mark. */
+.th .na :is(.na-t,.na-snip),.th .al[data-na]>.alh .alt{text-align:-webkit-match-parent;text-align:match-parent}
+.th .al[data-na]>.alh .alt{unicode-bidi:plaintext}
+
+/* ── Rows: records and results ──────────────────────────────────────────────────────────────────────────────────── */
+.th .na-rows{display:grid;gap:0}
+.th .na-r{display:grid;grid-template-columns:20px minmax(0,1fr) auto;grid-template-areas:"g t w" ". m m";column-gap:8px;align-items:start;margin-inline:-4px;padding:6px 4px;border-radius:8px;color:inherit;text-decoration:none;-webkit-tap-highlight-color:transparent}
+.th a.na-r:is(:focus-visible,:active){background:color-mix(in srgb,var(--u-text) 6%,transparent)}
+@media (hover:hover){.th a.na-r:hover{background:color-mix(in srgb,var(--u-text) 5%,transparent)}}
+.th .na-g{grid-area:g;display:grid;place-items:center;height:20px;color:var(--u-text-2)}
+.th .na-g>.ic{width:14px;height:14px}
+.th .na-g[data-hue=go]{color:var(--na-go)}
+.th .na-g[data-hue=stop]{color:var(--na-stop)}
+.th .na-g[data-hue=done]{color:var(--na-done)}
+.th .na-n{font:var(--u-t-small);line-height:20px}
+.th .na-t{grid-area:t;min-width:0;overflow-wrap:anywhere;text-wrap:pretty}
+.th .na-r>.na-when{grid-area:w;line-height:20px}
+.th .na-m{grid-area:m;display:flex;flex-wrap:wrap;min-width:0;color:var(--u-text-2);font:var(--u-t-small)}
+.th .na-m .na-mono{font-size:11.5px;line-height:16px}
+.th .na-m>.na-then::before{content:"·";margin-inline:5px}
+.th .na-res{grid-template-areas:"g t w" ". m m" ". s s"}
+.th .na-snip{grid-area:s;display:-webkit-box;margin-top:2px;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;color:var(--u-text-2);overflow-wrap:anywhere}
+
+/* A wide pane: a record is one line, each thing it says in its own column. */
+.th[data-pw~="ge600"] .na-rec{grid-template-columns:20px 40px minmax(0,1fr) 60px 60px 44px;grid-template-areas:"g i t s c w";align-items:center}
+.th[data-pw~="ge600"] .na-rec>.na-m{display:contents}
+.th[data-pw~="ge600"] .na-rec>.na-m>span{color:var(--u-text-2);font-size:12px;line-height:20px}
+.th[data-pw~="ge600"] .na-rec>.na-m>.na-then::before{content:none}
+.th[data-pw~="ge600"] .na-rec .na-id{grid-area:i}
+.th[data-pw~="ge600"] .na-rec .na-st{grid-area:s}
+.th[data-pw~="ge600"] .na-rec .na-sha{grid-area:c}
+.th[data-pw~="ge600"] .na-rec>.na-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.th[data-pw~="ge600"] .na-rec>.na-when{text-align:end}
+.th[data-pw~="ge600"] .na-res{grid-template-columns:20px auto minmax(0,1fr) auto;grid-template-areas:"g t m w" ". s s s"}
+.th[data-pw~="ge600"] .na-res>.na-m{line-height:20px}
+.th[data-pw~="ge600"] .na-snip{-webkit-line-clamp:1}
+
+/* ── What a program or a person wrote ───────────────────────────────────────────────────────────────────────────── */
+.th .na-code,.th .na-paper{min-width:0;border-radius:10px;background:var(--u-ground)}
+/* No `justify-items` here: a browser that aligns block boxes by it too would shrink a change to its own width, which is
+   none (diffs contains its inline size). */
+.th .na-code{display:grid;overflow:hidden}
+.th .na-code>.na-more{margin:0 8px 8px}
+.th .na-pre{box-sizing:border-box;width:100%;margin:0;padding:10px 12px;color:var(--u-text);font:400 12px/18px var(--u-mono);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2}
+.th .na-pre[data-prompt]::before{content:"$ ";color:var(--u-text-2)}
+/* Lines of code, each kept whole: they scroll sideways inside their own ground, never the drawer or the page. */
+.th .na-pre[data-scroll-x]{overflow-x:auto;overscroll-behavior-x:contain;white-space:pre;overflow-wrap:normal;scrollbar-width:none}
+/* A command and what it printed are one console, on one ground. */
+.th .na-con{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;overflow:hidden;border-radius:10px;background:var(--u-ground)}
+.th .na-con>.na-code{border-radius:0;background:none}
+.th .na-con>.na-code+.na-code>.na-pre{padding-block-start:0}
+.th .na-diff{display:block}
+.th .na-diff .pz-d{--diffs-font-size:12px;--diffs-line-height:18px;border-radius:0}
+/* Code on the ground as all code here is; the lines it leaves out, a step up from it. */
+.th .na-diff diffs-container{--diffs-bg:var(--u-ground);--diffs-bg-separator-override:var(--u-panel)}
+.th .na-paper{padding:14px 16px}
+.th .na-paper[data-cut]{max-height:320px;overflow:hidden;mask-image:linear-gradient(#000 calc(100% - 48px),transparent)}
+/* A letter's subject in its own letter's size: smaller than the words under it, it read as a label. */
+.th .na .na-title{margin-block-end:8px;font:var(--t-read);font-weight:600;text-wrap:pretty}
+.th .na-body{font:var(--t-read);white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* A text, on the side what is sent stands on. */
+.th .na-sent{display:grid;justify-items:end;gap:4px;padding-inline-start:28px}
+.th .na-bubble{max-width:min(100%,420px);border-radius:18px;border-end-end-radius:6px;background:var(--u-control);font:var(--t-read);white-space:pre-wrap;overflow-wrap:anywhere}
+.th .na .na-bubble{padding:8px 14px}
+.th .na-said{padding-inline-end:4px;color:var(--u-text-2);font:var(--u-t-small)}
+
+.th .na-files{display:grid;gap:10px}
+.th .na-file{display:grid;gap:4px;min-width:0}
+.th .na-path{position:relative;display:inline-flex;align-items:center;gap:6px;justify-self:start;max-width:100%;min-height:24px;margin:0;margin-inline-start:28px;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
+.th .na-path>span{min-width:0;overflow-wrap:anywhere}
+.th .na-path>.ic{flex:none;width:12px;height:12px;color:var(--u-text-2)}
+/* One file of several: its path, its lines, and whether it is new, gone or moved, over its own change. */
+.th .na-fhead{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0;padding-inline-start:28px}
+.th .na-fhead>.na-path{margin-inline-start:0}
+.th .na-fhead>.na-mono{min-width:0;color:var(--u-text);overflow-wrap:anywhere}
+.th .na-fhead>:is(.na-delta,.na-fnote){font:var(--u-t-small)}
+.th .na-fnote{min-width:0;color:var(--u-text-2);overflow-wrap:anywhere}
+/* A file found, a row that opens it. */
+.th .na-fr{box-sizing:border-box;width:calc(100% + 8px);border:0;background:none;font:var(--u-t-ui);text-align:start}
+.th button.na-fr{cursor:pointer}
+.th .na-fr>.na-t{line-height:20px}
+.th button.na-fr:is(:focus-visible,:active){background:color-mix(in srgb,var(--u-text) 6%,transparent)}
+@media (hover:hover){.th button.na-fr:hover{background:color-mix(in srgb,var(--u-text) 5%,transparent)}}
+.th .na-lines{padding-block:6px;font:400 12px/18px var(--u-mono)}
+.th .na-line{display:grid;grid-template-columns:36px minmax(0,1fr);column-gap:10px;padding-inline-end:12px}
+.th .na-line>code{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+.th .na-ln{color:var(--u-text-2);text-align:end}
+.th .na-hit{border-radius:3px;background:var(--u-find-bg);color:inherit}
+
+/* ── Records of a shape nobody named: a table, a line each on a narrow pane ─────────────────────────────────────── */
+.th .na-table{width:100%;border-collapse:collapse;font:var(--u-t-ui);font-variant-numeric:tabular-nums}
+.th .na-table :is(th,td){padding:6px 0;padding-inline-end:20px;border:0;text-align:start;vertical-align:baseline}
+.th .na-table :is(th,td):last-child{padding-inline-end:0}
+.th .na-table :is(th,td)[data-num]{text-align:end}
+.th .na-table th{padding-block:0 4px;color:var(--u-text-2);font:var(--u-t-small)}
+.th .na-table td{color:var(--u-text-2);overflow-wrap:anywhere}
+.th .na-table td:first-child{color:var(--u-text)}
+.th .na-table [data-time]{text-align:end;white-space:nowrap}
+.th[data-pw~="ge600"] .na-table [data-fit]{white-space:nowrap}
+.th .na-table td .ic{width:13px;height:13px;vertical-align:-2px}
+.th .na-sec[data-kind=table]{padding-inline-start:28px}
+.th .na-sec[data-kind=table]>.na-more{margin-inline-start:0}
+.th:not([data-pw~="ge600"]) .na-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+/* What names it and when on the first line, the rest under them, as a record is. A dot stands before each of the rest and
+   the body cuts the one a line starts with, so no line starts or ends on a dot wherever it wraps. */
+.th:not([data-pw~="ge600"]) :is(.na-table,.na-table tbody){display:block}
+.th:not([data-pw~="ge600"]) .na-table tbody{overflow:hidden}
+.th:not([data-pw~="ge600"]) .na-table tr{display:flex;flex-wrap:wrap;margin-inline-start:-13px;padding-block:6px}
+.th:not([data-pw~="ge600"]) .na-table td{position:relative;order:2;display:block;padding:0;padding-inline-start:13px;font:var(--u-t-small)}
+.th:not([data-pw~="ge600"]) .na-table td:first-child{order:0;flex:1 0 100%;box-sizing:border-box;font:var(--u-t-ui)}
+.th:not([data-pw~="ge600"]) .na-table tr[data-timed]>td:first-child{flex:1 0 calc(100% - 72px)}
+.th:not([data-pw~="ge600"]) .na-table td[data-time]{order:1;flex:none;width:72px;box-sizing:border-box;line-height:20px}
+.th:not([data-pw~="ge600"]) .na-table td:not(:first-child,[data-time])::before{content:"·";position:absolute;inset-block-start:0;inset-inline-start:0;width:13px;text-align:center;font-family:var(--u-sans)}
+.th:not([data-pw~="ge600"]) .na-table td .na-mono{font-size:11.5px;line-height:16px}
+/* Yes and No say nothing without their column's name: a yes is that name, a no is left out. */
+/* One with nothing in it goes, and the dot before it: the rest read on as one line. */
+.th:not([data-pw~="ge600"]) .na-table td:is([data-flag=""],[data-none]){display:none}
+.th:not([data-pw~="ge600"]) .na-table td[data-flag]>*{display:none}
+.th:not([data-pw~="ge600"]) .na-table td[data-flag]::after{content:attr(data-flag)}
+
+/* A row whose name has a page of its own is one press whole, as a record's is; an address alone is its own link. */
+.th .na-table tr[data-go]{position:relative}
+.th .na-row{color:inherit;text-decoration:none;-webkit-tap-highlight-color:transparent}
+.th .na-row::after{content:"";position:absolute;inset:0 -4px;border-radius:8px}
+.th .na-row:is(:focus-visible,:active)::after{background:color-mix(in srgb,var(--u-text) 6%,transparent)}
+@media (hover:hover){.th .na-row:hover::after{background:color-mix(in srgb,var(--u-text) 5%,transparent)}}
+.th .na-href{position:relative;color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 35%,transparent);text-underline-offset:3px}
+@media (hover:hover){.th .na-href:hover{text-decoration-color:currentColor}}
+
+/* What opens a file it was on, first in the strip where a subject is: a control as tall as the rest of it. */
+.th .na .ald-file{position:relative;grid-template-columns:14px minmax(0,1fr) auto;column-gap:8px;width:auto;max-width:100%;min-height:var(--na-ctl);align-content:center;padding:calc((var(--na-ctl) - 20px)/2) 10px;border-radius:calc(var(--na-ctl)/2);background:var(--u-control)}
+.th .na .ald-file:is(:hover,:active,:focus-visible){background:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}
+.th .na .ald-file>.ald-fo{height:20px}
+.th .na .ald-files{flex:1 0 100%}
+.th .na .ald-files .alf{border-radius:var(--u-r-pill,999px);background:var(--u-control)}
+
+.th .na-grid{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 20px}
+.th .na .na-grid{padding-inline-start:28px}
+.th .na-grid>div{display:contents}
+.th .na-grid dt{color:var(--u-text-2)}
+.th .na-grid dd{min-width:0;overflow-wrap:anywhere;line-height:20px}
+
+/* ── Raw ────────────────────────────────────────────────────────────────────────────────────────────────────────── */
+/* A label is nearer the block it names than the one before it. */
+.th .na-sec[data-kind=raw]{gap:14px}
+.th .na-rawb{display:grid;gap:4px;min-width:0}
+.th .na-rawh{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;padding-inline-start:28px}
+.th .na-rawh>h4{color:var(--u-text-2);font:var(--u-t-small)}
+.th .na .na-at{padding-inline-start:28px;color:var(--u-text-2);font:var(--u-t-small)}
+
+/* On a wide pane what is wide keeps the words' edge; on a narrow one it has the drawer's whole width. */
+.th[data-pw~="ge600"] .na :is(.na-code,.na-paper,.na-con){margin-inline-start:28px}
+.th[data-pw~="ge600"] .na .na-con>.na-code{margin-inline-start:0}
+
+/* ── Under a finger: 44px of press for each control, none of it over the next ───────────────────────────────────── */
+@media (pointer:coarse){
+  .th .na{--na-ctl:28px}
+  .th .na-btn{padding-inline:12px}
+  .th .na-link::after{content:"";position:absolute;inset:-8px 0}
+  .th .na-btn::after{content:"";position:absolute;inset:-8px -6px}
+  .th .na-more{height:32px}
+  .th .na-more::after{inset:-6px}
+  .th .na-path::after{content:"";position:absolute;inset:-10px 0}
+  .th .na .ald-file{min-height:var(--na-ctl)}
+  .th .na .ald-file::after{content:"";position:absolute;inset:-8px 0}
+  .th .na-files{gap:16px}
+  .th .na-table tr[data-go]>td{padding-block:12px}
+  .th:not([data-pw~="ge600"]) .na-table tr[data-go]{min-height:44px;box-sizing:border-box;align-content:center}
+  .th:not([data-pw~="ge600"]) .na-table tr[data-go]>td{padding-block:0}
+  .th .na-grid>[data-link]>*{padding-block:12px}
+  .th .na-href::after{content:"";position:absolute;inset:-12px 0}
+  .th .na-r{padding-block:8px}
+  .th .na-fr{min-height:44px;padding-block:12px}
+  .th[data-pw~="ge600"] .na-rec{padding-block:12px}
+}
+@media (prefers-reduced-motion:reduce){.th :is(.na-chip>span,.na-btn){transition:none}}

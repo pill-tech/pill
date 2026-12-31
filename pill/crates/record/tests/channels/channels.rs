@@ -5953,7 +5953,7 @@ fn the_assistant_is_told_of_a_command_with_no_links_key() {
     // Whole in the quote, and across where it is cut short.
     for lead in [0, 125] {
         let command = format!("{}curl 'https://h/?_token={key}&x=1'", "x".repeat(lead));
-        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: helper.clone(), command: command.clone(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: helper.clone(), command: command.clone(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false };
         let asked = raised_ask(&w.ok(World::agent(&helper), Command::JobStart(start)));
         assert!(serde_json::to_string(&w.ask(&asked.id)).unwrap().contains(&key), "the ask keeps it whole");
         let all = told_to(&w, &assistant);
@@ -6630,7 +6630,7 @@ fn an_open_hive_ask_is_the_members_once_its_item_goes_behind_a_wall() {
     });
     let careful = w.thread_in(&launch, &careful, "Careful");
     let place = w.place("Office", 2);
-    let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: careful.clone(), command: "make".into(), place: Some(place), sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None });
+    let job = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: careful.clone(), command: "make".into(), place: Some(place), sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false });
     let asks = w.store.all::<Ask>().unwrap().len();
     let refused = w.refused(World::agent(&careful), job);
     assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("`place` can't be set on a sandbox job")), "{refused:?}");

@@ -91,7 +91,7 @@ test("on the focus tone the ink reads at 4.5:1 or more in Dark and Light, where 
   });
 });
 
-const VIEWS = packages().map((p) => ({ id: p.manifest.template_id, rules: rulesOf(bare([...p.html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n"))) }));
+const VIEWS = packages().map((p) => ({ id: p.manifest.template_id, kit: p.manifest.kit, rules: rulesOf(bare([...p.html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n"))) }));
 const view = (id) => VIEWS.find((v) => v.id === id).rules;
 const only = (id, sel, prop) => {
   const hit = view(id).filter(([s, body]) => s === sel && declOf(body, prop));
@@ -108,11 +108,12 @@ const TONE = "var(--_lit, var(--u-step))";
  * publish, crates/hub/src/sidebar_page_lint.rs, though the app's own lint does not say so; a `--_*` is the kit's own); and
  * the focus's ink or its tone with nothing to fall back to, for an app whose kit has none yet.
  */
-function refused(rules) {
+function refused(rules, kit = 2) {
   const out = [];
   for (const [sel, body] of rules) {
     for (const d of body.split(";").map((x) => x.trim())) {
       if (/^--(?:u-|_)[\w-]*\s*:/.test(d)) out.push(`${sel} { ${d} }: sets a token of the kit's`);
+      else if (kit >= 3) continue;
       else if (d.replaceAll(INK, "").includes(LIT)) out.push(`${sel} { ${d} }: write it ${INK}`);
       else if (d.replaceAll(TONE, "").includes("--_lit")) out.push(`${sel} { ${d} }: write it ${TONE}`);
     }
@@ -122,9 +123,10 @@ function refused(rules) {
 
 // Whether a row a View draws on that tone holds a red word at all is its markup's to say, not its stylesheet's: many hold
 // none and owe nothing. Each red word that is drawn in one is measured by sidebar-pages-kit-fault-shots.mjs.
+// A View of kit 3 is drawn only by an app whose kit has both tokens, so it owes them no fallback; it sets none of them either.
 test("a Built-In View writes the focus's ink on the word, each of its tokens with a fallback, and never sets a token of the kit's", () => {
-  assert.ok(VIEWS.length >= 50, String(VIEWS.length));
-  for (const { id, rules } of VIEWS) assert.deepEqual(refused(rules), [], id);
+  assert.ok(VIEWS.length >= 56, String(VIEWS.length));
+  for (const { id, kit, rules } of VIEWS) assert.deepEqual(refused(rules, kit), [], id);
 });
 
 test("that check itself: the word's form passes, a row with no red word owes nothing, a token set on a row is refused", () => {
@@ -137,6 +139,9 @@ test("that check itself: the word's form passes, a row with no red word owes not
   assert.equal(of(`${tone} .row:focus-visible { --u-fault: ${INK}; }`), 1);
   assert.equal(of(".row:focus-visible { background: var(--_lit); }"), 1);
   assert.equal(of(`${tone} .row:focus-visible { --u-fault: var(${LIT}); }`), 1);
+  const of3 = (css) => refused(rulesOf(css), 3).length;
+  assert.equal(of3(`.row:focus-visible { background: var(--_lit); } .row:focus-visible .late { color: var(${LIT}); }`), 0, "kit 3 has both");
+  assert.equal(of3(`.row:focus-visible { --u-fault: var(${LIT}); }`), 1, "and still sets neither");
 });
 
 /** Where a rule stands in its sheet: of one weight, the later wins. */

@@ -789,12 +789,39 @@ export function bootFrame(
   // frame goes in its place (the app draws the menu under it). One with no box (gone, or not drawn) is no anchor.
   const Elem = typeof win.Element === "function" ? win.Element : null;
   const boxOf = Elem && Elem.prototype.getBoundingClientRect;
+  const boxed = (el: Element) => {
+    const r = rapply(boxOf!, el, []) as DOMRect;
+    return r.width > 0 && r.height > 0 ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
+  };
+  // One that names no anchor (a View of kit 2 cannot) opens under what was pressed for it: the control, or where none
+  // stands (a day of a calendar, a right click, something let go of) the point itself. It is the last press there was,
+  // however long the View then took to ask: a menu is always about a press. After a key on no control there is none, and
+  // the menu is the app's sheet, as it is for a View that says `anchor: null`, and always on a phone.
+  const CONTROL = 'button,a[href],summary,select,input,[role="button"],[role="combobox"],[role="tab"],[role="menuitem"],[aria-haspopup],.u-btn';
+  const closest = Elem && Elem.prototype.closest;
+  let pressed: { on: Element | null; at: { x: number; y: number; w: 0; h: 0 } | null } | null = null;
+  const pressing = (e: Event) => {
+    if (picking || !Elem || !closest) return;
+    const { target, clientX: x, clientY: y } = e as MouseEvent;
+    const on = target instanceof Elem ? (rapply(closest, target, [CONTROL]) as Element | null) : null;
+    // A key's click has no point of its own (0, 0), a key's press none at all.
+    const at = typeof x === "number" && (x || y) ? ({ x, y, w: 0, h: 0 } as const) : null;
+    const b = on && at && e.type !== "contextmenu" ? boxed(on) : null;
+    // Let go of off the control it was held from (a pointer captured), or a right click: the point.
+    const off = at && on && (!b || x < b.x || x > b.x + b.w || y < b.y || y > b.y + b.h);
+    pressed = { on: off ? null : on, at };
+  };
+  for (const type of ["pointerdown", "pointerup", "click", "contextmenu", "drop", "keydown"]) listen(win, type, pressing, { capture: true, passive: true });
   const anchored = (given: unknown) => {
-    if (!Elem || !boxOf || !given || typeof given !== "object" || isArr(given)) return given;
-    const { anchor, ...rest } = given as { anchor?: unknown };
-    if (!(anchor instanceof Elem)) return given;
-    const r = rapply(boxOf, anchor, []) as DOMRect;
-    return r.width > 0 && r.height > 0 ? { ...rest, anchor: { x: r.left, y: r.top, w: r.width, h: r.height } } : rest;
+    if (!Elem || !boxOf || !given || typeof given !== "object") return given;
+    const { anchor, ...rest } = (isArr(given) ? { items: given } : given) as { anchor?: unknown };
+    if (anchor instanceof Elem) {
+      const r = rapply(boxOf, anchor, []) as DOMRect;
+      return r.width > 0 && r.height > 0 ? { ...rest, anchor: { x: r.left, y: r.top, w: r.width, h: r.height } } : rest;
+    }
+    if (anchor !== undefined || !pressed) return given;
+    const box = (pressed.on && boxed(pressed.on)) || pressed.at;
+    return box ? { ...rest, anchor: box } : given;
   };
 
   let readied = false;

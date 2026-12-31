@@ -226,16 +226,26 @@ pub(super) const NAMING_WITHIN: Duration = Duration::from_secs(crate::asker::NAM
 /// from its first message, where it has none yet, and the quick title the
 /// small model may better. A thread named from its words (`NamedBy::Auto`,
 /// which `thread.send` names before its turn starts) is named by the model;
-/// a title a member or the Hive gave is kept as it is.
-pub(super) fn first_naming(title: &str, named_by: pill_proto::NamedBy, text: &str) -> (Option<String>, Option<String>) {
+/// a title a member or the Hive gave is kept as it is, as is a worker's, its
+/// item's. Only from words other threads may read ([`pill_record::words_to_name`]):
+/// what the hub tells it, or put back, names nothing. One with no name yet is
+/// named by `thread.send` from the first message sent to it.
+pub(super) fn first_naming(title: &str, named_by: pill_proto::NamedBy, message: &QueuedMessage) -> (Option<String>, Option<String>) {
+    let Some(words) = pill_record::words_to_name(message) else { return (None, None) };
     if title.trim().is_empty() {
-        let title = title_from(text);
+        let title = title_from(&words);
         return (Some(title.clone()), Some(title));
     }
     match named_by {
         pill_proto::NamedBy::Auto => (None, Some(title.to_owned())),
         pill_proto::NamedBy::Member | pill_proto::NamedBy::Hive => (None, None),
     }
+}
+
+/// The title a thread's node is told as it makes it: the one its first turn
+/// gives it now ([`first_naming`]), else its own, else untitled.
+pub(super) fn title_told(renamed: Option<&str>, title: &str) -> String {
+    renamed.or(Some(title).filter(|title| !title.trim().is_empty())).map_or_else(|| title_from(""), str::to_owned)
 }
 
 /// What a new thread's first turn holds back about its name until the turn
@@ -3075,8 +3085,9 @@ pub(super) fn as_a_reader_sees(transcripts: &Transcripts, thread: &mut Thread) {
 /// never run on (`sandbox_jobs::job_providers_for`), is never named; with
 /// none in reach nothing is said. A thread that runs in such a sandbox
 /// already (its node is that provider's sandbox) is not told it: the
-/// machine it runs on is where heavy jobs go.
-pub(crate) fn heavy_jobs_rules_of(store: &SqliteStore, row: &Thread, node: &NodeId) -> Result<Vec<String>, StoreError> {
+/// machine it runs on is where heavy jobs go. `screens`: whether the hub
+/// offers sandboxes' screens, and Windows with them.
+pub(crate) fn heavy_jobs_rules_of(store: &SqliteStore, row: &Thread, node: &NodeId, screens: bool) -> Result<Vec<String>, StoreError> {
     let Some(workspace) = store.find::<Workspace>(WORKSPACE_KEY)? else { return Ok(Vec::new()) };
     let providers = &workspace.sandbox_providers;
     let in_one = store
@@ -3087,7 +3098,7 @@ pub(crate) fn heavy_jobs_rules_of(store: &SqliteStore, row: &Thread, node: &Node
         return Ok(Vec::new());
     }
     let reaching = crate::reach::reaching(store, row)?;
-    Ok(pill_proto::places::heavy_jobs_rule_for(providers, Some(&reaching)).into_iter().collect())
+    Ok(pill_proto::places::heavy_jobs_rule_for(providers, Some(&reaching), screens).into_iter().collect())
 }
 
 /// What a thread whose last message came in on a channel is told: nothing

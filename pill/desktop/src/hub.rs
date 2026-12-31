@@ -9,8 +9,9 @@
 //!
 //! The programs are the app's sidecars, beside its own executable (Tauri
 //! `externalBin`): `pill-hub`, `pill-node`, `pill-gateway`, `pill-watchdog`,
-//! and the programs they start themselves, found beside them: `pill-shim`
-//! and `pill-printenv` (the node's) and the built-in channel plugins' (`pill-sendblue`,
+//! and the programs they start themselves, found beside them:
+//! `pill-dictation-worker` (the hub's), `pill-shim` and `pill-printenv` (the
+//! node's) and the built-in channel plugins' (`pill-sendblue`,
 //! `pill-linq` and `pill-photon` for iMessage, `pill-whatsapp`,
 //! `pill-telegram`). The web app the hub serves
 //! and its built-in plugins are the app's resources (Tauri
@@ -1279,6 +1280,7 @@ mod tests {
             let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
             std::thread::scope(|scope| {
                 let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
+                let _quits = crate::test_programs::QuitsOnDrop(&quitting);
                 let pid = crate::test_programs::wait_for(&dir.join("run")).trim().parse().unwrap();
                 assert!(alive(pid));
                 let began = Instant::now();
@@ -1303,6 +1305,7 @@ mod tests {
         let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
         std::thread::scope(|scope| {
             let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
+            let _quits = crate::test_programs::QuitsOnDrop(&quitting);
             let pid = crate::test_programs::wait_for(&dir.join("run")).trim().parse().unwrap();
             quitting.store(true, Ordering::SeqCst);
             assert_eq!(booting.join().unwrap().as_deref(), Some(TOLD_TO_STOP));
@@ -1325,6 +1328,7 @@ mod tests {
         let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
         std::thread::scope(|scope| {
             let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
+            let _quits = crate::test_programs::QuitsOnDrop(&quitting);
             crate::test_programs::wait_for(&dir.join("making"));
             quitting.store(true, Ordering::SeqCst);
             starts.stop();

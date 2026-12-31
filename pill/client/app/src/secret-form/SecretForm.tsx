@@ -63,7 +63,7 @@ type State =
 type Fault = { at: "fault"; retry: boolean } & LinkEnd;
 
 /** What a failure is said as: short, a title's. */
-function faultOf(e: unknown): Fault {
+export function faultOf(e: unknown): Fault {
   const wrong = (word: string, retry = false): Fault => ({ at: "fault", word, retry });
   const over = (end: Over): Fault => ({ at: "fault", over: end, retry: false });
   if (e instanceof SecretLinkError) return wrong(saySync(e.message));
@@ -77,6 +77,8 @@ function faultOf(e: unknown): Fault {
     if (no.why === "app") return wrong(no.words);
     // Too many tries from here, none of them this link's: it is as good as it was.
     if (no.why === "wait") return wrong(no.words, true);
+    // Not read just then, and nothing tried: it is as good as it was too.
+    if (no.why === "unread") return wrong(say("fault.notRead"), true);
     // The hub says one thing of both (`secret_intake.rs`, `EXPIRED`): a link pressed again once answered never reads as late.
     if (/expired or was used/.test(m)) return over("expiredOrUsed");
     if (m.includes("expired")) return over("expired");
@@ -196,8 +198,11 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
   const send = async () => {
     const s = state();
     if (s.at !== "form" || busy()) return;
-    setErr("");
     const built = buildPayload(kindNow(), fields?.read() ?? {}, customFields());
+    // A custom secret whose fields are all optional has none missing to name, and blank it is still nothing to send: the
+    // press goes to its first field, and what was said of the last one stays.
+    if (built.ok && !filled()) return fields?.focus();
+    setErr("");
     if (!built.ok) {
       fields?.show(built.problems);
       return;

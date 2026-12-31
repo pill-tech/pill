@@ -1376,11 +1376,12 @@ mod memory {
 fn main() -> ExitCode {
     cap_c_arenas();
     purge_at_once();
-    // Parakeet's resident worker, started by the hub itself: handled before
-    // anything else, opening no socket, record or folder of the hub's.
+    // Parakeet's resident worker, started by the hub itself where there is no
+    // `pill-dictation-worker` beside it: handled before anything else,
+    // opening no socket, record or folder of the hub's.
     if std::env::args().nth(1).as_deref() == Some(pill_hub::dictation_worker::SUBCOMMAND) {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        return pill_hub::dictation_worker::main(&args);
+        return pill_hub::dictation_worker::main(&args, pill_hub::dictation_worker::Libraries::Any);
     }
     if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
         println!("pill-hub {}", pill_hub::config::VERSION);

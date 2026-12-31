@@ -26,11 +26,10 @@
 
 /* ---------- controls ---------- */
 .onb .onb-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--onb-step);color:var(--text);font:var(--t-ui);white-space:nowrap;text-decoration:none}
-.onb .onb-btn:hover{opacity:.84}
 .onb .onb-btn:active{transform:translateY(1px)}
 .onb .onb-btn.pri{background:var(--button);color:var(--on-button)}
 .onb .onb-btn.q{background:none;color:var(--text-2)}
-.onb .onb-btn.q:hover{opacity:1;color:var(--text)}
+.onb .onb-btn.q:hover{--u-wash:transparent;color:var(--text)}
 .onb .onb-btn.sm{height:28px;padding:0 10px}
 .onb .onb-btn:is([aria-disabled="true"],:disabled){opacity:.5;cursor:default}
 .onb .onb-btn:is([aria-disabled="true"],:disabled):active{transform:none}
@@ -41,7 +40,6 @@
 .onb .onb-lk:hover{color:var(--text)}
 .onb .onb-lk.u{text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px;white-space:normal;text-align:start}
 .onb .onb-chip{display:inline-flex;align-items:center;gap:6px;flex:none;max-width:100%;height:32px;padding:0 12px;border:0;border-radius:999px;background:var(--onb-step);color:var(--text);font:var(--t-ui);white-space:nowrap}
-.onb button.onb-chip:hover{opacity:.84}
 .onb .onb-chip[aria-pressed="true"]{background:var(--button);color:var(--on-button)}
 .onb .onb-chip[aria-disabled="true"]{background:none;padding-left:0;color:var(--text-2);cursor:default;opacity:1}
 .onb .onb-chips{display:flex;flex-wrap:wrap;gap:8px}
@@ -89,6 +87,16 @@ html[data-ground="paper"] .onb .onb-logo .wmk>svg:last-child{display:block}
 .onb .onb-try{margin-top:28px}
 .onb .onb-try+.onb-try{margin-top:20px}
 .onb .onb-try .onb-note{margin-top:12px}
+/* Where what is typed goes, two facts on the lede's edge, always one line (flow/Connect.tsx): a long computer's name ends
+   in an ellipsis. The dot stands before each, and the first one's is cut off at the line's start. */
+.onb .onb-priv{overflow:hidden;margin-top:12px}
+.onb .onb-priv>ul{display:flex;margin-inline-start:-16px;color:var(--text-2);font:500 13px/20px var(--onb-sans)}
+.onb .onb-priv li{position:relative;flex:none;padding-inline-start:16px;white-space:nowrap}
+.onb .onb-priv li:first-child{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.onb .onb-priv li::before{content:"·";position:absolute;inset-inline-start:0;width:16px;text-align:center}
+/* An API key's own way in, under the harnesses it saves choosing between. */
+.onb .onb-key{height:40px;margin-top:12px;padding:0 16px}
+.onb .onb-key+.ofl-list{margin-top:12px}
 .onb .onb-try+.onb-note{margin-top:16px}
 .onb .onb-try.g{display:grid;gap:16px;justify-items:start}
 .onb .onb-acts{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:32px}

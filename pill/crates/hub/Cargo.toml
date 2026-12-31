@@ -19,6 +19,7 @@ pill-record = { path = "../record" }
 # The traits a hub supplies to the gateway, and the hub's end of the link to
 # it. The gateway itself runs as its own program, which the hub starts.
 pill-gateway = { path = "../gateway" }
+pill-dictation-worker = { path = "../dictation-worker" }
 # The feed to clients, and the four traits it is given: the hub answers
 # them from the record and the transcripts, and starts the feed.
 pill-sync = { path = "../sync" }

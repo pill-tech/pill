@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -195,7 +196,7 @@ for (const [view, width, height, finger] of VIEWS) {
         await go(app, { project: null, screen: { kind: "none" } });
         await wait(300);
         await app.run(`(document.querySelector('.rail button.npr') ?? [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'New project'))?.click()`);
-        await app.until(`!!document.querySelector('.np-sh .np-form')`, 15_000);
+        await app.until(`${TEAM} && document.querySelectorAll('.np-sh .np-role').length === 2`, 15_000);
         await wait(1200);
         const gap = await app.run(`(() => { const f = document.querySelector('.np-sh .np-form'), foot = document.querySelector('.np-sh .u-sheet-f'); if (!f || !foot) return null; return Math.round(foot.getBoundingClientRect().top - [...f.querySelectorAll('.np-role')].reduce((m, r) => Math.max(m, r.getBoundingClientRect().bottom), 0)); })()`);
         hold(at, "UX-41: the roles' floor stands clear of the foot (>= 16px)", gap !== null && gap >= 16, gap);

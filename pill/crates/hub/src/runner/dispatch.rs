@@ -1,6 +1,7 @@
 //! Starting turns: leases, nodes, dispatch, sources and what a node says it holds.
 
 use super::*;
+use crate::mcp_proxy::Judged;
 use pill_proto::{AskFrom, Job, JobState};
 use std::collections::BTreeSet;
 
@@ -2570,9 +2571,11 @@ impl Runner {
     /// works its skills out: only for a node or link that takes them, each
     /// `local` where the turn runs on the server's own host (never in a
     /// sandbox or a VM). Noted for it, so the hub passes on its calls to
-    /// those alone ([`crate::mcp_proxy::McpHub::give`]). A record that
-    /// cannot be read gives none.
-    pub(super) async fn turn_mcp_servers(&self, row: &Thread, node: &NodeId, in_sandbox: bool, provider: Option<pill_proto::SandboxProviderId>, vm: bool) -> Vec<pill_proto::ResolvedMcpServer> {
+    /// those alone ([`crate::mcp_proxy::McpHub::give`]). `judged`: how the
+    /// thread's turns stood as this one was judged to be sent
+    /// ([`Runner::dispatch_due`]), which its node may have begun, and ended,
+    /// since. A record that cannot be read gives none.
+    pub(super) async fn turn_mcp_servers(&self, row: &Thread, judged: Judged, node: &NodeId, in_sandbox: bool, provider: Option<pill_proto::SandboxProviderId>, vm: bool) -> Vec<pill_proto::ResolvedMcpServer> {
         if !self.mcp_hub.speaks(node) {
             self.mcp_hub.give(node, &row.id, None, None, &[]);
             return Vec::new();
@@ -2588,9 +2591,13 @@ impl Runner {
                 Vec::new()
             }
         };
+        #[cfg(test)]
+        self.outbox.paused("mcp:giving").await;
         // With the turn it is for: its harness may reach them before the
         // turn's start is written (its first `initialize`).
-        self.mcp_hub.give(node, &row.id, row.turn.as_ref(), runtime.as_ref(), &servers);
+        self.mcp_hub.give(node, &row.id, row.turn.as_ref().map(|turn| (turn, judged)), runtime.as_ref(), &servers);
+        #[cfg(test)]
+        self.outbox.paused("mcp:given").await;
         servers
     }
 
@@ -3430,6 +3437,7 @@ impl Runner {
     /// nor its opening noted, and it is given back too.
     async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>, access: u64, gives_back: bool) -> Option<GivenBack> {
         let Due { row, mut view, message, handed } = due;
+        let judged = Judged::of(&view);
         // Its row is the one read last, never the one it was prepared from.
         let Ready { row: _, runs, role_harness, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, full_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
         // Noted on an Agent-Managed server its row no longer names and that
@@ -3821,9 +3829,10 @@ impl Runner {
         // with its own words, as two reads did.
         let start = {
             let (of, on, wanted) = (row.clone(), node.clone(), runs.model.clone());
+            let screens = self.tools.way().offers_feature(crate::sandbox_screens::FEATURE);
             self.record
                 .read_fast(move |store| {
-                    let heavy_jobs = match heavy_jobs_rules_of(store, &of, &on) {
+                    let heavy_jobs = match heavy_jobs_rules_of(store, &of, &on, screens) {
                         Ok(rules) => rules,
                         Err(err) => return Ok(Err(StartRead::HeavyJobs(err.to_string()))),
                     };
@@ -4153,8 +4162,8 @@ impl Runner {
             }
         };
         if makes_it {
-            let (rename, by_model) = if carryover || is_fork { (None, None) } else { first_naming(&row.title, row.named_by, &message.text) };
-            let title = rename.clone().unwrap_or_else(|| row.title.clone());
+            let (rename, by_model) = if carryover || is_fork { (None, None) } else { first_naming(&row.title, row.named_by, &message) };
+            let title = title_told(rename.as_deref(), &row.title);
             // Its node is told that name now. The record is, and a better one
             // is asked of the small model Naming runs on (for a thread named
             // from its words), only once the turn is on its way
@@ -4351,7 +4360,7 @@ impl Runner {
         // afresh or is about to be purged anyway. Its message waits in the
         // queue, and runs once that turn ends.
         if let Some(instructions) = self.compaction_due(thread, &row, speaks.hub_compact, &auth_harness, starts_fresh || fork_carryover || rotated.is_some() || purge_owed || makes_it, policy) {
-            let send = CompactSend { node: node.clone(), connection, speaks, after_seq: view_now.last_seq, harness: auth_harness.clone(), runs: runs.clone(), workspace: workspace.clone(), accounts: accounts.clone(), model_row: model_row.clone(), models: models.clone(), token: token.clone(), quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider: sandbox_provider.clone(), isolated: isolated.clone(), host_access: host_access_of(&caller, &row, on_assistant, reads_only, isolated.is_some()), on_assistant, window: policy.window, prompt_cache_ttl: policy.cache_ttl_for(&row), no_ai_attribution, instructions, waiting: message.id.clone(), folder_threads: folder_threads.clone() };
+            let send = CompactSend { node: node.clone(), connection, speaks, judged, after_seq: view_now.last_seq, harness: auth_harness.clone(), runs: runs.clone(), workspace: workspace.clone(), accounts: accounts.clone(), model_row: model_row.clone(), models: models.clone(), token: token.clone(), quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider: sandbox_provider.clone(), isolated: isolated.clone(), host_access: host_access_of(&caller, &row, on_assistant, reads_only, isolated.is_some()), on_assistant, window: policy.window, prompt_cache_ttl: policy.cache_ttl_for(&row), no_ai_attribution, instructions, waiting: message.id.clone(), folder_threads: folder_threads.clone() };
             if Box::pin(self.send_compaction(thread, &row, send)).await {
                 return None;
             }
@@ -5011,7 +5020,7 @@ impl Runner {
         // the other.
         let (skills, mcp_servers) = tokio::join!(
             Box::pin(self.turn_skills(&row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some())),
-            Box::pin(self.turn_mcp_servers(&row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some())),
+            Box::pin(self.turn_mcp_servers(&row, judged, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some())),
         );
         // Whether its harness may reach the whole host: read before
         // `isolated` moves into the frame.
@@ -5242,7 +5251,9 @@ impl Runner {
             held.title = title;
             return;
         }
-        self.naming.insert(thread.clone(), HeldNaming { message: message.id.clone(), title, ask: Some((message.text.clone(), quick)), settled: false });
+        // Never what other threads may not read of it in its name.
+        let ask = pill_record::words_to_name(message).map(|words| (words.into_owned(), quick));
+        self.naming.insert(thread.clone(), HeldNaming { message: message.id.clone(), title, ask, settled: false });
     }
 
     /// `thread`'s turn is handed, or is not to be for now: the title held
@@ -8422,6 +8433,8 @@ pub(super) struct CompactSend {
     pub(super) connection: u64,
     /// What that connection reads.
     pub(super) speaks: Speaks,
+    /// As [`Runner::turn_mcp_servers`] is told it.
+    pub(super) judged: Judged,
     pub(super) after_seq: u64,
     pub(super) harness: String,
     pub(super) runs: Runs,
@@ -8461,7 +8474,7 @@ impl Runner {
     /// False where it could not be signed in or slotted: counted as tried
     /// in the record's turn, and the message goes as it is.
     pub(super) async fn send_compaction(&mut self, thread: &ThreadId, row: &Thread, send: CompactSend) -> bool {
-        let CompactSend { node, connection, speaks, after_seq, harness, runs, workspace, accounts, model_row, models, token, quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider, isolated, host_access, on_assistant, window, prompt_cache_ttl, no_ai_attribution, instructions, waiting, folder_threads } = send;
+        let CompactSend { node, connection, speaks, judged, after_seq, harness, runs, workspace, accounts, model_row, models, token, quiet_after_ms, ask_before, reads_only, in_sandbox, sandbox_provider, isolated, host_access, on_assistant, window, prompt_cache_ttl, no_ai_attribution, instructions, waiting, folder_threads } = send;
         let message = format!("{COMPACT_MESSAGE}{}-{}", self.record.revision().0, self.next_compact_seq);
         self.next_compact_seq += 1;
         let turn_key = row.turn.as_ref().map(ToString::to_string);
@@ -8517,7 +8530,7 @@ impl Runner {
             token
         };
         let skills = self.turn_skills(row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some()).await;
-        let mcp_servers = self.turn_mcp_servers(row, &node, in_sandbox, sandbox_provider, isolated.is_some()).await;
+        let mcp_servers = self.turn_mcp_servers(row, judged, &node, in_sandbox, sandbox_provider, isolated.is_some()).await;
         let from = if speaks.system_message { MessageFrom::System { summary: None } } else { MessageFrom::Thread { thread: thread.clone() } };
         let mut start = StartTurn {
             id: turn_frame_id(thread, turn_key.as_deref(), &message),
@@ -8709,6 +8722,7 @@ impl Runner {
             node: node.clone(),
             connection,
             speaks,
+            judged: Judged::of(&view),
             after_seq: view.last_seq,
             harness,
             runs,

@@ -9,7 +9,7 @@
 //   1. #/onboarding/harnesses: pill-router not connected, its form open; Claude Code's way in on pill-router (its
 //      form in the row); then connected, with the one tap and Claude Code's three-way choice
 //   2. #/onboarding/agent: the neutral prompt and the checklist's way in
-//   3. #/ (Home, Getting started): Set up a harness
+//   3. #/ (Home, Getting started): Connect AI
 //   4. #/settings/models/provider/add: pill-router first
 //   5. #/settings/models/provider/add/router: the connect page with the harnesses to put on it
 //   6. #/settings/models/provider/router: pill-router's page, a switch a harness, Pi held on with its hint
@@ -171,8 +171,8 @@ for (const [view, width, height, finger] of VIEWS) {
         await shoot(app, tag, ".onb", finger, `document.querySelector('.onb [data-check=harness]')`);
       });
       await run("3-home-getting-started", mode, async (tag) => {
-        await go(app, mode, "/", `[...document.querySelectorAll('.gs .one, .one')].some((e) => e.textContent.trim() === 'Set up a harness')`);
-        await shoot(app, tag, ".gs", finger, `[...document.querySelectorAll('.one')].find((e) => e.textContent.trim() === 'Set up a harness')`);
+        await go(app, mode, "/", `[...document.querySelectorAll('.gs .one, .one')].some((e) => e.textContent.trim() === 'Connect AI')`);
+        await shoot(app, tag, ".gs", finger, `[...document.querySelectorAll('.one')].find((e) => e.textContent.trim() === 'Connect AI')`);
       });
       await run("4-settings-add-provider", mode, async (tag) => {
         await go(app, mode, "/settings/models/provider/add", `!!document.querySelector('.us-page .acx-router')`);

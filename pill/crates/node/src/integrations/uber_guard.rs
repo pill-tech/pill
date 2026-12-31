@@ -64,27 +64,23 @@ pub(crate) fn materialize(data: &Path) -> Result<PathBuf, String> {
 /// user's, read-only to everyone else, holding exactly `source`. `what` is
 /// how a failure names it.
 pub(crate) fn materialize_source(data: &Path, name: &str, source: &str, what: &str) -> Result<PathBuf, String> {
-    materialize_source_in(data, None, name, source, what)
+    materialize_source_in(data, &[], name, source, what)
 }
 
-/// [`materialize_source`] into `folder` under the runtime folder
-/// (`<data>/integrations/runtime/<folder>/<name>`) when one is given: one
-/// path component, made `0700` and no link as its parents are.
-pub(crate) fn materialize_source_in(data: &Path, folder: Option<&str>, name: &str, source: &str, what: &str) -> Result<PathBuf, String> {
+/// [`materialize_source`] into `below`, folders one inside the other under
+/// the runtime folder (`<data>/integrations/runtime/<folder>/…/<name>`): each
+/// one path component, made `0700` and no link as its parents are.
+pub(crate) fn materialize_source_in(data: &Path, below: &[&str], name: &str, source: &str, what: &str) -> Result<PathBuf, String> {
     let root = data.join(super::DIR);
-    let runtime = root.join(RUNTIME);
-    let mut folders = vec![root, runtime.clone()];
-    let dir = match folder {
-        Some(folder) => {
-            if folder.is_empty() || folder.contains(['/', '\\']) || folder == "." || folder == ".." {
-                return Err(format!("{what}'s folder `{folder}` is not one name"));
-            }
-            let dir = runtime.join(folder);
-            folders.push(dir.clone());
-            dir
+    let mut dir = root.join(RUNTIME);
+    let mut folders = vec![root, dir.clone()];
+    for folder in below {
+        if folder.is_empty() || folder.contains(['/', '\\']) || *folder == "." || *folder == ".." {
+            return Err(format!("{what}'s folder `{folder}` is not one name"));
         }
-        None => runtime,
-    };
+        dir.push(folder);
+        folders.push(dir.clone());
+    }
     for folder in &folders {
         super::private_dir(folder)?;
     }

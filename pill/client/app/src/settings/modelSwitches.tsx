@@ -44,18 +44,46 @@ function inSight(key: string): boolean {
   return b.height > 0 && b.bottom > 0 && b.top < innerHeight;
 }
 
+type Held = Move | string | true;
+/** What is held of each key, a signal a key, made as its row first reads it: a change tells that row and no other. */
+function perKey<V extends Held>() {
+  const cells = new Map<string, { read: () => V | null; write: (value: V | null) => void }>();
+  const held = new Map<string, V>();
+  const put = (key: string, value: V | null) => {
+    if (value === null) held.delete(key);
+    else held.set(key, value);
+    cells.get(key)?.write(value);
+  };
+  return {
+    get: (key: string): V | null => {
+      let cell = cells.get(key);
+      if (!cell) {
+        const [read, set] = createSignal<Held | null>(held.get(key) ?? null, { ownedWrite: true });
+        cells.set(key, (cell = { read: read as () => V | null, write: (value) => void set(() => value) }));
+      }
+      return cell.read();
+    },
+    put,
+    clear: () => [...held.keys()].forEach((key) => put(key, null)),
+  };
+}
+
 export function createModelSwitches(of: SwitchesOf) {
   const [moves, setMoves] = createSignal<ReadonlyMap<string, Move>>(new Map(), { ownedWrite: true });
-  const [faults, setFaults] = createSignal<ReadonlyMap<string, string>>(new Map(), { ownedWrite: true });
-  const [slow, setSlow] = createSignal<ReadonlyMap<string, true>>(new Map(), { ownedWrite: true });
-  const put = <V,>(set: (f: (was: ReadonlyMap<string, V>) => ReadonlyMap<string, V>) => void, key: string, value: V | null) =>
-    set((was) => {
-      if (value === null ? !was.has(key) : was.get(key) === value) return was;
+  const move = perKey<Move>();
+  const fault = perKey<string>();
+  const slow = perKey<true>();
+  /** A key's move, told to its own row, and to what reads them all: the count, and the effect that lets them go. */
+  const putMove = (key: string, value: Move | null) => {
+    move.put(key, value);
+    setMoves((was) => {
+      if (value === null && !was.has(key)) return was;
       const next = new Map(was);
       if (value === null) next.delete(key);
       else next.set(key, value);
       return next;
     });
+  };
   /** A key's two clocks, apart: until its write out is said to be saving, and until its row is taken at its word. */
   type Clock = Map<string, ReturnType<typeof setTimeout>>;
   const saves: Clock = new Map();
@@ -69,8 +97,8 @@ export function createModelSwitches(of: SwitchesOf) {
     wait(saves, key, null);
     wait(lates, key, null);
     here.lane.forget(key);
-    put(setMoves, key, null);
-    put(setSlow, key, null);
+    putMove(key, null);
+    slow.put(key, null);
   };
   /** One lane's switches: what is on its way there is answered there, whatever is on screen by then. */
   interface Scope {
@@ -98,20 +126,20 @@ export function createModelSwitches(of: SwitchesOf) {
       },
       change: (key, move) => {
         if (scope !== here) return;
-        put(setMoves, key, move);
+        putMove(key, move);
         wait(lates, key, null);
         if (move?.rev === null) {
           // Pressed again while one is out: it has been out since the first.
-          if (!saves.has(key)) wait(saves, key, () => put(setSlow, key, true), SAVING_MS);
+          if (!saves.has(key)) wait(saves, key, () => slow.put(key, true), SAVING_MS);
           return;
         }
         wait(saves, key, null);
-        put(setSlow, key, null);
+        slow.put(key, null);
         if (move) wait(lates, key, () => letGo(key), LATE_MS);
       },
       fault: (key, why, on) => {
         if (scope.over()) return;
-        if (scope === here) put(setFaults, key, why || null);
+        if (scope === here) fault.put(key, why || null);
         if (why && (scope !== here || !inSight(key))) said.push(toast({ text: t(on ? "settings.modelSwitches.notTurnedOn" : "settings.modelSwitches.notTurnedOff", { named: scope.pressed.get(key)!.named }), tone: "fault" }));
       },
     });
@@ -128,8 +156,7 @@ export function createModelSwitches(of: SwitchesOf) {
     here = scoped(name);
     unsay();
     setMoves(new Map());
-    setFaults(new Map());
-    setSlow(new Map());
+    for (const kept of [move, fault, slow]) kept.clear();
   };
   createEffect(of.lane, (name) => void (name !== here.of && turn(name)));
   createEffect(
@@ -140,9 +167,16 @@ export function createModelSwitches(of: SwitchesOf) {
   onCleanup(unsay);
   onCleanup(() => [saves, lates].forEach((clock) => clock.forEach((t) => clearTimeout(t))));
   return {
-    on: (key: string, row: boolean): boolean => moves().get(key)?.on ?? row,
-    why: (key: string): string => faults().get(key) ?? "",
-    saving: (key: string): boolean => slow().has(key),
+    on: (key: string, row: boolean): boolean => move.get(key)?.on ?? row,
+    why: (key: string): string => fault.get(key) ?? "",
+    saving: (key: string): boolean => slow.get(key) ?? false,
+    /** How many of a list are on, `rows` each model's own word: read here, a press tells one count and not every row. */
+    tally: (rows: ReadonlyMap<string, boolean>): number => {
+      let n = 0;
+      rows.forEach((on) => (n += Number(on)));
+      moves().forEach((m, key) => (n += rows.has(key) ? Number(m.on) - Number(rows.get(key)) : 0));
+      return n;
+    },
     press: (key: string, on: boolean): void => {
       const name = untrack(of.lane);
       if (name !== here.of) turn(name);

@@ -24,7 +24,28 @@ html[data-mode="paper"] .dlv-redline{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6
 .dlv-office-doc .dlv-rl-ins{color:var(--rl-ink);text-decoration:underline solid var(--rl-ink) 1.5px;text-underline-offset:2px}
 .dlv-office-doc .dlv-rl-del{color:var(--rl-struck);text-decoration:line-through solid var(--rl-ink) 1.5px}
 /* Words struck are no text of the page: drawn from their attribute, so no offset, copy, Find or note ever counts them. */
-.dlv-rl-del::before{content:attr(data-words);white-space:pre-wrap}
+.dlv-rl-del>[data-words]::before,.dlv-rl-del::before{content:attr(data-words);white-space:pre-wrap}
+/* Struck in pieces, words have their line each, as a symbol has: one drawn for them all stands by the change's own size,
+   not theirs, and over larger words would be too high. */
+.dlv-office-doc .dlv-rl-del:not([data-words]){text-decoration-line:none}
+.dlv-office-doc .dlv-rl-del>[data-words]{text-decoration:inherit;text-decoration-line:line-through}
+/* The browser sets a line by the font of what it runs through, and the symbol font's stands taller: over a tick it would
+   step up from the words', and over a large symbol miss it. So a symbol struck, a box of its own that no line of theirs
+   runs into, has its own: the browser's line again, through spaces in the words' font laid over it, so of their line's
+   height and weight in any font, on any screen. Sixteen of them, for the widest symbol: tracking them out would not do,
+   which is none in Chinese; and they take no width (`inline-size:0`), or they would widen the symbol. A solid symbol is
+   as dark as the line, which would be lost on it: struck, a symbol is drawn lighter, and nothing is cut from it or laid
+   on the ground behind it, whatever that is. What is drawn lighter stands over what is only in the flow, so the line is
+   placed, to come after it. A capsule put in, which is no text, has the words' underline so too. */
+.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown){display:inline-block;white-space:nowrap}
+.dlv-office-doc .dlv-rl-del .dlv-doc-sym::before{opacity:.65}
+.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown)::after{content:"\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0";position:relative;display:inline-block;inline-size:0;min-inline-size:100%;margin-inline-start:-100%;overflow-x:clip}
+.dlv-office-doc .dlv-rl-del .dlv-doc-sym::after{text-decoration:line-through solid var(--rl-ink) 1.5px}
+.dlv-office-doc .dlv-rl-ins .dlv-doc-sym.is-unknown::after{text-decoration:underline solid var(--rl-ink) 1.5px;text-underline-offset:2px}
+.dlv-office-doc :is(.dlv-rl-del,.dlv-rl-ins).is-move .dlv-doc-sym.dlv-doc-sym::after{text-decoration-style:double;text-decoration-thickness:1px}
+/* There symbol and line are one ink: half of it is as far from the line as from the page. The line keeps clear of the
+   ground a high-contrast theme lays behind text, which would hide the symbol under it. */
+@media (forced-colors:active){.dlv-office-doc .dlv-rl-del .dlv-doc-sym::before{opacity:.5}.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown)::after{forced-color-adjust:none;text-decoration-color:CanvasText}}
 .dlv-office-doc :is(.dlv-rl-ins,.dlv-rl-del).is-move{text-decoration-style:double;text-decoration-thickness:1px}
 .dlv-office-doc .dlv-rl-del.is-move{color:var(--rl-ink)}
 /* Words struck and the words put in for them never touch: a hair of paper between the two, no character of the page. It is
@@ -237,13 +258,14 @@ html[data-mode="paper"] .dlv .dlv-redline .seg.dlv-seg{background:color-mix(in s
   .dlv-rl-chips,.dlv-rl-bulk{gap:8px;margin-top:0}
   .dlv-rl-sum{margin-top:4px}
   .dlv .dlv-redline .seg.dlv-seg>:is(button,[data-slot=segmented-control-item]){min-width:44px}
-  /* A track and its thumb are drawn inside their 44px too: 36px and 32px for the two tabs, 32px and 28px for the rest. */
+  /* A track and its thumb are drawn inside their 44px too: 36px and 32px for the two tabs, 32px and 28px for the rest. The
+     thumb's clear edge is thicker over it than beside it, so its corner is said for each, or its ends are an egg's. */
   .dlv .dlv-redline .seg.dlv-seg{--_in:4px;position:relative;isolation:isolate;gap:0;padding:0;background:none}
   .dlv .dlv-redline .dlv-rl-row>.seg.dlv-seg{--_in:6px;padding:0}
   .dlv .dlv-redline .seg.dlv-seg::before{content:"";position:absolute;z-index:-1;inset:var(--_in) 0;border-radius:var(--u-r-pill);background:var(--u-ground)}
   html[data-mode="paper"] .dlv .dlv-redline .seg.dlv-seg{background:none}
   html[data-mode="paper"] .dlv .dlv-redline .seg.dlv-seg::before{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
-  .dlv .dlv-redline .seg.dlv-seg>[role=radio],.dlv .dlv-redline .dlv-rl-row>.seg.dlv-seg>[role=radio]{box-sizing:border-box;height:44px;padding:0 10px;border-block:solid calc(var(--_in) + 2px) transparent;border-inline:solid 2px transparent;background-clip:padding-box}
+  .dlv .dlv-redline .seg.dlv-seg>[role=radio],.dlv .dlv-redline .dlv-rl-row>.seg.dlv-seg>[role=radio]{box-sizing:border-box;height:44px;padding:0 10px;border-block:solid calc(var(--_in) + 2px) transparent;border-inline:solid 2px transparent;border-radius:calc(22px - var(--_in))/22px;background-clip:padding-box}
   /* Said again for the one chosen: Light's own thumb is a whole `background`, which takes the clear edge back. */
   html .dlv .dlv-redline .seg.dlv-seg>[role=radio][role=radio][aria-checked=true]{background-clip:padding-box}
   .dlv-rl-go{min-height:44px}

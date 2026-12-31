@@ -146,7 +146,10 @@ export function kitCss() {
 /** Said in the script itself, as it goes into pages that leave Pill. */
 const NOTICE = "/*! Pill card kit. d3-shape and d3-path (c) Mike Bostock, ISC. NumberFlow (c) Maxwell Barvian, MIT. esm-env (c) Ben McCann, MIT. */";
 
-export async function kitJs() {
+const PLOT = resolve(APP, "src/cards2/plot.ts");
+
+/** One of the app's own files and all it draws with, as one script. */
+async function bundled(entry, { format, minify, treeshake, plugins }) {
   const { build } = await import("vite");
   const was = process.env.NODE_ENV;
   // The libraries pick their build by it, whatever runs this.
@@ -159,15 +162,34 @@ export async function kitJs() {
       publicDir: false,
       logLevel: "error",
       define: { "process.env.NODE_ENV": '"production"' },
-      build: { write: false, minify: true, target: "es2022", lib: { entry: resolve(APP, "src/cards2/kit/kit.ts"), formats: ["iife"], name: "PillCardKit", fileName: () => "kit.js" } },
+      plugins,
+      build: { write: false, minify, target: "es2022", lib: { entry, formats: [format], name: "PillCardKit", fileName: () => "kit.js" }, rolldownOptions: treeshake ? { treeshake } : {} },
     });
     const files = [made].flat().flatMap((m) => m.output);
     if (files.length !== 1 || files[0].type !== "chunk") throw new Error(`the kit is one script, not ${files.map((f) => f.fileName).join(", ")}`);
-    return `${NOTICE}\n${heldInline("kit.js", files[0].code.replace(/<\/(script|style)/gi, "<\\/$1").trim())}\n`;
+    return files[0].code;
   } finally {
     if (was === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = was;
   }
+}
+
+/**
+ * The geometry with d3-shape in it, a module of its own. d3-shape is one file that gives each of its curves its methods by
+ * a write as it loads (`Basis.prototype = {…}`), which would keep all of them: told that a write to what nothing uses does
+ * nothing, the build leaves out those not drawn with. Told so of these two alone, as it is not true of every library:
+ * NumberFlow would lose what it starts from (`NumberFlow.defaultProps = {…}`), and draw nothing.
+ */
+export const plotJs = () => bundled(PLOT, { format: "es", minify: false, treeshake: { propertyWriteSideEffects: false } });
+
+export async function kitJs() {
+  const plot = await plotJs();
+  const code = await bundled(resolve(APP, "src/cards2/kit/kit.ts"), {
+    format: "iife",
+    minify: true,
+    plugins: [{ name: "kit-plot", enforce: "pre", load: (id) => (id === PLOT ? plot : null) }],
+  });
+  return `${NOTICE}\n${heldInline("kit.js", code.replace(/<\/(script|style)/gi, "<\\/$1").trim())}\n`;
 }
 
 /** Both, as their sources say them now, and what they weigh. */

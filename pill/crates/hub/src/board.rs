@@ -2019,6 +2019,8 @@ fn read_here<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, ac
         // Each Link account's cards, bank accounts and balance: the
         // owner's alone, never a card's number.
         crate::integrations::WALLET_LIST_READ => built_on_heap(|| answer_wallet_list(with, actor, args)),
+        // A ticket to a cloud sandbox screen's VNC: the owner's app's alone.
+        pill_proto::reads::SESSION_VNC_TICKET_READ => built_on_heap(|| answer_session_vnc_ticket(with, actor, args)),
         // Which of a profile's secrets its machine keeps: the owner's, or a
         // thread's that sets integrations up for him, never one in an
         // Isolated VM (`crate::integrations::secrets_status_for_thread`);
@@ -2373,7 +2375,49 @@ async fn answer_places_list(record: &Record, with: &crate::registry::ReadWith<'_
             list["sandbox_jobs"] = status;
         }
     }
+    // Last, over all of the above: the member's and the hub's stay whole.
+    if matches!(actor, Actor::Thread { .. }) {
+        slim_places_list_for_thread(&mut list);
+    }
     Ok(list)
+}
+
+/// Leaves out of a thread's `places.list` what no agent reads, so it fits
+/// in one tool result: where each skill comes from and where the
+/// computer-use driver was found (paths on the member's machines), the
+/// settings a machine runs under where they are the ones it was set to, and
+/// what is unset (`null` alone, never `false`, `0` or an empty value) at the
+/// top and of each sandbox provider's jobs.
+fn slim_places_list_for_thread(list: &mut Value) {
+    fn rows<'a>(of: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+        of.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten()
+    }
+    fn unsourced(row: &mut Value) {
+        for skill in rows(row, "skills").filter_map(Value::as_object_mut) {
+            skill.remove("from");
+        }
+    }
+    rows(list, "places").for_each(unsourced);
+    rows(list, "nodes").for_each(unsourced);
+    list.get_mut("hub_node").into_iter().for_each(unsourced);
+    for machine in rows(list, "machines") {
+        let Some(computer_use) = machine.get_mut("computer_use").and_then(Value::as_object_mut) else { continue };
+        let set = computer_use.get("settings").cloned();
+        let Some(status) = computer_use.get_mut("status").and_then(Value::as_object_mut) else { continue };
+        status.remove("binary");
+        // Kept where they differ: the machine does not run as it was set.
+        if status.get("settings") == set.as_ref() {
+            status.remove("settings");
+        }
+    }
+    if let Some(jobs) = list.get_mut("sandbox_jobs") {
+        for provider in rows(jobs, "providers").filter_map(Value::as_object_mut) {
+            provider.retain(|_, value| !value.is_null());
+        }
+    }
+    if let Some(list) = list.as_object_mut() {
+        list.retain(|_, value| !value.is_null());
+    }
 }
 
 /// `agent_node.list`, for [`read_here`].
@@ -2531,6 +2575,27 @@ async fn answer_sandbox_preview_revoke(record: &Record, with: &crate::registry::
 async fn answer_sandbox_destroy(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::SandboxDestroy = crate::tool_args::from_args(args).map_err(shape(name))?;
     let places = with.places.ok_or("sandboxes are destroyed on the hub")?;
+    // Never by a thread from under a person who drives a screen of it, nor
+    // does one take it over until this is done. A sandbox it does not reach
+    // is refused below, its screen unsaid.
+    let _turns = match (actor, with.way) {
+        (Actor::Thread { .. }, Some(way)) => match built_on_heap(|| kept_sandbox_reached(record, actor, &asked.sandbox, asked.provider.as_ref())).await {
+            Ok((provider, _)) => built_on_heap(|| crate::sandbox_screens::turns_to_destroy(way, &provider.id, &asked.sandbox)).await?,
+            Err(_) => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let done = built_on_heap(|| destroy_kept_sandbox(record, places, actor, asked)).await?;
+    // A screen it had is stopped with it.
+    if let (Some(way), Some(sandbox), Ok(provider)) = (with.way, done["sandbox"].as_str(), serde_json::from_value::<pill_proto::SandboxProviderId>(done["provider"].clone())) {
+        built_on_heap(|| crate::sandbox_screens::sandbox_destroyed(way, &provider, sandbox)).await;
+    }
+    Ok(done)
+}
+
+/// Destroys a sandbox a job kept, for `actor`, as `sandbox.destroy` does:
+/// whom it is reached by, never from under a job in it, and the record told.
+pub(crate) async fn destroy_kept_sandbox(record: &Record, places: &crate::places::Places, actor: &Actor, asked: pill_proto::reads::SandboxDestroy) -> Result<Value, String> {
     let (provider, job) = match kept_sandbox_reached(record, actor, &asked.sandbox, asked.provider.as_ref()).await {
         Ok(kept) => kept,
         // No job says it kept it: one a job left as it was being
@@ -2834,6 +2899,17 @@ async fn answer_wallet_list(with: &crate::registry::ReadWith<'_>, actor: &Actor,
     crate::integrations::stripe_link::wallet_list(way, actor, &args).await
 }
 
+/// A ticket to a screen's VNC (`SESSION_VNC_TICKET_READ`), for [`read_here`]:
+/// it drives a machine, so never for the hub's local key alone once a device
+/// is paired, no more than taking the screen over is.
+async fn answer_session_vnc_ticket(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    let way = with.way.ok_or("a screen is watched through the hub")?;
+    if with.machines(&way.record, actor).await? != crate::registry::Machines::Any {
+        return Err(pill_record::DEVICE_ONLY.to_owned());
+    }
+    way.screens_vnc.ticket(way, actor, args).await
+}
+
 /// Which of a profile's secrets are kept (`SECRETS_STATUS_READ`), for [`read_here`].
 async fn answer_secrets_status(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     crate::reads::held_from_vm(record, actor, name).await?;
@@ -3033,11 +3109,11 @@ pub(crate) fn orphan_refusal(
     let mut by = Vec::new();
     for (asking, row) in &active {
         let Some(asked) = &row.sandbox else { continue };
-        // On this provider: placed there, or, placed nowhere yet, naming it
-        // or none.
+        // On this provider: placed there, or, placed nowhere yet, one it
+        // may run on as asked.
         let here = match &row.placement {
             Some(p) => &p.provider == provider,
-            None => asked.provider.as_ref().is_none_or(|named| named == provider),
+            None => asked.allows_provider(provider),
         };
         if here && (asked.sandbox.as_deref() == Some(sandbox) || row.sandbox_id.as_deref() == Some(sandbox)) {
             by.push((row.id.as_str(), Some(&row.thread)));
@@ -3317,7 +3393,7 @@ fn mark_destroy_refusal(store: &pill_record::SqliteStore, actor: &Actor, provide
 /// at `now` (the record's clock), if it is not: destroyed or being
 /// destroyed, or past the time to live its job kept it for, when its provider ended it whatever the
 /// record was told.
-fn kept_preview_refusal(job: &pill_proto::Job, sandbox: &str, now: pill_proto::Millis) -> Option<String> {
+pub(crate) fn kept_preview_refusal(job: &pill_proto::Job, sandbox: &str, now: pill_proto::Millis) -> Option<String> {
     let sandbox = escape_unseen(sandbox);
     if job.sandbox_destroyed {
         return Some(format!("the sandbox `{sandbox}` was destroyed"));
@@ -3438,6 +3514,75 @@ mod future_sizes {
 mod tests {
     use super::*;
 
+    /// A thread's `places.list` leaves out where skills and the desktop's
+    /// driver are kept, the settings a machine runs under where they are the
+    /// ones it was set to, and what is unset: nothing else.
+    #[test]
+    fn a_threads_places_list_leaves_out_paths_repeats_and_nulls_alone() {
+        let skills = json!([
+            { "name": "every", "from": "/Users/someone/skills/every", "on": true },
+            { "name": "off", "from": "", "on": false, "projects": ["prj_a"] },
+        ]);
+        let slim_skills = json!([{ "name": "every", "on": true }, { "name": "off", "on": false, "projects": ["prj_a"] }]);
+        let mcp = json!([{ "name": "a-server", "from": "kept", "on": true }]);
+        let place = |skills: &Value| json!({ "id": "plc_a", "skills": skills, "mcp_servers": mcp, "region": null, "at_once": 0 });
+        let set = json!({ "enabled": true, "pip_fps": 5 });
+        let differs = json!({ "enabled": false, "pip_fps": 5 });
+        let status = |settings: &Value| json!({ "available": true, "running": false, "binary": "/Applications/Pill.app/cua-driver", "driver_version": "0.9.1", "bundle_identity": "dev.pill", "host_app_name": "Pill", "lease": {}, "settings": settings });
+        let mut list = json!({
+            "rev": 7,
+            "hub": null,
+            "connection": null,
+            "hub_state": false,
+            "hub_host": "",
+            "count": 0,
+            "agent_managed_sandboxes": [],
+            "routing": {},
+            "hub_node": place(&skills),
+            "places": [place(&skills), { "id": "plc_none" }],
+            "nodes": [{ "id": "nod_a", "skills": skills, "carries": null }],
+            "machines": [
+                { "id": "nod_same", "vm_reach": null, "computer_use": { "settings": set, "status": status(&set) } },
+                { "id": "nod_differs", "computer_use": { "settings": set, "status": status(&differs) } },
+                { "id": "nod_silent", "computer_use": { "settings": set, "status": null } },
+            ],
+            "sandbox_jobs": { "max": null, "providers": [{ "id": "sbx_a", "cooling_s": null, "daily_minutes": null, "monthly_minutes": 0, "over_budget": false, "overflow": "", "held": [], "by": {} }] },
+        });
+        slim_places_list_for_thread(&mut list);
+
+        let told = |settings: Option<&Value>| {
+            let mut said = json!({ "available": true, "running": false, "driver_version": "0.9.1", "bundle_identity": "dev.pill", "host_app_name": "Pill", "lease": {} });
+            if let Some(settings) = settings {
+                said["settings"] = settings.clone();
+            }
+            said
+        };
+        assert_eq!(
+            list,
+            json!({
+                "rev": 7,
+                "hub_state": false,
+                "hub_host": "",
+                "count": 0,
+                "agent_managed_sandboxes": [],
+                "routing": {},
+                "hub_node": place(&slim_skills),
+                "places": [place(&slim_skills), { "id": "plc_none" }],
+                "nodes": [{ "id": "nod_a", "skills": slim_skills, "carries": null }],
+                "machines": [
+                    { "id": "nod_same", "vm_reach": null, "computer_use": { "settings": set, "status": told(None) } },
+                    { "id": "nod_differs", "computer_use": { "settings": set, "status": told(Some(&differs)) } },
+                    { "id": "nod_silent", "computer_use": { "settings": set, "status": null } },
+                ],
+                "sandbox_jobs": { "max": null, "providers": [{ "id": "sbx_a", "monthly_minutes": 0, "over_budget": false, "overflow": "", "held": [], "by": {} }] },
+            })
+        );
+        // A list with none of these is left as it is.
+        let mut bare = json!({ "rev": 1 });
+        slim_places_list_for_thread(&mut bare);
+        assert_eq!(bare, json!({ "rev": 1 }));
+    }
+
     /// The parity ratchet's own reads (TP-4 Step 4 F5): every read [`read`]
     /// and [`read_here`] answer is declared in `pill_proto::reads` (one of the
     /// reads, a parity read or the app's own, which the audited kernel holds
@@ -3466,6 +3611,7 @@ mod tests {
                 "crate::cards::app::READS" => crate::cards::app::READS.to_vec(),
                 "crate::integrations::CATALOG_READ" => vec![crate::integrations::CATALOG_READ],
                 "crate::integrations::WALLET_LIST_READ" => vec![crate::integrations::WALLET_LIST_READ],
+                "pill_proto::reads::SESSION_VNC_TICKET_READ" => vec![pill_proto::reads::SESSION_VNC_TICKET_READ],
                 "crate::integrations::SECRETS_STATUS_READ" => vec![crate::integrations::SECRETS_STATUS_READ],
                 other => panic!("say what `{other}` holds here: it names a read this file answers"),
             }
@@ -3659,7 +3805,7 @@ mod tests {
         apply(&mut store, &me, Command::SandboxProviderAdd(add), now);
         let boat = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
         let thread: ThreadId = apply(&mut store, &me, Command::ThreadCreate(serde_json::from_value(json!({ "title": "Build" })).unwrap()), now).unwrap().parse().unwrap();
-        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread, command: "make".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread, command: "make".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false };
         let job: pill_proto::JobId = apply(&mut store, &me, Command::JobStart(start), now).unwrap().parse().unwrap();
         now += 1_000;
         let said = |destroyed: bool| Command::HubJobState(JobStateSet {
@@ -3706,7 +3852,7 @@ mod tests {
             apply(Command::SandboxProviderAdd(SandboxProviderAdd { kind: pill_proto::places::SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true }));
             let thread: ThreadId = apply(Command::ThreadCreate(serde_json::from_value(json!({ "title": "Build" })).unwrap())).parse().unwrap();
             let sandbox = pill_proto::JobSandbox { keep: true, ttl_s, ..Default::default() };
-            let id = apply(Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread, command: "make".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None }));
+            let id = apply(Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread, command: "make".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false }));
             store.find::<pill_proto::Job>(&id).unwrap().unwrap()
         };
         let endpoint = |expires_at: Option<i64>, lifetime: Option<&str>| crate::sandboxes::SandboxEndpoint { url: "https://a.example/?_token=t".into(), headers: Default::default(), expires_at, lifetime: lifetime.map(str::to_owned) };
@@ -4188,7 +4334,7 @@ mod tests {
             apply(store, &Actor::Thread { thread: hive.clone() }, Command::ThreadCreate(serde_json::from_value(json!({ "project": p, "title": "A thread", "role": role })).unwrap())).unwrap().parse().unwrap()
         };
         let (owner, sibling, stranger) = (thread(&mut store, &web, &web_hive), thread(&mut store, &web, &web_hive), thread(&mut store, &ops, &ops_hive));
-        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: owner.clone(), command: "make".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: owner.clone(), command: "make".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false };
         let job: pill_proto::JobId = apply(&mut store, &me, Command::JobStart(start)).unwrap().parse().unwrap();
         let said = |destroyed: bool, sandbox: Option<&str>| Command::HubJobState(JobStateSet {
             job: job.clone(),
@@ -4425,7 +4571,7 @@ mod tests {
         let workhorse = store.all::<Role>().unwrap().into_iter().find(|r| r.project_role == Some(ProjectRole::Workhorse) && matches!(&r.scope, pill_proto::Scope::Project { project } if project == &p)).unwrap().id;
         let owner: ThreadId = apply(&mut store, &Actor::Thread { thread: hive.clone() }, Command::ThreadCreate(serde_json::from_value(json!({ "project": p, "title": "Keeps it", "role": workhorse })).unwrap())).unwrap().parse().unwrap();
 
-        let start = |sandbox: JobSandbox| JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: owner.clone(), command: "make".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None };
+        let start = |sandbox: JobSandbox| JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: owner.clone(), command: "make".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false };
         let set = |job: &JobId, state: JobState, on: &pill_proto::SandboxProviderId, sandbox: Option<&str>, destroyed: bool| {
             Command::HubJobState(JobStateSet {
                 job: job.clone(),

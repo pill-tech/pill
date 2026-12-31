@@ -825,8 +825,36 @@ pub(crate) fn note_damage(conn: &Connection, reader: bool, err: &rusqlite::Error
 }
 
 /// Fails, for damage, unless every page of `tables` and of their indexes
-/// (and of an index named among them) is theirs alone, so to drop or clear
-/// them frees nothing of another's. Nothing to prove where none is there.
+/// (and of an index named among them) is theirs alone ([`shared`]), so to
+/// drop or clear them frees nothing of another's. Nothing to prove where none
+/// is there.
+///
+/// Whatever cannot be read, or says something else, is no proof. Reads the
+/// whole file, so only before something is let go of, which is never on an
+/// open that finds the tier as it was left. `quick_check` fails while
+/// `curated_fts` lacks a table of its own: [`empty_tables`] first.
+fn theirs_alone(conn: &Connection, tables: &[&str]) -> rusqlite::Result<()> {
+    proven_alone(conn, tables, None, &mut Checked::default())
+}
+
+/// [`theirs_alone`], where tables of the round `fresh` ([`set_aside`]) are
+/// told apart, with what was `checked` already of the file as it is.
+fn proven_alone(conn: &Connection, tables: &[&str], fresh: Option<&str>, checked: &mut Checked) -> rusqlite::Result<()> {
+    let past_inert = !tables.iter().any(|table| table.starts_with(ASIDE));
+    let inert = |table: &str| past_inert && table.starts_with(ASIDE) && !fresh.is_some_and(|round| table.starts_with(round));
+    let unproven = |why: &str| malformed(&format!("nothing of {} is dropped, since its pages may be another's: {why}", tables.join(", ")));
+    match shared(conn, tables, inert, checked) {
+        Ok(None) => Ok(()),
+        Ok(Some(why)) => Err(unproven(&why)),
+        // What says something of this moment alone is that; all else is no
+        // proof.
+        Err(err) if damaged(&err) || crate::schema::transient(&err) => Err(err),
+        Err(err) => Err(unproven(&err.to_string())),
+    }
+}
+
+/// Why the pages of `tables` and of their indexes may be another's, if they
+/// may.
 ///
 /// A page older than the rest of the file (a write the disk lost) reads as
 /// well as any, and names pages let go of since: the history's by now, or
@@ -835,21 +863,46 @@ pub(crate) fn note_damage(conn: &Connection, reader: bool, err: &rusqlite::Error
 ///
 /// - By `dbstat`, which walks a table as a drop does: every page of it reads,
 ///   and none is under the name of anything else. Every page of what is not
-///   the tier's has to read too, or what is under it is not known. One of the
-///   tier's own need not: no table with such a page is ever let go of.
+///   the tier's has to read too, or what is under it is not known; and what
+///   it names has to be told ([`Unfollowed`]). One of the tier's own need
+///   not: no table with such a page is ever let go of.
 /// - By `quick_check`, which counts the uses of each page, the free ones
 ///   first: SQLite gives no list of those. How many there are would not do:
 ///   the pages an old one no longer names are nobody's, and make up for
 ///   those it wrongly does ([`used_twice`]).
 ///
-/// Whatever cannot be read, or says something else, is no proof. Reads the
-/// whole file, so only before something is let go of, which is never on an
-/// open that finds the tier as it was left. `quick_check` fails while
-/// `curated_fts` lacks a table of its own: [`empty_tables`] first.
-fn theirs_alone(conn: &Connection, tables: &[&str]) -> rusqlite::Result<()> {
-    let unproven = |why: &str| malformed(&format!("nothing of {} is dropped, since its pages may be another's: {why}", tables.join(", ")));
+/// One other may name them: one that is `inert`, as a table set aside is
+/// ([`set_aside`]). It is never read or written again, and never dropped unless proven alone itself, so
+/// whichever of the two a page was first given to, to let go of it here frees
+/// it once and changes nothing anyone reads. Its name on a page the index was
+/// given since says nothing against the index, which would else be out of use
+/// for good. But `quick_check` then finds pages used twice that are not free,
+/// so what it says is read link by link ([`first_reached`]), none of which
+/// may be another's, and the tables have to be sound by themselves. Which are
+/// inert is the caller's to say. To let go of `tables` ([`proven_alone`]),
+/// those set aside are, but not:
+///
+/// - where one of `tables` is itself set aside: what it shares it may only
+///   seem to own;
+/// - for one of the round `fresh`, set aside from beside `tables` a moment
+///   ago ([`mend_aside`]): `tables` are kept there, words and all, and one
+///   that names pages of what it stood beside may hold what was never its
+///   own. [`set_tier_aside`] names no such round: the index it lets go of is
+///   kept no more than the tables it stood beside, so what it holds does not
+///   matter, and a page it shares with them is freed once, by it. Theirs is
+///   then a free one, or another's, so [`drop_aside`] never lets go of them.
+///
+/// SQLite's own list of tables is proven as any other where `tables` names
+/// it (`sqlite_schema`).
+fn shared(conn: &Connection, tables: &[&str], inert_table: impl Fn(&str) -> bool, checked: &mut Checked) -> rusqlite::Result<Option<String>> {
     let mut objects = conn.prepare("SELECT name, tbl_name, rootpage FROM sqlite_master WHERE rootpage > 0")?;
-    let (mut names, mut roots, mut tiers) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let (mut names, mut roots, mut tiers, mut inert, mut whole) = (HashSet::new(), HashSet::new(), HashSet::new(), HashSet::new(), HashSet::new());
+    // Which does not list itself.
+    if tables.contains(&LISTED_IN) {
+        names.insert(LISTED_IN.to_owned());
+        roots.insert(1);
+        whole.insert(LISTED_IN.to_owned());
+    }
     let mut rows = objects.query([])?;
     while let Some(row) = rows.next()? {
         let (name, table, root): (String, String, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
@@ -859,47 +912,296 @@ fn theirs_alone(conn: &Connection, tables: &[&str]) -> rusqlite::Result<()> {
         if tables.contains(&table.as_str()) || tables.contains(&name.as_str()) {
             names.insert(name);
             roots.insert(root);
+            whole.insert(table);
+        } else if inert_table(&table) {
+            inert.insert(name);
         }
     }
     if names.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    let proof = || -> rusqlite::Result<()> {
-        let mut pages = HashSet::new();
-        let mut of = conn.prepare("SELECT pageno, pagetype FROM dbstat WHERE name = ?1")?;
-        for name in &names {
-            let mut rows = of.query([name])?;
-            while let Some(row) = rows.next()? {
-                if row.get_ref(1)?.as_str()? == "corrupted" {
-                    return Err(unproven(&format!("a page of {name} does not read")));
-                }
-                pages.insert(row.get::<_, i64>(0)?);
-            }
-        }
-        if !roots.is_subset(&pages) {
-            return Err(unproven("SQLite does not say which they are"));
-        }
-        let mut all = conn.prepare("SELECT name, pageno, pagetype FROM dbstat")?;
-        let mut rows = all.query([])?;
+    let (mut pages, mut links, mut unfollowed) = (HashSet::new(), PageLinks::default(), Unfollowed::default());
+    let mut of = conn.prepare("SELECT pageno, pagetype, path FROM dbstat WHERE name = ?1")?;
+    for name in &names {
+        let mut rows = of.query([name])?;
         while let Some(row) = rows.next()? {
-            let (name, page) = (row.get_ref(0)?.as_str()?, row.get::<_, i64>(1)?);
-            if names.contains(name) {
-                continue;
+            let page = row.get::<_, i64>(0)?;
+            if row.get_ref(1)?.as_str()? == "corrupted" {
+                return Ok(Some(format!("a page of {name} does not read")));
             }
-            if pages.contains(&page) {
-                return Err(unproven(&format!("page {page} is one of {name}")));
+            if !pages.insert(page) {
+                return Ok(Some(format!("page {page} is named twice, once by {name}")));
             }
-            if row.get_ref(2)?.as_str()? == "corrupted" && !tiers.contains(name) {
-                return Err(unproven(&format!("a page of {name} does not read")));
+            unfollowed.saw(name, row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?);
+            if !inert.is_empty() {
+                links.add(row.get_ref(2)?.as_str()?, page);
             }
         }
-        // Its first row alone, which says all there is of pages, however many
-        // the rest would say. As many as there may be, or it stops short.
-        let said: String = conn.query_row("PRAGMA quick_check(2147483647)", [], |row| row.get(0))?;
-        used_twice(&said, &pages, &roots).map_or(Ok(()), |line| Err(unproven(line)))
-    };
-    // What says something of this moment alone is that; all else is no proof.
-    proof().map_err(|err| if damaged(&err) || crate::schema::transient(&err) { err } else { unproven(&err.to_string()) })
+    }
+    if !roots.is_subset(&pages) {
+        return Ok(Some("SQLite does not say which they are".into()));
+    }
+    let mut with_inert = false;
+    let mut all = conn.prepare("SELECT name, pageno, pagetype, path FROM dbstat")?;
+    let mut rows = all.query([])?;
+    while let Some(row) = rows.next()? {
+        let (name, page) = (row.get_ref(0)?.as_str()?, row.get::<_, i64>(1)?);
+        if names.contains(name) {
+            continue;
+        }
+        let set_aside = inert.contains(name);
+        if pages.contains(&page) {
+            if !set_aside {
+                return Ok(Some(format!("page {page} is one of {name}")));
+            }
+            with_inert = true;
+        }
+        if row.get_ref(2)?.as_str()? == "corrupted" && !tiers.contains(name) {
+            return Ok(Some(format!("a page of {name} does not read")));
+        }
+        if !tiers.contains(name) {
+            unfollowed.saw(name, row.get_ref(2)?.as_str()?, row.get_ref(3)?.as_str()?);
+        }
+        if set_aside {
+            links.add(row.get_ref(3)?.as_str()?, page);
+        }
+    }
+    if let Some((name, _)) = unfollowed.0.iter().next() {
+        return Ok(Some(format!("a page of {name} names others that are not told")));
+    }
+    if !with_inert {
+        return Ok(used_twice(checked.said(conn)?, &pages, &roots).map(str::to_owned));
+    }
+    // By themselves: neither the free pages nor any other table is looked at.
+    // All that is wrong with their pages is in the first row, headed so, and
+    // not each line of it says of which tree. Without that, the first is of
+    // their rows: an index short of one says nothing of whose its pages are.
+    for table in &whole {
+        let said: String = conn.query_row(&format!("PRAGMA quick_check('{}')", table.replace('\'', "''")), [], |row| row.get(0))?;
+        if said.starts_with(HEADED) {
+            return Ok(Some(format!("{table} is not sound: {}", first_problem(&said))));
+        }
+    }
+    let said = checked.said(conn)?;
+    if let Some(line) = said.lines().find(|line| line.contains("reelist")) {
+        return Ok(Some(line.to_owned()));
+    }
+    let Some(told) = Told::of(said) else { return Ok(Some("what SQLite says of the file's pages is not understood".into())) };
+    // What `dbstat` does not tell of, SQLite may: a table that is not among
+    // these, one of the tier's own whose page does not read as well. It says
+    // so of the page where that one joins them, which may be one over theirs
+    // in a table that is `inert`: it goes no further there.
+    let named: HashSet<(i64, i64)> = links.0.iter().map(|link| (link.from, link.to)).collect();
+    let reaches = links.over(&pages);
+    if let Some((from, page)) = told.twice.iter().find(|link| reaches.contains(&link.1) && !named.contains(link)) {
+        return Ok(Some(format!("page {page} is named by page {from}, of another table")));
+    }
+    let first = first_reached(&links.0, &told);
+    if let Some(page) = pages.iter().find(|page| !first.contains(page)) {
+        return Ok(Some(format!("page {page}, which a table set aside names too, may be free")));
+    }
+    // Nor did another table go on to theirs from one over them, which it came
+    // to first: it is of the page they are named by that SQLite says so. One
+    // it did not go on from, free by now, says nothing against them.
+    let went_on = told.twice.iter().filter(|(from, to)| *from != PageLink::FIRST && reaches.contains(to)).map(|(from, _)| from).chain(told.broken.iter());
+    Ok(went_on.into_iter().find(|page| reaches.contains(page) && !first.contains(page)).map(|page| format!("page {page}, by which a table set aside names one of them, may be another's")))
+}
+
+/// SQLite's own list of tables, as `dbstat` and `quick_check` name it.
+const LISTED_IN: &str = "sqlite_schema";
+
+/// How what `quick_check` and `integrity_check` say of pages begins.
+const HEADED: &str = "*** in database ";
+
+/// The first line of what either `said` that is of something wrong.
+fn first_problem(said: &str) -> &str {
+    said.lines().find(|line| !line.starts_with(HEADED)).unwrap_or(said)
+}
+
+/// Pages of trees that name others, by their table and their path, none of
+/// which `dbstat` has listed yet. It lists none where the last of them reads
+/// as page 0, and says nothing of it, though SQLite goes on to the rest: what
+/// is under such a page may be any page there is.
+#[derive(Default)]
+struct Unfollowed(HashSet<(String, String)>);
+
+impl Unfollowed {
+    /// A page as `dbstat` lists it, after the one that names it.
+    fn saw(&mut self, name: &str, kind: &str, path: &str) {
+        if kind == "overflow" {
+            return;
+        }
+        if let Some((over, _)) = path.trim_end_matches('/').rsplit_once('/') {
+            self.0.remove(&(name.to_owned(), format!("{over}/")));
+        }
+        if kind == "internal" {
+            self.0.insert((name.to_owned(), path.to_owned()));
+        }
+    }
+}
+
+/// What `quick_check` said of the whole file, kept while the file is as it
+/// was: it reads all of it. Whoever keeps one says when it writes anything
+/// ([`Checked::changed`]); what another connection wrote is seen here.
+#[derive(Default)]
+struct Checked(Option<(i64, String)>);
+
+impl Checked {
+    /// Its first row alone, which says all there is of pages, however many
+    /// the rest would say. As many as there may be, or it stops short.
+    fn said(&mut self, conn: &Connection) -> rusqlite::Result<&str> {
+        let version: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        let kept = match self.0.take() {
+            Some(kept) if kept.0 == version => kept,
+            _ => {
+                #[cfg(test)]
+                tests::CHECKS.with(|checks| checks.set(checks.get() + 1));
+                (version, conn.query_row("PRAGMA quick_check(2147483647)", [], |row| row.get(0))?)
+            }
+        };
+        Ok(&self.0.insert(kept).1)
+    }
+
+    /// The file is about to change, or may have.
+    fn changed(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// How the pages of trees are reached, link by link, as `dbstat` lists them:
+/// a tree's first page, then what each page names, before what comes after.
+#[derive(Default)]
+struct PageLinks(Vec<PageLink>, Vec<i64>);
+
+struct PageLink {
+    /// The page that names it; none names a tree's first ([`PageLink::FIRST`]).
+    from: i64,
+    to: i64,
+    /// It leads to a page a row goes on in, from which nothing else is named.
+    over: bool,
+    /// The link to the page before it, in a row too long for its own page.
+    after: Option<usize>,
+}
+
+impl PageLink {
+    const FIRST: i64 = 0;
+}
+
+impl PageLinks {
+    /// The page at `path`: `/` for a tree's first, `/1c2/` for one it names,
+    /// `/1c2/000+000001` for the second of those a row of that goes on in.
+    fn add(&mut self, path: &str, page: i64) {
+        let PageLinks(links, over) = self;
+        let depth = path.matches('/').count();
+        let link = match path.rsplit_once('+') {
+            // One that names no page `dbstat` listed is reached from none.
+            Some((_, nth)) => PageLink { from: over.get(depth.wrapping_sub(1)).copied().unwrap_or(-1), to: page, over: true, after: nth.contains(|c| c != '0').then(|| links.len().wrapping_sub(1)) },
+            None => {
+                over.truncate(depth.saturating_sub(1));
+                let from = if depth == 1 { PageLink::FIRST } else { over.get(depth.wrapping_sub(2)).copied().unwrap_or(-1) };
+                over.push(page);
+                PageLink { from, to: page, over: false, after: None }
+            }
+        };
+        links.push(link);
+    }
+
+    /// `pages`, and every page they are reached by: those of a row that goes
+    /// on in one, before it, as well.
+    fn over(&self, pages: &HashSet<i64>) -> HashSet<i64> {
+        let mut over = pages.clone();
+        loop {
+            let before = over.len();
+            for link in &self.0 {
+                if over.contains(&link.to) {
+                    if link.from != PageLink::FIRST {
+                        over.insert(link.from);
+                    }
+                    if let Some(after) = link.after.and_then(|n| self.0.get(n)) {
+                        over.insert(after.to);
+                    }
+                }
+            }
+            if over.len() == before {
+                return over;
+            }
+        }
+    }
+}
+
+/// What `quick_check` said of the pages of trees.
+#[derive(Default)]
+struct Told {
+    /// The links that led to a page come to before: the page each is from
+    /// ([`PageLink::FIRST`] for a tree's first), and the page it names.
+    twice: HashSet<(i64, i64)>,
+    /// The pages it may have stopped at.
+    broken: HashSet<i64>,
+}
+
+impl Told {
+    /// None where a line of it is not one known to say this, or to say
+    /// nothing of what was come to: another SQLite may word them otherwise.
+    fn of(said: &str) -> Option<Told> {
+        const TWICE: &str = "2nd reference to page ";
+        let mut told = Told::default();
+        for line in said.lines() {
+            if let Some(page) = line.strip_prefix(TWICE) {
+                told.twice.insert((PageLink::FIRST, page.parse().ok()?));
+            } else if let Some(rest) = line.strip_prefix("Tree ") {
+                // `Tree 5 page 7 cell 3: ` or `Tree 5 page 7: `, then what of it.
+                let (at, what) = rest.split_once(" page ")?.1.split_once(": ")?;
+                let from = at.split(' ').next()?.parse().ok()?;
+                if let Some(page) = what.strip_prefix(TWICE) {
+                    told.twice.insert((from, page.parse().ok()?));
+                } else if what != "Child page depth differs" && !(what.starts_with("Rowid ") && what.ends_with(" out of order")) {
+                    told.broken.insert(from);
+                }
+            } else {
+                // Of a page nothing names, or of the room on one, looked at
+                // once all it names was.
+                let harmless = line == "ok" || line.starts_with(HEADED) || line.starts_with("Page ") && line.ends_with(": never used") || line.starts_with("Multiple uses for byte ") || line.starts_with("Fragmentation of ");
+                if !harmless {
+                    return None;
+                }
+            }
+        }
+        Some(told)
+    }
+}
+
+/// The pages `links` name that `quick_check`, going by what it `told`, came
+/// to for the first time by one of them: none of those is free.
+///
+/// It marks the free pages first, then walks every tree from its first page.
+/// It goes on from a page only the first time it comes to it, and each other
+/// time says so (`2nd reference`), naming the page it came from. So a link
+/// was followed, and led to a page not marked before, where the page it is
+/// from was itself come to first, reads, and nothing is said of the link.
+/// That no line names a page is not enough: it may never have been come to,
+/// under one that was reached by two tables. Nor that the page over it was
+/// come to first: where that was as one a row goes on in, `quick_check` did
+/// not look for what else it names, though it is a page of a tree as well.
+fn first_reached(links: &[PageLink], Told { twice, broken }: &Told) -> HashSet<i64> {
+    let (mut first, mut walked) = (HashSet::new(), HashSet::new());
+    let mut followed = vec![false; links.len()];
+    loop {
+        let mut more = false;
+        for (n, link) in links.iter().enumerate() {
+            let come_to = link.from == PageLink::FIRST || walked.contains(&link.from) && !broken.contains(&link.from);
+            if !followed[n] && come_to && link.after.is_none_or(|after| followed.get(after) == Some(&true)) && !twice.contains(&(link.from, link.to)) {
+                followed[n] = true;
+                first.insert(link.to);
+                if !link.over {
+                    walked.insert(link.to);
+                }
+                more = true;
+            }
+        }
+        if !more {
+            return first;
+        }
+    }
 }
 
 /// The line of what `quick_check` `said` that tells one of `pages` is used
@@ -945,8 +1247,8 @@ pub(crate) fn mark_in_step(conn: &Connection, mended: bool) -> rusqlite::Result<
 /// rename an index whose settings or whose first rows do not read. To
 /// rename one of the tables it is kept in touches the record's schema alone.
 /// What takes their place is the caller's to make; [`drop_aside`] then lets
-/// go of those that can be.
-fn set_aside(conn: &Connection, tables: &[&str]) -> rusqlite::Result<()> {
+/// go of those that can be. Answers what the names of all of them begin with.
+fn set_aside(conn: &Connection, tables: &[&str]) -> rusqlite::Result<String> {
     let named = |name: &str| -> rusqlite::Result<bool> { conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name GLOB ?1)", [name], |row| row.get(0)) };
     let mut free = None;
     for n in 1..=ASIDE_MOST {
@@ -961,7 +1263,7 @@ fn set_aside(conn: &Connection, tables: &[&str]) -> rusqlite::Result<()> {
             conn.execute_batch(&format!("ALTER TABLE {table} RENAME TO {ASIDE}{n}_{table}"))?;
         }
     }
-    Ok(())
+    Ok(format!("{ASIDE}{n}_"))
 }
 
 /// The whole tier set aside ([`set_aside`]), for [`create`] to make it again
@@ -987,6 +1289,8 @@ pub(crate) fn set_tier_aside(conn: &Connection) -> rusqlite::Result<()> {
 /// one alone: that another of its round cannot be dropped says it is not to
 /// be trusted either. Nor is one that stays ever written to, not to erase
 /// the words it holds either, though no purge reaches them.
+///
+/// The file is checked again only after a round that may have changed it.
 pub(crate) fn drop_aside(conn: &Connection) {
     if !conn.is_autocommit() {
         return;
@@ -995,11 +1299,13 @@ pub(crate) fn drop_aside(conn: &Connection) {
         Ok(rounds) => rounds,
         Err(err) => return eprintln!("pill-record: warning: what was set aside of Memory's curated index was not let go: {err}"),
     };
+    let mut checked = Checked::default();
     for tables in rounds {
-        let dropped = || -> rusqlite::Result<()> {
+        let mut dropped = || -> rusqlite::Result<()> {
             // Rolled back where it is let go of before it is committed.
             let round = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-            theirs_alone(&round, &tables.iter().map(String::as_str).collect::<Vec<_>>())?;
+            proven_alone(&round, &tables.iter().map(String::as_str).collect::<Vec<_>>(), None, &mut checked)?;
+            checked.changed();
             for table in &tables {
                 round.execute_batch(&format!("DROP TABLE \"{}\"", table.replace('"', "\"\"")))?;
             }
@@ -1062,6 +1368,241 @@ pub(crate) fn out_of_use(conn: &Connection) -> rusqlite::Result<bool> {
             Ok(false)
         }
     })
+}
+
+/// Whether Memory's curated tier can be used, for whoever keeps the hub up
+/// ([`health`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CuratedState {
+    /// It is read and followed.
+    InUse,
+    /// Damaged, and could not be made again: Memory finds nothing in it, and
+    /// every open tries again ([`put_out`]).
+    OutOfUse,
+    /// What says so does not read, or not now.
+    Unknown,
+}
+
+/// What is known of the curated tier's own state, never of what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CuratedHealth {
+    pub state: CuratedState,
+    /// It is checked whole at the next open: damage was met, or something
+    /// could not be followed. None where that does not read.
+    pub in_doubt: Option<bool>,
+    /// How many tables damage left in the record, read by nothing
+    /// ([`set_aside`]), and at how many times. None where that does not read.
+    pub set_aside_tables: Option<usize>,
+    pub set_aside_rounds: Option<usize>,
+}
+
+/// How the curated tier is, from its one row and the names of the record's
+/// tables. Never an error: what does not read is said as not known.
+pub(crate) fn health(conn: &Connection) -> CuratedHealth {
+    let rounds = aside_rounds(conn).ok();
+    CuratedHealth {
+        state: match out_of_use(conn) {
+            Ok(false) => CuratedState::InUse,
+            Ok(true) => CuratedState::OutOfUse,
+            Err(_) => CuratedState::Unknown,
+        },
+        in_doubt: conn.query_row("SELECT dirty != 0 FROM curated_state WHERE id = 1", [], |row| row.get(0)).ok(),
+        set_aside_tables: rounds.as_ref().map(|rounds| rounds.iter().map(Vec::len).sum()),
+        set_aside_rounds: rounds.map(|rounds| rounds.len()),
+    }
+}
+
+/// Copies the database `conn` has open into one file at `to`, where nothing
+/// may be yet: by `VACUUM INTO`, or, a record that fails on for damage to
+/// Memory's curated index alone, as it is ([`copy_past_damage`]). Why it was
+/// not copied, where it was not.
+pub fn copy_database(conn: &Connection, to: &std::path::Path) -> Result<(), String> {
+    // SQLite says a file there is damaged as it says the record is, so which
+    // of them it was could not be told after, nor whose the file is.
+    match std::fs::symlink_metadata(to) {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+        Err(why) => return Err(format!("{}: {why}", to.display())),
+        Ok(_) => return Err(format!("{} is there already", to.display())),
+    }
+    match conn.execute("VACUUM INTO ?1", [to.to_string_lossy().as_ref()]) {
+        Ok(_) => Ok(()),
+        Err(err) => copy_past_damage(conn, to, &err),
+    }
+}
+
+/// Copies the record `conn` has open to `to`, where `VACUUM INTO` could not
+/// (`err`): it reads every table, and one of the curated tier's that is
+/// damaged, set aside for good ([`set_aside`]) or out of use, does not read.
+/// What is at `to` is what that left, and is made again. Why it was not
+/// copied, where it was not: nothing is left at `to` then, but for an error
+/// that is not of damage, which leaves what is there.
+///
+/// The copy is page for page (SQLite's online backup), so what is damaged is
+/// in it, as it is here: a hub started on it does as this one. SQLite has no
+/// way to leave a table out that it cannot drop. So only what nothing reads
+/// or writes again goes unread: every other table, SQLite's own list of them
+/// among them, is proven whole first, in the same read of the record that is
+/// copied, its pages under no other name and not free ([`shared`]), its rows
+/// and its indexes agreeing. `VACUUM INTO` would have failed on damage to one
+/// of those, and so does this.
+///
+/// Nothing reads or writes a table set aside, nor, while the tier is out of
+/// use ([`out_of_use`]), any of its own but `curated_state`: those may name
+/// pages of the history, which is why most are. While it is in use all of
+/// them are proven too: the copy would write to them.
+fn copy_past_damage(conn: &Connection, to: &std::path::Path, err: &rusqlite::Error) -> Result<(), String> {
+    use rusqlite::backup::{Backup, StepResult};
+    // A table with an old page may fail for what it holds as well: one row
+    // twice where there may be one.
+    if !matches!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::ConstraintViolation)) {
+        return Err(err.to_string());
+    }
+    // What `VACUUM INTO` left when it failed, whatever comes of this; and
+    // nothing of another copy, which SQLite would take for this one's.
+    let beside = || ["-wal", "-shm", "-journal"].map(|with| {
+        let mut name = to.as_os_str().to_owned();
+        name.push(with);
+        std::path::PathBuf::from(name)
+    });
+    let clear_beside = || beside().iter().for_each(|file| drop(std::fs::remove_file(file)));
+    match std::fs::remove_file(to) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {why}", to.display())),
+        _ => clear_beside(),
+    }
+    // Rolled back at the end: it only reads.
+    let read = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).map_err(|e| e.to_string())?;
+    let named = || read.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND rootpage > 0")?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>();
+    let tables = named().map_err(|why| if crate::schema::transient(&why) { why.to_string() } else { err.to_string() })?;
+    // Another of the hub's databases.
+    if !tables.iter().any(|name| KEPT_IN.contains(&name.as_str()) || name.starts_with(ASIDE)) {
+        return Err(err.to_string());
+    }
+    // Why the record is not whole but for the tables set aside and those of
+    // the tier's that are `inert`.
+    let looked = |inert: &[&str]| -> rusqlite::Result<Option<String>> {
+        let inert = |name: &str| name.starts_with(ASIDE) || inert.contains(&name);
+        let mut rest: Vec<&str> = tables.iter().map(String::as_str).filter(|name| !inert(name)).collect();
+        rest.push(LISTED_IN);
+        if let Some(why) = shared(&read, &rest, inert, &mut Checked::default())? {
+            return Ok(Some(why));
+        }
+        for table in &rest {
+            let said: String = read.query_row(&format!("PRAGMA integrity_check('{}')", table.replace('\'', "''")), [], |row| row.get(0))?;
+            if said != "ok" {
+                return Ok(Some(format!("{table}: {}", first_problem(&said))));
+            }
+        }
+        Ok(None)
+    };
+    let (out, reads) = match out_of_use(&read) {
+        Ok(out) => (out, true),
+        Err(why) if crate::schema::transient(&why) => return Err(why.to_string()),
+        // It says nothing then, so the tier is taken to be in use.
+        Err(_) => (false, false),
+    };
+    // Where it is in use, what is damaged may be the index alone, all that is
+    // made again being that. `curated_state` is not: it is written to here.
+    let but_the_tier = || looked(KEPT_IN);
+    let refused = if out { not_copied(err, looked(REMADE), None, &but_the_tier) } else { not_copied(err, looked(&[]), Some(&|| looked(REMADE)), &but_the_tier) };
+    match refused {
+        Ok(()) => {}
+        Err(NotCopied::Said(why)) => return Err(why),
+        // Nothing is written then: it would be to what is damaged.
+        Err(NotCopied::ForTheState(why)) => return Err(for_the_state(err, &why, reads)),
+        Err(NotCopied::ForTheIndex(why)) => {
+            drop(read);
+            // The next open would not look for it otherwise. What the record
+            // says after is what counts, whoever wrote it.
+            note_damage(conn, true, &malformed("the record could not be copied for it"));
+            let noted = conn.query_row("SELECT dirty != 0 FROM curated_state WHERE id = 1", [], |row| row.get(0)).unwrap_or(false);
+            return Err(for_the_index(err, &why, noted));
+        }
+    }
+
+    let copied = || -> Result<(), String> {
+        let mut copy = Connection::open(to).map_err(|why| why.to_string())?;
+        match Backup::new(&read, &mut copy).and_then(|backup| backup.step(-1)).map_err(|why| why.to_string())? {
+            StepResult::Done => {}
+            step => return Err(format!("the copy did not end: {step:?}")),
+        }
+        // One file, as `VACUUM INTO` leaves it, whatever log this one has.
+        let mode: String = copy.query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0)).map_err(|why| why.to_string())?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err(format!("the copy was left with a log of its own ({mode})"));
+        }
+        copy.close().map_err(|(_, why)| why.to_string())
+    };
+    if let Err(why) = copied() {
+        let _ = std::fs::remove_file(to);
+        clear_beside();
+        return Err(why);
+    }
+    eprintln!("pill-record: warning: the record was copied page for page, with damaged tables of Memory's curated index in it, read by nothing: every other table of it was found whole ({err})");
+    Ok(())
+}
+
+/// Why a record was not copied as it is ([`copy_past_damage`]).
+#[derive(Debug, PartialEq)]
+enum NotCopied {
+    /// As it is said, with what to do.
+    Said(String),
+    /// Damage to what is made again of the tier alone, all else being whole.
+    ForTheIndex(String),
+    /// Damage to `curated_state`, all that is not of the tier being whole.
+    ForTheState(String),
+}
+
+/// Looks at the record for why it is not whole, if it is not.
+type Look<'a> = &'a dyn Fn() -> rusqlite::Result<Option<String>>;
+
+/// Why a record that `VACUUM INTO` failed on (`err`) is not to be copied as
+/// it is, going by what was `looked` at, if it is not. Where the index is in
+/// use, `but_the_index` looks at all but what is made again of it; and
+/// `but_the_tier` at all but that and `curated_state`.
+fn not_copied(err: &rusqlite::Error, looked: rusqlite::Result<Option<String>>, but_the_index: Option<Look<'_>>, but_the_tier: Look<'_>) -> Result<(), NotCopied> {
+    let why = match looked {
+        Ok(None) => return Ok(()),
+        // It says something of this moment alone.
+        Err(why) if crate::schema::transient(&why) => return Err(NotCopied::Said(why.to_string())),
+        Ok(Some(why)) => why,
+        Err(why) => why.to_string(),
+    };
+    let why = match but_the_index.map(|look| look()) {
+        Some(Ok(None)) => return Err(NotCopied::ForTheIndex(why)),
+        Some(Err(why)) if crate::schema::transient(&why) => return Err(NotCopied::Said(why.to_string())),
+        // What is damaged besides the index, whatever of it is.
+        Some(Ok(Some(besides))) => besides,
+        Some(Err(_)) | None => why,
+    };
+    match but_the_tier() {
+        Ok(None) => return Err(NotCopied::ForTheState(why)),
+        Err(why) if crate::schema::transient(&why) => return Err(NotCopied::Said(why.to_string())),
+        Ok(Some(_)) | Err(_) => {}
+    }
+    Err(NotCopied::Said(format!("{err}; nor can it be copied as it is, since the damage may be outside Memory's search index ({why}): put back a copy of the record from before it was damaged, or repair this one, then try again")))
+}
+
+/// What to do where the index alone is damaged ([`NotCopied::ForTheIndex`]).
+/// Never to put back an older copy: that would lose history for an index
+/// that is made again from it. An open makes it again only where that is
+/// `noted` in the record.
+fn for_the_index(err: &rusqlite::Error, why: &str, noted: bool) -> String {
+    let then = if noted {
+        "start the hub on this record again, which makes the index again or puts it out of use, then try again"
+    } else {
+        "that could not be noted in the record, so starting the hub again would not make the index again: try again once the record can be written to"
+    };
+    format!("{err}; nor can it be copied as it is, since Memory's search index is damaged ({why}), though all else is whole: {then}")
+}
+
+/// What to do where `curated_state` is damaged, and nothing that is not of the
+/// index ([`NotCopied::ForTheState`]). An older copy would lose history that is
+/// whole, so it comes last. An open sets the table aside and makes another only
+/// where it does not read: one that `reads` it writes to, whosever page it is.
+fn for_the_state(err: &rusqlite::Error, why: &str, reads: bool) -> String {
+    let then = if reads { "repair that table, then try again" } else { "start the hub on this record again, which may repair that table, then try again" };
+    format!("{err}; nor can it be copied as it is, since curated_state, the table that says how Memory's search index is, is damaged ({why}). It is the only damaged table outside that index, and the history is whole: {then}. Only as a last resort put back an older copy of the record, which loses what was written since")
 }
 
 /// An error that says the index is damaged as SQLite and FTS5 say it
@@ -1159,8 +1700,13 @@ pub(crate) fn docs_sound(conn: &Connection) -> rusqlite::Result<()> {
 /// documents: only where the pages of all of them are their own
 /// ([`theirs_alone`]).
 pub(crate) fn mend(conn: &Connection) -> rusqlite::Result<()> {
+    mend_beside(conn, None)
+}
+
+/// [`mend`], beside those of its tables just set aside, if any were.
+fn mend_beside(conn: &Connection, fresh: Option<&str>) -> rusqlite::Result<()> {
     empty_tables(conn, false)?;
-    theirs_alone(conn, REMADE)?;
+    proven_alone(conn, REMADE, fresh, &mut Checked::default())?;
     conn.execute("INSERT INTO curated_fts (curated_fts) VALUES ('rebuild')", [])?;
     Ok(())
 }
@@ -1170,8 +1716,8 @@ pub(crate) fn mend(conn: &Connection) -> rusqlite::Result<()> {
 /// ([`set_aside`]) and made again from the words, which stay where they are
 /// with all an enrichment wrote. Fails where the words are damaged too.
 pub(crate) fn mend_aside(conn: &Connection) -> rusqlite::Result<()> {
-    set_aside(conn, FTS_INDEX)?;
-    mend(conn)
+    let round = set_aside(conn, FTS_INDEX)?;
+    mend_beside(conn, Some(&round))
 }
 
 /// Writes (or takes out) one row's document, in the caller's transaction,
@@ -1751,10 +2297,53 @@ pub(crate) struct Found {
     pub damage: Option<rusqlite::Error>,
 }
 
+/// One page of a read of the curated tier in its order: what it gives, and
+/// where the next begins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CuratedPage<T> {
+    pub found: Vec<T>,
+    /// How many documents the read has gone through with this page, given or
+    /// left out: where the next page begins. None where there are no more,
+    /// however few this one gave.
+    pub next: Option<u32>,
+}
+
+/// The most documents one read of the curated tier goes through to give as
+/// many as it was asked for, however many it leaves out: what holds the
+/// time a reader of the record is kept by it.
+pub const READ_MOST: u32 = 10_000;
+/// The most documents of one page of a read that goes on: what holds how
+/// many are kept at once with their words.
+const PAGE_MOST: u32 = 1_000;
+/// How many times as many each page of a read that goes on asks for as the
+/// one before: each page matches the words again.
+const READ_ON: u32 = 4;
+
+/// The first `limit` that `hold` leaves of what `page` gives, a page at a
+/// time (told how many documents to pass and the most to give), each
+/// document read once: on past those left out until there are as many as
+/// were asked for, there are no more, or `read_most` were gone through
+/// (`limit` at least), whatever is left by then given. Every page is to be
+/// of one state of the record ([`crate::SqliteStore::snapshot`]).
+pub fn filled<T, E>(limit: u32, read_most: u32, mut page: impl FnMut(u32, u32) -> Result<CuratedPage<T>, E>, mut hold: impl FnMut(Vec<T>) -> Result<Vec<T>, E>) -> Result<Vec<T>, E> {
+    let read_most = read_most.max(limit);
+    let mut left: Vec<T> = Vec::new();
+    let (mut past, mut most) = (0, limit);
+    while left.len() < limit as usize && past < read_most {
+        let CuratedPage { found, next } = page(past, most.min(read_most - past))?;
+        left.extend(hold(found)?);
+        let Some(on) = next else { break };
+        past = on;
+        most = most.saturating_mul(READ_ON).min(PAGE_MOST);
+    }
+    left.truncate(limit as usize);
+    Ok(left)
+}
+
 /// The documents a search's words find, best first, as `hits(fts, score)`:
 /// those of the kinds in `?2`, said within `[?3, ?4)`, that the caller may
-/// be given ([`reach_cond`]), at most `?11`. Two that score the same are in
-/// the order they were indexed. A statement reads the rest of a document,
+/// be given ([`reach_cond`]), at most `?11` past the first `?15`. Two that
+/// score the same are in the order they were indexed. A statement reads the rest of a document,
 /// and what supersedes it, for these alone, never for all that match.
 /// `CROSS JOIN` keeps the words matched once, and each match's row read by
 /// its key (`alike_sql` says what SQLite does unasked).
@@ -1763,7 +2352,7 @@ fn hits_sql() -> String {
         "hits(fts, score) AS MATERIALIZED (\
            SELECT f.rowid, {RANK} AS score FROM curated_fts f CROSS JOIN curated_doc d ON d.fts = f.rowid \
            WHERE curated_fts MATCH ?1 AND d.kind IN (SELECT value FROM json_each(?2)) AND d.at >= ?3 AND d.at < ?4 AND {reach_d} \
-           ORDER BY score, f.rowid LIMIT ?11)",
+           ORDER BY score, f.rowid LIMIT ?11 OFFSET ?15)",
         reach_d = reach_cond("d"),
     )
 }
@@ -1791,57 +2380,57 @@ fn search_sql() -> String {
 /// supersedes it where the caller reaches that one too
 /// ([`CuratedHit::superseded_by`]): how it ranks is the hub's to say, by
 /// the time a question asks about. One whose words are gone is left out and
-/// said ([`Found::damage`]), and takes no other's place.
+/// said ([`Found::damage`]), and takes no other's place: the search reads on
+/// past it, [`READ_MOST`] documents at most.
 pub(crate) fn search(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>, limit: u32) -> R<Found> {
-    let Some(query) = match_query(terms) else { return Ok(Found::default()) };
-    if limit == 0 || reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
-        return Ok(Found::default());
-    }
-    let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
-    let kinds = serde_json::to_string(kinds)?;
-    let sql = search_sql();
-    // The gate is held in SQL, so a post it keeps out never takes a place;
-    // a little more is read only for the check after, which never differs.
-    let fetch = (limit as i64).saturating_add(8).clamp(1, FETCH_MOST);
-    let (found, read) = search_most(conn, reach, &sql, &query, &kinds, after, before, &reach_params, fetch, limit)?;
-    // Those left out may have taken the places of others, where there were
-    // as many as were asked for: read once more, as far as a search ever
-    // reads.
-    if found.damage.is_some() && found.hits.len() < limit as usize && read >= fetch && fetch < FETCH_MOST {
-        return Ok(search_most(conn, reach, &sql, &query, &kinds, after, before, &reach_params, FETCH_MOST, limit)?.0);
-    }
-    Ok(found)
+    let mut damage = None;
+    let page = |past, most| {
+        let (page, gone) = search_page(conn, reach, terms, kinds, after, before, past, most)?;
+        damage = damage.take().or(gone);
+        Ok::<_, crate::ctx::Stop>(page)
+    };
+    let hits = filled(limit, READ_MOST, page, Ok)?;
+    Ok(Found { hits, damage })
 }
 
-/// The most documents one search reads.
-const FETCH_MOST: i64 = 600;
-
-/// [`search`], reading the best `fetch` its words find; and how many it read.
+/// One page of [`search`]: at most `most` of the documents its words find,
+/// past the best `past`; and what says the words of one of them are gone.
 #[allow(clippy::too_many_arguments)]
-fn search_most(conn: &Connection, reach: &CuratedReach, sql: &str, query: &str, kinds: &str, after: Option<Millis>, before: Option<Millis>, p: &ReachParams, fetch: i64, limit: u32) -> R<(Found, i64)> {
-    let mut stmt = conn.prepare_cached(sql)?;
+pub(crate) fn search_page(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>, past: u32, most: u32) -> R<(CuratedPage<CuratedHit>, Option<rusqlite::Error>)> {
+    let nothing = || (CuratedPage { found: Vec::new(), next: None }, None);
+    let Some(query) = match_query(terms) else { return Ok(nothing()) };
+    if most == 0 || reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
+        return Ok(nothing());
+    }
+    let p = &ReachParams::of(conn, reach, kinds.contains(&"board"))?;
+    // The gate is held in SQL, so a post it keeps out never takes a place;
+    // a little more is read only for the check after, which never differs.
+    let fetch = most.saturating_add(8);
+    let mut stmt = conn.prepare_cached(&search_sql())?;
     let rows = stmt.query_map(
-        params![query, kinds, after.unwrap_or(i64::MIN), before.unwrap_or(i64::MAX), p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled],
+        params![query, serde_json::to_string(kinds)?, after.unwrap_or(i64::MIN), before.unwrap_or(i64::MAX), p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled, past],
         hit_with_words,
     )?;
-    let mut found = Found::default();
+    let (mut found, mut damage) = (Vec::new(), None);
     let mut caller = None;
     let mut read = 0;
     for hit in rows {
         read += 1;
         let Some(hit) = hit? else {
-            found.damage.get_or_insert_with(words_gone);
+            damage.get_or_insert_with(words_gone);
             continue;
         };
         if !gate_allows(reach, &hit.kind, hit.project.as_ref(), hit.path.as_deref()) || !note_seen(conn, reach, &mut caller, &hit.kind, &hit.row_id)? {
             continue;
         }
-        found.hits.push(hit);
-        if found.hits.len() >= limit as usize {
+        found.push(hit);
+        if found.len() >= most as usize {
             break;
         }
     }
-    Ok((found, read))
+    // As many as were wanted, or as could be read: there may be more.
+    let next = (found.len() >= most as usize || read >= fetch).then(|| past.saturating_add(read));
+    Ok((CuratedPage { found, next }, damage))
 }
 
 /// The most documents [`get_by_ids`] reads at once: a planner names three
@@ -1958,20 +2547,69 @@ fn catalogue_matched_sql() -> String {
     )
 }
 
+/// Which documents of a catalogue a page is of ([`catalogue_page`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogueOf {
+    /// The newest first, of every kind asked for but board posts.
+    Newest,
+    /// Those that hold the most of the words first, of every kind asked for.
+    Matched,
+}
+
+/// What [`catalogue_page`] reads of the newest documents: two said at once
+/// in the order they were indexed, so a page never gives one of another's.
+fn catalogue_newest_sql() -> String {
+    format!(
+        "SELECT {CATALOGUE_COLUMNS} FROM curated_doc d \
+         LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
+         WHERE d.kind IN (SELECT value FROM json_each(?2)) AND {reach_d} \
+         ORDER BY d.at DESC, d.fts LIMIT ?11 OFFSET ?15",
+        reach_r = reach_cond("r"),
+        reach_d = reach_cond("d"),
+    )
+}
+
 /// The catalogue a planner chooses from, of what `reach` lets in (held in
 /// SQL as [`search`] holds it): the newest `newest` documents of `kinds`
 /// other than board posts, then the `matched` that hold the most of
 /// `terms` of every one of `kinds` (a board post only so), each once.
 pub(crate) fn catalogue(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], newest: u32, matched: u32) -> R<Vec<CatalogueEntry>> {
-    if reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
-        return Ok(Vec::new());
+    let mut out = catalogue_page(conn, reach, terms, kinds, CatalogueOf::Newest, 0, newest)?.found;
+    if matched > 0 {
+        let before = out.len();
+        // A few more, for those among the newest already.
+        for one in catalogue_page(conn, reach, terms, kinds, CatalogueOf::Matched, 0, matched.saturating_add(8))?.found {
+            if !out.iter().any(|o| o.doc_id == one.doc_id) {
+                out.push(one);
+            }
+        }
+        out.truncate(before + matched as usize);
     }
-    let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
-    let p = &reach_params;
-    let columns = CATALOGUE_COLUMNS;
-    let entry = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(CatalogueEntry, Option<String>)> {
-        Ok((
-            CatalogueEntry {
+    Ok(out)
+}
+
+/// One page of a [`catalogue`]'s documents `of` one order: those of the
+/// `most` past the first `past` that `reach` lets in.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn catalogue_page(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], of: CatalogueOf, past: u32, most: u32) -> R<CuratedPage<CatalogueEntry>> {
+    let nothing = || CuratedPage { found: Vec::new(), next: None };
+    let kinds: Vec<&str> = kinds.iter().copied().filter(|kind| of == CatalogueOf::Matched || *kind != "board").collect();
+    if most == 0 || reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
+        return Ok(nothing());
+    }
+    let (sql, query) = match of {
+        CatalogueOf::Newest => (catalogue_newest_sql(), None),
+        CatalogueOf::Matched => match match_query(terms) {
+            Some(query) => (catalogue_matched_sql(), Some(query)),
+            None => return Ok(nothing()),
+        },
+    };
+    let p = &ReachParams::of(conn, reach, kinds.contains(&"board"))?;
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map(
+        params![query, serde_json::to_string(&kinds)?, i64::MIN, i64::MAX, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, most, p.owner, p.circle, p.walled, past],
+        |row| {
+            let entry = CatalogueEntry {
                 doc_id: row.get(0)?,
                 kind: row.get(1)?,
                 row_id: row.get(2)?,
@@ -1980,47 +2618,21 @@ pub(crate) fn catalogue(conn: &Connection, reach: &CuratedReach, terms: &[String
                 superseded_by: row.get(5)?,
                 project: row.get::<_, Option<String>>(6)?.and_then(|p| ProjectId::parse(&p).ok()),
                 thread: row.get::<_, Option<String>>(7)?.and_then(|t| ThreadId::parse(&t).ok()),
-            },
-            row.get(8)?,
-        ))
-    };
-    let mut out: Vec<CatalogueEntry> = Vec::new();
+            };
+            Ok((entry, row.get::<_, Option<String>>(8)?))
+        },
+    )?;
+    let mut found = Vec::new();
     let mut caller = None;
-    let mut push = |found: Vec<(CatalogueEntry, Option<String>)>, out: &mut Vec<CatalogueEntry>| -> R<()> {
-        for (one, path) in found {
-            if gate_allows(reach, &one.kind, one.project.as_ref(), path.as_deref()) && !out.iter().any(|o| o.doc_id == one.doc_id) && note_seen(conn, reach, &mut caller, &one.kind, &one.row_id)? {
-                out.push(one);
-            }
+    let mut read = 0;
+    for row in rows {
+        let (one, path) = row?;
+        read += 1;
+        if gate_allows(reach, &one.kind, one.project.as_ref(), path.as_deref()) && note_seen(conn, reach, &mut caller, &one.kind, &one.row_id)? {
+            found.push(one);
         }
-        Ok(())
-    };
-    let not_board: Vec<&str> = kinds.iter().copied().filter(|k| *k != "board").collect();
-    if newest > 0 && !not_board.is_empty() {
-        let sql = format!(
-            "SELECT {columns} FROM curated_doc d \
-             LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
-             WHERE d.kind IN (SELECT value FROM json_each(?2)) AND {reach_d} \
-             ORDER BY d.at DESC LIMIT ?11",
-            reach_r = reach_cond("r"),
-            reach_d = reach_cond("d"),
-        );
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let found = stmt
-            .query_map(params![rusqlite::types::Null, serde_json::to_string(&not_board)?, 0, 0, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, newest as i64, p.owner, p.circle, p.walled], entry)?
-            .collect::<Result<Vec<_>, _>>()?;
-        push(found, &mut out)?;
     }
-    if let Some(query) = match_query(terms).filter(|_| matched > 0) {
-        let sql = catalogue_matched_sql();
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let found = stmt
-            .query_map(params![query, serde_json::to_string(kinds)?, i64::MIN, i64::MAX, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, matched as i64 + 8, p.owner, p.circle, p.walled], entry)?
-            .collect::<Result<Vec<_>, _>>()?;
-        let before = out.len();
-        push(found, &mut out)?;
-        out.truncate(before + matched as usize);
-    }
-    Ok(out)
+    Ok(CuratedPage { found, next: (read >= most).then(|| past.saturating_add(read)) })
 }
 
 /// One superseded document the caller reaches, with the newer one that
@@ -2109,9 +2721,10 @@ impl Link {
 /// time, each hop held to `reach` in SQL, at most [`CHAIN_MOST`] hops and
 /// never round a cycle. One whose newer document the caller does not reach
 /// is left out (to it, nothing supersedes it); one whose chain leaves its
-/// reach part way stops at the last it reaches. Only the documents named
-/// are read: no cap on how many are superseded in all.
-pub(crate) fn superseded_for(conn: &Connection, reach: &CuratedReach, doc_ids: &[String], pages: &[(ProjectId, String)]) -> R<Vec<Superseded>> {
+/// reach part way stops at the last it reaches, as it does at one `sees`
+/// (asked each newer document's id) says the caller does not see. Only the
+/// documents named are read: no cap on how many are superseded in all.
+pub(crate) fn superseded_for(conn: &Connection, reach: &CuratedReach, doc_ids: &[String], pages: &[(ProjectId, String)], sees: &mut dyn FnMut(&str) -> R<bool>) -> R<Vec<Superseded>> {
     let doc_ids: Vec<&str> = doc_ids.iter().map(|id| id.trim()).filter(|id| is_doc_id(id)).collect();
     if reach.is_empty() || (doc_ids.is_empty() && pages.is_empty()) || out_of_use(conn)? {
         return Ok(Vec::new());
@@ -2174,7 +2787,7 @@ pub(crate) fn superseded_for(conn: &Connection, reach: &CuratedReach, doc_ids: &
                 })
                 .optional()?;
             let Some((newer, title, when, by)) = hop else { break };
-            if !gate_allows(reach, &newer.kind, newer.project.as_ref(), newer.path.as_deref()) {
+            if !gate_allows(reach, &newer.kind, newer.project.as_ref(), newer.path.as_deref()) || !sees(&newer.doc_id)? {
                 break;
             }
             seen.push(newer.doc_id.clone());
@@ -3013,7 +3626,7 @@ fn in_place_sql(columns: &str) -> String {
         "SELECT {columns} FROM curated_fts f JOIN curated_doc d ON d.fts = f.rowid \
          LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
          WHERE curated_fts MATCH ?1 AND d.kind IN (SELECT value FROM json_each(?2)) AND d.at >= ?3 AND d.at < ?4 AND {reach_d} \
-         ORDER BY {RANK} LIMIT ?11",
+         ORDER BY {RANK} LIMIT ?11 OFFSET ?15",
         reach_r = reach_cond("r"),
         reach_d = reach_cond("d"),
     )
@@ -3027,13 +3640,59 @@ pub(crate) fn found_in_place(conn: &Connection, reach: &CuratedReach, terms: &[S
     let mut stmt = conn.prepare_cached(&in_place_sql(&hit_columns(RANK))).unwrap();
     let kinds = serde_json::to_string(kinds).unwrap();
     let (after, before, fetch) = (after.unwrap_or(i64::MIN), before.unwrap_or(i64::MAX), limit as i64 + 8);
-    let rows = stmt.query_map(params![match_query(terms), kinds, after, before, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled], hit_of).unwrap();
+    let rows = stmt.query_map(params![match_query(terms), kinds, after, before, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled, 0], hit_of).unwrap();
     rows.map(Result::unwrap).count()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a caller leaves out is read past: as many as were asked for are
+    /// given, in their order, while there are that many, each read once and
+    /// in pages of no more than [`PAGE_MOST`].
+    #[test]
+    fn what_is_left_out_is_read_past_a_page_at_a_time_and_each_once() {
+        let filled_of = |limit: u32, read_most: u32, all: u32, least: u32| {
+            let mut read = Vec::new();
+            let page = |past: u32, most: u32| {
+                assert!(most > 0 && most <= PAGE_MOST.max(limit), "a page of {most}");
+                let found: Vec<u32> = (past..all.min(past + most)).collect();
+                read.extend(found.iter().copied());
+                let next = (found.len() == most as usize).then_some(past + most);
+                Ok::<_, ()>(CuratedPage { found, next })
+            };
+            let left = filled(limit, read_most, page, |found| Ok(found.into_iter().filter(|n| *n >= least).collect())).unwrap();
+            assert!(read.iter().copied().eq(0..read.len() as u32), "each once, in order");
+            (left, read.len() as u32)
+        };
+        assert_eq!(filled_of(3, READ_MOST, 10, 0), (vec![0, 1, 2], 3));
+        let (left, read) = filled_of(3, READ_MOST, 5_000, 4_000);
+        assert_eq!(left, [4_000, 4_001, 4_002]);
+        assert!(read <= 4_003 + PAGE_MOST, "no more than a page past the last: {read}");
+        assert_eq!(filled_of(3, READ_MOST, 4_001, 4_000), (vec![4_000], 4_001));
+        assert_eq!(filled_of(3, READ_MOST, 12, 12), (vec![], 12));
+        assert_eq!(filled_of(0, READ_MOST, 12, 1), (vec![], 0));
+        // No more than it may go through, whatever is left by then given.
+        assert_eq!(filled_of(3, 100, 5_000, 4_000), (vec![], 100));
+        assert_eq!(filled_of(3, 100, 5_000, 99), (vec![99], 100));
+        // But as many as were asked for, always.
+        assert_eq!(filled_of(200, 100, 5_000, 0), ((0..200).collect(), 200));
+    }
+
+    /// A page that gives fewer than were asked for says whether there are
+    /// more: what it left out is never taken for the end.
+    #[test]
+    fn a_short_page_is_told_apart_from_the_last() {
+        let page = |found: Vec<u32>, next| Ok::<_, ()>(CuratedPage { found, next });
+        let pages = |past: u32, _: u32| match past {
+            0 => page(vec![], Some(11)),
+            11 => page(vec![1], Some(23)),
+            23 => page(vec![2], None),
+            _ => panic!("read past the end: {past}"),
+        };
+        assert_eq!(filled(5, READ_MOST, pages, Ok), Ok(vec![1, 2]));
+    }
 
     /// Tables set aside together are dropped together or not at all, each
     /// round by itself, and never in a caller's transaction.
@@ -3144,6 +3803,608 @@ mod tests {
             drop(conn);
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    thread_local! {
+        /// How often the whole file was checked, by this test's thread.
+        pub(super) static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The pages of `path` that are free, as the file itself lists them: what
+    /// SQLite tells nobody. None where the list does not read.
+    fn free_pages(path: &std::path::Path) -> Option<HashSet<i64>> {
+        let bytes = std::fs::read(path).unwrap();
+        let number = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let size = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+        let (mut free, mut trunk) = (HashSet::new(), number(32));
+        while trunk != 0 {
+            let at = (trunk - 1) * size;
+            if at >= bytes.len() || number(at + 4) > size / 4 - 2 || !free.insert(trunk as i64) {
+                return None;
+            }
+            free.extend((0..number(at + 4)).map(|n| number(at + 8 + n * 4) as i64));
+            trunk = number(at);
+        }
+        Some(free)
+    }
+
+    fn pages_of(conn: &Connection, table: &str) -> HashSet<i64> {
+        conn.prepare("SELECT pageno FROM dbstat WHERE name = ?1").unwrap().query_map([table], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    fn scratch_record(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("pill-curated-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    /// A page the index shares with a table set aside is let go of only where
+    /// it is not free as well: one free under a page both name is told of once
+    /// alone, as one that is not free is.
+    #[test]
+    fn a_page_named_by_a_table_set_aside_too_is_let_go_of_only_where_it_is_not_free() {
+        const TABLE: &str = "curated_fts_docsize";
+        const ASIDE_TABLE: &str = "curated_aside_1_curated_fts_docsize";
+        for free in [false, true] {
+            let path = scratch_record(&format!("under-both-{free}"));
+            let conn = Connection::open(&path).unwrap();
+            conn.query_row("PRAGMA secure_delete = OFF", [], |_| Ok(())).unwrap();
+            // Pages small enough that there are some between the first and
+            // those with the rows. What was `gone` had the first of the same
+            // rows, in pages of its own.
+            const ROWS: &str = "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v <";
+            conn.execute_batch(&format!(
+                "PRAGMA page_size = 512; CREATE TABLE events (v INTEGER PRIMARY KEY, d); CREATE TABLE {TABLE} (v INTEGER PRIMARY KEY, d); CREATE TABLE {ASIDE_TABLE} (v INTEGER PRIMARY KEY, d); \
+                 CREATE TABLE spare (v); CREATE TABLE gone (v INTEGER PRIMARY KEY, d); INSERT INTO {ASIDE_TABLE} VALUES (1, 'x'); INSERT INTO events VALUES (1, 'e'); \
+                 {ROWS} 2000) INSERT INTO {TABLE} SELECT v, printf('%.100c', 'a') FROM n; {ROWS} 100) INSERT INTO gone SELECT v, printf('%.100c', 'a') FROM n;"
+            ))
+            .unwrap();
+            let at = |page: i64| (page - 1) as usize * 512;
+            let page_at = |table: &str, path: &str| -> i64 { conn.query_row("SELECT pageno FROM dbstat WHERE name = ?1 AND path = ?2", [table, path], |row| row.get(0)).unwrap() };
+            let (between, under, of_gone) = (page_at(TABLE, "/000/"), page_at(TABLE, "/000/001/"), page_at("gone", "/001/"));
+            // The first page let go of lists the others, so it reads as none
+            // of a table: not one of those with the rows.
+            conn.execute_batch("DROP TABLE spare; DROP TABLE gone;").unwrap();
+            let root = |table: &str| -> i64 { conn.query_row("SELECT rootpage FROM sqlite_master WHERE name = ?1", [table], |row| row.get(0)).unwrap() };
+            let (own, other) = (root(TABLE), root(ASIDE_TABLE));
+            assert!(pages_of(&conn, TABLE).contains(&between), "the premise, still its own");
+            drop(conn);
+            let mut bytes = std::fs::read(&path).unwrap();
+            if free {
+                // The page between names one that is free, with the same rows.
+                let cell = at(between) + usize::from(u16::from_be_bytes([bytes[at(between) + 14], bytes[at(between) + 15]]));
+                assert_eq!(bytes[cell..cell + 4], (under as u32).to_be_bytes(), "the premise");
+                bytes[cell..cell + 4].copy_from_slice(&(of_gone as u32).to_be_bytes());
+            }
+            bytes.copy_within(at(own)..at(own) + 512, at(other));
+            std::fs::write(&path, bytes).unwrap();
+
+            let conn = Connection::open(&path).unwrap();
+            let (pages, unowned) = (pages_of(&conn, TABLE), free_pages(&path).unwrap());
+            assert_eq!(pages.intersection(&pages_of(&conn, ASIDE_TABLE)).count(), pages.len() - 1, "the premise, all but its first are both's");
+            let lost: Vec<i64> = pages.intersection(&unowned).copied().collect();
+            assert_eq!(lost.is_empty(), !free, "the premise");
+            let said: String = conn.query_row("PRAGMA quick_check(2147483647)", [], |row| row.get(0)).unwrap();
+            for page in &lost {
+                assert_eq!(said.lines().filter(|line| line.ends_with(&format!("2nd reference to page {page}"))).count(), 1, "the premise, no more than of one that is not free");
+            }
+            let done = theirs_alone(&conn, &[TABLE]);
+            if free {
+                let why = done.unwrap_err().to_string();
+                assert!(why.contains("may be free"), "{why}");
+            } else {
+                done.unwrap();
+            }
+            assert!(theirs_alone(&conn, &[ASIDE_TABLE]).unwrap_err().to_string().contains(&format!("is one of {TABLE}")), "never the one set aside");
+            assert!(proven_alone(&conn, &[TABLE], Some("curated_aside_1_"), &mut Checked::default()).is_err(), "nor beside one just set aside");
+            // Both set aside, in rounds of their own: neither is let go of,
+            // though what they share is no other table's.
+            conn.execute_batch(&format!("ALTER TABLE {TABLE} RENAME TO curated_aside_2_curated_fts_docsize")).unwrap();
+            for (table, other) in [(ASIDE_TABLE, "curated_aside_2_curated_fts_docsize"), ("curated_aside_2_curated_fts_docsize", ASIDE_TABLE)] {
+                let why = theirs_alone(&conn, &[table]).unwrap_err().to_string();
+                assert!(why.contains(&format!("is one of {other}")), "{why}");
+            }
+            drop_aside(&conn);
+            assert_eq!(aside_rounds(&conn).unwrap().concat(), [ASIDE_TABLE, "curated_aside_2_curated_fts_docsize"], "both are left");
+            assert_eq!(conn.query_row("PRAGMA integrity_check('events')", [], |row| row.get::<_, String>(0)).unwrap(), "ok");
+            drop(conn);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    /// What was come to first is told link by link: nothing under a page come
+    /// to twice, or that does not read, or that a row went on in when it was
+    /// come to, though a tree names it as well.
+    #[test]
+    fn a_page_is_come_to_first_only_under_one_that_was_walked() {
+        let links = |trees: &[&[(&str, i64)]]| {
+            let mut links = PageLinks::default();
+            trees.iter().for_each(|tree| tree.iter().for_each(|(path, page)| links.add(path, *page)));
+            links.0
+        };
+        let first = |links: &[PageLink], said: &str| {
+            let mut first: Vec<i64> = Told::of(said).map(|told| first_reached(links, &told)).unwrap_or_default().into_iter().collect();
+            first.sort_unstable();
+            first
+        };
+        const HEAD: &str = "*** in database main ***";
+        let two = links(&[&[("/", 2), ("/000/", 3), ("/000/000+000000", 4), ("/000/000+000001", 5), ("/001/", 6)], &[("/", 7), ("/000/", 3), ("/000/000+000000", 4), ("/000/000+000001", 5), ("/001/", 8)]]);
+        assert_eq!(first(&two, "ok"), [2, 3, 4, 5, 6, 7, 8]);
+        // By the second alone, or by neither: free, and all under it untold.
+        assert_eq!(first(&two, &format!("{HEAD}\nTree 7 page 7 cell 0: 2nd reference to page 3")), [2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(first(&two, &format!("{HEAD}\nTree 2 page 2 cell 0: 2nd reference to page 3\nTree 7 page 7 cell 0: 2nd reference to page 3")), [2, 6, 7, 8]);
+        // A row that goes on: what comes after a free page is not looked at.
+        assert_eq!(first(&two, &format!("{HEAD}\nTree 2 page 3 cell 0: 2nd reference to page 4\nTree 7 page 7 cell 0: 2nd reference to page 3")), [2, 3, 6, 7, 8]);
+        // A tree's first page, one that does not read, and what is not known.
+        assert_eq!(first(&two, &format!("{HEAD}\n2nd reference to page 7")), [2, 3, 4, 5, 6]);
+        assert_eq!(first(&two, &format!("{HEAD}\nTree 2 page 2: btreeInitPage() returns error code 11\nTree 7 page 7 cell 0: Child page depth differs")), [2, 3, 4, 5, 7, 8]);
+        // Of a page nothing names, and of the room on one, as nothing at all.
+        for harmless in ["Page 9: never used", "Multiple uses for byte 31 of page 3", "Fragmentation of 0 bytes reported as 9 on page 3"] {
+            assert_eq!(first(&two, &format!("{HEAD}\n{harmless}")), [2, 3, 4, 5, 6, 7, 8], "{harmless}");
+        }
+        for unknown in ["Tree what", "Tree 2 page x: 2nd reference to page 3", "2nd reference to page 3 from page 2", "B-tree 2 page 2 cell 0: 2nd reference to page 3", "Page 3: pointer map referenced", "wrong # of entries in index i", "Freelist: 2nd reference to page 3"] {
+            assert_eq!(first(&two, &format!("{HEAD}\nTree 7 page 7 cell 0: 2nd reference to page 3\n{unknown}")), Vec::<i64>::new(), "{unknown}");
+        }
+        // Page 3 is one a row of the first goes on in, and names 9 in the
+        // second, which nothing looked at: it may be free.
+        let over = links(&[&[("/", 2), ("/000+000000", 3)], &[("/", 7), ("/000/", 3), ("/000/000/", 9), ("/001/", 8)]]);
+        assert_eq!(first(&over, &format!("{HEAD}\nTree 7 page 7 cell 0: 2nd reference to page 3")), [2, 3, 7, 8]);
+        assert_eq!(first(&over, &format!("{HEAD}\nTree 2 page 2 cell 0: 2nd reference to page 3")), [2, 3, 7, 8, 9]);
+    }
+
+    /// `dbstat` lists nothing under a page whose last link reads as none, and
+    /// says nothing of it. A page the index shares with a table set aside is
+    /// not let go of where one under such a page is another's, whichever of
+    /// them SQLite comes to first: neither where that one names it, nor where
+    /// what is between is a page of the table set aside.
+    #[test]
+    fn a_page_under_one_that_does_not_tell_all_it_names_is_not_let_go_of() {
+        const TABLE: &str = "curated_fts_docsize";
+        const ASIDE_TABLE: &str = "curated_aside_1_curated_fts_docsize";
+        const DOCS: &str = "curated_doc";
+        const ROWS: &str = "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 2000) INSERT INTO";
+        // Who names it, or what names it, of whom; not telling all; and
+        // whether a table set aside names it too.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Over {
+            Nobody,
+            Directly(&'static str),
+            PastAside(&'static str),
+        }
+        let path = scratch_record("untold");
+        // The index's own other table is walked last where it is made first, and
+        // then nothing but the page it names from tells of it.
+        for order in [[0, 1, 2, 3], [0, 2, 1, 3], [1, 0, 2, 3], [1, 2, 0, 3], [2, 0, 1, 3], [2, 1, 0, 3], [3, 0, 1, 2], [3, 2, 1, 0], [1, 3, 2, 0], [2, 3, 1, 0]] {
+            let _ = std::fs::remove_file(&path);
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA page_size = 512; PRAGMA synchronous = OFF; CREATE TABLE rest (v INTEGER PRIMARY KEY, d); CREATE TABLE spare (v); INSERT INTO spare VALUES (zeroblob(9000));").unwrap();
+            // In the order SQLite walks them, or the other way about.
+            for table in order.map(|n| ["events", TABLE, ASIDE_TABLE, DOCS][n]) {
+                conn.execute_batch(&format!("CREATE TABLE {table} (v INTEGER PRIMARY KEY, d); {ROWS} {table} SELECT v, printf('%.100c', 'a') FROM n;")).unwrap();
+            }
+            conn.execute_batch("DROP TABLE spare;").unwrap();
+            let page_at = |table: &str, path: &str| -> i64 { conn.query_row("SELECT pageno FROM dbstat WHERE name = ?1 AND path = ?2", [table, path], |row| row.get(0)).unwrap() };
+            let shared = page_at(TABLE, "/001/001/");
+            let between = |table: &str| page_at(table, "/001/");
+            let (aside, events, docs, own) = (between(ASIDE_TABLE), between("events"), between(DOCS), page_at(TABLE, "/001/002/"));
+            drop(conn);
+            let sound = std::fs::read(&path).unwrap();
+            let at = |page: i64| (page - 1) as usize * 512;
+            // The page the second of what `page` names is.
+            let names = |bytes: &mut [u8], page: i64, other: i64| {
+                let cell = at(page) + usize::from(u16::from_be_bytes([bytes[at(page) + 14], bytes[at(page) + 15]]));
+                bytes[cell..cell + 4].copy_from_slice(&(other as u32).to_be_bytes());
+            };
+            let cases = [
+                (Over::Nobody, false, true, None),
+                (Over::Directly("events"), false, false, Some("is one of events")),
+                (Over::Directly("events"), false, true, Some("is one of events")),
+                (Over::Directly("events"), true, false, Some("a page of events names others that are not told")),
+                (Over::Directly("events"), true, true, Some("a page of events names others that are not told")),
+                (Over::Directly(DOCS), false, true, Some("is one of curated_doc")),
+                (Over::Directly(DOCS), true, false, Some("2nd reference to page")),
+                (Over::Directly(DOCS), true, true, None),
+                (Over::PastAside("events"), true, true, Some("a page of events names others that are not told")),
+                (Over::PastAside(DOCS), false, true, Some("is one of curated_doc")),
+                (Over::PastAside(DOCS), true, true, None),
+            ];
+            for (over, untold, with_aside, why) in cases {
+                let what = format!("{order:?}: {over:?}, untold: {untold}, a table set aside: {with_aside}");
+                let mut bytes = sound.clone();
+                if with_aside {
+                    names(&mut bytes, aside, shared);
+                }
+                let from = match over {
+                    Over::Nobody => None,
+                    Over::Directly(DOCS) => Some((docs, shared)),
+                    Over::Directly(_) => Some((events, shared)),
+                    Over::PastAside(DOCS) => Some((docs, aside)),
+                    Over::PastAside(_) => Some((events, aside)),
+                };
+                if let Some((from, to)) = from {
+                    names(&mut bytes, from, to);
+                    if untold {
+                        bytes[at(from) + 8..at(from) + 12].fill(0);
+                    }
+                }
+                std::fs::write(&path, &bytes).unwrap();
+                let conn = Connection::open(&path).unwrap();
+                assert_eq!(pages_of(&conn, ASIDE_TABLE).contains(&shared), with_aside, "{what}: the premise");
+                assert_eq!(pages_of(&conn, "events").contains(&shared), !untold && matches!(over, Over::Directly("events")), "{what}: the premise");
+                let done = theirs_alone(&conn, &[TABLE]);
+                if over == Over::Nobody {
+                    done.unwrap_or_else(|why| panic!("{what}: {why}"));
+                    continue;
+                }
+                let said = done.expect_err(&what).to_string();
+                match why {
+                    Some(why) => assert!(said.contains(why), "{what}: {said}"),
+                    // By which it was come to first is SQLite's to say.
+                    None => assert!([", of another table", "may be free", "may be another's"].iter().any(|why| said.contains(why)), "{what}: {said}"),
+                }
+                // What of the history can be read is as it was, however much
+                // is written after.
+                let read = || (1..=2000).filter_map(|v| conn.query_row("SELECT d FROM events WHERE v = ?1", [v], |row| row.get::<_, String>(0)).ok()).collect::<Vec<_>>();
+                let was = read();
+                drop_aside(&conn);
+                conn.execute_batch(&format!("{ROWS} rest SELECT v, printf('%.100c', 'r') FROM n;")).unwrap();
+                assert!(!was.is_empty() && read() == was, "{what}: the history is as it was");
+            }
+
+            // The page between is free by now: nobody goes on from it, and it
+            // says nothing against what it names.
+            let mut bytes = sound.clone();
+            names(&mut bytes, aside, shared);
+            list_free(&mut bytes, aside);
+            std::fs::write(&path, &bytes).unwrap();
+            let conn = Connection::open(&path).unwrap();
+            assert!(pages_of(&conn, ASIDE_TABLE).contains(&shared) && free_pages(&path).unwrap().contains(&aside), "{order:?}: the premise");
+            theirs_alone(&conn, &[TABLE]).unwrap_or_else(|why| panic!("{order:?}: the page between is free: {why}"));
+            drop(conn);
+
+            // A page of its own with room on it that is not accounted for.
+            let mut bytes = sound.clone();
+            names(&mut bytes, aside, shared);
+            bytes[at(own) + 7] += 1;
+            std::fs::write(&path, &bytes).unwrap();
+            let conn = Connection::open(&path).unwrap();
+            let said = theirs_alone(&conn, &[TABLE]).expect_err("not sound").to_string();
+            assert!(said.contains("is not sound: Fragmentation of"), "{order:?}: {said}");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Puts `page` of a file of 512-byte pages on its list of free ones too.
+    fn list_free(bytes: &mut [u8], page: i64) {
+        let number = |bytes: &[u8], at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        // The first page of the list names the others: how many, then each.
+        let list = (number(bytes, 32) as usize - 1) * 512;
+        let (many, all) = (number(bytes, list + 4), number(bytes, 36));
+        assert!(all > 0 && many < 100, "the premise, there is a list with room on it");
+        for (at, number) in [(list + 8 + many as usize * 4, page as u32), (list + 4, many + 1), (36, all + 1)] {
+            bytes[at..at + 4].copy_from_slice(&number.to_be_bytes());
+        }
+    }
+
+    /// So it is where a row of the table set aside goes on in the page it
+    /// shares with the index: another table that joins the row at a page
+    /// before that one names it as well, whichever of them SQLite comes to
+    /// first. One of those pages being free by now says nothing against it.
+    #[test]
+    fn a_page_a_row_set_aside_goes_on_in_is_not_let_go_of_where_another_joins_the_row() {
+        const TABLE: &str = "curated_fts_docsize";
+        const ASIDE_TABLE: &str = "curated_aside_1_curated_fts_docsize";
+        const DOCS: &str = "curated_doc";
+        let path = scratch_record("joined");
+        for order in [[TABLE, ASIDE_TABLE, DOCS], [TABLE, DOCS, ASIDE_TABLE], [ASIDE_TABLE, TABLE, DOCS], [ASIDE_TABLE, DOCS, TABLE], [DOCS, TABLE, ASIDE_TABLE], [DOCS, ASIDE_TABLE, TABLE]] {
+            let _ = std::fs::remove_file(&path);
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA page_size = 512; PRAGMA synchronous = OFF; CREATE TABLE events (v INTEGER PRIMARY KEY, d); CREATE TABLE spare (v); INSERT INTO spare VALUES (zeroblob(9000));").unwrap();
+            // Each row goes on in three pages.
+            for table in order {
+                conn.execute_batch(&format!("CREATE TABLE {table} (v INTEGER PRIMARY KEY, d); WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 30) INSERT INTO {table} SELECT v, printf('%.1800c', 'a') FROM n;")).unwrap();
+            }
+            conn.execute_batch("DROP TABLE spare;").unwrap();
+            let page_at = |table: &str, path: &str| -> i64 { conn.query_row("SELECT pageno FROM dbstat WHERE name = ?1 AND path = ?2", [table, path], |row| row.get(0)).unwrap() };
+            let row = |table: &str| [0, 1, 2].map(|n| page_at(table, &format!("/001/000+{n:06x}")));
+            let ([.., shared], [first, second, _], [joins, ..]) = (row(TABLE), row(ASIDE_TABLE), row(DOCS));
+            let (leaf, docs) = (page_at(ASIDE_TABLE, "/001/"), page_at(DOCS, "/"));
+            drop(conn);
+            let sound = std::fs::read(&path).unwrap();
+            let at = |page: i64| (page - 1) as usize * 512;
+            // Where another joins the row, and what is free; none: let go of.
+            let cases = [
+                (None, None, false),
+                (None, Some(first), false),
+                (None, Some(second), false),
+                (None, Some(leaf), false),
+                (None, Some(shared), true),
+                (Some(second), None, true),
+                (Some(first), None, true),
+                (Some(leaf), None, true),
+                (Some(shared), None, true),
+                (Some(second), Some(first), true),
+                (Some(first), Some(leaf), true),
+            ];
+            for (joined, free, refused) in cases {
+                let what = format!("{order:?}: joined at {joined:?}, free: {free:?} (the row: {leaf}, {first}, {second}, {shared})");
+                let mut bytes = sound.clone();
+                bytes[at(second)..at(second) + 4].copy_from_slice(&(shared as u32).to_be_bytes());
+                if let Some(joined) = joined {
+                    // Told by nobody but SQLite's own check.
+                    bytes[at(docs) + 8..at(docs) + 12].fill(0);
+                    if joined == leaf {
+                        let cell = at(docs) + usize::from(u16::from_be_bytes([bytes[at(docs) + 14], bytes[at(docs) + 15]]));
+                        bytes[cell..cell + 4].copy_from_slice(&(leaf as u32).to_be_bytes());
+                    } else {
+                        bytes[at(joins)..at(joins) + 4].copy_from_slice(&(joined as u32).to_be_bytes());
+                    }
+                }
+                if let Some(free) = free {
+                    list_free(&mut bytes, free);
+                }
+                std::fs::write(&path, &bytes).unwrap();
+                let conn = Connection::open(&path).unwrap();
+                assert!(pages_of(&conn, TABLE).contains(&shared) && pages_of(&conn, ASIDE_TABLE).contains(&shared), "{what}: the premise");
+                assert_eq!(pages_of(&conn, DOCS).len() == 1, joined.is_some(), "{what}: the premise");
+                match theirs_alone(&conn, &[TABLE]) {
+                    Ok(()) => assert!(!refused, "{what}: let go of"),
+                    Err(why) => assert!(refused && [", of another table", "may be free", "may be another's"].iter().any(|said| why.to_string().contains(said)), "{what}: {why}"),
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// What stopped a look at the record for the moment is said as that, never
+    /// as damage; and an older copy is asked for only where something besides
+    /// the index may be damaged.
+    #[test]
+    fn a_record_is_said_to_need_an_older_copy_only_where_it_may() {
+        let failed = |code| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+        let corrupt = failed(rusqlite::ffi::SQLITE_CORRUPT);
+        let whole = || Ok(None);
+        let not = || Ok(Some("events: short of a row".to_owned()));
+        let unasked = || -> rusqlite::Result<Option<String>> { panic!("not asked") };
+        assert_eq!(not_copied(&corrupt, whole(), Some(&unasked), &unasked), Ok(()));
+        for code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_LOCKED, rusqlite::ffi::SQLITE_IOERR, rusqlite::ffi::SQLITE_FULL, rusqlite::ffi::SQLITE_NOMEM] {
+            let said = || Err(NotCopied::Said(failed(code).to_string()));
+            assert_eq!(not_copied(&corrupt, Err(failed(code)), Some(&unasked), &unasked), said());
+            assert_eq!(not_copied(&corrupt, not(), Some(&|| Err(failed(code))), &unasked), said());
+            assert_eq!(not_copied(&corrupt, not(), Some(&not), &|| Err(failed(code))), said());
+        }
+        let does_not_read = || Err(failed(rusqlite::ffi::SQLITE_CORRUPT));
+        for but_the_index in [None, Some(&not as Look<'_>), Some(&does_not_read)] {
+            for looked in [not(), does_not_read()] {
+                for but_the_tier in [&not as Look<'_>, &does_not_read] {
+                    let looked = looked.as_ref().map(Clone::clone).map_err(|_| failed(rusqlite::ffi::SQLITE_CORRUPT));
+                    let Err(NotCopied::Said(why)) = not_copied(&corrupt, looked, but_the_index, but_the_tier) else { panic!("something else may be damaged") };
+                    assert!(why.contains("put back a copy") && !why.contains("start the hub"), "{why}");
+                }
+                assert!(matches!(not_copied(&corrupt, looked, but_the_index, &whole), Err(NotCopied::ForTheState(_))), "all else is whole");
+            }
+        }
+        assert_eq!(not_copied(&corrupt, not(), Some(&whole), &unasked), Err(NotCopied::ForTheIndex("events: short of a row".into())));
+        for reads in [true, false] {
+            let why = for_the_state(&corrupt, "curated_state: short of a row", reads);
+            assert!(why.contains("curated_state: short of a row") && why.contains("Only as a last resort put back an older copy") && why.contains("start the hub on this record again") != reads, "{why}");
+        }
+        for noted in [true, false] {
+            let why = for_the_index(&corrupt, "curated_doc: short of a row", noted);
+            assert!(why.contains("curated_doc: short of a row") && !why.contains("put back") && why.contains("start the hub on this record again") == noted, "{why}");
+        }
+    }
+
+    /// A copy that fails once SQLite has begun it leaves nothing of itself.
+    #[test]
+    fn a_copy_that_was_begun_and_fails_leaves_nothing() {
+        let (path, to) = (scratch_record("begun"), scratch_record("begun-copy"));
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE events (v INTEGER PRIMARY KEY); CREATE TABLE curated_aside_1_curated_doc (v INTEGER PRIMARY KEY);").unwrap();
+        let corrupt = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT), None);
+        copy_past_damage(&conn, &to, &corrupt).unwrap();
+        assert!(to.exists(), "the premise");
+        // SQLite cannot make its journal where a folder has the name.
+        let journal = std::path::PathBuf::from(format!("{}-journal", to.display()));
+        let _ = std::fs::remove_dir(&journal);
+        std::fs::create_dir(&journal).unwrap();
+        copy_past_damage(&conn, &to, &corrupt).unwrap_err();
+        assert!(!to.exists());
+        std::fs::remove_dir(&journal).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Records with rows written and taken out at random, then pages of the
+    /// index and of a table set aside put back as they were at some time
+    /// before, or lost. Chance alone seldom has both name one page, so in two
+    /// of three the index is given those the other had, and in one of these
+    /// lets go of them again. Whatever is proven is so by the file's own list
+    /// of free pages, and once it is dropped the history is whole however much
+    /// is written after, and what was set aside is not let go of in turn.
+    #[test]
+    fn nothing_proven_alone_is_free_or_anothers_whatever_old_pages_come_back() {
+        const TABLE: &str = "curated_fts_docsize";
+        const ASIDE_TABLE: &str = "curated_aside_1_curated_fts_docsize";
+        let seeds: u64 = std::env::var("PILL_TEST_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
+        let (mut past_both, mut refused_free, mut refused, mut harmed) = (0, 0, 0, 0);
+        let path = scratch_record("seeds");
+        for seed in 0..seeds {
+            let mut state = (seed + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut pick = |most: u64| -> u64 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state % most
+            };
+            let _ = std::fs::remove_file(&path);
+            let conn = Connection::open(&path).unwrap();
+            conn.query_row("PRAGMA secure_delete = OFF", [], |_| Ok(())).unwrap();
+            // All there will be, `rest` and `spare` too: a table made later may
+            // have SQLite's own list of them go on in a page let go of, and an
+            // old page put back there leaves a file nothing can be read of.
+            conn.execute_batch(&format!("PRAGMA page_size = 512; PRAGMA synchronous = OFF; CREATE TABLE events (v INTEGER PRIMARY KEY, d); CREATE TABLE {ASIDE_TABLE} (v INTEGER PRIMARY KEY, d); CREATE TABLE {TABLE} (v INTEGER PRIMARY KEY, d); CREATE TABLE rest (v INTEGER PRIMARY KEY, d); CREATE TABLE spare (v);")).unwrap();
+            let mut before = Vec::new();
+            for _ in 0..6 + pick(8) {
+                let table = [TABLE, TABLE, ASIDE_TABLE, ASIDE_TABLE, "events"][pick(5) as usize];
+                let (from, many) = (pick(600), 1 + pick(500));
+                // The history is only ever added to. Some rows go on in
+                // pages of their own.
+                let long = if pick(4) == 0 { 1300 } else { 90 };
+                conn.execute_batch(&if table == "events" {
+                    format!("WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < {}) INSERT INTO events (d) SELECT printf('%.90c', 'e') || v FROM n;", 1 + many / 3)
+                } else if pick(2) == 0 {
+                    format!("DELETE FROM {table} WHERE v BETWEEN {from} AND {};", from + many)
+                } else {
+                    format!("WITH RECURSIVE n(v) AS (SELECT {from} UNION ALL SELECT v + 1 FROM n WHERE v < {}) INSERT OR REPLACE INTO {table} SELECT v, printf('%.{long}c', 'a') FROM n;", from + many / if long > 90 { 10 } else { 1 })
+                })
+                .unwrap();
+                let pages = |table| pages_of(&conn, table).into_iter().collect::<Vec<_>>();
+                before.push((std::fs::read(&path).unwrap(), pages(TABLE), pages(ASIDE_TABLE)));
+            }
+            // The first pages that name what was let go of, to be put back.
+            let mut firsts: Vec<(i64, Vec<u8>)> = Vec::new();
+            let course = pick(3);
+            if course > 0 {
+                let mut keep = |table: &str| {
+                    let root: i64 = conn.query_row("SELECT rootpage FROM sqlite_master WHERE name = ?1", [table], |row| row.get(0)).unwrap();
+                    firsts.push((root, std::fs::read(&path).unwrap()[(root - 1) as usize * 512..][..512].to_vec()));
+                };
+                let fill = |table: &str, most: u64| conn.execute_batch(&format!("WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < {most}) INSERT OR REPLACE INTO {table} SELECT v, printf('%.90c', 'a') FROM n;")).unwrap();
+                fill(ASIDE_TABLE, 100 + pick(300));
+                keep(ASIDE_TABLE);
+                conn.execute_batch(&format!("DELETE FROM {ASIDE_TABLE};")).unwrap();
+                // All of its rows, or the last of them: those that stay are
+                // moved about, which alone refuses most of what names them as
+                // they were.
+                let whole = course == 2 && pick(2) == 0;
+                let most = if whole { 200 + pick(250) } else { 700 + pick(400) };
+                fill(TABLE, most);
+                if course == 2 {
+                    keep(TABLE);
+                    // The first page let go of lists the others, as many as
+                    // it has room for, so it reads as none of a table, which
+                    // alone would refuse it: that is `spare`'s, once none is
+                    // free.
+                    while conn.query_row("PRAGMA freelist_count", [], |row| row.get::<_, i64>(0)).unwrap() > 0 {
+                        conn.execute_batch("INSERT INTO rest (d) VALUES (printf('%.400c', 'r'));").unwrap();
+                    }
+                    let gone = if whole { String::new() } else { format!(" WHERE v > {}", most - 300 - pick(200)) };
+                    conn.execute_batch(&format!("DROP TABLE spare; DELETE FROM {TABLE}{gone};")).unwrap();
+                }
+            }
+            drop(conn);
+            let mut bytes = std::fs::read(&path).unwrap();
+            for (root, was) in &firsts {
+                bytes[(root - 1) as usize * 512..][..512].copy_from_slice(was);
+            }
+            let others = if course == 0 { 1 + pick(3) } else { pick(2) };
+            for _ in 0..others {
+                let (was, own, other) = &before[pick(before.len() as u64) as usize];
+                let of = if pick(3) == 0 { own } else { other };
+                let mut of = of.clone();
+                of.sort_unstable();
+                // The first of a table more often than any other.
+                let page = if pick(2) == 0 { of[0] } else { of[pick(of.len() as u64) as usize] };
+                let at = (page - 1) as usize * 512;
+                bytes[at..at + 512].copy_from_slice(&was[at..at + 512]);
+            }
+            if pick(3) == 0 {
+                let other = &before.last().unwrap().2;
+                let at = (other[pick(other.len() as u64) as usize] - 1) as usize * 512;
+                bytes[at..at + 512].fill(0);
+            }
+            std::fs::write(&path, &bytes).unwrap();
+
+            let conn = Connection::open(&path).unwrap();
+            conn.query_row("PRAGMA secure_delete = OFF", [], |_| Ok(())).unwrap();
+            let listed = |table: &str| -> Option<HashSet<i64>> { conn.prepare("SELECT pageno FROM dbstat WHERE name = ?1").unwrap().query_map([table], |row| row.get(0)).unwrap().collect::<Result<_, _>>().ok() };
+            let (own, other, free) = (listed(TABLE), listed(ASIDE_TABLE), free_pages(&path));
+            let both = own.as_ref().zip(other.as_ref()).is_some_and(|(own, other)| !own.is_disjoint(other));
+            if let Err(why) = theirs_alone(&conn, &[TABLE]) {
+                refused += 1;
+                // By that proof alone: all that is looked at before it held.
+                refused_free += usize::from(why.to_string().contains("may be free") && both && own.zip(free).is_some_and(|(own, free)| !own.is_disjoint(&free)));
+                continue;
+            }
+            let free = free.unwrap_or_else(|| panic!("seed {seed}: nothing is proven where the list of free pages does not read"));
+            past_both += usize::from(both);
+            let own = own.unwrap();
+            assert!(own.is_disjoint(&free), "seed {seed}: none is free");
+            // An old page may have come back over one of the history's too: what
+            // is left of it is then to be as it was, whatever reads of it.
+            let history = || conn.prepare("SELECT v || d FROM events ORDER BY v").unwrap().query_map([], |row| row.get(0)).unwrap().map(|row| row.map_err(|err| err.to_string())).collect::<Vec<Result<String, String>>>();
+            let checked = || -> String { conn.query_row("PRAGMA integrity_check('events')", [], |row| row.get(0)).unwrap() };
+            let (was, said) = (history(), checked());
+            assert!(listed("events").map_or(said != "ok", |events| own.is_disjoint(&events)), "seed {seed}: none is the history's");
+            conn.execute_batch(&format!("DROP TABLE {TABLE};")).unwrap_or_else(|err| panic!("seed {seed}: {err}"));
+            assert!(history() == was && checked() == said, "seed {seed}: the history is as it was");
+            if said != "ok" {
+                harmed += 1;
+                continue;
+            }
+            conn.execute_batch("WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 1500) INSERT INTO events (d) SELECT printf('%.90c', 'f') || v FROM n;").unwrap_or_else(|err| panic!("seed {seed}: {err}"));
+            let now = history();
+            assert!(now.starts_with(&was) && now.len() == was.len() + 1500 && now.iter().all(Result::is_ok), "seed {seed}: all of it is kept");
+            assert_eq!(checked(), "ok", "seed {seed}");
+            if both {
+                assert!(theirs_alone(&conn, &[ASIDE_TABLE]).is_err(), "seed {seed}: its pages are the history's by now, or free");
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+        println!("{seeds} seeds: {past_both} let go of past a table set aside, {refused} refused, {refused_free} of them only since a page both name is free, {harmed} with a history harmed already");
+        assert!(past_both as u64 > seeds / 20 && refused_free as u64 > seeds / 60, "the premise: {past_both} past both, {refused_free} refused only for a free page, {refused} in all");
+    }
+
+    /// The whole file is checked once for as many rounds as are left, and
+    /// again only after one is let go of.
+    #[test]
+    fn rounds_that_are_left_are_told_by_one_check_of_the_file() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Held to by another table, which SQLite refuses to drop.
+        conn.execute_batch("PRAGMA foreign_keys = ON; CREATE TABLE holds (id INTEGER REFERENCES curated_aside_3_a (id));").unwrap();
+        conn.execute_batch(&(1..=5).map(|n| format!("CREATE TABLE curated_aside_{n}_a (id INTEGER PRIMARY KEY);")).collect::<String>()).unwrap();
+        conn.execute_batch("INSERT INTO curated_aside_3_a VALUES (1); INSERT INTO holds VALUES (1);").unwrap();
+        let checks = |conn: &Connection| {
+            let before = CHECKS.with(std::cell::Cell::get);
+            drop_aside(conn);
+            CHECKS.with(std::cell::Cell::get) - before
+        };
+        assert_eq!(checks(&conn), 5, "each may have changed it");
+        assert_eq!(aside_rounds(&conn).unwrap(), [["curated_aside_3_a"]]);
+
+        // Rounds whose pages are free ones, so none is let go of.
+        let path = scratch_record("rounds");
+        let conn = Connection::open(&path).unwrap();
+        conn.query_row("PRAGMA secure_delete = OFF", [], |_| Ok(())).unwrap();
+        const ROWS: &str = "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 200) INSERT INTO";
+        conn.execute_batch(&(1..=4).map(|n| format!("CREATE TABLE curated_aside_{n}_a (id INTEGER PRIMARY KEY, d); {ROWS} curated_aside_{n}_a SELECT v, printf('%.200c', 'a') FROM n;")).collect::<String>()).unwrap();
+        let was = std::fs::read(&path).unwrap();
+        let roots: Vec<usize> = (1..=4).map(|n| conn.query_row(&format!("SELECT rootpage FROM sqlite_master WHERE name = 'curated_aside_{n}_a'"), [], |row| row.get::<_, i64>(0)).unwrap() as usize).collect();
+        conn.execute_batch("CREATE TABLE kept (id); DELETE FROM curated_aside_1_a; DELETE FROM curated_aside_2_a; DELETE FROM curated_aside_4_a;").unwrap();
+        drop(conn);
+        let mut bytes = std::fs::read(&path).unwrap();
+        for n in [0, 1, 3] {
+            let at = (roots[n] - 1) * 4096;
+            bytes[at..at + 4096].copy_from_slice(&was[at..at + 4096]);
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(checks(&conn), 2, "once for the first three, and once after the third is let go of");
+        assert_eq!(aside_rounds(&conn).unwrap().concat(), ["curated_aside_1_a", "curated_aside_2_a", "curated_aside_4_a"]);
+        assert_eq!(checks(&conn), 1);
+
+        // Another connection's writes are seen between them.
+        let mut checked = Checked::default();
+        assert_eq!(checked.said(&conn).unwrap().lines().filter(|line| line.contains("never used")).count(), 0);
+        let before = CHECKS.with(std::cell::Cell::get);
+        checked.said(&conn).unwrap();
+        assert_eq!(CHECKS.with(std::cell::Cell::get), before);
+        Connection::open(&path).unwrap().execute_batch("INSERT INTO kept VALUES (1)").unwrap();
+        checked.said(&conn).unwrap();
+        assert_eq!(CHECKS.with(std::cell::Cell::get), before + 1);
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -3358,6 +4619,21 @@ mod tests {
         }
     }
 
+    /// A search gives as many as it is asked for, however many that is: a
+    /// caller that leaves some out reads on for more by asking for more.
+    #[test]
+    fn a_search_gives_as_many_as_it_is_asked_for() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(CURATED).unwrap();
+        for n in 1..=700i64 {
+            conn.execute("INSERT INTO curated_doc (fts, doc_id, kind, row_id, audience, at, title) VALUES (?1, 'rule:' || ?1, 'rule', ?1, 'workspace', ?1, 'Plover')", [n]).unwrap();
+            conn.execute("INSERT INTO curated_fts (rowid, title, heading, body, alias) VALUES (?1, 'Plover', '', 'plover', '')", [n]).unwrap();
+        }
+        let reach = CuratedReach { workspace: true, ..CuratedReach::default() };
+        let found = |limit: u32| search(&conn, &reach, &["plover".to_owned()], &["rule"], None, None, limit).unwrap().hits.len();
+        assert_eq!([found(5), found(650), found(5_000), found(u32::MAX)], [5, 650, 700, 700]);
+    }
+
     #[test]
     fn a_chain_stops_at_the_last_document_its_reader_reaches_and_never_goes_round() {
         let conn = Connection::open_in_memory().unwrap();
@@ -3385,7 +4661,7 @@ mod tests {
         let only_p = CuratedReach { projects: vec![(p.clone(), 0)], thread_role: Some(None), ..CuratedReach::default() };
         let heads = |reach: &CuratedReach, ids: &[&str]| -> Vec<(String, String)> {
             let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
-            let mut got: Vec<(String, String)> = superseded_for(&conn, reach, &ids, &[]).unwrap().into_iter().map(|s| (s.doc_id, s.by)).collect();
+            let mut got: Vec<(String, String)> = superseded_for(&conn, reach, &ids, &[], &mut |_| Ok(true)).unwrap().into_iter().map(|s| (s.doc_id, s.by)).collect();
             got.sort();
             got
         };
@@ -3395,8 +4671,13 @@ mod tests {
         let both = CuratedReach { projects: vec![(p.clone(), 0), (q, 0)], thread_role: Some(None), ..CuratedReach::default() };
         assert_eq!(heads(&both, &["wiki:h", "wiki:d"]), [pair("wiki:d", "wiki:e"), pair("wiki:h", "wiki:j")]);
         // By its page: the same.
-        let by_page = superseded_for(&conn, &only_p, &[], &[(p, "h".into())]).unwrap();
+        let by_page = superseded_for(&conn, &only_p, &[], &[(p, "h".into())], &mut |_| Ok(true)).unwrap();
         assert_eq!(by_page.iter().map(|s| s.by.as_str()).collect::<Vec<_>>(), ["wiki:i"]);
+        // One its reader does not see ends the chain before it, though what
+        // comes after is in reach.
+        let but = |unseen: &'static str| -> Vec<String> { superseded_for(&conn, &both, &["wiki:h".into()], &[], &mut |id| Ok(id != unseen)).unwrap().into_iter().map(|s| s.by).collect() };
+        assert_eq!(but("wiki:j"), ["wiki:i"]);
+        assert!(but("wiki:i").is_empty());
     }
 
     #[test]
@@ -3621,12 +4902,12 @@ mod tests {
             };
             let query = match_query(&["read-only audit handoff discipline", "1 left edge-api", "plover"][draw(3)].split(' ').map(str::to_owned).collect::<Vec<_>>()).unwrap();
             let (after, before) = [(i64::MIN, i64::MAX), (30, i64::MAX), (i64::MIN, 70), (30, 70)][draw(4)];
-            let most = [3, 18, 600][draw(3)];
+            let (most, past) = [(3, 0), (18, 0), (600, 0), (18, 5)][draw(4)];
             let kinds = serde_json::to_string(&kinds).unwrap();
             let rows = |sql: &str| -> Vec<Vec<rusqlite::types::Value>> {
                 let mut stmt = conn.prepare_cached(sql).unwrap();
                 let wide = stmt.column_count();
-                stmt.query_map(params![query, kinds, after, before, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, most, p.owner, p.circle, p.walled], |row| (0..wide).map(|n| row.get(n)).collect())
+                stmt.query_map(params![query, kinds, after, before, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, most, p.owner, p.circle, p.walled, past], |row| (0..wide).map(|n| row.get(n)).collect())
                     .unwrap()
                     .collect::<Result<_, _>>()
                     .unwrap()

@@ -2458,7 +2458,7 @@
           "type": "array",
           "maxItems": 8,
           "uniqueItems": true,
-          "description": "For `mode: cli` alone: helper programs a call from elsewhere may run besides its own (`[\"node\"]`: `posthog-cli api` runs Node as a child), each a bare name found on the hosting node's `PATH` as the program is (the file, its `#!` interpreter and loader, the folder it was installed in; never a shared `bin` whole). `pill-printenv` is Pill's own, found beside `pill-node` alone: name it with a seed template's `{{secret_env_helper}}`. Never a shell, a launcher (`env`, `sudo`, `xargs`), a remote shell, a network client, version control, a container or database shell, the desktop's opener, a package manager or the Keychain's tool. Names match in any case, with or without a version suffix (`bash5.2`) or `.exe` or `.com` after one (`bash5.exe`, `bash5.com`), as the node checks them again; never a name holding `..`.",
+          "description": "For `mode: cli` alone: helper programs a call from elsewhere may run besides its own (`[\"node\"]`: a Node-based CLI runs Node as a child), each a bare name found on the hosting node's `PATH` as the program is (the file, its `#!` interpreter and loader, the folder it was installed in; never a shared `bin` whole). `pill-printenv` is Pill's own, found beside `pill-node` alone: name it with a seed template's `{{secret_env_helper}}`. Never a shell, a launcher (`env`, `sudo`, `xargs`), a remote shell, a network client, version control, a container or database shell, the desktop's opener, a package manager or the Keychain's tool. Names match in any case, with or without a version suffix (`bash5.2`) or `.exe` or `.com` after one (`bash5.exe`, `bash5.com`), as the node checks them again; never a name holding `..`.",
           "items": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$",
@@ -3172,6 +3172,7 @@
           "seed_files",
           "arg_bindings",
           "secret_config_file",
+          "pinned_config_file",
           "isolate_home"
         ]
       },
@@ -3463,6 +3464,40 @@
             "entries"
           ]
         },
+        "pinned_config_file": {
+          "type": "object",
+          "description": "A config file of the manifest's own fixed text the hosting machine writes for each run alone, its path put after `flag` (Conftest: `conftest --config-file <file>`), for a tool that otherwise reads the config of the folder it runs in, where a repository's own could make it fetch and run something. `config.<extension>`, `0600`, in a `0700` folder made for that run, made new and never through a link, and removed when it ends. Nothing in it is filled in, so it needs no secret; never put one in it. `flag` is held as `secret_config_file`'s is: in `runtime.blocked_flags` for every subcommand and level, and no other word the manifest passes. A short spelling of it (`-c`) needs its own `runtime.blocked_flags` entry. Only for a `cli`, never `stdio_mcp` or `remote_mcp`, and never beside `secret_config_file`. Only for an audited built-in Pill ships (`built_in`, not `custom`): approving a plugin of your own does not show this text. Needs a node that says `integration_pinned_config_file`.",
+          "propertyNames": {
+            "enum": [
+              "flag",
+              "extension",
+              "content"
+            ]
+          },
+          "properties": {
+            "flag": {
+              "type": "string",
+              "pattern": "^(--[A-Za-z0-9][A-Za-z0-9-]{0,63}|-[A-Za-z0-9])=?$",
+              "description": "The flag its path follows: `--config-file`, or `--config-file=` to join the path to it."
+            },
+            "extension": {
+              "type": "string",
+              "pattern": "^[a-z0-9]{1,16}$",
+              "description": "The file's extension (`toml`), which many tools choose their reader by."
+            },
+            "content": {
+              "type": "string",
+              "maxLength": 65536,
+              "pattern": "^[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F-\\u009F]*$",
+              "default": "",
+              "description": "The file's whole text, at most 64 KiB, written as it is. Left out, the file is empty."
+            }
+          },
+          "required": [
+            "flag",
+            "extension"
+          ]
+        },
         "isolate_home": {
           "type": "boolean",
           "default": false,
@@ -3515,6 +3550,14 @@
             },
             "required": [
               "config_dir_flag"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "secret_config_file",
+              "pinned_config_file"
             ]
           }
         }
@@ -8163,6 +8206,12 @@
                   "network_cidrs": false
                 }
               },
+              "profiles": {
+                "type": "object",
+                "properties": {
+                  "pinned_config_file": false
+                }
+              },
               "runtime": {
                 "type": "object",
                 "properties": {
@@ -8781,7 +8830,8 @@
               "profiles": {
                 "type": "object",
                 "properties": {
-                  "secret_config_file": false
+                  "secret_config_file": false,
+                  "pinned_config_file": false
                 }
               }
             }
@@ -9493,7 +9543,9 @@
           "create",
           "endpoint",
           "resume",
-          "closed_inbound"
+          "closed_inbound",
+          "bind_all_interfaces",
+          "endpoint_revoke"
         ]
       },
       "properties": {
@@ -9533,7 +9585,8 @@
               "gpu",
               "os",
               "job",
-              "ephemeral"
+              "ephemeral",
+              "endpoint_port"
             ]
           }
         },
@@ -9549,6 +9602,16 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,63}$",
           "description": "Its most closed inbound mode, in its own words. `create` must take `inbound`."
+        },
+        "bind_all_interfaces": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.2: its edge reaches a sandbox's server only when it listens on every interface (`0.0.0.0`), never on loopback alone."
+        },
+        "endpoint_revoke": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.4: it takes `endpoint-revoke`, which ends the links to one port early."
         }
       },
       "allOf": [

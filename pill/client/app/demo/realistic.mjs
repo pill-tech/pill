@@ -439,7 +439,7 @@ export function seedRealistic({ cmd, made, rows, owner = null, place = null }) {
   }
 
   // ------------------------------------------------------------------ Views and pinned Deliverables (Sidebar Pages S4)
-  // Past the sidebar's cap in Cobalt (so `All views (N)` shows), and on Home. Kept apart from `refused`: a View's
+  // Seven rows in Cobalt, all on its sidebar, and four on Home. Kept apart from `refused`: a View's
   // publish is smoke checked, and a hub that cannot even run the static check says so here without failing the seed.
   out.views = seedRealisticViews({ cmd, rows, project: cobalt });
 
@@ -456,7 +456,7 @@ export function viewPage(title, lines) {
   return `<main class="u-page"><ul class="u-list">${items}</ul></main><script>pill.ready();</script>`;
 }
 
-/** Views on Cobalt's sidebar (more than its five rows) and on Home's, each `[slug, title, icon, lines]`. */
+/** Views on Cobalt's sidebar (six, and a pinned Deliverable) and on Home's, each `[slug, title, icon, lines]`. */
 export const VIEWS = {
   cobalt: [
     ["release-board", "Release board", "kanban", [["Ready", "4"], ["In review", "2"], ["Blocked", "1"]]],
@@ -479,7 +479,7 @@ export const VIEWS = {
 };
 
 /**
- * The realistic Views: Cobalt's six and a pinned Deliverable (seven rows: five drawn, then `All views (7)`), Home's
+ * The realistic Views: Cobalt's six and a pinned Deliverable (seven rows, all drawn), Home's
  * three and a pinned Deliverable. Keeps what is there, by slug. Returns what it made and what the hub refused.
  */
 export function seedRealisticViews({ cmd, rows, project }) {

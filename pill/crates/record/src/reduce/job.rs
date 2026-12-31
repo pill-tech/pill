@@ -958,7 +958,8 @@ fn check_place(ctx: &Ctx, a: &JobStart, thread: &Thread, target: Option<&ExecTar
 /// the thread it runs for is a contact's conversation, and neither only
 /// reads; the job makes a sandbox of its own and lets it be destroyed once
 /// it ends, or keeps it bounded (`ttl_s` of eight hours at most, on
-/// providers each known to end it then, [`kept_unbounded`]: one kept with
+/// providers each known to end it then, or made by the hub for a screen it
+/// goes with, [`kept_unbounded`]: one kept with
 /// none runs on, and bills, until someone destroys it); or it runs in a
 /// sandbox a job kept that the caller owns ([`owns_kept_sandbox`]), never
 /// one of another thread's or project's; the folder it sends, and the one
@@ -1216,13 +1217,21 @@ pub(crate) fn may_run_in(ctx: &Ctx, row: &Thread, provider: &SandboxProviderId) 
 /// unbounded. `reaching`: its thread's work, so a provider whose reach
 /// leaves it out, which the job never runs on, never makes it asked. No
 /// provider is named, and one out of reach reads as one that is not there.
+///
+/// One the hub makes for a screen and destroys with it
+/// ([`pill_proto::Shown::ForScreen`]) needs its time to live alone, on a
+/// built-in provider whose sandboxes have screens: that provider's stopping
+/// it then, its files kept, is only for a hub that was not there to destroy
+/// it. A custom plugin's is asked all the same.
 fn kept_unbounded(ctx: &Ctx, sandbox: &JobSandbox, reaching: &Reaching) -> R<Option<&'static str>> {
     if !sandbox.ttl_s.is_some_and(|ttl| (1..=pill_proto::sandbox_jobs::SANDBOX_TTL_MOST_S).contains(&ttl)) {
         return Ok(Some("keeping a sandbox without a bounded ttl_s requires approval"));
     }
     let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+    let for_screen = ctx.shown == pill_proto::Shown::ForScreen;
+    let ends = |p: &SandboxProvider| p.sets_ttl() || (for_screen && p.kind == pill_proto::SandboxKind::Integrated && p.effective_capabilities().screen);
     Ok(match pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, Some(reaching)) {
-        Ok(found) if !found.is_empty() && found.iter().all(|p| p.sets_ttl()) => None,
+        Ok(found) if !found.is_empty() && found.iter().all(|p| ends(p)) => None,
         Ok(_) => Some("keeping a sandbox requires approval because an eligible sandbox provider does not enforce automatic ttl_s expiry"),
         Err(_) => Some("keeping a sandbox requires approval"),
     })
@@ -1242,6 +1251,11 @@ fn kept_sandbox_jobs(ctx: &Ctx, sandbox: &JobSandbox, id: &str) -> R<Vec<Job>> {
 
 /// The jobs whose kept sandbox is `?`, as a condition `ctx::list` reads.
 pub(crate) const KEPT_SANDBOX: &str = "json_extract(body, '$.sandbox_id') = ?";
+
+/// The jobs that made a screen's sandbox for the hub ([`Job::for_screen`]),
+/// not said destroyed: read through the index on the sandboxes kept, never
+/// every job.
+pub(crate) const KEPT_FOR_SCREENS: &str = "json_extract(body, '$.sandbox_id') > '' AND json_extract(body, '$.for_screen') = 1 AND json_extract(body, '$.sandbox_destroyed') IS NOT 1";
 
 /// Whether `caller` owns the sandbox `id` a job kept, to run in it again
 /// unasked: a job of its own made and kept it, or, as its project's Hive,
@@ -1763,36 +1777,17 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
     let folder_out = folder_out(ctx, a, &thread, caller.as_ref(), approved.as_ref())?;
     let notify_on_end = a.notify_on_end.unwrap_or(caller.is_some() || approved.is_some());
     let notify_thread = notify_on_end.then(|| asker.or(caller).unwrap_or_else(|| thread.id.clone()));
-    let place = a.place.clone().or_else(|| thread.pinned_place.clone()).or_else(|| thread.place.clone());
-    // The machine it runs on when that is not the thread's own, and the
-    // folder it runs in when named: read once, for a retry and the job.
+    let place = kept_place(a, &thread);
+    // The machine it runs on when that is not the thread's own.
     let node = remote.as_ref().map(|n| n.id.clone());
-    let folder = a.folder.as_deref().map(str::trim).map(str::to_owned);
-    // A thread's blind retry of the job it just started (its call timed
-    // out while the record kept it): the job, still queued or running,
-    // comes back, and nothing is written or told again.
-    if a.id.is_none() && minted.is_none() && approved.is_none() && matches!(ctx.actor, Actor::Thread { .. }) {
-        let same = |job: &Job| {
-            matches!(job.state, JobState::Queued | JobState::Running)
-                // One its own thread stopped is ending: started again, it
-                // is a new run, never the dying one (its stop wakes nobody).
-                && !job.self_stopped
-                && job.by.as_ref() == Some(&ctx.actor)
-                && job.thread == thread.id
-                && job.command == command
-                && job.place == place
-                // As it is kept: a kept sandbox named with no provider is
-                // pinned to the one it resolves to above.
-                && job.sandbox == sandbox
-                && job.node == node
-                && job.folder == folder
-                && job.secrets == a.secrets
-                && job.secret_ask == a.secret_ask
-                && job.notify_on_end == notify_on_end
-                && job.notify_thread == notify_thread
-                && job.from_routine == from_routine
-        };
-        if let Some(job) = recent_jobs(ctx, &thread.id)?.into_iter().find(same) {
+    let folder = kept_folder(a);
+    // The hub's own word as it starts one, never read from what was sent; one
+    // a yes starts later was asked for, and is the member's to have kept.
+    let for_screen = ctx.shown == pill_proto::Shown::ForScreen && approved.is_none() && sandbox.as_ref().is_some_and(|s| s.keep);
+    // A thread's blind retry of the job it just started: that job comes
+    // back, and nothing is written or told again.
+    if minted.is_none() && approved.is_none() {
+        if let Some(job) = blind_retry_match(ctx, a, &thread, node.as_ref(), sandbox.as_ref(), from_routine.as_ref(), for_screen)? {
             return Ok(created(&job));
         }
     }
@@ -1855,6 +1850,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         sandbox_id: None,
         sandbox_destroyed: false,
         sandbox_destroying: None,
+        for_screen,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
         directed_by,
@@ -1912,6 +1908,59 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
 /// The field of a `job.asked` naming the thread on whose turn a job was
 /// started as the member ([`taken_for`]).
 const TURN_OF: &str = "turn_of";
+
+/// The place a job of `thread`'s is kept with: the one it names, else the
+/// one its thread is pinned to, else at.
+fn kept_place(a: &JobStart, thread: &Thread) -> Option<PlaceId> {
+    a.place.clone().or_else(|| thread.pinned_place.clone()).or_else(|| thread.place.clone())
+}
+
+/// The folder a job is kept with, when it names one.
+fn kept_folder(a: &JobStart) -> Option<String> {
+    a.folder.as_deref().map(str::trim).map(str::to_owned)
+}
+
+/// The job a thread's `job_start` is a blind retry of (its call timed out
+/// while the record kept the job): the very same one the calling thread
+/// itself started within `THREAD_RETRY_DEDUP_WINDOW_MS`, still queued or
+/// running. It only reads: it starts, asks and allows nothing, so whoever
+/// calls it has weighed every wall first ([`check_as`]). None for anyone
+/// but a thread, and for a job given an id. `node`, `sandbox`,
+/// `from_routine` and `for_screen` are what the job would be kept with: the
+/// machine a remote command runs on, a kept sandbox pinned to its provider,
+/// the routine whose run starts it, and whether the hub makes it for a
+/// screen.
+pub(super) fn blind_retry_match(ctx: &Ctx, a: &JobStart, thread: &Thread, node: Option<&NodeId>, sandbox: Option<&JobSandbox>, from_routine: Option<&RoutineId>, for_screen: bool) -> R<Option<Job>> {
+    let Actor::Thread { thread: caller } = &ctx.actor else { return Ok(None) };
+    if a.id.is_some() {
+        return Ok(None);
+    }
+    let command = a.command.trim();
+    let (place, folder) = (kept_place(a, thread), kept_folder(a));
+    // A thread's own job wakes its caller, unless it says not to.
+    let notify_on_end = a.notify_on_end.unwrap_or(true);
+    let notify_thread = notify_on_end.then_some(caller);
+    let same = |job: &Job| {
+        matches!(job.state, JobState::Queued | JobState::Running)
+            // One its own thread stopped is ending: started again, it is a
+            // new run, never the dying one (its stop wakes nobody).
+            && !job.self_stopped
+            && job.by.as_ref() == Some(&ctx.actor)
+            && job.thread == thread.id
+            && job.command == command
+            && job.place == place
+            && job.sandbox.as_ref() == sandbox
+            && job.node.as_ref() == node
+            && job.folder == folder
+            && job.secrets == a.secrets
+            && job.secret_ask == a.secret_ask
+            && job.notify_on_end == notify_on_end
+            && job.notify_thread.as_ref() == notify_thread
+            && job.from_routine.as_ref() == from_routine
+            && job.for_screen == for_screen
+    };
+    Ok(recent_jobs(ctx, &thread.id)?.into_iter().find(same))
+}
 
 /// How long after a thread starts a job the very same job started again
 /// by it is taken for a retry of the first: twice the 30 s a call waits
@@ -2317,11 +2366,11 @@ pub(crate) fn sandbox_jobs_active_in(conn: &rusqlite::Connection, provider: &San
 }
 
 /// Whether `job` runs on `provider`: placed there, or, still queued and
-/// placed nowhere, naming it or none.
+/// placed nowhere, one it may run on as asked ([`JobSandbox::allows_provider`]).
 pub(crate) fn job_on_provider(job: &Job, provider: &SandboxProviderId) -> bool {
     match &job.placement {
         Some(p) => &p.provider == provider,
-        None => job.sandbox.as_ref().is_none_or(|s| s.provider.as_ref().is_none_or(|named| named == provider)),
+        None => job.sandbox.as_ref().is_none_or(|s| s.allows_provider(provider)),
     }
 }
 
@@ -2645,7 +2694,7 @@ mod tests {
 
         let (mut store, thread) = store_with_thread("/srv/work/app", &[]);
         let pull_to = |to: Option<&str>| JobSandbox { pull: Some(JobPull { paths: vec!["dist".into()], to: to.map(str::to_owned) }), ..JobSandbox::default() };
-        let job = |sandbox: &JobSandbox| JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
+        let job = |sandbox: &JobSandbox| JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None, if_allowed: false };
         store
             .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
                 let mut row: Thread = ctx.need(thread.as_str()).unwrap();
@@ -2714,7 +2763,7 @@ mod tests {
         let missing = SandboxProviderId::parse("sbx_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
         let why = |store: &mut SqliteStore, provider: Option<&SandboxProviderId>, ttl_s: Option<u32>| {
             let sandbox = JobSandbox { keep: true, ttl_s, provider: provider.cloned(), ..JobSandbox::default() };
-            let job = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
+            let job = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None, if_allowed: false };
             store
                 .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
                     let row: Thread = ctx.need(thread.as_str())?;
@@ -2729,6 +2778,33 @@ mod tests {
         }
         assert_eq!(why(&mut store, None, Some(10_800)), None, "boat.dev alone may run it");
         assert_eq!(why(&mut store, Some(&lab), Some(10_800)).as_deref(), Some("keeping a sandbox requires approval because an eligible sandbox provider does not enforce automatic ttl_s expiry"));
+        // One the hub makes for a screen, at a built-in provider that has
+        // them, is not asked for that alone. The same words of a thread's own
+        // are; so is one with no time to live, one at a custom plugin
+        // whatever it says of itself, and one at a provider with no screens.
+        said(&mut store, named(serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "integrated", "plugin": "instabox.sh", "credential": "insta-api-key" } })));
+        said(&mut store, named(serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "integrated", "plugin": "morph.so", "credential": "morph-api-key" } })));
+        said(&mut store, named(serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "custom", "plugin": "/opt/screens", "name": "Screens", "fields": {}, "capabilities": { "endpoint": true, "resume": true, "screen": true } } })));
+        let added = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+        let id_of = |name: &str| added.iter().find(|p| p.plugin == name).unwrap().id.clone();
+        for (name, ttl_s, shown, asked) in [
+            ("instabox.sh", Some(4_500), pill_proto::Shown::ForScreen, false),
+            ("instabox.sh", Some(4_500), pill_proto::Shown::Unsaid, true),
+            ("instabox.sh", None, pill_proto::Shown::ForScreen, true),
+            ("morph.so", Some(4_500), pill_proto::Shown::ForScreen, true),
+            ("/opt/screens", Some(4_500), pill_proto::Shown::ForScreen, true),
+        ] {
+            let sandbox = JobSandbox { keep: true, ttl_s, upload: false, provider: Some(id_of(name)), ..JobSandbox::default() };
+            let job = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: ": make a cloud sandbox for a screen, call 1".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None, if_allowed: false };
+            let why = store
+                .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                    ctx.shown = shown.clone();
+                    let row: Thread = ctx.need(thread.as_str())?;
+                    sandbox_unasked_reason(ctx, &row, &job, &sandbox)
+                })
+                .unwrap();
+            assert_eq!(why.is_some(), asked, "{name} {ttl_s:?} {shown:?}: {why:?}");
+        }
         let only = Reach { projects: ProjectReach::Only { projects: vec![project.id.parse().unwrap()] }, ..Reach::nowhere() };
         said(&mut store, Command::ReachSet(ReachSet { target: ReachTarget::SandboxProvider { provider: lab.clone() }, reach: Some(only), force: true, inherit: false }));
         for provider in [&lab, &missing] {
@@ -2876,7 +2952,7 @@ mod tests {
         };
         apply(&mut store, member.clone(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
         let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.remove(0).id;
-        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false };
         let Output::Created { row } = apply(&mut store, member.clone(), Command::JobStart(start)) else { panic!("no job was made") };
         let kept = JobStateSet {
             job: JobId::parse(&row.id).unwrap(),
@@ -2907,6 +2983,31 @@ mod tests {
         assert_eq!(first(&mut store, JobSandbox::default()), "Runs in a new sandbox");
     }
 
+    /// A job held to its `providers`, placed nowhere yet, may be on any of
+    /// those and no other; once placed, it is on that one alone.
+    #[test]
+    fn a_sandbox_job_held_to_its_providers_is_on_no_other() {
+        use super::job_on_provider;
+        use pill_proto::command::{JobStart, SandboxProviderAdd};
+        use pill_proto::sandbox_jobs::{JobPlacement, PlacementReason};
+        let (mut store, thread, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let member = Actor::Member { member: owner };
+        for (n, name) in ["One", "Two", "Three"].into_iter().enumerate() {
+            let add = SandboxProviderAdd { kind: SandboxKind::Custom, plugin: format!("/opt/lab-{n}"), name: Some(name.into()), credential: None, fields: Some(SandboxFields::default()), key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None };
+            store.apply(&Envelope::new(format!("p{n}"), member.clone(), Command::SandboxProviderAdd(add)), 1_000).unwrap();
+        }
+        let [one, two, three] = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().map(|p| p.id).collect::<Vec<_>>().try_into().unwrap();
+        let sandbox = JobSandbox { providers: Some(vec![three.clone(), one.clone()]), ..JobSandbox::default() };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread, command: "cargo test".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false };
+        let Output::Created { row } = store.apply(&Envelope::new(String::from("j1"), member, Command::JobStart(start)), 1_000).unwrap().output else { panic!("no job was made") };
+        let mut job = store.find::<Job>(&row.id).unwrap().unwrap();
+        assert!(job.placement.is_none(), "{job:?}");
+        let on = |job: &Job| [&one, &two, &three].map(|id| job_on_provider(job, id));
+        assert_eq!(on(&job), [true, false, true]);
+        job.placement = Some(JobPlacement { provider: three.clone(), reason: PlacementReason::Primary });
+        assert_eq!(on(&job), [false, false, true]);
+    }
+
     /// `node` and a top-level `folder` beside `sandbox` are refused, each
     /// combination saying what to do with what was sent, and nothing is
     /// moved for the caller; a folder inside `sandbox`, and either of the
@@ -2935,6 +3036,7 @@ mod tests {
             notify_on_end: None,
             node: node.then(|| studio.clone()),
             folder: folder.map(str::to_owned),
+            if_allowed: false,
         };
         let bare = || Some(JobSandbox::default());
         let sending = || Some(JobSandbox { folder: Some("/srv/work/app".into()), ..JobSandbox::default() });
@@ -2981,7 +3083,7 @@ mod tests {
         let add = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None };
         store.apply(&Envelope::new(String::from("p1"), member.clone(), Command::SandboxProviderAdd(add)), 1_000).unwrap();
         let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.remove(0).id;
-        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false };
         let applied = store.apply(&Envelope::new(String::from("j1"), member, Command::JobStart(start)), 1_000).unwrap();
         let Output::Created { row } = applied.output else { panic!("{:?}", applied.output) };
         let job = JobId::parse(&row.id).unwrap();
@@ -3046,7 +3148,7 @@ mod tests {
         apply(&mut store, member.clone(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
         let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.remove(0).id;
         for keep in [true, false] {
-            let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep, ttl_s: keep.then_some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+            let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test".into(), place: None, sandbox: Some(JobSandbox { keep, ttl_s: keep.then_some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false };
             let Output::Created { row } = apply(&mut store, member.clone(), Command::JobStart(start)) else { panic!("no job was made") };
             let job = JobId::parse(&row.id).unwrap();
             apply(&mut store, member.clone(), Command::JobStop(OnJob { job: job.clone() }));

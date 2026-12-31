@@ -143,7 +143,18 @@ The second `tips` entry and `setup_note` tell members this. The safety notes car
 - "On `task_failed`, relay the categorized `title` and `hint` rather than retrying blindly" (`skills/runway-media/SKILL.md`), since every retry is a new paid generation.
 - "Do not turn a simple generation into a multi-step workflow" (`commands/runway.md`): `create_workflow` and `save_workflow_version` write to the member's Runway account, and `run_workflow` can fan out paid generations.
 
-It is guidance, not a fence: Pill adds no limit of its own.
+Those notes are guidance; the render gate is a fence. Before a `tools/call` leaves the hub, `mcp_proxy.rs` asks `media_render::mcp_direct_check`: a tool that spends credits (`generate_*`, `edit_video`, `upscale_*`, `analyze_video`, `analyze_audio`, `analyze_image`, `run_workflow`, `create_ad`, `message_agent_run`, `answer_agent_run` and the others in `METERED_RUNWAY`) is refused, nothing sent, unless its own thread has a Runway render of the tool's kind `queued` or `running` (`media_render_start`); one still `awaiting_approval` opens nothing. `estimate_cost`, reads, uploads, workflow edits and `cancel_agent_run` stay open. So does `create_character`: no credit cost is stated for it.
+
+Runway's own files (`runwayml/runway-mcp-plugin`, read 2026-12-31) say the `analyze_*` tools "use credits" (`commands/runway.md`), and that an ad run "uses credits from the start, for its messages as well as its generations", with a reply able to approve "a plan, a generation or more spending" (`skills/runway-ads/SKILL.md`).
+
+The refusal names the price each tool has, to pass as `live_quote`: `estimate_cost` for `generate_image` and `generate_video`, the only two it prices (`commands/runway.md`); `validate_workflow_graph` with `estimate_cost: true` for `run_workflow` (`skills/runway-workflows/SKILL.md`); the credits stated in the tool's own description for the rest. `media_render_estimate` prices only images and video by the second itself; any other operation, or a model it does not list, waits for the owner's Approve unless `live_quote` gives its credits.
+
+- **By kind.** An image render opens `generate_image`; a video render, `generate_video`; a video upscale, `upscale_video`; a sound effect's, `generate_sound_effect`. Every other metered tool has no price in the catalog (`localize_ad`, `swap_character`, `generate_multishot_video`, `edit_video`, `upscale_image`, `run_workflow`, `create_ad`, `message_agent_run` and the rest), so only a render whose `operation` is that tool's own name opens it, once quoted or approved as that.
+- **Tools added since.** A tool not named in `METERED_RUNWAY`, not marked read-only and named as the metered ones are (`generate_`, `analyze_`, `upscale_`, `edit_`, `expand_`, `localize_`, `enhance_`, `convert_`, `separate_`, `stitch_`, `swap_`, `translate_`, `remove_`) is held the same, opened by a render of its own name. It, and any other write this page does not list, is named once in the hub's log.
+- **`approved: true`** passes on the owner's yes only in a thread the owner started. In any other (a routine's, the hub's, one another thread started) a render over the threshold waits for the Approve on its card.
+- **Views** never call a metered tool: refused before a sign-in is renewed or anything is sent, and again once the server's own list is read.
+
+Limits: a render under way opens the tools of its kind, not one call of a set size; one the agent drives opens them for 30 minutes after it was last reported on (`media_render_update`), then nothing until it is reported on again; a new write named unlike the metered ones stays open, said only in the log; and a hub told to leave `media_renders` out holds nothing in a thread.
 
 ### Output links expire
 

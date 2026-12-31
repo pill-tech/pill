@@ -7,7 +7,7 @@ import { plainWords } from "../shell/refusals";
 import { routerWords } from "../settings/harnessAuth";
 import { leaseWaitTitle, parseLeaseWait } from "./leaseWait";
 import { sandboxStatusTitle } from "./sandboxStatus";
-import { factGap } from "../i18n/join";
+import { factGapIn } from "../i18n/join";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/threadBoot";
 
@@ -65,7 +65,7 @@ function plainLine(line: string): string {
   return line
     .replace(/^\s*(?:#{1,6}\s+|[-*+>]\s+|\d+[.)]\s+)+/, "")
     .replace(/\*\*|__|`/g, "")
-    .replace(/\s*[\u2014\u2013\u00b7]+\s*/g, factGap())
+    .replace(/\s*[\u2014\u2013\u00b7]+\s*/g, factGapIn(line))
     .replace(/\s+/g, " ")
     .replace(/^[,，\s]+|[,，\s]+$/g, "")
     .trim();

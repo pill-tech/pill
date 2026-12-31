@@ -76,7 +76,7 @@ export function openView(v: Pick<ViewRow, "project" | "slug"> & Partial<Pick<Vie
 export const openViews = (project: string | null): void => go(viewsPlace(project));
 
 /**
- * The View or pin open now, by its id: the sidebar keeps it in sight past the fold. A pinned Wiki doc is open while its
+ * The View or pin open now, by its id: the sidebar marks its row. A pinned Wiki doc is open while its
  * doc is, in its own project's Wiki (`slugs`, its project's docs).
  */
 export function useOpenView(views: Accessor<ViewRow[]>, slugs?: Accessor<WikiSlugs>): Accessor<string | null> {

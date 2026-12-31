@@ -1350,6 +1350,8 @@ impl Actions {
             page: page.id.clone(),
             name: dataset.clone(),
             data: None,
+            path: None,
+            attachment: None,
             data_sha256: blob,
             data_bytes: text.len() as u64,
             error: None,
@@ -1399,7 +1401,7 @@ impl Actions {
         let failed = pill_proto::SidebarPageActionFailed { action: action.name.clone(), version: page.version, message: why.clone(), stderr };
         self.mark(page, "", None, Some(failed)).await;
         if let Some(dataset) = &action.dataset {
-            let put = SidebarPageDatasetPut { page: page.id.clone(), name: dataset.clone(), data: None, data_sha256: String::new(), data_bytes: 0, error: Some(why.clone()), stale_after_ms: action.stale_after_ms };
+            let put = SidebarPageDatasetPut { page: page.id.clone(), name: dataset.clone(), data: None, path: None, attachment: None, data_sha256: String::new(), data_bytes: 0, error: Some(why.clone()), stale_after_ms: action.stale_after_ms };
             let cause = format!("spg-fail:{}:{}:{}:{}", page.id, action.name, self.clock.now(), uuid_like());
             if let Err(err) = self.record.hub(cause, Command::SidebarPageDatasetPut(put)).await {
                 eprintln!("pill-hub: view {}'s `{}` failed and that was not noted: {err}", page.id, action.name);
@@ -1707,6 +1709,8 @@ pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, act
         origin: None,
         contracts: Vec::new(),
         author: None,
+        custom: None,
+        custom_rev: 0,
         rev: pill_proto::Revision::ZERO,
         created_rev: pill_proto::Revision::ZERO,
     };

@@ -87,12 +87,15 @@
    kit's own choice is (unified.css `.u-seg`), with no ring and no edge. Each part is its glyph, named by its word (its
    tip, and what is read out), so a row of tracks is one line at any width.
    Two heights say its size: what is pressed (`--u-tap`: 32px with a mouse, 44px under a finger or on a phone) and what
-   is painted (`--vt-h`: 32px beside the app's 32px buttons, a phone's 44px beside its 44px ones). Each part is the
-   pressed height square; the track is painted behind them, and the part in force is a face 4px less than the track. */
-.vsg{--vt-h:32px;--vt-pad:calc((var(--u-tap,32px) - var(--vt-h)) / 2);--vt-bx:min(2px,var(--vt-pad));position:relative;display:inline-flex;flex:none;align-items:center;gap:calc(2px - var(--vt-bx));box-sizing:border-box;height:var(--u-tap,32px);padding:0 calc(2px - var(--vt-bx))}
+   is painted (`--vt-h`: 32px beside the app's 32px buttons, a phone's 44px beside its 44px ones, and never more than is
+   pressed: 28px at Compact density with a mouse). Each part is the pressed height square; the track is painted behind
+   them, and the part in force is a face 4px less than the track.
+   A clear border is taken off a corner's two radii, each by its own side: where it is not one width all round (here,
+   and on Note, Full screen and Done below) the corner says both, or what is painted has the ends of an egg. */
+.vsg{--vt-h:min(32px,var(--u-tap,32px));--vt-pad:calc((var(--u-tap,32px) - var(--vt-h)) / 2);--vt-bx:min(2px,var(--vt-pad));position:relative;display:inline-flex;flex:none;align-items:center;gap:calc(2px - var(--vt-bx));box-sizing:border-box;height:var(--u-tap,32px);padding:0 calc(2px - var(--vt-bx))}
 :where(html[data-u-at="phone"],.phn) .vsg{--vt-h:44px}
 .vsg::before{content:"";position:absolute;inset:var(--vt-pad) 0;border-radius:var(--u-r-pill,999px);background:var(--vt-track,var(--u-step))}
-.vsg>[data-slot=segmented-control-item]{position:relative;display:inline-grid;place-items:center;box-sizing:border-box;min-width:var(--u-tap,32px);height:var(--u-tap,32px);margin:0;padding:0;border:solid transparent;border-width:calc(var(--vt-pad) + 2px) var(--vt-bx);border-radius:var(--u-r-pill,999px);background:none;background-clip:padding-box;color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.vsg>[data-slot=segmented-control-item]{position:relative;display:inline-grid;place-items:center;box-sizing:border-box;min-width:var(--u-tap,32px);height:var(--u-tap,32px);margin:0;padding:0;border:solid transparent;border-width:calc(var(--vt-pad) + 2px) var(--vt-bx);border-radius:calc(var(--vt-h)/2 - 2px + var(--vt-bx))/calc(var(--u-tap,32px)/2);background:none;background-clip:padding-box;color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 .vsg>[data-slot=segmented-control-item]:is([aria-checked=true],[aria-pressed=true]){background-color:var(--vt-on,var(--u-surf));color:var(--u-text)}
 @media (hover:hover){.vsg>[data-slot=segmented-control-item]:hover:not(:disabled,[aria-disabled=true]){color:var(--u-text)}}
 .vsg>[data-slot=segmented-control-item]:active:not(:disabled,[aria-disabled=true]){color:var(--u-text)}
@@ -113,7 +116,7 @@
    corners of its own, concentric with the window's (`--vw-r`). Nothing at its foot. What stands on the tray is read on
    it: a track (and a button) a step from it and the part in force a step again, in Dark and Light. A view with no bar
    (a reply's or a wiki's, a caption alone) keeps the card it always had, and its Comment at its foot. */
-.viz.vhv{--step:var(--ground);--surf:var(--control);--vt-track:var(--step);--vt-on:var(--surf);--vt-h:32px;--vt-pad:calc((var(--u-tap,32px) - var(--vt-h)) / 2);--vw-mat:8px;--vw-r:var(--u-r-panel,12px);--vw-tray:color-mix(in srgb,var(--u-text) 6%,transparent)}
+.viz.vhv{--step:var(--ground);--surf:var(--control);--vt-track:var(--step);--vt-on:var(--surf);--vt-h:min(32px,var(--u-tap,32px));--vt-pad:calc((var(--u-tap,32px) - var(--vt-h)) / 2);--vw-mat:8px;--vw-r:var(--u-r-panel,12px);--vw-tray:color-mix(in srgb,var(--u-text) 6%,transparent)}
 :is(:root,.pd)[data-mode=paper] .viz.vhv{--step:color-mix(in srgb,var(--text) 8%,transparent);--surf:var(--ground)}
 :where(html[data-u-at="phone"],.phn) .viz.vhv{--vt-h:44px;--vw-mat:4px}
 .vhv .vfr{display:block;width:100%;border:0;border-radius:8px;background:var(--ground);color-scheme:normal}
@@ -133,11 +136,11 @@
 @media (hover:hover){.vhv .vta>.ib:hover{color:var(--text)}}
 /* Full screen's face ends the bar on the sheet's edge whatever is pressed: a finger's wider target keeps its room at
    the face's other side, inside the bar, so nothing runs past the bar's end. */
-.vhv:not(.vfull)>.vh .vta>.ib:last-child{border-inline-end-width:0;border-inline-start-width:calc(var(--vt-pad) * 2)}
+.vhv:not(.vfull)>.vh .vta>.ib:last-child{border-inline-end-width:0;border-inline-start-width:calc(var(--vt-pad) * 2);border-start-start-radius:calc(var(--vt-h) / 2 + var(--vt-pad) * 2) calc(var(--u-tap,32px) / 2);border-end-start-radius:calc(var(--vt-h) / 2 + var(--vt-pad) * 2) calc(var(--u-tap,32px) / 2);border-start-end-radius:calc(var(--vt-h) / 2) calc(var(--u-tap,32px) / 2);border-end-end-radius:calc(var(--vt-h) / 2) calc(var(--u-tap,32px) / 2)}
 /* Note: its glyph and its word. Pressed (the next element pressed in the page is picked) it is a tone step deeper, flat.
    It keeps its word, so the tools beside it never move. */
 .vhv .vta>.vpk{display:inline-flex;flex:none}
-.vhv .vta .lk{box-sizing:border-box;min-height:var(--u-tap,32px);padding:0 12px;border:solid transparent;border-width:var(--vt-pad) 0;border-radius:var(--u-r-pill,999px);background-color:var(--vt-track);background-clip:padding-box;color:var(--text-2);cursor:pointer}
+.vhv .vta .lk{box-sizing:border-box;min-height:var(--u-tap,32px);padding:0 12px;border:solid transparent;border-width:var(--vt-pad) 0;border-radius:calc(var(--vt-h) / 2) / calc(var(--u-tap,32px) / 2);background-color:var(--vt-track);background-clip:padding-box;color:var(--text-2);cursor:pointer}
 @media (hover:hover){.vhv .vta .lk:hover:not(:disabled){color:var(--text)}}
 .vhv .vta .lk.on{background-color:color-mix(in srgb,var(--text) 18%,transparent);color:var(--text)}
 /* Held (the host's own note box is open: PageReview `busy`), Note is faded whole to the kit's dim, as every button of
@@ -217,7 +220,7 @@
 .vhv.vfull>.vh>.vtb{grid-area:b;margin:0}
 .vhv.vfull>.vh>.vhv-close{grid-area:x}
 /* Done is 36px to press with a mouse and 44px under a finger, its face the height of the tracks beside it. */
-.vhv .vhv-close{display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;height:auto;min-height:max(36px,var(--u-tap,32px));min-width:44px;border:solid transparent;border-width:calc(var(--vt-pad,0px) + (max(36px,var(--u-tap,32px)) - var(--u-tap,32px)) / 2) 0;background-clip:padding-box;white-space:nowrap}
+.vhv .vhv-close{display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;height:auto;min-height:max(36px,var(--u-tap,32px));min-width:44px;border:solid transparent;border-width:calc(var(--vt-pad,0px) + (max(36px,var(--u-tap,32px)) - var(--u-tap,32px)) / 2) 0;border-radius:calc(var(--vt-h,32px) / 2) / calc(max(36px,var(--u-tap,32px)) / 2);background-clip:padding-box;white-space:nowrap}
 /* The stage is the page's window and never scrolls: the page fills it and scrolls in its own frame, at its own size or
    drawn smaller (HtmlView `frameStyle`), so no strip is kept for a bar beside it and its ground runs to both edges. */
 .vhv.vfull>.vpw{min-height:0;height:100%;overflow:hidden;overscroll-behavior:contain}
@@ -304,9 +307,9 @@
 .cbk .jop{padding:10px 8px 4px}
 /* followed at its end, as many whole lines as it holds: none cut along the top */
 .cbk .jo.cpt .jop{max-height:214px}
-/* how it ended, right under its words: no rule between, as none stands under the head (and a command that printed nothing
-   would wear it along the well's rounded top) */
-.cbk .jos{padding-inline:8px 4px;border-top:0}
+.cbk .jos{padding-inline:8px}
+/* words keep 8px from the well's end; a button may stand in half of it */
+.cbk .jos>.joa{margin-inline-end:-4px}
 /* the keyboard on the output's Copy: tinted as under the pointer (High Contrast's ring inside, as the head's) */
 .cbk .jos .ib:focus-visible{color:var(--text);background-color:var(--step);outline-offset:-2px}
 /* and on Stop, while it runs: a step past the one it stands on, as Run's */
@@ -326,17 +329,20 @@
 
 /* ------------------------------------------------------------ output of a command */
 .jo{display:grid;min-width:0;background:var(--ground)}
-.jop{margin:0;max-height:min(360px,50vh);overflow:auto;overflow-anchor:none;padding:10px 12px;font:400 12.5px/19px var(--pd-mono);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.jop{margin:0;max-height:min(360px,50vh);overflow:auto;overflow-anchor:none;padding:10px 12px 4px;font:400 12.5px/19px var(--pd-mono);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .jop:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .jop .er{--w:var(--fault)}
-.jos{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 8px 4px 12px;border-top:1px solid var(--line);font:500 12px/18px var(--pd-sans);color:var(--text-2)}
+/* how it ended, right under its words, on the same tone: no line between */
+.jos{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 8px 4px 12px;font:500 12px/18px var(--pd-sans);color:var(--text-2)}
 .jos>.q{flex:1}
-/* nothing printed: the foot is the whole block, and has no line of its own */
-.jo>.jos:first-child{border-top:0}
 .jst{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .jst.done{color:var(--a2)}
 .jst.failed,.jst.stopped{color:var(--fault)}
 .joa{display:flex;align-items:center;gap:4px;margin-left:auto}
+/* Copy beside Stop before anything is printed: its place is held, so Stop never slides aside as the first words come */
+.jos>.joa>.ib:disabled{opacity:var(--u-dim,.45);background-color:transparent;color:inherit;cursor:default}
+/* High Contrast says it in the system's disabled ink, undimmed, as the kit's buttons do (unified.css) */
+@media (forced-colors:active){.jos>.joa>.ib:disabled{opacity:1;color:GrayText}}
 
 /* ANSI colours: the 16 named ones, per mode, readable on --ground. */
 :root{--a0:#9FA197;--a1:#EB5A78;--a2:#3DB06C;--a3:#D9C77A;--a4:#7FAEDB;--a5:#B584AA;--a6:#86C7C0;--a7:#D6D8CF;--a8:#9FA197;--a9:#EE889C;--a10:#8FCB9E;--a11:#E1D59E;--a12:#9CC0E4;--a13:#C8A6BF;--a14:#A7D5CF;--a15:#F4F4F1}
@@ -358,13 +364,12 @@
 
 /* A finger: an output's foot is the 44px its buttons take, and what is painted stays 32, as on a code block's head
    (.cbhd). An icon's disc is held by padding, never a clear border, which High Contrast would draw; a word's pill by the
-   clear edge forms.css leaves clear there. The command sheet's foot, whose reason wraps, keeps its own room above and
-   below (thread-unified.css). */
+   clear edge forms.css leaves clear there. A reason that wraps, in a reply and in the command sheet, has its room above
+   and below from thread-unified.css. */
 @media (pointer:coarse){
-  .jos{padding-inline-end:2px}
+  /* the clear edge of Copy's 44px stands in the foot's own end room; a reason that wraps past it keeps that room */
+  .jos>.joa{margin-inline-end:-6px}
   .jos>.joa>.ib{width:44px;height:44px;padding:6px;background-clip:content-box;outline-offset:-4px}
-  /* nothing printed yet, so no Copy after it: Stop is painted where Copy's disc ends, 10px in */
-  .jos>.joa>.btn:last-child{margin-inline-end:6px}
 }
 
 /* ------------------------------------------------------------ references and comments on a message */
@@ -504,6 +509,28 @@ button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border
 }
 @media (forced-colors:active){
   .vm,.vd{forced-color-adjust:none}
+}
+/* A web page's tools (`.vsg` and `.vta`, above) in Windows' High Contrast: one edge round a track, the part in force the
+   system's selection. */
+@media (forced-colors:active){
+  .vsg{forced-color-adjust:none}
+  .vsg::before{background:ButtonFace;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .vsg>[data-slot=segmented-control-item]{background-color:transparent!important;color:ButtonText!important}
+  .vsg>[data-slot=segmented-control-item]:is([aria-checked=true],[aria-pressed=true]){background-color:Highlight!important;color:HighlightText!important}
+  .vsg>[data-slot=segmented-control-item]:is(:disabled,[aria-disabled=true]){background-color:transparent!important;color:GrayText!important;opacity:1}
+}
+/* And Note and Full screen each the system's button, its edge inside its face. A clear border that is not as wide on every
+   side (Note's, Full screen's, Done's) has the keyboard's ring on a layer round the face (no-focus-outline.css). */
+@media (forced-colors:active){
+  .vhv .vta :is(.ib,.lk){forced-color-adjust:none;background-color:ButtonFace!important;color:ButtonText!important;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .vhv .vta .lk.on{background-color:Highlight!important;color:HighlightText!important;box-shadow:none}
+  .vhv .vta .lk:disabled{color:GrayText!important;box-shadow:inset 0 0 0 1px GrayText;opacity:1}
+}
+/* In full screen the window over the app has a frame, and the page in it an edge: its shadow and its mat's tone are not
+   drawn. A phone's is the whole screen, with no frame of its own (`max-width:700px`, above). */
+@media (forced-colors:active){
+  .vhv.vfull>.vpw:not([data-staged]),.vhv.vfull>.vpw[data-staged] :is(.vps.sc,.vps:not(.sc)>.vfr){outline:1px solid CanvasText}
+  @media not (max-width:700px){.viz.vhv.vfull{outline:1px solid CanvasText;outline-offset:-1px}}
 }
 
 /* ------------------------------------------------------------ prompt-to-top (thread/promptAnchor.ts)

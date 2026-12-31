@@ -3528,11 +3528,14 @@ pub(crate) mod tests {
     async fn a_check_stops_asking_a_server_whose_list_never_ends() {
         use crate::mcp_proxy::{TOOLS_CACHE_BYTES_MOST, TOOLS_KEPT_MOST};
         let url = "https://mcp.example.com/mcp";
-        // 400 KiB a page: full within the third. 2,000 tools a page: too.
-        let (wordy, many) = (Endless::new(8, 50 * 1024), Endless::new(2_000, 0));
+        // 20 tools of 400 KiB fit, 8 a page: full within the third. 2,000
+        // tools a page: too.
+        const WORDY: usize = 400 * 1024;
+        const { assert!(TOOLS_CACHE_BYTES_MOST / WORDY == 20) };
+        let (wordy, many) = (Endless::new(8, WORDY), Endless::new(2_000, 0));
         let tools = probe_session(&wordy, url, None, &BTreeMap::new(), None).await.unwrap();
         let kept: usize = tools.iter().map(|tool| tool.to_string().len()).sum();
-        assert!(kept <= TOOLS_CACHE_BYTES_MOST && kept > TOOLS_CACHE_BYTES_MOST - 60 * 1024, "{kept} bytes kept");
+        assert!(kept <= TOOLS_CACHE_BYTES_MOST && kept > TOOLS_CACHE_BYTES_MOST - WORDY - 1024, "{kept} bytes kept");
         assert_eq!(tools.len(), 20, "past two pages, short of three");
         assert_eq!(probe_tools(&many, url, &BTreeMap::new(), "at-1").await, Ok(TOOLS_KEPT_MOST as u64));
         for server in [&wordy, &many] {
@@ -3543,7 +3546,7 @@ pub(crate) mod tests {
         // offered, as a proxied call reads it.
         let policy = crate::remote_mcp::ToolPolicy::for_api_key(CapabilityTier::ReadOnly, Some(&["t0".to_owned(), "t23".to_owned()]));
         for (name, called) in [("t0", 1), ("t23", 0)] {
-            let server = Endless::new(8, 50 * 1024);
+            let server = Endless::new(8, WORDY);
             let check = pill_plugin::integration::McpTestTool { name: name.into(), arguments: serde_json::Map::new() };
             let said = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await;
             assert_eq!((said.is_ok(), server.asked("tools/call")), (called == 1, called), "{name}: {:?}", said.err());

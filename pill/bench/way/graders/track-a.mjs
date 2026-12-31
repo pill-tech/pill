@@ -1525,7 +1525,7 @@ export const MUTATION_ROWS = Object.freeze(["item", "board_post", "wiki_page", "
  * role, the golden seed's Reader), by kind, as `hub/src/tools.rs` says. All
  * but `skills` and `hive` are `held_from_reader`, whole:
  * - `deliverables`, `changes`, `discussion`, `appdrop`, `pr_cards`, `cards`,
- *   `files`, `renders`, `threads`, `view_rows`:
+ *   `files`, `renders`, `threads`, `view_rows`, `items`:
  *   `READS_ONLY_HELD`, refused by name or through `tool_run` (a resource
  *   taken or given back, a board channel pinned or muted,
  *   `READS_ONLY_CHANGE_REFUSED`, though who holds a lease stays a reader's
@@ -1542,7 +1542,9 @@ export const MUTATION_ROWS = Object.freeze(["item", "board_post", "wiki_page", "
  *   `REWIND_READS_ONLY_REFUSED`, though it reads what a rewind would do,
  *   `thread_rewind_preview`; a project's Kept-in-Pill rows written or
  *   removed, `KEPT_ROWS_READS_ONLY_REFUSED`, though it lists them,
- *   `sidebar_page_contract_store_list`);
+ *   `sidebar_page_contract_store_list`; an item's title or body edited,
+ *   `READS_ONLY_ITEM_UPDATE_REFUSED`, its items staying a reader's to
+ *   read);
  * - `git`, `sandbox`: what `held_from_reader` names beside that list: a
  *   push to origin, a branch's deletion there, a tag pushed or deleted,
  *   though it reads origin's refs and tags (`git_remote_refs`), fetches
@@ -1599,10 +1601,12 @@ export const READER_DENIED = Object.freeze({
   renders: Object.freeze(["media_render_start", "media_render_update", "media_render_cancel"]),
   git: Object.freeze(["branch_push", "branch_delete", "git_tag"]),
   sandbox: Object.freeze(["sandbox_destroy", "sandbox_preview_revoke"]),
+  screens: Object.freeze(["sandbox_screen_start", "sandbox_screen_action", "sandbox_screen_stop"]),
   threads: Object.freeze(["thread_rewind"]),
   vault: Object.freeze(["secret_store"]),
   snippets: Object.freeze(["snippet_save", "snippet_remove"]),
   view_rows: Object.freeze(["sidebar_page_contract_store_upsert"]),
+  items: Object.freeze(["item_update"]),
   skills: Object.freeze(["skill_create", "skill_update", "skill_put_files", "skill_set_access", "skill_delete"]),
   hive: Object.freeze(["project_set_check_in_ledger", "project_set_check_in_policy", "project_set_description", "item_batch", "item_set_scope", "item_decide_overlap", "outcome_propose", "project_pause", "role_create"]),
 });

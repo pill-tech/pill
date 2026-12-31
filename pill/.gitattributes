@@ -1,11 +1,14 @@
 # Files many branches each add lines to, merged as a union so two orthogonal
 # branches never stop on a conflict at the same spot. Union keeps both sides'
-# lines; it never resolves a line both sides changed, so keep these to files
-# whose lines stand alone. Paths are from `pill/`.
+# lines; it never resolves a line both sides changed, nor drops or sorts one,
+# so keep these to files whose lines stand alone. Paths are from `pill/`.
 
 # Written by client/app/tools/gen-integrations-roster.mjs, one manifest (or
-# icon) to a line. A line both sides changed comes out twice: the merge train
-# and a member's `npm run build` rewrite the file, and `--check` (CI, before the
+# icon) to a line. A union can leave them wrong three ways: a line both sides
+# changed comes out twice; a line one side changed, next to one the other
+# added, comes back as it was beside the changed one; and lines both sides
+# added at one spot come out in merge order, not sorted. The merge train and a
+# member's `npm run build` rewrite the file, and `--check` (CI, before the
 # build, and `npm run build` under CI) refuses it until that is committed.
 client/app/src/settings/integrations/roster.gen.ts merge=union linguist-generated=true
 client/app/src/settings/integrations/icons.gen.ts merge=union linguist-generated=true

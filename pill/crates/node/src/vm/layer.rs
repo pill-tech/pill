@@ -32,6 +32,19 @@ pub const GUEST_ROOT: &str = "/opt/pill/harness";
 /// The share's tag.
 pub const TAG: &str = "harness";
 
+/// Where a VM sees them a second time: the one folder Muse Code reads a
+/// machine's policy in ([`POLICY_FILE`]). The same share, not one of its own:
+/// each is a device, and libkrun has room on x86_64 for no more than a VM has
+/// already (11 with its disks, network and the rest: `IRQ_MAX`), past which it
+/// does not boot.
+pub const POLICY_GUEST_ROOT: &str = "/etc/muse";
+const POLICY_FILE: &str = "enterprise-policy.json";
+/// [`POLICY_FILE`] as a harness in the guest finds it.
+pub const POLICY_AT: &str = "/etc/muse/enterprise-policy.json";
+/// By this one Muse Code runs no hook, a trusted folder's `.muse/hooks.json`
+/// among them (`super::guest` trusts a folder only where it is there).
+pub const POLICY: &str = r#"{"schema_version":1,"extensions":{"hooks":{"fallback_enabled":false}}}"#;
+
 /// The most one build may unpack to.
 const UNPACKED_CAP: u64 = 2 << 30;
 
@@ -177,6 +190,38 @@ pub fn shared(data: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The harnesses as every VM is given them, read only, and where the guest sees
+/// them: at [`GUEST_ROOT`], and at [`POLICY_GUEST_ROOT`] with Muse Code's policy
+/// among them. None where there is no folder of them to share.
+pub fn share(data: &Path) -> Option<(super::driver::Share, Vec<&'static str>)> {
+    let path = shared(data)?;
+    let mut places = vec![GUEST_ROOT];
+    match put_policy(data, &path) {
+        Ok(()) => places.push(POLICY_GUEST_ROOT),
+        Err(why) => tracing::warn!(why, "Muse Code's policy is not shared into a VM: it trusts no folder there"),
+    }
+    Some((super::driver::Share { tag: TAG.into(), path, read_only: true }, places))
+}
+
+/// Has [`POLICY`] alone in its file in the shared folder `root`, whatever was
+/// there: a guest cannot write it, and nothing but this does.
+fn put_policy(data: &Path, root: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let file = root.join(POLICY_FILE);
+    let mut held = String::new();
+    let read = open_plain(&file, std::fs::OpenOptions::new().read(true)).and_then(|file| file.take(4096).read_to_string(&mut held));
+    if read.is_err() || held != POLICY {
+        // Whole or not at all, and in place of a link, never through it.
+        let part = data.join("vm").join(format!("{POLICY_FILE}-{}", uuid::Uuid::new_v4().simple()));
+        let put = std::fs::OpenOptions::new().write(true).create_new(true).open(&part).and_then(|mut made| made.write_all(POLICY.as_bytes())).and_then(|()| std::fs::rename(&part, &file));
+        if let Err(err) = put {
+            let _ = std::fs::remove_file(&part);
+            return Err(err.to_string());
+        }
+    }
+    guest_mode::set(&file).map_err(|err| err.to_string())
+}
+
 /// The shared folder where it really is; none when it is not there. An error
 /// when it, or a folder of pill's own above it, is a link: nothing behind one
 /// is read as pill's, shared or removed.
@@ -200,7 +245,7 @@ pub fn sweep(data: &Path, pins: &[GuestPin]) {
     let _ = remove(&staging(data));
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.flatten() {
-        if !pins.iter().any(|pin| entry.file_name() == folder_name(pin).as_str()) {
+        if entry.file_name() != POLICY_FILE && !pins.iter().any(|pin| entry.file_name() == folder_name(pin).as_str()) {
             let _ = remove(&entry.path());
         }
     }
@@ -743,6 +788,55 @@ mod tests {
             }
         });
         at
+    }
+
+    /// Muse Code's policy goes into a VM among the harnesses, by their one share,
+    /// seen at the one place it is read too: word for word each time, never by
+    /// way of a link, and there still after a sweep.
+    #[test]
+    fn muses_policy_is_shared_with_the_harnesses_and_put_right_each_time() {
+        let at = scratch();
+        let data = at.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let folder = root(&data);
+        let file = folder.join(POLICY_FILE);
+        assert_eq!(POLICY_AT, format!("{POLICY_GUEST_ROOT}/{POLICY_FILE}"));
+        let given = || {
+            let (share, places) = share(&data).unwrap();
+            assert_eq!((share.tag.as_str(), &share.path, share.read_only), (TAG, &super::super::paths::resolved(&folder), true));
+            places
+        };
+        let whole = || {
+            assert_eq!(given(), ["/opt/pill/harness", "/etc/muse"]);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), POLICY);
+            assert!(std::fs::symlink_metadata(&file).unwrap().is_file());
+            // Whoever the guest's user is, it gets to it.
+            #[cfg(unix)]
+            for (at, mode) in [(&folder, 0o555), (&file, 0o444)] {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(at).unwrap().permissions().mode() & mode, mode, "{}", at.display());
+            }
+        };
+        whole();
+        std::fs::write(&file, POLICY.replace("false", "true")).unwrap();
+        whole();
+        std::fs::create_dir(folder.join("an-older-build")).unwrap();
+        sweep(&data, &[]);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>(), [POLICY_FILE]);
+        whole();
+        #[cfg(unix)]
+        {
+            let elsewhere = at.join("elsewhere");
+            std::fs::write(&elsewhere, POLICY).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+            whole();
+        }
+        // Where it cannot be put, the harnesses alone.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(given(), ["/opt/pill/harness"]);
+        assert_eq!(std::fs::read_dir(data.join("vm")).unwrap().count(), 1, "no part of one is left");
     }
 
     #[tokio::test]

@@ -26,6 +26,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::*;
+use crate::repo::repo_key;
 use crate::rows::{Actor, Revision};
 
 // ------------------------------------------------------------------ limits
@@ -400,7 +401,9 @@ pub struct WikiPage {
     #[serde(default)]
     pub pinned: bool,
     /// Repository-relative paths, folders or globs (`*`, `**`, `?`,
-    /// `{a,b}`): a change to or under one flags the page for review.
+    /// `{a,b}`): a change to or under one flags the page for review. One
+    /// written `<repo>:<path>` is watched in that repository alone, kept by
+    /// its key (`owner/name:src/**`, [`split_watch_path`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watch_paths: Vec<String>,
     /// The threads its content came from.
@@ -421,9 +424,22 @@ pub struct WikiPage {
     /// A path it watches was touched since it was last verified.
     #[serde(default)]
     pub needs_review: bool,
-    /// The touched paths that flagged it, until it is written or verified.
+    /// The touched paths that flagged it, until it is written or verified,
+    /// or the mark is withdrawn (`wiki.clear_review`): `<repo>:<path>` where
+    /// the change named its repository.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_paths: Vec<String>,
+    /// Those of `source_commits` only the checks that flagged it named: no
+    /// write or check of the page has seen them, so they go with its marks
+    /// (`wiki.clear_review`), and are its own once it is written or
+    /// verified.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_commits: Vec<String>,
+    /// `review_paths` was full when some of it was withdrawn: a mark may
+    /// have been pushed out of it unseen, so the page needs review, whatever
+    /// is left there, until it is written, verified or cleared whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_paths_cut: bool,
     /// Integrations whose data its words came from (hub-stamped, never a
     /// caller's): purged with them, by `hub.retention_purge`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -464,26 +480,256 @@ impl WikiPage {
     /// Rust file there), and `{a,b}` is either; `[id]` and `{id}` are
     /// folders so named, as web routes are.
     pub fn watches_any<'a>(&self, touched: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-        let watched: Vec<WatchPattern> = self.watch_paths.iter().flat_map(|watched| WatchPattern::read(watched)).collect();
+        self.watches_any_in(None, touched)
+    }
+
+    /// [`WikiPage::watches_any`] for paths touched in `repo`, however it is
+    /// written ([`repo_key`]); one written `<repo>:<path>` is in its own
+    /// ([`split_watch_path`]). A path watched in a repository is met only by
+    /// one touched in that repository, never by one that names none; a path
+    /// watched in none is met in any. Each is given back as
+    /// [`TouchedPath::said`] says it.
+    pub fn watches_any_in<'a>(&self, repo: Option<&str>, touched: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let touched: Vec<TouchedPath> = touched.into_iter().filter_map(|path| TouchedPath::read(path, repo)).collect();
+        self.watches(&touched)
+    }
+
+    /// Those of `touched` it watches, each once, in their order
+    /// ([`WikiPage::watches_any_in`]).
+    pub fn watches(&self, touched: &[TouchedPath]) -> Vec<String> {
+        let watched = self.watched();
         let mut hit = Vec::new();
-        for path in touched {
-            let path = norm_path(path);
-            if path.is_empty() {
-                continue;
-            }
-            if watched.iter().any(|watched| watched.matches(&path)) && !hit.contains(&path) {
-                hit.push(path);
+        for said in touched.iter().filter_map(|one| one.met_by(&watched)) {
+            if !hit.contains(&said) {
+                hit.push(said);
             }
         }
         hit
     }
+
+    /// Whether it watches the path of one of `touched` in a repository, when
+    /// none is known for that one: told apart by its repository alone.
+    pub fn watches_in_a_repo_unnamed(&self, touched: &[TouchedPath]) -> bool {
+        let watched: Vec<WatchPattern> = self.watched().into_iter().filter(|watched| watched.repo.is_some()).collect();
+        touched.iter().filter(|one| one.repo.is_none()).any(|one| watched.iter().any(|watched| watched.matches(&one.path)))
+    }
+
+    fn watched(&self) -> Vec<WatchPattern> {
+        self.watch_paths.iter().flat_map(|watched| WatchPattern::read(watched)).collect()
+    }
 }
 
-/// A path as compared: no leading `./` or `/`, no trailing `/`.
+/// A path a change touched, read once for every page it is matched against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TouchedPath {
+    /// The key of the repository it is in ([`repo_key`]), when one is known.
+    repo: Option<String>,
+    /// Normalized ([`norm_path`]).
+    path: String,
+    /// Whether whoever touched it named its repository, so it is said with it.
+    named: bool,
+    /// The repository and path its own `:` tells apart, where it may: a file
+    /// may have a `:` in its name (`logs/2026-12-30T10:00.json`).
+    split: Option<(String, String)>,
+}
+
+impl TouchedPath {
+    /// A path as given, in its own repository (`<repo>:<path>`,
+    /// [`split_watch_path`]), else in `repo`; none for an empty one. With no
+    /// `repo`, and none but its `:` to go by, it is read both ways.
+    pub fn read(raw: &str, repo: Option<&str>) -> Option<TouchedPath> {
+        match split_watch_path(raw) {
+            (Some(_), path) if norm_path(path).is_empty() => None,
+            (Some(own), path) if repo.is_some() || is_address(own) => TouchedPath::at(path, Some(own)),
+            _ => TouchedPath::at(raw, repo),
+        }
+    }
+
+    /// [`TouchedPath::read`] for one who knows some repositories by their
+    /// keys: a path names its own only by its address or one of `known`
+    /// ([`split_known_path`]).
+    pub fn read_among(raw: &str, repo: Option<&str>, known: &[String]) -> Option<TouchedPath> {
+        let (own, path) = split_known_path(raw, known);
+        TouchedPath::at(path, own.or(repo))
+    }
+
+    /// The file at `path`, whatever its name holds, in `repo` where one is
+    /// known; none for an empty path.
+    pub fn at(path: &str, repo: Option<&str>) -> Option<TouchedPath> {
+        let path = norm_path(path);
+        let repo = repo.map(repo_key).filter(|key| !key.is_empty());
+        let split = match split_watch_path(&path) {
+            (Some(own), rest) if !is_address(own) => Some((repo_key(own), norm_path(rest))).filter(|(_, rest)| !rest.is_empty()),
+            _ => None,
+        };
+        (!path.is_empty()).then(|| TouchedPath { named: repo.is_some(), repo, path, split })
+    }
+
+    /// With no repository of its own, in `repo` (a project's only one):
+    /// matched there, and still said without it.
+    pub fn assumed_in(mut self, repo: Option<&str>) -> TouchedPath {
+        if self.repo.is_none() {
+            self.repo = repo.map(repo_key).filter(|key| !key.is_empty());
+        }
+        self
+    }
+
+    /// Each repository and path it may be: one, unless only its `:` says.
+    fn readings(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
+        let split = self.split.as_ref().filter(|_| !self.named).map(|(repo, path)| (Some(repo.as_str()), path.as_str()));
+        std::iter::once((self.repo.as_deref(), self.path.as_str())).chain(split)
+    }
+
+    /// Whether it is in the repository of the key `repo`: the one its own `:`
+    /// may name, over one only assumed ([`TouchedPath::assumed_in`]), as it may
+    /// be another's (`acme/web:src/a.rs` where the only one is `acme/api`).
+    pub fn is_in(&self, repo: &str) -> bool {
+        self.readings().last().is_some_and(|(own, _)| own == Some(repo))
+    }
+
+    /// Whether it is the same path in the same repository, however either is
+    /// said.
+    pub fn is_same(&self, other: &TouchedPath) -> bool {
+        self.readings().any(|one| other.readings().any(|theirs| one == theirs))
+    }
+
+    /// As a flagged page's `review_paths` say it, where one of `watched`
+    /// watches it: `<repo>:<path>` where its repository was named, else the
+    /// path alone. A path watched before a `:` in it named a repository
+    /// (`logs/10:00.json`) is met by the same one still, in whichever
+    /// repository it is.
+    fn met_by(&self, watched: &[WatchPattern]) -> Option<String> {
+        let in_repo = |watched: &WatchPattern, repo: Option<&str>| watched.repo.is_none() || watched.repo.as_deref() == repo;
+        let whole = || match &self.repo {
+            Some(repo) if self.named => format!("{repo}:{}", self.path),
+            _ => self.path.clone(),
+        };
+        if watched.iter().any(|watched| in_repo(watched, self.repo.as_deref()) && watched.matches(&self.path)) {
+            return Some(whole());
+        }
+        let (repo, path) = self.split.as_ref()?;
+        match self.named {
+            true => watched.iter().any(|watched| watched.repo.as_ref() == Some(repo) && watched.matches(path)).then(whole),
+            false => watched.iter().any(|watched| in_repo(watched, Some(repo)) && watched.matches(path)).then(|| format!("{repo}:{path}")),
+        }
+    }
+}
+
+/// A watched or touched path as its repository, where it names one, and the
+/// path in it, both as written: `owner/name:src/**`, or with the
+/// repository's address (`https://host/owner/name.git:src`,
+/// `git@host:owner/name:src`). A path that only has a `:` in it
+/// (`C:/notes`, `src/{a:b,c}`, `spec/Foo::Bar.yml`) names none. A `./` or
+/// `/` at its start is passed over, as [`norm_path`] does, so a path reads the
+/// same before and after it is kept.
+///
+/// A file with a `:` after a folder (`logs/2026-12-30T10:00.json`) looks the
+/// same as one in a repository: [`split_known_path`] tells them apart.
+///
+/// An address with a login or a key in it is read as a repository all the
+/// same: whoever keeps it checks it first, and refuses it.
+pub fn split_watch_path(raw: &str) -> (Option<&str>, &str) {
+    let raw = path_start(raw);
+    // Where the repository's own path (`owner/name`) starts in an address.
+    let scheme = raw.find("://").filter(|at| !raw[..*at].contains('/'));
+    let start = match scheme {
+        Some(at) => raw[at + 3..].find('/').map(|slash| at + 3 + slash),
+        None => {
+            let first = raw.split('/').next().unwrap_or_default();
+            match first.find('@') {
+                // `git@host:owner/name`; with no `:`, `key@host/owner/name`.
+                Some(at) if at > 0 => Some(first[at..].find(':').map_or(first.len(), |colon| at + colon + 1)),
+                _ => Some(0),
+            }
+        }
+    };
+    let Some(start) = start else { return (None, raw) };
+    let Some(end) = raw[start..].find(':').map(|colon| start + colon).filter(|end| !raw[*end..].starts_with("::")) else { return (None, raw) };
+    let name = &raw[start..end];
+    let plain = !name.contains(|c: char| c.is_whitespace() || matches!(c, '@' | '*' | '?' | '{' | '}' | '\\'));
+    let named = match start {
+        0 => name.contains('/') && !name.split('/').any(|part| matches!(part, "" | "." | "..")),
+        _ => scheme.is_some() || name.contains('/'),
+    };
+    if start < end && plain && named {
+        (Some(&raw[..end]), &raw[end + 1..])
+    } else {
+        (None, raw)
+    }
+}
+
+/// Whether what [`split_watch_path`] read as a repository is an address
+/// (`https://host/owner/name`, `git@host:owner/name`), which no path is.
+fn is_address(repo: &str) -> bool {
+    repo.contains("://") || repo.contains('@')
+}
+
+/// [`split_watch_path`] for one who knows some repositories by their keys:
+/// what is before the `:` is a repository when it is an address or one of
+/// `known`, and else the start of a path with a `:` in it.
+pub fn split_known_path<'a>(raw: &'a str, known: &[String]) -> (Option<&'a str>, &'a str) {
+    match split_watch_path(raw) {
+        (Some(own), _) if !is_address(own) && !known.contains(&repo_key(own)) => (None, path_start(raw)),
+        split => split,
+    }
+}
+
+/// What a watched or marked path may be in its repository
+/// ([`split_known_path`]): the path after the repository it names, and all of
+/// it too where that may be no repository.
+pub fn watch_path_readings<'a>(raw: &'a str, known: &[String]) -> Vec<&'a str> {
+    let (own, path) = split_known_path(raw, known);
+    match split_watch_path(raw) {
+        (Some(_), rest) if own.is_none() => vec![rest, path],
+        _ => vec![path],
+    }
+}
+
+/// Whether a path may be a repository's address or a piece of one, with a
+/// login or key before its `@`: `https://…`, `KEY@host/o/r`, `git@host:o/r`,
+/// `user:KEY@host:o/r`. A folder whose name starts with an `@`
+/// (`node_modules/@scope`) is none, nor is `img/icon@2x.png`.
+pub fn path_may_be_address(path: &str) -> bool {
+    let path = path_start(path);
+    path.contains("://")
+        || path.match_indices('@').any(|(at, _)| {
+            let (login, host) = (&path[..at], &path[at + 1..]);
+            // A host ends at a `:` or a `/`.
+            let Some(end) = host.find([':', '/']) else { return false };
+            if (login.is_empty() || login.ends_with('/')) && host[end..].starts_with('/') {
+                return false;
+            }
+            // `user:KEY`, wherever the key holds a `/`; the `::` of a file
+            // named for a class is no login's, but at either end of it.
+            let ends = [login.split('/').next(), login.rsplit('/').next()];
+            !login.contains('/') || ends.iter().flatten().any(|part| part.contains(':')) || login.replace("::", "").contains(':')
+        })
+}
+
+/// The key a repository is kept by before a path's `:` ([`repo_key`]); none
+/// for one no path can be written with, as an address naming no owner is.
+pub fn watch_repo_key(repo: &str) -> Option<String> {
+    let key = repo_key(repo);
+    let stands = repo_key(&key) == key && split_watch_path(&format!("{key}:x")) == (Some(key.as_str()), "x");
+    stands.then_some(key)
+}
+
+/// A path as compared: no leading `./` or `/`, no trailing `/`, however
+/// many. One already so is left as it is.
 pub fn norm_path(path: &str) -> String {
-    let path = path.trim();
-    let path = path.strip_prefix("./").unwrap_or(path);
-    path.trim_start_matches('/').trim_end_matches('/').to_owned()
+    path_start(path).trim_end_matches(|c: char| c == '/' || c.is_whitespace()).to_owned()
+}
+
+/// `path` with no `./`, `/` or space before it.
+fn path_start(path: &str) -> &str {
+    let mut at = path.trim();
+    loop {
+        let next = at.strip_prefix("./").unwrap_or(at).trim_start_matches(|c: char| c == '/' || c.is_whitespace());
+        if next == at {
+            return at;
+        }
+        at = next;
+    }
 }
 
 /// Whether one path is the other or under it, folder by folder.
@@ -505,6 +751,8 @@ const WATCH_BRACES_DEEP: usize = 4;
 
 /// One watched path, read once for every path it is matched against.
 struct WatchPattern {
+    /// The key of the one repository it is watched in; none: in any.
+    repo: Option<String>,
     /// As written, normalized, its braces expanded.
     path: String,
     /// With a wildcard: the text before the first (without the `/` that
@@ -514,18 +762,21 @@ struct WatchPattern {
 
 impl WatchPattern {
     /// The patterns `watched` stands for: one, or one for each choice of
-    /// its braces. None for an empty path.
+    /// its path's braces, each in the repository it names. None for an empty
+    /// path.
     fn read(watched: &str) -> Vec<WatchPattern> {
-        expand_braces(&norm_path(watched)).iter().map(|path| norm_path(path)).filter(|path| !path.is_empty()).map(WatchPattern::of).collect()
+        let (repo, path) = split_watch_path(watched);
+        let repo = repo.map(repo_key);
+        expand_braces(&norm_path(path)).iter().map(|path| norm_path(path)).filter(|path| !path.is_empty()).map(|path| WatchPattern::of(repo.clone(), path)).collect()
     }
 
-    fn of(path: String) -> WatchPattern {
+    fn of(repo: Option<String>, path: String) -> WatchPattern {
         let glob = path.find(['*', '?']).map(|wild| {
             let head = path[..wild].trim_end_matches('/');
             let rest: Vec<char> = path[head.len()..].chars().collect();
             (head.to_owned(), glob_pieces(&rest, head.is_empty()))
         });
-        WatchPattern { path, glob }
+        WatchPattern { repo, path, glob }
     }
 
     /// Whether it watches `touched`, a normalized path. A folder a glob is
@@ -1002,8 +1253,7 @@ pub struct WikiWrite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String", length(max = 120))]
     pub summary: Option<String>,
-    /// The whole new body, in Markdown. Replace what is no longer true; do
-    /// not append to it.
+    /// The whole new body, in Markdown.
     pub body: String,
     /// The version you read, to rewrite a page (`0` or left out: a new
     /// one). Any other is refused with the page as it is now, to merge.
@@ -1018,7 +1268,8 @@ pub struct WikiWrite {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "superseded_lines")]
     #[schemars(with = "Option<String>")]
     pub superseded: Option<String>,
-    /// Set the paths it watches; left out, they stay.
+    /// Set the paths it watches; left out, they stay. `owner/name:path`:
+    /// in that repository only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_paths: Option<Vec<String>>,
     /// Threads its content came from, added to those it has.
@@ -1189,9 +1440,39 @@ pub struct WikiCheckWatchPaths {
     pub project: Option<ProjectId>,
     /// Repository-relative paths a change touched.
     pub paths: Vec<String>,
+    /// The repository they are in (`owner/name`): of several, name it, or
+    /// pages watching another's same path are marked too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     /// The commit that touched them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+}
+
+/// The arguments of `wiki.clear_review`: review marks a mistaken
+/// `wiki.check_watch_paths` made, withdrawn. Never a check of the page:
+/// when it was last verified, and why it was said to be stale, stay.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WikiClearReview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    /// One page; left out, every page `paths` or `repo` marked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    /// The marks to withdraw, as `review_paths` lists them, whichever
+    /// commit made each; left out, all of `slug`'s or `repo`'s.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// The repository (`owner/name`) the marks name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// The commit the mistaken check named, taken off the pages' sources:
+    /// give it where other marks stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Why, in a line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The arguments of `wiki.move`: one page to a new slug, or with
@@ -2196,7 +2477,7 @@ pub struct WikiAssetUpload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
     /// Or a file kept already, by its id (`att_...`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::command::blank_as_none", skip_serializing_if = "Option::is_none")]
     pub attachment: Option<AttachmentId>,
     /// Needed with `data_base64`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2664,7 +2945,7 @@ fn age_words(ms: Millis) -> String {
 }
 
 /// The first line of the index a thread is shown at the start of a turn.
-pub const WIKI_INDEX_HEAD: &str = "Project wiki (call wiki_read(slug) when relevant; update via wiki_write if you change current truth; call wiki_flag_stale if you spot something outdated; after your file changes land (merged to the default branch, if you work on branches), call wiki_check_watch_paths with their paths):";
+pub const WIKI_INDEX_HEAD: &str = "Project wiki (call wiki_read(slug) when relevant; update via wiki_write if you change current truth; call wiki_flag_stale if you spot something outdated; after your file changes land (merged to the default branch, if you work on branches), call wiki_check_watch_paths with their paths, and `repo` where the project has several):";
 
 /// The line that counts the pages the index leaves out.
 fn left_out(left: usize) -> String {
@@ -3337,6 +3618,8 @@ mod tests {
             stale_at: None,
             needs_review: false,
             review_paths: vec![],
+            review_commits: vec![],
+            review_paths_cut: false,
             archived: false,
             updated_by: Actor::Hub,
             rev: Revision::ZERO,
@@ -3553,6 +3836,119 @@ mod tests {
     }
 
     #[test]
+    fn a_watched_path_names_its_repository_before_the_colon() {
+        for (raw, repo, path) in [
+            ("owner/repo:src/a.rs", "owner/repo", "src/a.rs"),
+            (" Owner/Repo.git:crates/{hub,record}/src/** ", "Owner/Repo.git", "crates/{hub,record}/src/**"),
+            ("group/sub/repo:docs", "group/sub/repo", "docs"),
+            ("owner/repo:packages/@scope/a:b", "owner/repo", "packages/@scope/a:b"),
+            ("https://github.com/Owner/Repo.git:src/**/*.rs", "https://github.com/Owner/Repo.git", "src/**/*.rs"),
+            ("ssh://git@host:2222/owner/repo:src", "ssh://git@host:2222/owner/repo", "src"),
+            ("git@github.com:owner/repo:src", "git@github.com:owner/repo", "src"),
+            ("owner/repo:", "owner/repo", ""),
+            // As it is kept: with no `./` or `/` before it.
+            ("/owner/repo:src", "owner/repo", "src"),
+            ("././docs/a:b", "docs/a", "b"),
+            // One with a login or a key in it, for whoever keeps it to refuse.
+            ("https://user:ghp_KEY@host/owner/repo:src", "https://user:ghp_KEY@host/owner/repo", "src"),
+            ("ghp_KEY@host/owner/repo:src", "ghp_KEY@host/owner/repo", "src"),
+        ] {
+            assert_eq!(split_watch_path(raw), (Some(repo), path), "{raw}");
+        }
+        for raw in ["src/a.rs", "README.md", "", "C:/notes/a.md", "C:\\notes", "notes:today.md", "src/{a:b,c}/x", "src/*/a:b", "spec/cassettes/Foo::Bar/list.yml", "acme/api::src", "../docs/a:b", "my docs/a:b", "node_modules/@scope/a:b", "img/icon@2x.png", "https://github.com/owner/repo", "git@github.com:owner/repo"] {
+            assert_eq!(split_watch_path(raw), (None, raw), "{raw}");
+        }
+        for raw in [" ./docs/a:b ", "/ ./docs/a/ /", ".//./docs/", "docs/a /", "owner/repo:/src/"] {
+            let kept = norm_path(raw);
+            assert_eq!(norm_path(&kept), kept, "{raw}: kept as it is");
+            assert_eq!(split_watch_path(raw).0, split_watch_path(&kept).0, "{raw}: read the same once kept");
+        }
+        // Only a repository someone knows, or its address, is one for sure.
+        let known = ["owner/repo".to_owned()];
+        assert_eq!(split_known_path("/Owner/Repo:src", &known), (Some("Owner/Repo"), "src"));
+        assert_eq!(split_known_path("git@github.com:any/one:src", &known), (Some("git@github.com:any/one"), "src"));
+        assert_eq!(split_known_path("./logs/2026-12-30T10:00.json", &known), (None, "logs/2026-12-30T10:00.json"));
+        for address in ["https://host/o/r", "git@host:o/r", "/KEY@host/o/r", "KEY@host:r:src", "user:pa/KEY@host:o/r:src", "user::pa/KEY@host:o/r", "a/user:KEY@host/o/r", "@host:o/r"] {
+            assert!(path_may_be_address(address), "{address}");
+        }
+        for path in ["src/a.rs", "@scope/pkg/index.ts", "node_modules/@scope/pkg/a.js", "logs/T10:00/@scope/a.js", "icon@2x.png", "img/icon@2x.png", "img/pack@2x/a.png", "spec/Foo::Bar/me@host.com/list.yml", "C:/notes", ""] {
+            assert!(!path_may_be_address(path), "{path}");
+        }
+        assert_eq!(watch_path_readings("owner/repo:src/a.rs", &known), ["src/a.rs"]);
+        assert_eq!(watch_path_readings("logs/T10:00.json", &known), ["00.json", "logs/T10:00.json"]);
+        assert_eq!(watch_path_readings("src/a.rs", &known), ["src/a.rs"]);
+        assert_eq!(watch_repo_key("https://github.com/Owner/Repo.git").as_deref(), Some("owner/repo"));
+        assert_eq!(watch_repo_key("group/sub/repo").as_deref(), Some("group/sub/repo"));
+        for none in ["", "repo", "git@host:repo", "https://github.com"] {
+            assert_eq!(watch_repo_key(none), None, "{none}");
+        }
+    }
+
+    /// A path watched in a repository is met only by one touched there;
+    /// one watched in none, by one touched anywhere.
+    #[test]
+    fn a_path_watched_in_a_repository_is_met_in_that_one_alone() {
+        let mut p = page("a", 0);
+        p.watch_paths = vec!["acme/api:plan/{start,end}-*.json".into(), "acme/api:src/**".into()];
+        for repo in ["acme/api", "Acme/API", "https://github.com/acme/api.git", "git@github.com:acme/api"] {
+            assert_eq!(p.watches_any_in(Some(repo), ["/plan/start-paths.json", "plan/end-x.json", "plan/mid-x.json"]), ["acme/api:plan/start-paths.json", "acme/api:plan/end-x.json"], "{repo}");
+        }
+        assert!(p.watches_any_in(Some("acme/web"), ["plan/start-paths.json", "src/a.rs"]).is_empty());
+        assert!(p.watches_any(["plan/start-paths.json", "src/a.rs"]).is_empty(), "no repository named: never a guess");
+        // A path's own repository is the one it is in, whatever the call's.
+        assert_eq!(p.watches_any(["acme/api:src/a.rs", "acme/web:src/a.rs"]), ["acme/api:src/a.rs"]);
+        assert_eq!(p.watches_any_in(Some("acme/web"), ["Acme/API:src/a.rs", "src/a.rs"]), ["acme/api:src/a.rs"]);
+
+        let mut open = page("b", 0);
+        open.watch_paths = vec!["src/**".into()];
+        assert_eq!(open.watches_any(["src/a.rs", "acme/web:src/a.rs"]), ["src/a.rs", "acme/web:src/a.rs"]);
+        assert_eq!(open.watches_any_in(Some("acme/api"), ["src/a.rs"]), ["acme/api:src/a.rs"]);
+
+        // In a project's only repository: met there, and said without it.
+        let assumed = |path: &str| vec![TouchedPath::read(path, None).unwrap().assumed_in(Some("Acme/API"))];
+        assert_eq!(p.watches(&assumed("src/a.rs")), ["src/a.rs"]);
+        assert!(p.watches(&assumed("acme/web:src/a.rs")).is_empty(), "never over the one it names");
+        assert!(p.watches_in_a_repo_unnamed(&[TouchedPath::read("src/a.rs", None).unwrap()]));
+        assert!(!p.watches_in_a_repo_unnamed(&[TouchedPath::read("acme/web:src/a.rs", None).unwrap()]), "it named one");
+        assert!(!open.watches_in_a_repo_unnamed(&[TouchedPath::read("src/a.rs", None).unwrap()]));
+        assert!(TouchedPath::read("acme/api:/", None).is_none() && TouchedPath::read(" ", Some("acme/api")).is_none());
+    }
+
+    /// A file with a `:` in its name is watched as it always was, whether or
+    /// not the change names its repository, and by a page that watches it by
+    /// name.
+    #[test]
+    fn a_file_with_a_colon_in_its_name_is_met_whole() {
+        let known = ["acme/api".to_owned(), "acme/web".to_owned()];
+        for file in ["logs/2026-12-30T10:00:00Z.json", "spec/cassettes/Foo::Bar/list.yml"] {
+            let folder = file.split('/').next().unwrap();
+            for watched in [format!("{folder}/**"), folder.to_owned(), format!("{folder}/**/*{}", &file[file.len() - 4..])] {
+                let mut p = page("a", 0);
+                p.watch_paths = vec![watched.clone()];
+                assert_eq!(p.watches_any([file]), [file], "{watched}");
+                let named = TouchedPath::read_among(file, Some("acme/api"), &known).unwrap();
+                assert_eq!(p.watches(&[named]), [format!("acme/api:{file}")], "{watched}");
+                p.watch_paths = vec![format!("acme/web:{watched}")];
+                assert!(p.watches(&[TouchedPath::at(file, Some("acme/api")).unwrap()]).is_empty(), "{watched}");
+            }
+            let mut p = page("a", 0);
+            p.watch_paths = vec![file.to_owned()];
+            assert_eq!(p.watches_any([file]).len(), 1, "{file}");
+            assert_eq!(p.watches(&[TouchedPath::at(file, Some("acme/api")).unwrap()]), [format!("acme/api:{file}")]);
+            assert!(p.watches_any(["logs/2026-12-30T11:00:00Z.json", "spec/cassettes/Foo::Baz/list.yml"]).is_empty());
+        }
+        // A mark says which file it is, as it is read back.
+        let said = TouchedPath::read_among("acme/api:logs/T10:00.json", None, &known).unwrap();
+        assert!(said.is_same(&TouchedPath::at("logs/T10:00.json", Some("acme/api")).unwrap()) && said.is_in("acme/api"));
+        assert!(!said.is_same(&TouchedPath::at("logs/T10:00.json", None).unwrap()));
+        assert!(!said.is_same(&TouchedPath::at("logs/T10:00.json", Some("acme/web")).unwrap()));
+        // One that may name a repository is not said to be in an assumed one.
+        let assumed = |path: &str| TouchedPath::read_among(path, None, &known[..1]).unwrap().assumed_in(Some("acme/api"));
+        assert!(assumed("src/a.rs").is_in("acme/api") && assumed("acme/api:src/a.rs").is_in("acme/api"));
+        assert!(assumed("acme/web:src/a.rs").is_in("acme/web") && !assumed("acme/web:src/a.rs").is_in("acme/api"));
+    }
+
+    #[test]
     fn a_folder_glob_watches_all_under_the_folder_and_no_sibling() {
         let hits = ["graphics/github-social/README.md", "graphics/github-social/a/b/c.png", "graphics/github-social", "graphics"];
         let misses = ["graphics/github-social-v2/README.md", "other/graphics/github-social/README.md", "graphics/other.md", "graph", ""];
@@ -3724,7 +4120,7 @@ mod tests {
     #[test]
     fn the_index_head_is_one_line_and_names_the_watch_check() {
         assert_eq!(WIKI_INDEX_HEAD.lines().count(), 1);
-        assert!(WIKI_INDEX_HEAD.contains("wiki_check_watch_paths"));
+        assert!(WIKI_INDEX_HEAD.contains("wiki_check_watch_paths") && WIKI_INDEX_HEAD.contains("`repo`"));
     }
 
     /// An index entry carries its body's size, and says when the body is

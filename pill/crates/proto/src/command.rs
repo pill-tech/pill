@@ -45,6 +45,24 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+/// An optional id a harness fills with `""` (or only spaces) where it means
+/// to leave it out: none, as a blank `path` is. Any other text is read as
+/// the id it should be, and refused in that id's own words. The field's
+/// schema is unchanged.
+pub(crate) fn blank_as_none<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let text = Option::<String>::deserialize(d)?.filter(|text| !text.trim().is_empty());
+    text.map(|text| T::deserialize(serde::de::IntoDeserializer::into_deserializer(text))).transpose()
+}
+
+/// A switch left out of what is sent while it is off.
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// As `null_as_default`, for a field whose default is a function of its own.
 macro_rules! null_as {
     ($($name:ident: $ty:ty = $default:ident;)*) => {$(
@@ -1473,6 +1491,29 @@ pub struct ItemStuck {
     pub item: ItemId,
     /// Why, in words a person reads as the cause.
     pub reason: String,
+    /// The claim the run holds (`claim.epoch`): one from an earlier run
+    /// names an older claim and is refused.
+    #[serde(default)]
+    pub epoch: Option<u64>,
+    // The hub's alone: the retention-bound integrations the writing
+    // thread called this session (`RetentionSource`). Kept out of the
+    // tools' schemas; the hub replaces whatever a thread sends.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub retention_sources: Vec<crate::integrations::RetentionSource>,
+}
+
+/// An open item's title or body, edited in place: a spec written into the
+/// item, or amended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ItemUpdate {
+    pub item: ItemId,
+    /// New title for the item (non-empty when given).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// New body/spec for the item (replaces the existing body; empty string clears it).
+    #[serde(default)]
+    pub body: Option<String>,
     /// The claim the run holds (`claim.epoch`): one from an earlier run
     /// names an older claim and is refused.
     #[serde(default)]
@@ -5417,10 +5458,10 @@ pub struct JobStart {
     #[serde(default)]
     pub id: Option<JobId>,
     pub thread: ThreadId,
-    /// Runs under /bin/sh -c: wrap bashisms (pipefail) in bash -lc '…'. Over 8,000 characters: use a file.
+    /// Runs under /bin/sh: wrap bashisms (pipefail) in bash -lc '…'. Over 8,000 characters: use a file.
     #[schemars(length(max = JOB_COMMAND_MOST))]
     pub command: String,
-    /// The thread's own place, never another machine. Not with `sandbox`.
+    /// The thread's own place, no other machine. Not with `sandbox`.
     #[serde(default)]
     pub place: Option<PlaceId>,
     // Run it in a sandbox, not on the thread's machine (`JobSandbox` says
@@ -5430,13 +5471,15 @@ pub struct JobStart {
     /// Env var to a kept secret's name (`{"KEY": "name"}`), never shown.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
-    /// The approved ask that gives a login in `secrets` its password.
+    /// Approved ask giving a login in `secrets` its password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ask: Option<AskId>,
-    /// Wake the thread once it ends. Default: true for a thread's job.
+    /// Wake the thread once it ends (default).
+    // The default is a thread's own: a job the member starts himself wakes
+    // nobody unless this says so (`reduce::job::start`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_end: Option<bool>,
-    /// Another machine's id or name (`places_list`) that allows remote commands. Not with `sandbox`.
+    /// Another machine (id or name, `places_list`) allowing remote commands. Not with `sandbox`.
     // A name too (`hub::tools::job_node_named` makes it the id before the
     // record reads it): the schema says a string, never the id's pattern,
     // so a harness that checks its input sends a name as given.
@@ -5446,6 +5489,11 @@ pub struct JobStart {
     /// Folder to run in (absolute or `~/...`); remote default: home. Not with `sandbox`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Run only if already allowed: never asks.
+    // Left out of what is sent and kept while false, so a job asked before
+    // it was and one that says `false` read as the same (`said_himself`).
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "is_false")]
+    pub if_allowed: bool,
 }
 
 /// `job_start`'s schema says no `thread` as required (Hill-Climb Wave
@@ -8551,6 +8599,7 @@ commands! {
     "item.hold" => ItemHold(ItemHold), Anyone, None, "Hand an item on, clearing any claim. Member: also `ask_raise`. Outside: `item_park`, `wake_set` or a watcher routine (no project: `wake_set`). Brief its worker: `handoff` (handoff@1, <=6 KiB) or board `handoff_post`.";
     "item.wait" => ItemWait(ItemWait), Anyone, None, "Set several waits on an item (`on`: items, times, events, room, holds; `replace` drops the others). A single one: `wait_add`.";
     "item.stuck" => ItemStuck(ItemStuck), Anyone, None, "Say an item is stuck, with the reason in words. Its holder or the project's Hive says so; the reason is shown as the cause until the item next moves.";
+    "item.update" => ItemUpdate(ItemUpdate), Anyone, None, "Edit an open or parked item's title or body: write a spec into the item or amend it. The member, the project's Hive, the thread that owes it, the thread holding its active claim (or a helper), or Home.";
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
     "item.park" => ItemPark(ItemPark), Anyone, None, "Put an item off until a time or an event. Give `until` (epoch ms; an outside wait's recheck date), `event` or both, whichever comes first: at least one required. Name an event by id: `ask.answered:<ask>`, `job.ended:<job>`, `item.closed:<item>`; bare names are refused. `item_resume` brings it back early. Parking again replaces its earlier park and any `wake_set`. To freeze several: `hold_set`.";
     "item.resume" => ItemResume(OnItem), Anyone, None, "Bring a parked item (`item_park`) back to open now. To take off one wait: `wait_remove`.";
@@ -8789,7 +8838,8 @@ commands! {
     "wiki.unarchive" => WikiUnarchive(WikiOnPage), Anyone, None, "Bring an archived wiki page back into the index.";
     "wiki.review_start" => WikiReviewStart(WikiReviewStart), Anyone, None, "Start a Hive Review of a project's wiki now: the project's Hive goes through stale and flagged pages and what closed recently, cross-checks against Memory and the work under way, merges duplicates, rewrites or removes what is wrong, verifies what is right and archives dead pages. A review already under way is not started twice; the answer names its thread.";
     "wiki.review_schedule_set" => WikiReviewScheduleSet(WikiReviewScheduleSet), Anyone, None, "Set how often a project's wiki Hive Review runs by itself (every project starts `off`); `skip_when_inactive` (default on) skips an inactive project. One now: `wiki_review_start`.";
-    "wiki.check_watch_paths" => WikiCheckWatchPaths(WikiCheckWatchPaths), Anyone, None, "Say which paths a change touched, with its commit: every wiki page of the project that watches one of them is marked for review.";
+    "wiki.check_watch_paths" => WikiCheckWatchPaths(WikiCheckWatchPaths), Anyone, None, "Say which paths a change touched, with its commit: every wiki page of the project that watches one of them is marked for review. In a project of several repositories, say `repo`.";
+    "wiki.clear_review" => WikiClearReview(WikiClearReview), Anyone, None, "Withdraw review marks a mistaken `wiki_check_watch_paths` made (another repository's paths, an unmerged commit), by `slug`, `paths` or `repo`: the page is not verified, nor its stale flag cleared. A page with 32 marks (older ones are dropped) stays marked until cleared by `slug` alone. Checked it and it is true: `wiki_verify`.";
     "wiki.move" => WikiMove(WikiMove), Anyone, None, "Move a wiki page to a new slug, or with `recursive` a whole folder, in one step: history and freshness kept, links in live pages rewritten. Regroups a flat or mixed root into subwikis as disciplines join. Refused for a project's `rules`, onto any page's slug (archived too) and into its own folder. A thread's move of a pinned page, or one rewriting a pinned page's links, asks the member first.\n\nMove a wiki page to a new slug, or with `recursive` a whole folder (archived pages too), in one step: ids, history, sources and freshness kept, a revision saying it moved, and links to it in live pages rewritten (never inside code). Refused for a project's `rules`, onto any page's slug (archived too) and into its own folder. A thread's move of a pinned page, or one rewriting a pinned page's links, asks the member first.";
     "wiki.asset_upload" => WikiAssetUpload(WikiAssetUpload), Anyone, None, "Upload a picture to your wiki (your project's, or with `contact` a contact's) from a `path` on your machine, `data_base64` with a `filename`, or a kept `attachment` id: PNG, JPEG, GIF, WebP, AVIF (8 MiB) or SVG named `.svg` (2 MiB). The same bytes give the same asset. Answers its `uri` (an ask's `src` takes it, never its hash) and `markdown` for `wiki_write`: diagrams, mockups, logos.";
     "wiki.split" => WikiSplit(WikiSplit), Anyone, None, "Split an oversized wiki page into subpages, one per section copied word for word, then make it their overview at `overview_slug` (left out: archive it). All or none.\n\nSplit one oversized wiki page into focused subpages in one step: each part a section of it (named as `wiki_read`'s `section` names one) copied word for word to its own new slug, its headings raised so the section's own heading is the new page's first; then the page moved to `overview_slug` (its id and history kept; links to it rewritten) and rewritten as their overview, or archived when `overview_slug` is left out, naming the live pages still linking to it. All of it or none, checked first: refused for a project's `rules`, a pinned page, a page an open ask is about, a stale `expected_version`, a section the page lacks, or a slug that is taken.";
@@ -8810,8 +8860,9 @@ commands! {
     "sidebar_page.ready_ack" => SidebarPageReadyAck(crate::sidebar_page::SidebarPageReadyAck), Member, None, "Say a View's version ran and was ready: it becomes the View's last good version.";
     "sidebar_page.report_error" => SidebarPageReportError(crate::sidebar_page::SidebarPageReportError), Member, None, "Report what went wrong when a View's version ran: its error, stack and console tail, kept for `sidebar_page_diagnostics`.";
     "sidebar_page.store_set" => SidebarPageStoreSet(crate::sidebar_page::SidebarPageStoreSet), Anyone, None, "Set one key of a View's store (`null` removes it); with `expected_rev`, only if the key is still at that revision.";
-    "sidebar_page.dataset_put" => SidebarPageDatasetPut(crate::sidebar_page::SidebarPageDatasetPut), Anyone, None, "Fill a View's named dataset with JSON (`data`, 1 MiB at most), or say an attempt to fill it failed (`error`); the View shows it with its freshness.";
+    "sidebar_page.dataset_put" => SidebarPageDatasetPut(crate::sidebar_page::SidebarPageDatasetPut), Anyone, None, "Fill a View's named dataset with JSON, 1 MiB at most (`data`, a file's `path` in your folder, or an `attachment`), or say an attempt to fill it failed (`error`); the View shows it with its freshness.";
     "sidebar_page.badge_set" => SidebarPageSetBadge(crate::sidebar_page::SidebarPageSetBadge), Anyone, None, "Set a View's status badge on the sidebar: a `count` waiting on the owner (`attention`, or an `icon`), or a quiet `neutral` total. Left out or `count: 0` clears it.";
+    "sidebar_page.customize" => SidebarPageCustomize(crate::sidebar_page::SidebarPageCustomize), Anyone, None, "Change a View's settings for everyone who sees it (`set`, by id), without editing the View: no new version, and a built-in View stays built in. `sidebar_page_read` gives the settings it has and what is chosen (`customize`).";
     "sidebar_page.action_approve" => SidebarPageActionApprove(crate::sidebar_page::SidebarPageActionApprove), Member, None, "Approve a View action, as it was shown (`expected_closure_sha256`, `expected_schedule_ms`), to run on its target node: the node's owner alone. Refused once the live one is another. Kept with the View, so bringing an earlier version back never asks again.";
     "sidebar_page.allow_paths" => SidebarPageAllowPaths(crate::sidebar_page::SidebarPageAllowPaths), Member, None, "Let a View read more folders on a machine (`node`, `paths`) beside its project's own, or take them back (`remove`). Always asked of that machine's owner. Keys, logins and Pill's own data are never opened by it.";
     "sidebar_page.auth_disconnect" => SidebarPageAuthDisconnect(SidebarPageAuthDisconnect), Member, None, "Let go of one of your own sign-ins for Views: a View's own (`page`), or every View's (`scope: workspace`). A thread sends it through `sidebar_page_auth`, which reads how they stand too.";
@@ -8895,7 +8946,7 @@ commands! {
     "member.whats_new_seen" => MemberWhatsNewSeen(MemberWhatsNewSeen), Member, None, "Mark the What's New of a release dismissed, for every device of the member's: the member's own mark, never another's. A release version (semver); the mark only moves forward, an older release is skipped.";
     "member.mark_in_app_read" => MemberMarkInAppRead(MemberMarkInAppRead), Member, None, "Mark the member's In-app chat with his assistant read up to a time, for every device of his: his unread count and badge clear everywhere and the chat's notifications leave his other devices. His own mark, never another's; it only moves forward.";
     "member.set_ui_prefs" => MemberSetUiPrefs(crate::ui_prefs::MemberSetUiPrefs), Member, None, "Change the member's own UI preferences, for every device of his, never another member's: Search's category order and folding, the sidebar's section order and folding, starred models, whether Settled outcomes, threads and discussions are hidden (Search still finds them), which sidebar sections show (Waiting, Working, Snoozed), and answers only in threads. A patch: a field left out stays.\n\nFolding merges by key; an order names each entry once, the rest following in the default order; starred models are the whole list (at most 100). `appearance` is how the app looks to him (theme, accent, fonts, code line wrap, terminal colors and at most 16 themes of his own): a patch itself, where `null` goes back to the default. `locale` is the language of the app's own words (`en`, `zh-CN`, `zh-TW`; `null` or `auto` follows each device's own), never the one agents answer in.";
-    "member.set_notification_prefs" => MemberSetNotificationPrefs(crate::notifications::MemberSetNotificationPrefs), Member, None, "Change the member's own notification choices, for every device of his, never another member's: `enabled`, `categories`, `quiet_hours`, `suppress_when_focused_elsewhere` (quiet while another device is in use), `badge_source`, `preview_privacy`, `sound`, `category_sounds`, and per-device and per-project overrides (`null` lets one go). A patch: a field left out stays as it was.\n\nCategories `inbox_notices`, `inbox_asks_blocking`, `thread_done`, `discussion_done` (discussions listed under the member's Discussions, Hive's he took up included) and `agent_pings` are on unless chosen off; `inbox_asks_nonblocking`, `agent_activity` (discussions still under the project's Agent Activity, told quietly once settled) and `task_done` are off unless chosen on. `in_app_assistant` (the assistant's In-app messages) is on by default and Home's alone, never a project's; `quiet_hours.allow_in_app_assistant` lets it through quiet hours.";
+    "member.set_notification_prefs" => MemberSetNotificationPrefs(crate::notifications::MemberSetNotificationPrefs), Member, None, "Change the member's own notification choices, for every device of his, never another member's: `enabled`, `categories`, `quiet_hours`, `suppress_when_focused_elsewhere` (quiet while another device is in use), `badge_source`, `preview_privacy`, `sound`, `category_sounds`, and per-device and per-project overrides (`null` lets one go). A patch: a field left out stays as it was.\n\nCategories `inbox_notices`, `inbox_asks_blocking`, `thread_done`, `discussion_done` (discussions listed under the member's Discussions, Hive's he took up included) and `agent_pings` are on unless chosen off; `inbox_asks_nonblocking`, `agent_activity` (discussions still under the project's Agent Activity, told quietly once settled) and `task_done` are off unless chosen on. `in_app_assistant` (the assistant's In-app messages) is on by default and Home's alone, never a project's; `quiet_hours.allow_in_app_assistant` lets it through quiet hours. `in_app` and `push`, the member's and each device's, tune in-app toasts and pushes apart, each over the choices both share.";
     "device.pair" => DevicePair(DevicePair), Member, None, "Pair a device as the member's own: its name and `public_key` (`sha256:` and the digest of its token, in hex).";
     "device.rename" => DeviceRename(DeviceRename), Member, None, "Rename a device.";
     "device.set_node" => DeviceSetNode(DeviceSetNode), Member, None, "Say which machine (`node`) a device runs on, or none (left out). While linked, the device is active when either is, and last active when the later of the two was. A member links only their own devices; the owner, any.";
@@ -9196,6 +9247,13 @@ pub enum Shown {
     /// it was sent. `on`: the sandbox's or server's node it lived on then,
     /// whose actions alone it may approve by itself.
     KeptOff { on: Option<NodeId> },
+    /// The job by which the hub itself makes the sandbox of a screen a thread
+    /// starts (`sandbox_screen_start`), and destroys with that screen: kept
+    /// for a bounded time, it is not asked for where only its built-in
+    /// provider's stopping it, not destroying it, as that time runs out would
+    /// have it asked. A thread's own `job.start` never says so, whatever its
+    /// words are.
+    ForScreen,
 }
 
 impl Envelope {
@@ -9886,6 +9944,35 @@ mod tests {
         assert!(flattened.is_empty(), "flattened fields with a null_as_* helper in ask.rs: {flattened:#?}");
     }
 
+    /// A blank `attachment` beside another source is none, wherever a file is
+    /// given one of several ways; one that is no id is refused as it was,
+    /// and the schema still asks for an id.
+    #[test]
+    fn a_blank_attachment_reads_as_left_out() {
+        let att = "att_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+        for (name, base) in [
+            ("sidebar_page.dataset_put", serde_json::json!({ "page": "spg_01JD0000000000000000000001", "name": "prs", "data": [1] })),
+            ("wiki.asset_upload", serde_json::json!({ "path": "shots/a.png" })),
+        ] {
+            let with = |attachment: Value| {
+                let mut args = base.clone();
+                args["attachment"] = attachment;
+                command(name, args)
+            };
+            let left_out = command(name, base.clone()).unwrap_or_else(|e| panic!("{name} left out: {e}"));
+            for blank in [serde_json::json!(""), serde_json::json!(" \n"), Value::Null] {
+                assert_eq!(with(blank.clone()).unwrap_or_else(|e| panic!("{name} {blank}: {e}")), left_out, "{name} {blank}");
+            }
+            let named = with(serde_json::json!(att)).unwrap_or_else(|e| panic!("{name} named: {e}"));
+            assert_eq!(serde_json::to_value(&named).unwrap()["args"]["attachment"], att, "{name}");
+            let own_words = serde_json::from_value::<AttachmentId>(serde_json::json!("report.json")).unwrap_err().to_string();
+            assert!(with(serde_json::json!("report.json")).unwrap_err().to_string().contains(&own_words), "{name}: {own_words}");
+            assert!(with(serde_json::json!(5)).is_err(), "{name}: a number is no id");
+            let spec = registry().into_iter().find(|spec| spec.name == name).expect(name);
+            assert!(spec.args["properties"]["attachment"].to_string().contains("AttachmentId") || spec.args["properties"]["attachment"].to_string().contains("^att_"), "{name}: {}", spec.args["properties"]["attachment"]);
+        }
+    }
+
     /// B95: `page.add_version` takes the `id` that `page_create` answers
     /// with, as well as `page`; its schema keeps naming only `page`, and it
     /// is written back as `page`.
@@ -9905,6 +9992,34 @@ mod tests {
         let properties = spec.args["properties"].as_object().expect("properties");
         assert!(properties.contains_key("page") && !properties.contains_key("id"), "{}", spec.args);
         assert_eq!(spec.args["required"], serde_json::json!(["page"]));
+    }
+
+    /// `job.start` with `if_allowed` left out, `false` or `null` is one and
+    /// the same, written without the key: as an ask kept it before the field
+    /// was, so a yes to one still finds the job it kept. Only `true` is
+    /// written, and only a boolean is read.
+    #[test]
+    fn a_job_start_writes_if_allowed_only_when_it_is_on() {
+        let args = |more: serde_json::Value| {
+            let mut args = serde_json::json!({ "thread": "thr_01M9D1C1B0AAH8K71QE6PTNPP8", "command": "make" });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            args
+        };
+        let read = |more: serde_json::Value| serde_json::from_value::<JobStart>(args(more));
+        let plain = read(serde_json::json!({})).expect("left out");
+        assert!(!plain.if_allowed);
+        let written = serde_json::to_string(&plain).unwrap();
+        assert!(!written.contains("if_allowed"), "{written}");
+        for off in [serde_json::json!(false), serde_json::Value::Null] {
+            let start = read(serde_json::json!({ "if_allowed": off })).unwrap_or_else(|err| panic!("{off}: {err}"));
+            assert_eq!(start, plain, "{off}");
+            assert_eq!(serde_json::to_string(&start).unwrap(), written, "{off}: byte for byte");
+        }
+        let on = read(serde_json::json!({ "if_allowed": true })).expect("on");
+        assert!(on.if_allowed && on != plain);
+        assert_eq!(serde_json::to_value(&on).unwrap()["if_allowed"], true);
+        assert_eq!(serde_json::from_value::<JobStart>(serde_json::to_value(&on).unwrap()).unwrap(), on);
+        assert!(read(serde_json::json!({ "if_allowed": "yes" })).is_err());
     }
 
     /// B95: `job.stop` takes the `id` that `job_start` answers with, as well
@@ -10462,7 +10577,7 @@ mod tests {
             (
                 "item",
                 vec![
-                    "file", "claim", "renew", "release", "hold", "wait", "stuck", "rank", "park", "resume",
+                    "file", "claim", "renew", "release", "hold", "wait", "stuck", "update", "rank", "park", "resume",
                     "close", "reopen", "drop", "move", "set_scope", "batch", "decide_overlap",
                 ],
             ),
@@ -10645,6 +10760,7 @@ mod tests {
                     "review_start",
                     "review_schedule_set",
                     "check_watch_paths",
+                    "clear_review",
                     "move",
                     "asset_upload",
                     "split",
@@ -10656,7 +10772,7 @@ mod tests {
             ("composer_draft", vec!["put", "clear", "transfer"]),
             (
                 "sidebar_page",
-                vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "badge_set", "action_approve", "allow_paths", "auth_disconnect"],
+                vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "badge_set", "customize", "action_approve", "allow_paths", "auth_disconnect"],
             ),
             ("deliverable", vec!["register", "commit_revision", "resolve_proposal", "note_add", "note_update", "note_send_batch", "note_discard", "archive", "promote", "pin", "answer_review"]),
             (
@@ -10895,7 +11011,10 @@ mod tests {
         // `vault.replace_secret_for_ask` (+1, a locked login written over from
         // its ask with the Vault password).
         // `sidebar_page.allow_paths` (+1, folders a View may read).
-        assert_eq!(wanted.len(), 487);
+        // `wiki.clear_review` (+1, a mistaken review mark withdrawn).
+        // `sidebar_page.customize` (+1, a View's settings).
+        // `item.update` (+1, an open item's title or body edited in place).
+        assert_eq!(wanted.len(), 490);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

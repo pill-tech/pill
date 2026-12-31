@@ -325,7 +325,7 @@ async function cell(app, ids, w, h, mode, bad) {
   // instabox.sh and daytona.io: one Allow macOS switch, on, right below Allow GPUs, beside its words; its lease in view
   // on its own line (structured tokens, never behind a help mark), never clipped, describing the switch.
   for (const [key, name, lineWant] of [
-    ["instabox", "instabox.sh", "Apple Silicon · 12c/16G · 24h min lease · Xcode CLT"],
+    ["instabox", "instabox.sh", "Apple Silicon · 12c/24G · 24h min lease · Xcode CLT"],
     ["daytona", "daytona.io", "Apple Silicon · 24h min lease · Xcode + iOS Simulator"],
   ]) {
     const where = `detail-${key}`;

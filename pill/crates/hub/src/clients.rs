@@ -16,6 +16,7 @@
 //! The feed itself is not built here. [`Clients::start`] starts it over
 //! these four and hands it each connection a client makes.
 
+use base64::Engine as _;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, Weak};
@@ -1832,6 +1833,12 @@ impl PairedDevices {
 }
 
 impl Devices for PairedDevices {
+    fn relay_early_key(&self) -> Option<pill_proto::client::RelayEarlyKey> {
+        let pill_link_client::EarlyKey { id, key, ttl_ms } = self.way.early_keys.current();
+        let text = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        Some(pill_proto::client::RelayEarlyKey { id: text(&id), key: text(&key), ttl_ms })
+    }
+
     fn secret_intake(&self, frame: pill_proto::vault::SecretIntake) -> Fut<'_, pill_proto::vault::SecretIntakeReply> {
         let intake = self.intake.clone();
         // The screen's own address keys its failed tries; a stream through
@@ -2208,6 +2215,8 @@ pub struct Clients {
     /// The file stream tickets `/files/stream/<ticket>` reads, cleared by a
     /// stop.
     streams: Option<Arc<crate::file_stream::FileStream>>,
+    /// What carries cloud sandboxes' screens by VNC.
+    vnc: Arc<crate::screen_vnc::Vnc>,
     /// The plain requests being answered now (a file's bytes among them),
     /// ended by a stop. Never a line: those end through the feed, told why.
     answering: Answering,
@@ -2380,7 +2389,7 @@ const _: () = assert!(KEEPALIVE_IDLE.as_secs() + KEEPALIVE_INTERVAL.as_secs() * 
 /// A probe only asks whether the other end's kernel is there: a reader
 /// that is alive but not reading (a paused `<video>`, a paused download
 /// of `/files/stream/<ticket>`) answers it and keeps its connection.
-fn keep_alive(stream: &tokio::net::TcpStream) {
+pub(crate) fn keep_alive(stream: &tokio::net::TcpStream) {
     let socket = socket2::SockRef::from(stream);
     let probes = socket2::TcpKeepalive::new().with_time(KEEPALIVE_IDLE).with_interval(KEEPALIVE_INTERVAL);
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd"))]
@@ -2395,7 +2404,8 @@ fn keep_alive(stream: &tokio::net::TcpStream) {
 /// while the feed was still sending to it would else hold on for the
 /// kernel's quarter of an hour of retries.
 ///
-/// Never on the address's other connections: with a user timeout, Linux
+/// And a cloud sandbox screen's VNC, which reads as steadily. Never on the
+/// address's other connections: with a user timeout, Linux
 /// also drops a peer that is alive but keeps its window shut that long,
 /// and a paused `<video>` or download (`/files/stream/<ticket>`) is
 /// exactly that. A feed line has the feed's own pings besides. A screen
@@ -2421,10 +2431,11 @@ impl Clients {
     /// `/files/stream/<ticket>` ([`crate::file_stream`]); `remote_mcp_oauth`
     /// takes a hosted MCP server's sign-in's return at
     /// `/oauth/remote-mcp/callback` ([`crate::remote_mcp_oauth`]). `origins`
-    /// says which pages may open a line ([`crate::origins`]). Connections
+    /// says which pages may open a line ([`crate::origins`]), or a screen's
+    /// VNC, which `vnc` carries ([`crate::screen_vnc`]). Connections
     /// not known yet are bounded ([`crate::knocks`]).
     #[allow(clippy::too_many_arguments)]
-    pub async fn start(listen: &str, needs: Needs, lines: Lines, app_version: &str, advertised_features: Vec<String>, fleet: Option<Arc<crate::fleet::Fleet>>, ids: crate::front::HubIds, direct: Option<Arc<crate::e2e::Direct>>, streams: Option<Arc<crate::file_stream::FileStream>>, remote_mcp_oauth: Option<Arc<crate::remote_mcp_oauth::RemoteMcpOauthRegistry>>, origins: crate::origins::Origins) -> Result<Clients, String> {
+    pub async fn start(listen: &str, needs: Needs, lines: Lines, app_version: &str, advertised_features: Vec<String>, fleet: Option<Arc<crate::fleet::Fleet>>, ids: crate::front::HubIds, direct: Option<Arc<crate::e2e::Direct>>, streams: Option<Arc<crate::file_stream::FileStream>>, remote_mcp_oauth: Option<Arc<crate::remote_mcp_oauth::RemoteMcpOauthRegistry>>, origins: crate::origins::Origins, vnc: Arc<crate::screen_vnc::Vnc>) -> Result<Clients, String> {
         let config = pill_sync::Config { app_version: Some(app_version.to_owned()), hub_key: ids.hub_key.clone(), hub_e2e_key: ids.e2e_key.clone(), advertised_features, ..pill_sync::Config::default() };
         let feed = Feed::start(config, needs).await?;
         lines.set_feed(&feed);
@@ -2435,6 +2446,7 @@ impl Clients {
         let front = Arc::new(crate::front::Front { app: crate::front::app_dir(), version: app_version.to_owned(), fleet, ids, streams: streams.clone(), gzipped: crate::front::GzipCache::default(), remote_mcp_oauth });
         let answering = Answering::default();
         let answers = answering.clone();
+        let kept_vnc = vnc.clone();
         let screens = crate::knocks::Knocks::new("screens not signed in yet", crate::knocks::SCREENS);
         let requests = crate::knocks::Knocks::new("connections for the app's files", crate::knocks::REQUESTS);
         let accepting = tokio::spawn(async move {
@@ -2452,7 +2464,7 @@ impl Clients {
                         // answered beside the feed; a WebSocket handshake
                         // goes to the feed untouched.
                         let (front, feed, lines, direct, answers) = (front.clone(), serving.clone(), lines.clone(), direct.clone(), answers.clone());
-                        let (requests, origins) = (requests.clone(), origins.clone());
+                        let (requests, origins, vnc) = (requests.clone(), origins.clone(), vnc.clone());
                         tokio::spawn(async move {
                             let head = tokio::select! {
                                 () = turn.is_over() => return,
@@ -2482,13 +2494,27 @@ impl Clients {
                                 let _ = crate::front::take_head(&mut stream).await;
                                 return crate::front::respond(&mut stream, 403, "text/plain", &[], crate::origins::REFUSED.as_bytes(), false).await;
                             }
+                            // A cloud sandbox screen's VNC: no line, but a
+                            // WebSocket of its own, by its ticket, ended by
+                            // a stop.
+                            if crate::screen_vnc::is_path(&head.path) {
+                                let peer = crate::file_stream::peer_taken_on(remote.ip(), stream.local_addr().ok().map(|addr| addr.ip()));
+                                // It reads all it is sent as it comes, as an
+                                // end-to-end stream does.
+                                give_up_unacknowledged(&stream);
+                                return answers.spawn(async move { vnc.serve(stream, peer, Some((place, turn))).await });
+                            }
                             // A screen's end-to-end stream straight to the
                             // hub: the handshake first, then the feed.
                             if head.path == crate::e2e::PATH {
                                 return match direct {
                                     Some(direct) => {
                                         give_up_unacknowledged(&stream);
-                                        direct.serve(stream, remote.ip(), (place, turn), move |line, held| serve_line(feed, lines, Over::Direct(line), Some(remote), Some(held), None)).await
+                                        let serve = move |line, asked, held| match asked {
+                                            crate::relay::Asked::Feed => serve_line(feed, lines, Over::Direct(line), Some(remote), Some(held), None),
+                                            crate::relay::Asked::ScreenVnc(asked) => answers.spawn(async move { vnc.serve_line(line, asked, Some(held)).await }),
+                                        };
+                                        direct.serve(stream, remote.ip(), (place, turn), serve).await
                                     }
                                     None => {
                                         let mut stream = stream;
@@ -2507,7 +2533,7 @@ impl Clients {
                 }
             }
         });
-        Ok(Clients { feed, address, accepting, lines: kept_lines, streams, answering })
+        Ok(Clients { feed, address, accepting, lines: kept_lines, streams, vnc: kept_vnc, answering })
     }
 
     /// Serves one more client whose messages come whole, over no socket the
@@ -2516,6 +2542,13 @@ impl Clients {
     /// as it takes a socket. `held` is what it holds until the feed lets it in.
     pub fn serve_channel(&self, line: DirectLine, remote: Option<SocketAddr>, held: Option<Box<dyn pill_sync::Held>>) {
         serve_line(self.feed.clone(), self.lines.clone(), Over::Direct(line), remote, held, None);
+    }
+
+    /// Serves a cloud sandbox screen's VNC on a screen's end-to-end stream
+    /// through the relay, as [`Clients::serve_channel`] serves the feed.
+    pub(crate) fn serve_screen_vnc(&self, line: DirectLine, asked: crate::screen_vnc::LineAsked) {
+        let vnc = self.vnc.clone();
+        self.answering.spawn(async move { vnc.serve_line(line, asked, None).await });
     }
 
     /// Where clients dial in.

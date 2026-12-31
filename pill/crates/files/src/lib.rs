@@ -816,6 +816,17 @@ impl Whereabouts {
         Whereabouts::seen(path, self.look.clone())
     }
 
+    /// What was looked up for this place, for one read to be held to walls by.
+    /// Where a read was already (what is kept of its walls is of those alone:
+    /// [`Beside`]'s `walled`), all of it is looked up anew.
+    fn look_for_a_read(&self) -> Rc<Beside> {
+        #[cfg(target_os = "linux")]
+        if self.look.walled.get().is_some() {
+            return Rc::new(Beside::now());
+        }
+        self.look.clone()
+    }
+
     fn seen(path: &Path, look: Rc<Beside>) -> Whereabouts {
         Whereabouts {
             path: path.to_path_buf(),
@@ -2828,16 +2839,27 @@ pub fn read_in(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>) -> 
 /// to be missing all the same, before it is opened and once it is; and none
 /// of the machine's keys and logins is read, though a place holds it.
 pub fn read_in_walled(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>) -> FilePiece {
+    read_in_held(order, own, threads, walls, || Rc::new(Beside::now()))
+}
+
+/// As [`read_in_walled`], with what was looked up for `at`, a place looked at
+/// for this same read: what is mounted is then looked up once for both. Never
+/// one kept from another read, as what is mounted may have changed since.
+pub fn read_in_walled_beside(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>, at: &Whereabouts) -> FilePiece {
+    read_in_held(order, own, threads, walls, || at.look_for_a_read())
+}
+
+fn read_in_held(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>, look: impl FnOnce() -> Rc<Beside>) -> FilePiece {
     let mut piece = FilePiece { id: order.id.clone(), path: order.path.clone(), offset: order.offset, ..FilePiece::default() };
-    if let Err(why) = read_inner(order, own, threads, walls, &mut piece) {
+    if let Err(why) = read_inner(order, own, threads, walls, look, &mut piece) {
         piece.error = Some(why);
     }
     piece
 }
 
-fn read_inner(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>, piece: &mut FilePiece) -> Result<(), String> {
+fn read_inner(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>, look: impl FnOnce() -> Rc<Beside>, piece: &mut FilePiece) -> Result<(), String> {
     let lines = lines::Lines::of(order).transpose()?;
-    let look = Rc::new(Beside::now());
+    let look = look();
     let sight = walls.map(|walls| Sight::of(walls, look.clone()));
     looked(sight.as_ref(), &look, &order.path)?;
     held_to_host(sight.as_ref(), &order.path, HostUse::Read)?;
@@ -2871,6 +2893,17 @@ pub fn read_unrestricted(order: &ReadFile) -> FilePiece {
 /// very words of one that is not there, before it is opened, whatever path
 /// or link led to it. `None`: as [`read_unrestricted`].
 pub fn read_unrestricted_walled(order: &ReadFile, walls: Option<&Walls>) -> FilePiece {
+    read_unrestricted_held(order, walls, || Rc::new(Beside::now()))
+}
+
+/// As [`read_unrestricted_walled`], with what was looked up for `at`, a place
+/// looked at for this same read, as [`read_in_walled_beside`].
+pub fn read_unrestricted_walled_beside(order: &ReadFile, walls: Option<&Walls>, at: &Whereabouts) -> FilePiece {
+    read_unrestricted_held(order, walls, || at.look_for_a_read())
+}
+
+/// `look`: asked for only where there are `walls`.
+fn read_unrestricted_held(order: &ReadFile, walls: Option<&Walls>, look: impl FnOnce() -> Rc<Beside>) -> FilePiece {
     let mut piece = FilePiece { id: order.id.clone(), path: order.path.clone(), offset: order.offset, ..FilePiece::default() };
     let lines = match lines::Lines::of(order).transpose() {
         Ok(lines) => lines,
@@ -2879,7 +2912,7 @@ pub fn read_unrestricted_walled(order: &ReadFile, walls: Option<&Walls>) -> File
             return piece;
         }
     };
-    let sight = walls.map(Sight::now);
+    let sight = walls.map(|walls| Sight::of(walls, look()));
     let known = sight.as_ref().map_or(Ok(()), |sight| sight.looked(&order.path));
     let read = known
         .and_then(|()| held_to_host(sight.as_ref(), &order.path, HostUse::Read))
@@ -5109,6 +5142,47 @@ mod whereabouts_tests {
         assert!(!denied(Path::new("/System/Volumes/Data/var/lib/pill-hubs/a.txt")) && !holds_denied(Path::new("/System/Volumes/Data/var/lib/pill-hubs")));
     }
 
+    /// Told what is mounted or not, a read says the same of any path: what is
+    /// open, what is Pill's or another thread's, by a link and a hard link too,
+    /// the user's keys, and what is not there.
+    #[test]
+    fn a_read_beside_a_place_is_held_as_one_that_looks_for_itself() {
+        const OWN: &str = "thr_01JD0000000000000000000001";
+        const OTHER: &str = "thr_01JD0000000000000000000002";
+        let dir = std::env::temp_dir().join(format!("pill-read-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let data = dir.join("data");
+        let (own, other, record) = (data.join("threads").join(OWN), data.join("threads").join(OTHER), data.join("node.sqlite3"));
+        let work = dir.join("work");
+        for path in [own.join("ok.txt"), own.join(".pill-overlays/codex/auth.json"), other.join("sealed.txt"), record.clone(), data.join("homes/token.txt"), work.join("plain.txt"), work.join(".env"), work.join(".ssh/id_ed25519")] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "body").unwrap();
+        }
+        std::os::unix::fs::symlink(other.join("sealed.txt"), work.join("link")).unwrap();
+        std::os::unix::fs::symlink(&other, work.join("folder")).unwrap();
+        std::fs::hard_link(&record, work.join("hard")).unwrap();
+        let shown = |path: &Path| path.to_string_lossy().into_owned();
+        let walls = Walls::of_roots(&data, &[], &[OWN.to_owned()]);
+        let (mut open, mut shut) = (0, 0);
+        for path in [own.join("ok.txt"), own.join(".pill-overlays/codex/auth.json"), other.join("sealed.txt"), other.join("gone.txt"), record, data.join("homes/token.txt"), work.join("plain.txt"), work.join(".env"), work.join(".ssh/id_ed25519"), work.join("link"), work.join("folder/sealed.txt"), work.join("hard"), work.join("gone"), work.clone()] {
+            for walls in [None, Some(&walls)] {
+                let order = ReadFile { id: "r".into(), path: shown(&path), within: vec![shown(&work)], ..ReadFile::default() };
+                let threads = data.join("threads");
+                for (alone, beside) in [
+                    (read_in_walled(&order, Some(&own), Some(&threads), walls), read_in_walled_beside(&order, Some(&own), Some(&threads), walls, &Whereabouts::of(&data))),
+                    (read_unrestricted_walled(&order, walls), read_unrestricted_walled_beside(&order, walls, &Whereabouts::of(&data))),
+                ] {
+                    assert_eq!((&alone.text, &alone.error), (&beside.text, &beside.error), "{}, walls: {}", path.display(), walls.is_some());
+                    if alone.error.is_none() { open += 1 } else { shut += 1 }
+                }
+            }
+        }
+        assert!(open > 4 && shut > 20, "or this proves nothing: {open} open, {shut} shut");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A link is never followed for what is said of it; one the folder it is
     /// held to is named by, is.
     #[test]
@@ -5825,6 +5899,39 @@ mod whereabouts_tests {
         assert!(at(spent).looked("asked").is_err());
         assert_eq!(super::spent(&std::io::Error::from_raw_os_error(libc::EACCES)), None, "said of the layer alone");
         assert!(at(Mounts::now()).looked("asked").is_ok());
+    }
+
+    /// A read told what is mounted goes by that, and looks nothing up of its own:
+    /// where that is not known, it is refused though it could be looked up now.
+    /// One held to walls before is not gone by again, as it may keep those.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_beside_a_place_goes_by_what_was_looked_up_for_it() {
+        let dir = std::env::temp_dir().join(format!("pill-read-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "plain").unwrap();
+        let shown = |path: &Path| path.to_string_lossy().into_owned();
+        let order = ReadFile { id: "r".into(), path: shown(&dir.join("a.txt")), within: vec![shown(&dir)], ..ReadFile::default() };
+        let walls = Walls::of_roots(&dir.join("data"), &[], &[]);
+
+        let known = Whereabouts::of(&dir);
+        assert!(Rc::ptr_eq(&known.look, &known.look_for_a_read()) && Rc::ptr_eq(&known.look, &known.beside(&dir.join("a.txt")).look));
+        let unread = Whereabouts::seen(&dir, Rc::new(Beside { mounts: Mounts::of_text(Err(std::io::Error::from_raw_os_error(libc::EMFILE))), ..Beside::default() }));
+        let refused = unread.looked(&order.path).unwrap_err();
+        for walls in [None, Some(&walls)] {
+            assert_eq!(read_in_walled_beside(&order, None, None, walls, &known).text.as_deref(), Some("plain"));
+            assert_eq!(read_in_walled_beside(&order, None, None, walls, &unread).error.as_ref(), Some(&refused));
+            assert_eq!(read_unrestricted_walled_beside(&order, walls, &known).text.as_deref(), Some("plain"));
+            // (With no walls it is held to nothing a mount could lead past.)
+            assert_eq!(read_unrestricted_walled_beside(&order, walls, &unread).error.as_ref(), walls.map(|_| &refused));
+        }
+
+        let held = Whereabouts::of(&dir);
+        assert!(held.look.walled.set(Held::of(&held.look.mounts, std::iter::empty())).is_ok());
+        assert!(!Rc::ptr_eq(&held.look, &held.look_for_a_read()) && held.look_for_a_read().walled.get().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Where no disk on the way to a place is mounted twice, nor is an overlay's,

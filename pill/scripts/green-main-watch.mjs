@@ -86,9 +86,12 @@
 // the box or found by pill/client/sync/bench/chrome.sh): `scripts` every
 // pill/scripts/tests/*.test.mjs, as the merge train's `scripts:node` step (its
 // drift guards read the whole tree, so any lane's merge can turn them red; none
-// found is red too), `rust-pill` pill/ workspace nextest (profile boat) + doc
-// tests, `rust-node` pill-node's workspace nextest, `windows-msvc` the Windows
-// compile and clippy ratchet cross-checked from Linux
+// found is red too), `rust-pill` pill/ workspace nextest (profile boat) without
+// pill-hub, pill-hub's own tests in pruned batches
+// (pill/scripts/boat-hub-tests.sh, so its test binaries never fill the disk at
+// once; the pill-gateway and pill-watchdog they run built first, and 1.5 times
+// --step-timeout) + doc tests, `rust-node` pill-node's workspace nextest,
+// `windows-msvc` the Windows compile and clippy ratchet cross-checked from Linux
 // (pill/scripts/ci/check-windows-msvc.sh, which sets itself up: root or
 // passwordless sudo, for Clang 19), `e2e: build` (the release pill-hub and
 // clients, via pill/e2e/scripts/offbox-verify.sh), `app` the boot gate's tests
@@ -103,7 +106,8 @@
 // Loop mode keeps the newest --log-keep verify logs (a week at most). Steps run with
 // the merge train's buildVerifyEnv (toolchain variables only, never the board
 // token or git credentials) plus CI's env (PILL_HUB_RELEASE_CHECK_MS=0,
-// C.UTF-8, RUST_BACKTRACE, line-tables-only debug info), CHROME and
+// C.UTF-8, RUST_BACKTRACE, line-tables-only debug info in dev builds; test
+// builds are left to boat-rust-env.sh, which gives them none on Linux), CHROME and
 // PILL_CHROME_BIN when set, and PILL_GREEN_MAIN_{TIP,LAST_GREEN}.
 //
 // The board is reached through `pill-hub board ... --json` (`PILL_HUB_BIN`,
@@ -265,16 +269,30 @@ export const SUITES = Object.freeze(["scripts", "rust-pill", "rust-node", "windo
 /** Run from the root. The files are found in the tree checked out, so a new one runs unasked; none is a failure, not a pass. */
 const SCRIPTS_NODE_TESTS = 'set -- pill/scripts/tests/*.test.mjs && { [ -f "$1" ] || { echo "no pill/scripts/tests/*.test.mjs to run" >&2; exit 1; }; } && node --test "$@"';
 const RUST_SETUP = "bash scripts/boat-rust-tools.sh >&2 && . scripts/boat-rust-env.sh && export PATH=\"$HOME/.local/bin:$PATH\"";
-/** CI's own env (.github/workflows/ci.yml `env:`), so a step runs as it does there: no hub asks releases.pill.dev, one collation. */
+/**
+ * CI's own env (.github/workflows/ci.yml `env:`), so a step runs as it does there: no hub asks releases.pill.dev, one
+ * collation. No CARGO_PROFILE_TEST_DEBUG: boat-rust-env.sh keeps one already set, and its own 0 on Linux is what keeps
+ * the test binaries small enough for the sandbox's disk.
+ */
 export const CI_ENV = Object.freeze({
   CI: "1",
   LANG: "C.UTF-8",
   LC_ALL: "C.UTF-8",
   RUST_BACKTRACE: "1",
-  CARGO_PROFILE_TEST_DEBUG: "line-tables-only",
   CARGO_PROFILE_DEV_DEBUG: "line-tables-only",
   PILL_HUB_RELEASE_CHECK_MS: "0",
 });
+/** The workspace run's JUnit, moved aside: boat-hub-tests.sh's first batch writes to the same path (run from pill/). */
+const KEEP_WORKSPACE_JUNIT = 'junit="${CARGO_TARGET_DIR:-target}/nextest/boat/junit" && { [ ! -f "$junit.xml" ] || mv -f "$junit.xml" "$junit-workspace.xml"; }';
+/**
+ * What pill-hub's own step builds before its batches. The hub's tests run the pill-gateway and pill-watchdog they find
+ * beside the hub's program, and a bisect probe runs this step alone in a worktree another commit was built in: not built
+ * again here, the red head's would fail the green commits too. The hub's examples are only compiled, as a whole-workspace
+ * run does. In the test profile, whose dependencies the batches share.
+ */
+const HUB_SIBLINGS = "cargo build --locked --profile test -p pill-gateway -p pill-watchdog && cargo build --locked --profile test -p pill-hub --examples";
+/** pill-hub's step took 78 of the default 90 minutes: half as long again, still under the watcher's 180-minute stale lock. */
+const HUB_TIMEOUT_FACTOR = 1.5;
 /** Chrome for the browser tests, as pill/e2e/scripts/offbox-verify.sh `chrome()` finds it (run from pill/client/app). */
 const APP_CHROME = 'CHROME="${CHROME:-${PILL_CHROME_BIN:-$(sh ../sync/bench/chrome.sh)}}" && export CHROME && PILL_CHROME_BIN="$CHROME" && export PILL_CHROME_BIN';
 /** The boot gate's own tests in Chrome (a missing Chrome a failure, not a skip) and on the app `e2e: build` built (run from the root). */
@@ -293,7 +311,8 @@ export function suiteEnv(baseEnv = process.env, { tip = "", lastGreen = "" } = {
 
 /**
  * The full post-merge suite for a tree (`fs.exists`), in order: cheap and
- * broad first. Each: { name, suite, cwd, cmd, pkg?, needs? }. `e2e: build`
+ * broad first. Each: { name, suite, cwd, cmd, pkg?, needs?, timeoutFactor? }
+ * (that many times --step-timeout). `e2e: build`
  * builds the release pill-hub and the clients the app's browser tests and
  * pill-e2e drive, so it runs before both and each `needs` it.
  */
@@ -308,7 +327,11 @@ export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {
   }
   if (want("rust-pill") && fs.exists("pill/Cargo.toml")) {
     const profile = fs.exists("pill/.config/nextest.toml") ? " --profile boat" : "";
-    steps.push({ name: "rust: pill workspace nextest", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && cargo nextest run --locked${profile} --no-fail-fast` });
+    // pill-hub's test binaries each link the whole hub: built at once with the rest they can fill the disk (os error 28),
+    // so boat-hub-tests.sh builds, runs and deletes them a batch at a time. A tree without it runs the workspace whole.
+    const hubBatches = fs.exists("pill/scripts/boat-hub-tests.sh");
+    steps.push({ name: "rust: pill workspace nextest", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && cargo nextest run --locked${profile} --no-fail-fast${hubBatches ? " --workspace --exclude pill-hub" : ""}` });
+    if (hubBatches) steps.push({ name: "rust: pill-hub nextest", suite: "rust-pill", cwd: "pill", timeoutFactor: HUB_TIMEOUT_FACTOR, cmd: `${RUST_SETUP} && ${KEEP_WORKSPACE_JUNIT} && ${HUB_SIBLINGS} && sh scripts/boat-hub-tests.sh` });
     steps.push({ name: "rust: pill workspace doc tests", suite: "rust-pill", cwd: "pill", cmd: `${RUST_SETUP} && cargo test --doc --locked` });
     // CI's rust-workspace job: the hub starts the real pill-gateway (crates/hub/tests/gateway.rs, ignored under nextest).
     if (fs.exists("pill/crates/hub/tests/gateway.rs")) {
@@ -413,7 +436,7 @@ export function makeSuiteVerifier({ git, worktree, opts, log = () => {}, fsOf, r
       log(`verify ${tip.slice(0, 10)}: ${step.name}`);
       alive();
       const started = Date.now();
-      const res = runStep(step, { cwd: join(dir, step.cwd), env, timeoutMs: opts.stepTimeoutMs });
+      const res = runStep(step, { cwd: join(dir, step.cwd), env, timeoutMs: opts.stepTimeoutMs * (step.timeoutFactor || 1) });
       alive();
       text += `\n## ${step.name} (exit ${res.code}${res.timedOut ? ", timed out" : res.signal ? `, ${res.signal}` : ""}, ${Math.round((Date.now() - started) / 1000)}s)\n$ ${step.cmd}\n${res.stdout || ""}${res.stderr || ""}`;
       if (res.code !== 0) {
@@ -593,6 +616,7 @@ export const MAX_STEP_INCIDENTS = 16;
 export const BUILTIN_STEPS = Object.freeze([
   "pill/scripts: node tests",
   "rust: pill workspace nextest",
+  "rust: pill-hub nextest",
   "rust: pill workspace doc tests",
   "rust: hub gateway end-to-end",
   "rust: pill-node workspace nextest",

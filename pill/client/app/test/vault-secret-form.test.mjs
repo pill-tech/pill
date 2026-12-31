@@ -8,7 +8,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SECRET_FORM, asEnglish } from "./i18n-english.mjs";
-import { load } from "./ts.mjs";
+import { load, loadMany } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
@@ -283,6 +283,18 @@ test("validation is the form's own, never the browser's popup (Visual Audit, car
   assert.match(fields, /"aria-required": f\.required/);
   assert.ok(!/type=\{?["'](password|url|email)["']/.test(fields), "no field type the browser validates or offers to keep");
   for (const f of ["secret-form/SecretForm.tsx", "settings/VaultAdd.tsx"]) assert.match(code(f), /<form\s+class="v[ft][-\w]*"\s+novalidate/, `${f}: novalidate`);
+});
+
+test("a link the hub could not read is opened again; one it refused is not", async () => {
+  // One copy of the sync package's errors, the form's and this test's.
+  const [{ faultOf }, { SecretIntakeError }] = await loadMany(["secret-form/SecretForm", "../../sync/src/secretIntake"], { "./bits": 'const Ic = () => null, LOCKUP = "";' });
+  const fault = (words, refused = true) => faultOf(new SecretIntakeError(words, refused));
+  const hub = readFileSync(resolve(HERE, "../../../crates/hub/src/secret_intake.rs"), "utf8");
+  const said = (name) => new RegExp(`${name}: &str = "([^"]+)"`).exec(hub)[1];
+  assert.deepEqual(fault(said("const UNREAD")), { at: "fault", word: "Couldn't load this request", retry: true });
+  assert.deepEqual(fault(said("EXPIRED")), { at: "fault", over: "expiredOrUsed", retry: false });
+  assert.deepEqual(fault("anything else"), { at: "fault", word: "Link refused", retry: false });
+  assert.deepEqual(fault("no line", false), { at: "fault", word: "Hub unreachable", retry: true });
 });
 
 test("every word the form says is one of its own, and none it has is left unsaid", async () => {

@@ -182,7 +182,7 @@ fn own_job(w: &mut World, thread: &ThreadId) -> JobId {
     // first is active is a retry of it (`job.start` gives the first back).
     static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: format!("make test-{n}"), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None };
+    let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: format!("make test-{n}"), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false };
     let started = w.ok(World::agent(thread), Command::JobStart(start));
     assert!(matches!(started.output, Output::Created { .. }), "its own job runs unasked: {:?}", started.output);
     made(&started)
@@ -190,7 +190,7 @@ fn own_job(w: &mut World, thread: &ThreadId) -> JobId {
 
 /// A job the member starts on `thread`: its `job.asked`.
 fn members_job(w: &mut World, thread: &ThreadId) -> (JobId, u64) {
-    let started = w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None }));
+    let started = w.ok(w.member(), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false }));
     let job: JobId = made(&started);
     let asked = one(&started, EventKind::JobAsked, &RowRef::new(RowKind::Job, job.as_str()), "the member's job");
     (job, asked)

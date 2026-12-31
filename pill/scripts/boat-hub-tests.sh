@@ -3,7 +3,9 @@
 # pill-hub bin, and every integration test binary) in one command on one Linux build sandbox, with the
 # disk it takes bounded: in a job_start sandbox of size xlarge (16 CPUs,
 # 32 GB), `sandbox: { size: "xlarge" }`, or for --tests alone one of size
-# large (8 CPUs, 16 GB), `sandbox: { size: "large" }`.
+# large (8 CPUs, 16 GB), `sandbox: { size: "large" }`. Their disks: on Home
+# Sandbox Heavy 1 and 2, 112 GiB (large) and 128 GiB (xlarge, some 126
+# usable); on boat.dev, 147 GB (large).
 #
 #   bash pill/scripts/boat-rust-tools.sh && sh pill/scripts/boat-hub-tests.sh
 #
@@ -43,7 +45,10 @@
 # target/nextest/boat/junit-<batch>.xml. Disk use (df of the target folder)
 # is said before and after each batch, and at the end the peak seen of it
 # and of memory in use (RAM and swap, from /proc/meminfo), sampled every
-# PILL_HUB_TEST_DF_EVERY seconds (default 15). Exits 0 only when
+# PILL_HUB_TEST_DF_EVERY seconds (default 15). What failed comes last, on
+# stderr, whichever batch it was in: each failed batch's failing tests (from
+# its JUnit), or its build errors, short enough for an incident that quotes
+# the end of this output. Exits 0 only when
 # every batch built and passed; 2 for a usage error (0 for --help).
 set -eu
 
@@ -197,6 +202,50 @@ mem > "$work/mem"
 ) < /dev/null > /dev/null 2>&1 &
 sampler=$!
 
+# Runs a cargo with its stderr passed on as it comes and kept in $work/stderr,
+# with no stdin (the plan is on fd 3), its stdout to file $1 (`-`: ours).
+# Returns its exit status, which a plain pipe to tee would lose.
+logged() {
+  out=$1
+  shift
+  echo 1 > "$work/rc"
+  if [ "$out" = - ]; then
+    { { rc=0; "$@" < /dev/null 2>&1 >&4 4>&- || rc=$?; echo "$rc" > "$work/rc"; } | tee "$work/stderr" >&2; } 4>&1
+  else
+    { rc=0; "$@" < /dev/null 2>&1 > "$out" || rc=$?; echo "$rc" > "$work/rc"; } | tee "$work/stderr" >&2
+  fi
+  return "$(cat "$work/rc")"
+}
+# The failing tests a JUnit file names, one `binary test` line each. A
+# record per tag: a test's output is escaped there, so holds no `<`.
+failing_tests() {
+  awk '
+    function attr(name) {
+      if (!match($0, "[ \n]" name "=\"[^\"]*\"")) return ""
+      return substr($0, RSTART + length(name) + 3, RLENGTH - length(name) - 4)
+    }
+    BEGIN { RS = "<" }
+    /^testcase[ \n]/ { test = attr("classname") " " attr("name"); next }
+    /^(failure|error)[ \n>\/]/ && test != "" { print test; test = "" }
+  ' "$1" | sed 's/&lt;/</g; s/&gt;/>/g; s/&quot;/"/g; s/&apos;/'"'"'/g; s/&amp;/\&/g'
+}
+# The errors in a cargo's kept stderr: each `error` line and where it points,
+# and what the system said (a full disk, a killed rustc).
+build_errors() {
+  awk '
+    /^error/ { print; at = 1; next }
+    at && /^ *--> / { print; at = 0; next }
+    /os error [0-9]|signal: [0-9]|No space left/ { print }
+  ' "$work/stderr"
+}
+# Keeps what failed in batch $n for the end: $1 says how, the lines are on
+# stdin; with none, the end of the cargo's stderr stands in.
+keep_failures() {
+  cat > "$work/what-$n"
+  [ -s "$work/what-$n" ] || tail -n 15 "$work/stderr" > "$work/what-$n"
+  echo "batch $n $1:" > "$work/how-$n"
+}
+
 say_disk "before"
 echo "boat-hub-tests: $batches batches, $binaries test binaries, lib $( [ "$do_lib" = 1 ] && echo yes || echo no ), shard $shard_i/$shard_n, CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-unset}, CARGO_PROFILE_TEST_DEBUG=${CARGO_PROFILE_TEST_DEBUG:-unset}"
 start=$(date +%s)
@@ -207,24 +256,29 @@ while IFS= read -r line <&3; do
   n=$((n + 1))
   echo "boat-hub-tests: batch $n/$batches (started $(date -u +%H:%M:%S) UTC): $line"
   b0=$(date +%s)
+  # An earlier run's reports are not this batch's.
+  rm -f "$target/nextest/boat/junit.xml" "$target/nextest/boat/junit-$n.xml"
   # The batch's test binaries, as cargo says it built them: only these are
   # deleted after (never the pill-hub bin, or the libraries every batch links).
   # shellcheck disable=SC2086 # $line is cargo's arguments, one word each
-  # Neither cargo reads the plan: it is on fd 3, and they get no stdin.
-  if cargo test --no-run --locked -p pill-hub $line --message-format=json-render-diagnostics < /dev/null > "$work/build.json"; then
+  if logged "$work/build.json" cargo test --no-run --locked -p pill-hub $line --message-format=json-render-diagnostics; then
     grep '"profile":{[^}]*"test":true' "$work/build.json" | grep -o '"executable":"[^"]*"' |
       sed 's/^"executable":"//; s/"$//' > "$work/exes" || true
     # shellcheck disable=SC2086
-    if cargo nextest run --locked --profile boat --no-tests=pass -p pill-hub $line "$@" < /dev/null; then
+    if logged - cargo nextest run --locked --profile boat --no-tests=pass -p pill-hub $line "$@"; then
       result=passed
     else
       result="FAILED (exit $?)"
       failed="$failed $n"
     fi
     [ ! -f "$target/nextest/boat/junit.xml" ] || mv "$target/nextest/boat/junit.xml" "$target/nextest/boat/junit-$n.xml"
+    if [ "$result" != passed ]; then
+      if [ -f "$target/nextest/boat/junit-$n.xml" ]; then failing_tests "$target/nextest/boat/junit-$n.xml"; fi | keep_failures "$result"
+    fi
   else
     result="FAILED to build (exit $?)"
     failed="$failed $n"
+    build_errors | keep_failures "$result"
     # What it did build before it failed goes too.
     grep '"profile":{[^}]*"test":true' "$work/build.json" | grep -o '"executable":"[^"]*"' |
       sed 's/^"executable":"//; s/"$//' > "$work/exes" || true
@@ -253,6 +307,23 @@ pm=$(cat "$work/mem")
 echo "boat-hub-tests: done in $(($(date +%s) - start)) s; peak disk ${peak#* }% ($((${peak%% *} / 1048576)) GiB used); peak memory $((pm / 1024)) MiB (RAM and swap) of $(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || echo '?') MiB RAM"
 cat "$work/results"
 if [ -n "$failed" ]; then
+  # green-main-watch quotes the last 60 lines and 6000 characters of this
+  # output: the failed batches share 50 lines and 5000 characters of it. Past
+  # 16 of them some do not fit; the line after names every one.
+  count=$(find "$work" -name 'how-*' | grep -c . || true)
+  [ "$count" -gt 0 ] || count=1
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    i=$((i + 1))
+    [ -f "$work/how-$i" ] || continue
+    cat "$work/how-$i"
+    awk -v lines=$((50 / count - 2)) -v chars=$((5000 / count - 80)) '
+      { line = "  " substr($0, 1, 240) }
+      NR == 1 || (!more && NR <= lines && used + length(line) < chars) { print line; used += length(line) + 1; next }
+      { more++ }
+      END { if (more) print "  ... and " more " more" }
+    ' "$work/what-$i"
+  done | head -n 55 >&2
   echo "boat-hub-tests: failed batches:$failed" >&2
   exit 1
 fi

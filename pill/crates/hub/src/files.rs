@@ -504,6 +504,9 @@ pub struct Files {
     /// Which nodes said they write a run's own secret config file
     /// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE`]).
     integration_secret_config_file: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they write a run's pinned config file
+    /// ([`pill_proto::integrations_exec::INTEGRATION_PINNED_CONFIG_FILE_FEATURE`]).
+    integration_pinned_config_file: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they point `HOME` at the profile's own folder where
     /// a run asks for it
     /// ([`pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]).
@@ -707,6 +710,7 @@ impl Files {
             integration_owner_step_terminal_enter: Mutex::new(HashMap::new()),
             integration_oauth_device: Mutex::new(HashMap::new()),
             integration_secret_config_file: Mutex::new(HashMap::new()),
+            integration_pinned_config_file: Mutex::new(HashMap::new()),
             integration_isolate_home: Mutex::new(HashMap::new()),
             integration_run_folder: Mutex::new(HashMap::new()),
             integration_home_secret_files: Mutex::new(HashMap::new()),
@@ -1326,6 +1330,8 @@ impl Files {
         self.integration_oauth_device.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), oauth_device);
         let secret_config_file = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE);
         self.integration_secret_config_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), secret_config_file);
+        let pinned_config_file = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_PINNED_CONFIG_FILE_FEATURE);
+        self.integration_pinned_config_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), pinned_config_file);
         let isolate_home = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE);
         self.integration_isolate_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), isolate_home);
         let run_folder = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE);
@@ -1434,6 +1440,7 @@ impl Files {
         drop_from(&self.integration_owner_step_terminal_enter, node);
         drop_from(&self.integration_oauth_device, node);
         drop_from(&self.integration_secret_config_file, node);
+        drop_from(&self.integration_pinned_config_file, node);
         drop_from(&self.integration_isolate_home, node);
         drop_from(&self.integration_run_folder, node);
         drop_from(&self.integration_home_secret_files, node);
@@ -1518,6 +1525,7 @@ impl Files {
             || has(&self.integration_trigger_v3, node)
             || has(&self.integration_runtime_v3, node)
             || has(&self.integration_secret_config_file, node)
+            || has(&self.integration_pinned_config_file, node)
             || has(&self.integration_isolate_home, node)
             || has(&self.integration_run_folder, node)
             || has(&self.integration_home_secret_files, node)
@@ -4706,6 +4714,13 @@ impl Files {
         self.integration_secret_config_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it writes a run's
+    /// pinned config file
+    /// ([`pill_proto::integrations_exec::INTEGRATION_PINNED_CONFIG_FILE_FEATURE`]).
+    pub fn writes_integration_pinned_config_file(&self, node: &NodeId) -> bool {
+        self.integration_pinned_config_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// Whether a run on `node` has a `HOME` of the profile's own: it said, at
     /// its last welcome, that it points `HOME` there where a run asks for it
     /// ([`pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]),
@@ -5486,6 +5501,9 @@ impl Files {
         // An older node would drop the secret config file without a word,
         // and the tool would read its owner's own config in its place.
         secret_config_file_gate(op, self.writes_integration_secret_config_file(node), &self.name_of(node))?;
+        // An older node would drop the pinned config file without a word,
+        // and the tool would read the config of the folder it runs in.
+        pinned_config_file_gate(op, self.writes_integration_pinned_config_file(node), &self.name_of(node))?;
         // An older node would drop the ask without a word, and on macOS the
         // tool would read and write its owner's own home.
         isolate_home_gate(op, self.isolates_integration_home(node), &self.name_of(node))?;
@@ -10167,6 +10185,17 @@ pub fn secret_config_file_gate(op: &pill_proto::integrations_exec::IntegrationOp
     Ok(())
 }
 
+/// Whether a node that said `integration_pinned_config_file` (or not) may
+/// be sent `op`, or, for one from before, that it must be updated
+/// ([`pill_proto::integrations_exec::IntegrationOp::needs_pinned_config_file_feature`]).
+pub fn pinned_config_file_gate(op: &pill_proto::integrations_exec::IntegrationOp, pinned_config_file: bool, machine: &str) -> Result<(), String> {
+    // Plain words, as [`isolate_home_gate`]'s are.
+    if op.needs_pinned_config_file_feature() && !pinned_config_file {
+        return Err(format!("{machine} needs a newer Pill for this integration: update Pill on that machine, then try again"));
+    }
+    Ok(())
+}
+
 /// Whether a node that said `integration_owner_step_input` (or not) may be
 /// sent `op`, or, for one from before, that it must be updated
 /// ([`pill_proto::integrations_exec::IntegrationOp::needs_owner_step_input_feature`]).
@@ -10339,7 +10368,7 @@ pub fn appdrop_reach_gate(op: &pill_proto::integrations_exec::IntegrationOp, onl
 
 #[cfg(test)]
 mod integration_gate_tests {
-    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, home_secret_files_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, profile_secret_copy_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
+    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, home_secret_files_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, pinned_config_file_gate, profile_secret_copy_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
 
     /// A sign-in already on a machine: looked for, used and canceled only on
     /// a node that said it can; one from before is told to update.
@@ -10586,6 +10615,29 @@ mod integration_gate_tests {
         }
         let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(secret_config_file_gate(&bare, false, "Studio").is_ok(), "a run with no file needs nothing new");
+    }
+
+    /// `itm_01MA5TKEHPPHYTZ38Y4XRV0RAG`: a run with a pinned config file goes
+    /// only to a node that says `integration_pinned_config_file`, as its own
+    /// welcome last said; one that writes secret ones and no more is told to
+    /// update.
+    #[test]
+    fn a_pinned_config_file_is_never_dropped_by_an_older_node() {
+        use pill_proto::integrations_exec::{OwnerStep, PinnedConfigFileSpec, INTEGRATION_PINNED_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE};
+        let plain = IntegrationRunSpec { integration_id: "conftest".into(), profile: "default".into(), program: "conftest".into(), ..IntegrationRunSpec::default() };
+        let pinned = IntegrationRunSpec { pinned_config_file: Some(PinnedConfigFileSpec { flag: "--config-file".into(), extension: "toml".into(), content: String::new() }), ..plain.clone() };
+        for op in [
+            IntegrationOp::Exec { run: pinned.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
+            IntegrationOp::Probe { run: pinned.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() },
+            IntegrationOp::OwnerStep { run: pinned, step: OwnerStep::Login, timeout_ms: 1, code: None },
+        ] {
+            assert_eq!(pinned_config_file_gate(&op, false, "Studio").unwrap_err(), "Studio needs a newer Pill for this integration: update Pill on that machine, then try again");
+            assert!(secret_config_file_gate(&op, false, "Studio").is_ok() && runtime_v3_gate(&op, false, "Studio").is_ok(), "no other gate says it");
+            assert!(pinned_config_file_gate(&op, true, "Studio").is_ok());
+        }
+        let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        assert!(pinned_config_file_gate(&bare, false, "Studio").is_ok(), "a run with no file needs nothing new");
+        assert_ne!(INTEGRATION_PINNED_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE);
     }
 
     /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a run whose `HOME` is the profile's

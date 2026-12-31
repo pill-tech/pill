@@ -222,6 +222,15 @@ html[data-u-at="phone"] .us-page .nsto .u-btn.nsto-ask {
 html[data-u-at="phone"] .nsto-ask::before {
   inset: 10px 0 2px;
 }
+/* Under the pointer the pill steps, never the box round it (`--u-wash`, design/hover-fill.css). */
+@media (hover: hover), (any-hover: hover) and (any-pointer: fine) {
+  .u-btn.nsto-ask:hover {
+    --u-wash: transparent;
+  }
+  .nsto-ask:hover::before {
+    background: color-mix(in srgb, var(--u-text) 6%, var(--u-step));
+  }
+}
 .nsto-ask > .u-ic {
   width: 14px;
   height: 14px;

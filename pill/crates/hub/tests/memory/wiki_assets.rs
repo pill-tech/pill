@@ -127,6 +127,10 @@ async fn a_wikis_pictures_are_kept_by_their_bytes_and_read_only_within_their_pro
     let logo = uploaded(&worker.done("wiki.asset_upload", json!({ "data_base64": base64_encode(SVG), "filename": "logo.svg", "alt": "The logo" })));
     assert_eq!(logo["media_type"], "image/svg+xml");
     let logo = logo["id"].as_str().unwrap().to_owned();
+    // A blank source beside the one given is none: a harness may fill every
+    // optional field.
+    let filled = uploaded(&worker.done("wiki.asset_upload", json!({ "data_base64": base64_encode(SVG), "filename": "logo.svg", "path": " ", "attachment": "" })));
+    assert_eq!((filled["id"].as_str(), &filled["existing"]), (Some(logo.as_str()), &json!(true)));
 
     // Refused, by what the bytes are and never by what the sender says,
     // and nothing kept of any of them.
@@ -144,6 +148,7 @@ async fn a_wikis_pictures_are_kept_by_their_bytes_and_read_only_within_their_pro
         (json!({ "data_base64": base64_encode(&large_svg), "filename": "big.svg" }), "2 MiB"),
         (json!({ "data_base64": "not base64!", "filename": "x.png" }), "base64"),
         (json!({ "filename": "x.png" }), "give the picture"),
+        (json!({ "path": "", "data_base64": " ", "attachment": "", "filename": "x.png" }), "give the picture: "),
         (json!({ "data_base64": base64_encode(PIXEL), "path": "x.png", "filename": "x.png" }), "give the picture once"),
         (json!({ "data_base64": base64_encode(PIXEL), "filename": "../x.png" }), "no folders"),
         (json!({ "data_base64": base64_encode(PIXEL), "filename": "x.png", "alt": "two\nlines" }), "one line"),
@@ -168,7 +173,7 @@ async fn a_wikis_pictures_are_kept_by_their_bytes_and_read_only_within_their_pro
         let token = hub.tokens.for_thread(&ThreadId::parse(&designer).unwrap(), t0).unwrap();
         tokio::task::spawn_blocking(move || {
             let mut thread = Client::connect(&socket, json!({ "kind": "thread", "token": token }));
-            thread.cmd("wiki.asset_upload", json!({ "path": "brand/mark.svg", "alt": "The mark" }))
+            thread.cmd("wiki.asset_upload", json!({ "path": "brand/mark.svg", "alt": "The mark", "data_base64": "" }))
         })
     };
     let order = node.until("the file, read on the node", read_of).await;
@@ -406,7 +411,8 @@ async fn a_refused_upload_writes_nothing_and_a_kept_file_becomes_a_wiki_picture(
     let chart = attach(&mut member, &fresh(5), "chart.png");
     assert_eq!(refused(&mut maker, &chart), none, "a file no message carried into its project");
     send(&mut member, &charts, &chart);
-    let made = uploaded(&maker.done("wiki.asset_upload", json!({ "attachment": chart, "alt": "The chart" })));
+    // The other two blank beside it: the attachment alone is given.
+    let made = uploaded(&maker.done("wiki.asset_upload", json!({ "attachment": chart, "alt": "The chart", "path": "", "data_base64": "" })));
     assert_eq!((&made["filename"], &made["media_type"], &made["sha256"]), (&json!("chart.png"), &json!("image/png"), &json!(WikiAssets::at_of(&fresh(5))[7..])));
     assert_eq!(made["markdown"], format!("![The chart](pill-wiki-asset://{})", made["id"].as_str().unwrap()));
     let listed = read(&mut maker, "wiki.asset_list", json!({})).unwrap();

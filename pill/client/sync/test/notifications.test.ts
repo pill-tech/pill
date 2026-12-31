@@ -63,6 +63,7 @@ const reg = { provider: "apns" as const, environment: "sandbox" as const, device
 
 test("the hello says notifications_v1", () => {
   assert.ok(FEATURES.includes("notifications_v1"));
+  assert.ok(FEATURES.includes("notification_channels_v1"), "in-app and push apart, a feature of its own");
 });
 
 test("focus and the push registration reach a hub that speaks notifications_v1, and again after a drop", async () => {

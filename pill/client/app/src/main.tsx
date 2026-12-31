@@ -20,6 +20,7 @@ import "./design/pierre.css";
 import "./design/dictation.css";
 import "./design/app.css";
 import "./design/unified.css";
+import "./design/hover-fill.css";
 // The Appearance choices over the tokens above: the text's scale, a palette, an accent, density, the reading width.
 import "./appearance/appearance.css";
 import "./design/places.css";
@@ -32,7 +33,7 @@ import "./shell/health.css";
 import "./design/first-under-settings.css";
 import "./design/r5a-pal.css";
 import "./design/r5a-work.css";
-import "./design/outcome-ledger.css";
+import "./design/first-under-ledger.css";
 import "./design/r5a-core.css";
 import "./design/first-over-settings.css";
 import "./design/r5c-polish.css";
@@ -123,6 +124,7 @@ import { activeLocale, localeSettled, offerUnpaired, startLocale } from "./i18n/
 import { t } from "./i18n/t";
 import { render } from "@solidjs/web";
 import { App, firstScreen, frameReady, screensReady } from "./App";
+import { overviewOf } from "./project/overviewOffered";
 import { DesktopCompanionSync } from "./tray/CompanionSync";
 import { companionApi, shouldMountTray } from "./shell/desktopCompanion";
 import { back, brief, go, marks, navTransition, place, replaceAddress, setBrief } from "./route";
@@ -525,9 +527,11 @@ function upgraded(c: Config): HubConfig {
 }
 
 async function begin(c: Config, mode: "ink" | "paper") {
+  const hub = upgraded(c);
+  overviewOf(hub.cacheName);
   // The screen this page was opened at, where it is a chunk of its own: asked for beside the line, and waited for with it.
-  const first = firstScreen(place().screen);
-  await start(upgraded(c), place().project);
+  const first = firstScreen(place());
+  await start(hub, place().project);
   // The member's Appearance choices, followed and sent on this line from here on.
   joinAppearance();
   // And their language: what this device last spoke is in, or is waited for a moment, before the app is drawn in it.

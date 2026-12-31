@@ -914,6 +914,24 @@ async fn a_blocking_question_across_a_restart_is_answered_in_place_when_the_answ
     p.node.no_answer_entry(&asker, Duration::from_millis(500)).await;
 }
 
+/// 11b, where no call watches it yet: the answer settles before the node has
+/// sent the call again and before the new hub looks for what was left. It is
+/// steered into the turn that waits on it, and the asker's entry closes
+/// answered in place all the same, with no answer of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_before_the_call_is_sent_again_after_a_restart_settles_in_place() {
+    let (mut p, _call, question, out, _arguments) = left_waiting("peer-entries-restart-unwatched").await;
+    let (asker, peer) = (p.asker.clone(), p.peer.clone());
+    p.back_live(&[asker.clone(), peer]).await;
+    p.answer(&question, "8443").await;
+    p.node.steer_of(&asker, "8443").await;
+
+    let (order, done) = settled(&mut p, &question).await;
+    assert_eq!((done.state, done.answer.as_deref(), done.asked_at), (PeerAskState::Answered, Some("8443"), out.asked_at));
+    assert!(!order.open);
+    p.node.no_answer_entry(&asker, Duration::from_millis(500)).await;
+}
+
 /// 11b, held where the two cross: the answer settles once the call sent
 /// again has begun to watch and before the record has named its question.
 /// It is told once. Where the question proves to be the call's, the call

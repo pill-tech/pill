@@ -512,6 +512,10 @@ async fn forgetting_a_revision_lets_every_asset_derived_from_it_go_and_a_provide
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_workbook_past_the_default_limits_is_read_in_large_file_mode_and_said_inspect_only() {
     let mut w = world("accel-large-file-mode").await;
+    // 520,000 cells parsed by an unoptimised build, beside a loaded test
+    // run, can outlast the hub's own read deadline (27 s): not what this
+    // tests.
+    w.hub.tools.set_read_deadline(Duration::from_secs(120));
     let book = wide(52_000);
     assert!(pill_office::inspect_xlsx(&book).is_err(), "the premise: past the default limits");
     let (id, _) = w.register(&book, "wide.xlsx", XLSX);

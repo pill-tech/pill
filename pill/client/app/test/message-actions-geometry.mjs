@@ -38,6 +38,29 @@ export async function setView(app, view, { trackpad = false } = {}) {
 const touched = new WeakSet();
 
 /**
+ * The pointer moved to `x`, `y`, and what that shows or hides drawn: said back once every row's fade (`.ag-tl`, `.me-tl`:
+ * `opacity .12s`) has run to its end. A fade runs on the page's frames, not the clock: Chrome drawing in software can
+ * leave the page a second without one, and a row read after a fixed wait is then found at the opacity it left from. A
+ * row the pointer should have shown and did not has no fade to wait for, and is read hidden, as it is.
+ */
+export async function pointAt(app, x, y) {
+  await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  await app.run(ROWS_DRAWN);
+}
+const ROWS_DRAWN = `Promise.race([
+  (async () => {
+    // What a turn says of the pointer can wait for the next frame (turnOver.ts), its fade for the one after.
+    for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+    for (;;) {
+      const fades = [...document.querySelectorAll('.th .msgs :is(.ag-tl, .me-tl)')].flatMap((e) => e.getAnimations());
+      if (!fades.length) return true;
+      await Promise.allSettled(fades.map((a) => a.finished));
+    }
+  })(),
+  new Promise((_, no) => setTimeout(() => no(new Error('the rows were still fading, or no frame was drawn, 15 s after the pointer moved')), 15_000)),
+])`;
+
+/**
  * Scroll `el` (an expression) to the middle of the list till it stays inside the list's own box (16px clear at its
  * foot, for a row's boxes hanging past it) three reads running: a thread just opened keeps its list at its end for a
  * moment, undoing an early scroll, and the window is not the list (the thread's header covers its top). Where the Desk's

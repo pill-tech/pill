@@ -988,6 +988,9 @@ fn a_sandbox_plugin_shows_only_what_it_reports_pages_on_the_hub_and_stops_a_sand
     let modal = places["integrated_sandbox_providers"].as_array().unwrap().iter().find(|p| p["id"] == "modal.com").unwrap();
     assert_eq!(modal["setup"].as_array().map(Vec::len), Some(2), "{modal}");
     assert_eq!(modal["resources"]["gpus"][0], "T4", "{modal}");
+    // Which of them have screens, for the badge of one not set up yet.
+    let screens: Vec<&str> = places["integrated_sandbox_providers"].as_array().unwrap().iter().filter(|p| p["capabilities"]["screen"] == true).filter_map(|p| p["id"].as_str()).collect();
+    assert_eq!(screens, ["instabox.sh"], "{places}");
     // A provider set up with several fields is checked whole, by its fields.
     client.get("secret", json!({ "name": "modal-half", "value": "{\"token_id\":\"ak-0123456789\"}" }));
     let half = client.cmd("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "modal.com", "credential": "modal-half" })).expect_err("its secret is missing");
@@ -2835,4 +2838,171 @@ async fn a_copy_not_put_in_place_after_the_demotion_still_demotes_the_hub() {
     assert_eq!(std::fs::read(snapshot.join("theirs")).unwrap(), b"x", "what was written there is left");
     let staged = std::fs::read_dir(&scratch.dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".snapshot.partial-")).count();
     assert_eq!(staged, 1, "the staged copy is kept");
+}
+
+/// A row written into the hub's record as it is given, there or not.
+#[cfg(unix)]
+fn put_row<T: pill_record::Stored>(hub: &pill_hub::Hub, row: &T) {
+    let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(10)).unwrap();
+    let sql = format!("INSERT INTO r_{} (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2) ON CONFLICT(id) DO UPDATE SET body = excluded.body", T::KIND.as_str());
+    raw.execute(&sql, rusqlite::params![row.key(), serde_json::to_string(row).unwrap()]).unwrap();
+}
+
+/// A thread's `places.list` fits in one tool result (10,240 bytes, past
+/// which a harness spills it to a file) with two places of 35 skills each, a
+/// machine that says its computer use and eight sandbox providers, and names
+/// no path on the member's machines. The member's and the hub's are whole,
+/// to the byte.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_places_list_is_slim_and_the_members_and_hubs_are_whole() {
+    const SPILLS_AT: usize = 10_240;
+    const DRIVER: &str = "/Applications/Pill.app/Contents/Resources/cua-driver/bin/cua-driver";
+    let scratch = Scratch::new("places-list-slim");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let now = 1_900_000_000_000;
+    let clock = std::sync::Arc::new(pill_hub::ManualClock::at(now));
+    let config = pill_hub::Config::at(&data);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = pill_hub::Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    member.harness("a-harness");
+    let project = member.created("project.create", json!({ "name": "Engineering" }));
+    let thread = member.created("thread.create", json!({ "title": "Looks around", "harness": "a-harness", "project": project }));
+    for n in 0..8 {
+        let plugin = scratch.dir.join(format!("pill-sandbox-{n}"));
+        let text = r#"#!/bin/sh
+case "$1" in
+  describe) echo '{"api":1,"name":"Lab","create":["ttl"],"fields":{"live_sandboxes":true}}' ;;
+  list) echo '{"sandboxes":[],"next":null}' ;;
+  *) echo '{"error":{"code":"unsupported"}}'; exit 3 ;;
+esac
+"#;
+        std::fs::write(&plugin, text).unwrap();
+        std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin.to_str().unwrap(), "name": format!("Provider {n}") }));
+    }
+
+    // Two places with skills kept in folders, one on a machine.
+    let (mac, free) = (format!("nod_01M9A5T4XQ0S44Q5BAK8E{:05}", 1), format!("nod_01M9A5T4XQ0S44Q5BAK8E{:05}", 2));
+    let skills = |of: &str| -> Value {
+        let all = (0..35).map(|n| {
+            let name = format!("{of}-skill-{n:02}");
+            let mut skill = json!({ "name": name, "from": format!("/Users/someone/Library/Application Support/Pill/skills/checked-out/{name}"), "on": n != 3 });
+            if n == 5 {
+                skill["projects"] = json!([project]);
+            }
+            skill
+        });
+        all.collect()
+    };
+    let everywhere = json!({ "projects": { "kind": "all" }, "threads": { "kind": "all_outside" } });
+    let place = |n: u32, name: &str, at: &str, node: Option<&String>| {
+        let row = json!({
+            "id": format!("plc_01M9A5T4XQ0S44Q5BAK8E{n:05}"), "name": name, "kind": "node", "where": at,
+            "at_once": 4, "when_full": { "then": "queue" }, "state": "on", "node": node, "skills": skills(name.split(' ').next().unwrap()), "reach": everywhere, "rev": 1, "created_rev": 1,
+        });
+        serde_json::from_value::<pill_proto::Place>(row).unwrap()
+    };
+    put_row(&hub, &place(1, "MacBook Pro", "away", Some(&mac)));
+    put_row(&hub, &place(2, "Build box", "away", None));
+    let machine = |id: &str, name: &str, runs_with: Value, skills: Value| {
+        let row = json!({
+            "id": id, "name": name, "public_key": "a-public-key", "os": "macOS 26.1", "skills": skills,
+            "computer_use": {
+                "available": true, "running": true, "binary": DRIVER, "driver_version": "0.87.0", "bundle_identity": "dev.pill.app", "host_app_name": "Pill",
+                "generation": 3, "settings": runs_with,
+            },
+            "rev": 1, "created_rev": 1,
+        });
+        serde_json::from_value::<pill_proto::Node>(row).unwrap()
+    };
+    put_row(&hub, &machine(&mac, "MacBook Pro", json!({}), json!([])));
+
+    let whole = |list: &Value, name: &str| list[name].as_array().unwrap_or_else(|| panic!("no {name}: {list}")).clone();
+    let with = |places| pill_hub::registry::ReadWith { now, transcripts: None, past: None, places, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+    let (full, bare) = (with(Some(hub.places.as_ref())), with(None));
+    let read = async |actor: &pill_proto::Actor| pill_hub::board::read(&hub.record, &full, actor, "places.list", json!({})).await.unwrap();
+    let (me, agent) = (pill_proto::Actor::Member { member: owner }, pill_proto::Actor::Thread { thread: pill_proto::ThreadId::parse(&thread).unwrap() });
+
+    // In one tool result, where the whole of it would not be.
+    let told = read(&agent).await;
+    let said = told.to_string();
+    assert_eq!((whole(&told, "places").len(), whole(&told, "machines").len(), whole(&told["sandbox_jobs"], "providers").len()), (2, 1, 8), "{told}");
+    assert!(said.len() < SPILLS_AT, "{} bytes: {told}", said.len());
+    let members = read(&me).await.to_string().len();
+    assert!(members > SPILLS_AT, "the premise: whole, it spills: {members} bytes");
+    eprintln!("places.list: {} bytes to a thread, {members} to the member", said.len());
+
+    // One of them on the hub's own machine (`hub_node` too), and a machine
+    // that no place runs on, under other settings than it was set to.
+    put_row(&hub, &place(2, "Build box", "here", None));
+    put_row(&hub, &machine(&free, "Spare Mac", json!({ "enabled": false }), skills("Spare")));
+    let told = read(&agent).await;
+    let said = told.to_string();
+    for path in ["/Users/", DRIVER, "\"from\"", "\"binary\""] {
+        assert!(!said.contains(path), "{path} told to a thread: {told}");
+    }
+    let rows = [whole(&told, "places"), whole(&told, "nodes"), vec![told["hub_node"].clone()]].concat();
+    assert_eq!(rows.len(), 4, "{told}");
+    for row in rows {
+        let skills = whole(&row, "skills");
+        assert_eq!(skills.len(), 35, "{row}");
+        for (n, skill) in skills.iter().enumerate() {
+            let mut kept = json!({ "name": skill["name"].as_str().expect("its name"), "on": n != 3 });
+            if n == 5 {
+                kept["projects"] = json!([project]);
+            }
+            assert_eq!(*skill, kept, "{row}");
+        }
+    }
+    let computer_use = |list: &Value, id: &str| whole(list, "machines").into_iter().find(|m| m["id"] == id).unwrap_or_else(|| panic!("no {id}: {list}"))["computer_use"].clone();
+    let same = computer_use(&told, &mac);
+    assert!(same["status"].get("settings").is_none(), "as it was set, said once: {same}");
+    assert_eq!((&same["settings"]["enabled"], &same["status"]["available"], &same["status"]["driver_version"]), (&json!(true), &json!(true), &json!("0.87.0")), "{same}");
+    let differs = computer_use(&told, &free);
+    assert_eq!((&differs["settings"]["enabled"], &differs["status"]["settings"]["enabled"]), (&json!(true), &json!(false)), "both, where they differ: {differs}");
+    assert!(told.as_object().unwrap().values().all(|v| !v.is_null()), "{told}");
+    for provider in whole(&told["sandbox_jobs"], "providers") {
+        assert!(provider.as_object().unwrap().values().all(|v| !v.is_null()), "{provider}");
+        assert_eq!((&provider["over_budget"], &provider["running"]), (&json!(false), &json!(0)), "what is false or none is said: {provider}");
+    }
+
+    // The member and the hub: every byte the record's own read gives, and
+    // the sandbox jobs with what is unset.
+    for actor in [&me, &pill_proto::Actor::Hub] {
+        // Read of one revision: the hub may write a row of its own between.
+        let (mut kept, plain, list) = loop {
+            let mut kept = pill_hub::upkeep::read(&hub.record, "places.list", actor, now).await.unwrap();
+            kept["agent_managed_sandboxes"] = json!([]);
+            let plain = pill_hub::board::read(&hub.record, &bare, actor, "places.list", json!({})).await.unwrap();
+            let list = read(actor).await;
+            if kept["rev"] == list["rev"] {
+                break (kept, plain, list);
+            }
+        };
+        assert_eq!(plain.to_string(), kept.to_string(), "{actor:?}");
+        // Each machine's version is said on top, to everyone.
+        hub.places.fleet.get().expect("the hub's fleet").annotate(&mut kept).await;
+        for (key, value) in kept.as_object().unwrap() {
+            assert_eq!(list.get(key), Some(value), "{actor:?}: {key}");
+        }
+        assert!(list.as_object().unwrap().values().any(Value::is_null), "what is unset is said: {list}");
+        for row in [whole(&list, "places"), whole(&list, "nodes"), vec![list["hub_node"].clone()]].concat() {
+            assert!(whole(&row, "skills").iter().all(|skill| skill["from"].as_str().is_some_and(|from| from.starts_with("/Users/someone/"))), "{row}");
+        }
+        for id in [&mac, &free] {
+            let its = computer_use(&list, id);
+            assert_eq!(its["status"]["binary"], DRIVER, "{its}");
+            assert!(its["status"]["settings"].is_object(), "{its}");
+        }
+        for provider in whole(&list["sandbox_jobs"], "providers") {
+            for unset in ["cooling_s", "daily_minutes", "monthly_minutes"] {
+                assert_eq!(provider.get(unset), Some(&Value::Null), "{unset}: {provider}");
+            }
+        }
+    }
+    hub.stop().await;
 }

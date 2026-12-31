@@ -199,7 +199,7 @@ button.u-row { border: 0; background: none; text-align: start; cursor: pointer; 
 .u-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: var(--u-tap); padding: 0 14px; border: 1px solid transparent; border-radius: var(--u-r-pill);
-  background: var(--u-step); color: var(--u-text); font: 500 var(--u-fs)/1 var(--u-sans);
+  background: var(--u-step); color: var(--u-text); font: 500 var(--u-fs)/1 "Pill Chevrons", var(--u-sans);
   font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; text-decoration: none;
   transition: background-color 0.12s ease-out, color 0.12s ease-out;
 }
@@ -225,19 +225,10 @@ button.u-row { border: 0; background: none; text-align: start; cursor: pointer; 
 /* To a mouse a button in a row, a list's or a table's, is 28px, so it stands 4px clear of a 36px row's edges. A switch
    and a field there are too, below. */
 :where(html[data-frame="desk"]:not([data-pointer="coarse"]) :is(.u-row, .u-table td, .u-vt-cell)) .u-btn { min-height: calc(var(--u-tap) - 4px); }
-/* Windows' High Contrast (forced colors), as the app's own button (design/unified.css): the system's colours, read by
-   every rule above through the button's own tokens, on the edge it always has. */
-@media (forced-colors: active) {
-  .u-btn {
-    forced-color-adjust: none; border-color: ButtonBorder;
-    --u-step: ButtonFace; --u-panel: ButtonFace; --u-ground: ButtonFace; --u-text: ButtonText; --u-text-2: ButtonText; --u-fault: ButtonText; --_fault-hov: ButtonText;
-  }
-  .u-btn.pri, .u-btn[data-kind="pri"], .u-btn[data-kind="primary"] { --u-text: Highlight; --u-ground: HighlightText; border-color: transparent; }
-  .u-btn.quiet:not(:hover, :focus-visible), .u-btn[data-kind="quiet"]:not(:hover, :focus-visible) { border-color: transparent; }
-  .u-btn.u-btn:is(:disabled, [aria-disabled="true"]) { --u-text: GrayText; --u-text-2: GrayText; --u-fault: GrayText; --_fault-hov: GrayText; opacity: 1; border-color: GrayText; }
-  .u-btn:is(.pri, [data-kind="pri"], [data-kind="primary"]):is(:disabled, [aria-disabled="true"]) { --u-text: ButtonFace; --u-ground: GrayText; }
-  .u-btn.u-btn:is(.quiet, [data-kind="quiet"]):is(:disabled, [aria-disabled="true"]) { border-color: transparent; }
-}
+/* Under a finger a button's least height is --u-tap (44px, WCAG 2.5.5), in place of any `min-height` its View gave it: only
+   an important rule here is over a View's. So it takes a taller one's down to that too: a View that wants more there asks
+   with padding, or with `!important` on a stronger selector. */
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .u-btn { min-height: var(--u-tap) !important; }
 
 /* Segmented control. One too wide for the page scrolls inside its track, with no bar drawn in it: an end fades while there
    is more past it, as the app's own strips, and a choice pressed comes to the middle (switches.ts marks the ends and
@@ -494,6 +485,19 @@ pill-icon[size="20"] { width: 20px; height: 20px; }
 pill-icon[size="24"] { width: 24px; height: 24px; }
 pill-icon > svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
+/* `‹` and `›` typed where an icon would stand: "‹ All deals" on a button (above), and the sign that ends a row. There they
+   are Pill's own chevron, from a face that has those two alone and leaves every other letter to the words' own. In words
+   they stay what they are, quotation marks. An inspector's link, whatever ends in `-chev` or `-link-c`, and two built-in
+   Views' rows; of no weight, so a View's own font is over it. The face is here, beside the only rules that name it, and
+   made by tools/fonts/instrument-view-signs.py --chevrons. */
+@font-face { font-family: "Pill Chevrons"; src: url(data:font/woff2;base64,d09GMgABAAAAAAHIAAoAAAAAA7gAAAF9AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAANAqBOIEmATYCJAMKCwgABCAFgg4HIBvrAgCuBmx3Fmg6dY0UHa7LRvm4FN4kjWYj+Br77bu7b4p6qCZVLJOyeOukTAkM0/GrtZ2F+PN507sgGpq4d0qGWMhkUv3iiWxIYGRxyw4T2IqtwCa86ab19anVAP/fbef/ZtpYJBOjgEMMx6QooC/QmM8zzdfkLZYf0Dk3U6gvkCb69CtyvAQqCpHeq3d5dHoKLW5Bin6rckX+AXRRmJAx+oXAKGYRUhTB4nYSi1tJTwDIoIqEdcghBAogxMxMJ3ceWC/HXlsyfSPttfXqhmUZ3KGWt946ZYVmXIvas4MFo8vohb6/ljwn/M+j8iayX8n5C6P80vUyhxEEgtX334Y9X/WcP+B67eN7Z68OYpciSyD4Mzs+E1S7MDBOfAI6/wd9GNkMDBIZqrlCRWlgHZrpMC2gk65LOls1KJYcXTHt9UbVpLdLazs7oitw9HQA1qaODr4nOcFvmJl7kJsAlK1oXDr8irmluzIGsBksNdO96AM3wMXV2nMBk7E8JQAA) format("woff2"); font-display: block; unicode-range: U+2039-203A; }
+:where(.u-insp-link > :last-child, [class$="-chev"], [class$="-link-c"], .sv-irow-v > :last-child, .sh-tray-c) { font-family: "Pill Chevrons", var(--u-sans); }
+/* Six built-in Views lift this sign 2px, for a quotation mark that sat low. Pill's needs no lift. At their 18px WebKit stands
+   the line half a pixel higher than Chrome does on a phone's or a tablet's screen: half a pixel above, shared by both
+   sides, puts the sign within half a pixel of the row's middle in each. */
+html .sv-chev { padding: 0.5px 0 0; }
+html :is(.jm-chev, .ft-chev, .re-chev) { margin-top: 0.5px; }
+
 /* Text helpers */
 .u-mono { font-family: var(--u-mono); }
 .u-muted { color: var(--u-text-2); }
@@ -632,7 +636,7 @@ html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-back, .u-split[
 .u-insp-title { margin: 0; color: var(--u-text); font: 600 18px/1.3 var(--u-sans); letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: break-word; }
 .u-insp-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-top: 2px; }
 .u-insp-acts > .u-btn.quiet { color: var(--u-text-2); }
-.u-insp-acts > .u-btn.quiet:hover { color: var(--u-text); }
+.u-insp-acts > .u-btn.quiet:is(:hover, :active) { color: var(--u-text); }
 .u-insp-sec { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 24px 0; border-top: 1px solid var(--_hair); }
 .u-insp-sec-h { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .u-insp-lab { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
@@ -653,6 +657,28 @@ html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-back, .u-split[
 /* On a panel, or a row chosen or pointed at, what is one step over the ground is one step over that. */
 :is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]), :is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-chip[data-tone="outline"] { background: var(--u-step); }
 :is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):is(:hover, :focus-visible) { background: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
+/* Pressed, each of these is one tone past what it takes under the pointer, as a button with a fill is (above). A mouse's
+   press is its hover too, so this stands after every one of those, and names the button three times to be over a View's own
+   (`.v .u-btn.quiet:hover`). One that is off takes none. The fault's ink is lifted there, to read (4.5). */
+.u-btn.u-btn.u-btn:is(.quiet, .soft, .line, .danger, [data-kind="quiet"], [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
+:is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-btn.u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
+.u-btn.u-btn.u-btn:is(.danger, [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { color: color-mix(in srgb, var(--u-fault) 50%, var(--u-text)); }
+/* Windows' High Contrast (forced colors), as the app's own button (design/unified.css): the system's colours, read by
+   every rule above through the button's own tokens, on the edge it always has. */
+@media (forced-colors: active) {
+  .u-btn {
+    forced-color-adjust: none; border-color: ButtonBorder;
+    --u-step: ButtonFace; --u-panel: ButtonFace; --u-ground: ButtonFace; --u-text: ButtonText; --u-text-2: ButtonText; --u-fault: ButtonText; --_fault-hov: ButtonText;
+  }
+  .u-btn.pri, .u-btn[data-kind="pri"], .u-btn[data-kind="primary"] { --u-text: Highlight; --u-ground: HighlightText; border-color: transparent; }
+  .u-btn.quiet:not(:hover, :focus-visible), .u-btn[data-kind="quiet"]:not(:hover, :focus-visible) { border-color: transparent; }
+  .u-btn.u-btn:is(:disabled, [aria-disabled="true"]) { --u-text: GrayText; --u-text-2: GrayText; --u-fault: GrayText; --_fault-hov: GrayText; opacity: 1; border-color: GrayText; }
+  .u-btn:is(.pri, [data-kind="pri"], [data-kind="primary"]):is(:disabled, [aria-disabled="true"]) { --u-text: ButtonFace; --u-ground: GrayText; }
+  .u-btn.u-btn:is(.quiet, [data-kind="quiet"]):is(:disabled, [aria-disabled="true"]) { border-color: transparent; }
+  /* In High Contrast the ground, the panel and the step are one colour, so on the page too a button takes a panel's steps. */
+  .u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):is(:hover, :focus-visible):where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
+  .u-btn.u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
+}
 .u-panel .u-fail { padding: 0; background: transparent; }
 
 /* Timeline: ordered events, each its tabular time and its words. The column of times is the line: nothing is drawn. */
@@ -723,6 +749,7 @@ html[data-kit="3"] pill-icon:is([name="chevron-right"], [name="chevron-left"], [
 /* An icon button: as the app's own (.u-ib). Its name is its aria-label. */
 .u-ib { display: inline-grid; place-items: center; flex: none; width: var(--u-tap); height: var(--u-tap); padding: 0; border: 0; border-radius: var(--u-r-pill); background: none; color: var(--u-text-2); cursor: pointer; }
 .u-ib:is(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"]) { background: var(--u-step); color: var(--u-text); }
+.u-ib:active:where(:not(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
 .u-ib:disabled { opacity: 0.45; cursor: default; }
 
 /* The workbench page: edge to edge, no gutter; its panes scroll, never it. */
@@ -922,6 +949,10 @@ html[data-kit="3"] .u-diff-row:focus-visible .u-diff-g { color: var(--u-text); }
 .u-split[data-stack] .u-file { scroll-margin-top: var(--_bar); }
 .u-split[data-stack] > .u-split-detail > .u-bar:first-child { position: sticky; top: 0; z-index: 2; }
 .u-wb > .u-split[data-stack][data-show="detail"] { row-gap: 0; }
+/* The `⋯` that ends a pane's first bar stands under the app's own: 32px in on a desk, 38 on a tablet, 22 on a phone. */
+.u-wb > .u-split > .u-split-detail > .u-bar:first-child > .u-ib:last-child, .u-split[data-stack] > .u-pane > .u-bar:first-child > .u-ib:last-child { margin-inline-end: 0; }
+.u-split[data-stack] > .u-pane > .u-bar:first-child { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] > .u-pane > .u-bar:first-child { padding-inline-end: 0; }
 /* The kit's own Back, for a detail with none in its bar: clear of the screen's edge, as the bar under it is. */
 .u-wb > .u-split > .u-split-back { margin: 6px 8px 0; }
 .u-bar-back { display: none; }

@@ -443,6 +443,9 @@ test("Notifications' row: how a release found reaches the member", () => {
   assert.equal(said({ updates_in_app: false, categories: { updates: true } }), "Push");
   assert.equal(said({ updates_in_app: false }), "Off");
   assert.equal(said({ enabled: false, categories: { updates: true } }), "In-app", "the master switch stops the push alone");
+  assert.equal(said({ categories: { updates: true }, push: { enabled: false } }), "In-app", "so does Push's own");
+  assert.equal(said({ push: { categories: { updates: true } } }), "In-app · Push", "on for a push alone");
+  assert.equal(said({ categories: { updates: true }, push: { categories: { updates: false } } }), "In-app");
 });
 
 test("the release offered: when it Installs only where auto-update starts it later, its Download in plain words", () => {

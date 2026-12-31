@@ -1,7 +1,7 @@
 // Views and pinned Deliverables on the sidebar (Sidebar Pages S4), as rules the tests can read: which rows a sidebar
-// shows and in what order, the cap and the open-item invariant, `All views (N)`, where a row opens, what a reorder
-// sends, a View's freshness and the actions that wait for their machine's owner. Pure: no signal, no hub. The record
-// keeps the rows (`sidebar_page`, synced in the core collection, manifests only); the screens draw them.
+// shows and in what order, `All views (N)`, where a row opens, what a reorder sends, a View's freshness and the
+// actions that wait for their machine's owner. Pure: no signal, no hub. The record keeps the rows
+// (`sidebar_page`, synced in the core collection, manifests only); the screens draw them.
 //
 // Words: a row is a "View" (an agent's page), a pinned Deliverable or a pinned Wiki doc (a project's doc, on that
 // project's sidebar alone, apart from the doc's own prompt pin `Pin to top of Wiki`). The record's own words stay inside: `status`
@@ -21,11 +21,6 @@ export const VIEW_ICON_DEFAULT = "layout-dashboard";
 export const PIN_ICON_DEFAULT = "file-text";
 /** A pinned Wiki doc's row icon when its row names none of its own. */
 export const WIKI_PIN_ICON_DEFAULT = "book-open";
-
-/** How many rows the sidebar keeps before `All views (N)`: five at desktop and iPad width, three on a phone. */
-export const VIEW_CAP_DESK = 5;
-export const VIEW_CAP_PHONE = 3;
-export const viewCap = (phone: boolean): number => (phone ? VIEW_CAP_PHONE : VIEW_CAP_DESK);
 
 /** The longest title a member gives a View on the sidebar, as the record checks a rename (`SIDEBAR_PAGE_TITLE_MOST`). */
 export const VIEW_TITLE_MOST = 60;
@@ -346,13 +341,13 @@ export function allIn(rows: readonly ViewRow[], project: string | null): ViewRow
 export interface Slot {
   /** The rows drawn, in order. */
   rows: ViewRow[];
-  /** `All views (N)`: drawn when some pinned row is past the cap or some row of the scope is hidden or suggested. */
+  /** `All views (N)`: drawn when some row of the scope is hidden or suggested, or always (`alwaysAll`). */
   all: number | null;
 }
 
 /**
- * What a sidebar's inline slot draws: its pinned rows up to the cap, the one open now in the cap's last place when it is
- * past the fold (the open item stays in sight), and `All views (N)` (every row of the scope) when anything is left out.
+ * What a sidebar's inline slot draws: every pinned row, however many, on a desktop, an iPad and a phone alike, and
+ * `All views (N)` (every row of the scope) when some are hidden or suggested.
  * Nothing at all when no row is pinned: no heading, no empty list, no `All views` row alone, unless `alwaysAll` or
  * `hiddenAll` and the scope holds hidden or suggested rows.
  *
@@ -360,27 +355,19 @@ export interface Slot {
  * suggested rows stay one press away as `All views (N)` alone, so a hidden View or a dismissed suggestion is never
  * orphaned; with rows pinned it changes nothing.
  *
- * The slot never grows for the open row: it takes the last capped place rather than a row of its own, so opening or
- * leaving a View past the fold keeps the slot the same height and the column below it where it was (the windowed lists
- * set `overflow-anchor: none` and WebKit has no scroll anchoring, so a row added or dropped above would move every row
- * under the pointer, #23868).
+ * Which View is open is never asked: opening or leaving one adds, drops and swaps no row, so the slot keeps its height
+ * and the column below it stays where it was (the windowed lists set `overflow-anchor: none` and WebKit has no scroll
+ * anchoring, so a row added or dropped above would move every row under the pointer, #23868).
  */
-export function slotOf(rows: readonly ViewRow[], project: string | null, cap: number, open: string | null, alwaysAll = false, hiddenAll = false): Slot {
+export function slotOf(rows: readonly ViewRow[], project: string | null, alwaysAll = false, hiddenAll = false): Slot {
   const pinned = pinnedIn(rows, project);
-  if (!pinned.length) {
-    // Nothing pinned: nothing drawn, unless `alwaysAll` (Home on a desktop or an iPad, Hive #22269) or `hiddenAll` (a
-    // project) and the sidebar holds hidden or suggested rows, which then stay one press away as `All views (N)` alone.
-    const total = alwaysAll || hiddenAll ? rows.filter((v) => inScope(v, project)).length : 0;
-    return { rows: [], all: total > 0 ? total : null };
-  }
-  const capped = pinned.slice(0, Math.max(0, cap));
-  const extra = open && capped.length ? pinned.find((v) => v.id === open && !capped.includes(v)) : undefined;
-  const shown = extra ? [...capped.slice(0, -1), extra] : capped;
   const total = rows.filter((v) => inScope(v, project)).length;
-  // `All views (N)` when anything is left out, and always with `alwaysAll` (Home on a desktop or an iPad has no other
-  // way to its All views, #22269).
-  const more = alwaysAll || pinned.length > shown.length || total > pinned.length;
-  return { rows: shown, all: more ? total : null };
+  // Nothing pinned: nothing drawn, unless `alwaysAll` (Home on a desktop or an iPad, Hive #22269) or `hiddenAll` (a
+  // project) and the sidebar holds hidden or suggested rows, which then stay one press away as `All views (N)` alone.
+  if (!pinned.length) return { rows: [], all: (alwaysAll || hiddenAll) && total > 0 ? total : null };
+  // `All views (N)` when a row is hidden or suggested, and always with `alwaysAll` (Home on a desktop or an iPad has no
+  // other way to its All views, #22269).
+  return { rows: pinned, all: alwaysAll || total > pinned.length ? total : null };
 }
 
 /** Whether a sidebar has any pinned row (the phone's Home draws its list only then: `columnNavShown`). */
@@ -800,19 +787,14 @@ export const viaWords = (title: string): string => (title ? t("viewRows.row.via"
 
 // ---- All views: which rows the sidebar draws, and finding one ----
 
-/** All views' groups, in the order drawn: what the sidebar shows, what is pinned past its fold, suggested, hidden. */
-export type ViewGroup = "sidebar" | "more" | "draft" | "archived";
+/** All views' groups, in the order drawn: what the sidebar shows (every pinned row), suggested, hidden. */
+export type ViewGroup = "sidebar" | "draft" | "archived";
 
-/**
- * A scope's rows as All views groups them. The sidebar draws its first `cap` pinned rows (`slotOf`), so the rest are
- * pinned and yet not in sight: they are told apart here, each still in the sidebar's own order.
- */
-export function groupsOf(rows: readonly ViewRow[], project: string | null, cap: number): Array<{ group: ViewGroup; rows: ViewRow[] }> {
+/** A scope's rows as All views groups them: the pinned ones are the sidebar's own, all of them, in its order (`slotOf`). */
+export function groupsOf(rows: readonly ViewRow[], project: string | null): Array<{ group: ViewGroup; rows: ViewRow[] }> {
   const all = allIn(rows, project);
-  const pinned = all.filter((v) => v.status === "pinned");
   return [
-    { group: "sidebar" as const, rows: pinned.slice(0, Math.max(0, cap)) },
-    { group: "more" as const, rows: pinned.slice(Math.max(0, cap)) },
+    { group: "sidebar" as const, rows: all.filter((v) => v.status === "pinned") },
     { group: "draft" as const, rows: all.filter((v) => v.status === "draft") },
     { group: "archived" as const, rows: all.filter((v) => v.status === "archived") },
   ].filter((g) => g.rows.length > 0);

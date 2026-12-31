@@ -33,7 +33,7 @@ use pill_proto::reads::{
     parse_thread_find_cursor, parse_threads_search_cursor, ThreadFindArgs, ThreadFindHit, ThreadFindRelation, ThreadFindResult, ThreadSearchHit, ThreadSearchKind, ThreadsSearchArgs, ThreadsSearchResult, THREADS_SEARCH_DEFAULT_LIMIT,
     THREADS_SEARCH_MAX_LIMIT, THREADS_SEARCH_QUERY_MAX, THREAD_FIND_DEFAULT_LIMIT, THREAD_FIND_EXTRA_MOST, THREAD_FIND_MAX_LIMIT, THREAD_FIND_QUERY_MAX,
 };
-use pill_proto::{Actor, Contact, Item, Member, MemberRole, Millis, ParentAs, Project, ProjectId, ProjectRole, Role, RoleId, Scope, SessionContext, Thread, ThreadId, ThreadOrigin};
+use pill_proto::{Actor, Ask, Contact, Item, Member, MemberRole, Millis, Page, ParentAs, Project, ProjectId, ProjectRole, Role, RoleId, Scope, SessionContext, Thread, ThreadId, ThreadOrigin};
 use serde_json::Value;
 
 use crate::record::Record;
@@ -595,6 +595,42 @@ struct Plan {
     linked_truncated: bool,
 }
 
+/// Of the asks and pages each thread shows (`shown`, by their ids), those
+/// whose title holds `needle`, with it. A thread (`reader`) reading where one
+/// is shown may still not see it: an ask names other work (a draft merged
+/// into it, an item, a sign-in), and either may have gone behind a sealed
+/// wall since. So each is held to its sight, as `entities.resolve` gives its
+/// chip: an ask by `reads::asks_seen`, a page by `reads::page_seen`. None
+/// (`reader`): the member, who sees them all.
+fn shown_titled(store: &pill_record::SqliteStore, reader: Option<&Thread>, needle: &said::Needle, shown: Vec<Vec<String>>) -> Result<Vec<Vec<(String, String)>>, pill_record::StoreError> {
+    let holds = |title: &str| needle.scan(&pill_record::redact::secrets(title), 0).0 > 0;
+    // Each once, however many threads show it.
+    let (mut asks, mut pages): (HashMap<String, Ask>, HashMap<String, Page>) = Default::default();
+    for id in shown.iter().flatten().collect::<HashSet<_>>() {
+        if id.starts_with("pag_") {
+            pages.extend(store.find::<Page>(id)?.filter(|page| holds(&page.title)).map(|page| (id.clone(), page)));
+        } else {
+            asks.extend(store.find::<Ask>(id)?.filter(|ask| holds(&ask.title)).map(|ask| (id.clone(), ask)));
+        }
+    }
+    if let Some(reader) = reader.filter(|_| !asks.is_empty() || !pages.is_empty()) {
+        let rows = asks.values().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()?;
+        let mut threads = crate::reads::threads_named(store, &rows.iter().collect::<Vec<_>>())?;
+        threads.extend(pages.values().filter_map(|page| page.thread.clone()));
+        let sight = crate::reads::sight_among_bounded(store, reader, threads)?;
+        asks = crate::reads::asks_seen(store, &sight, asks.into_values().collect())?.into_iter().map(|ask| (ask.id.to_string(), ask)).collect();
+        let mut seen = HashMap::with_capacity(pages.len());
+        for (id, page) in pages {
+            if crate::reads::page_seen(store, &sight, &page)? {
+                seen.insert(id, page);
+            }
+        }
+        pages = seen;
+    }
+    let title = |id: &String| asks.get(id).map(|ask| &ask.title).or_else(|| pages.get(id).map(|page| &page.title)).cloned();
+    Ok(shown.into_iter().map(|ids| ids.into_iter().filter_map(|id| title(&id).map(|title| (id, title))).collect()).collect())
+}
+
 /// Answers `thread.find` for `actor`: Find in one thread (and, asked, the
 /// threads linked to it), each thread read through its own token in the
 /// index. Who may see what is decided as `threads.search` decides it, and
@@ -602,7 +638,8 @@ struct Plan {
 /// it may not see (or a hidden Hive check-in, unless it is that thread) and
 /// is refused as for one that is not there; a linked thread it may not see
 /// is left out. A thread finds only what Memory gives it ([`MEMORY_OFF`],
-/// each project's floor).
+/// each project's floor), and an ask or a page a thread shows by its title
+/// only where it sees that ask or page itself ([`shown_titled`]).
 pub async fn find(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     let args = if args.is_null() { serde_json::json!({}) } else { args };
     let asked: ThreadFindArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `thread.find`: {err}"))?;
@@ -753,26 +790,19 @@ pub async fn find(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: Val
         let store = transcripts.clone();
         tokio::task::spawn_blocking(move || store.shown_inline(&threads)).await.map_err(|err| err.to_string())??
     };
-    let query_words = asked.query.clone();
-    let titled: Vec<Vec<(String, String)>> = record
+    let (query_words, who) = (asked.query.clone(), actor.clone());
+    let titled = record
         .read(move |store| {
-            let needle = said::Needle::new(&query_words);
-            let mut out = Vec::with_capacity(shown.len());
-            for ids in shown {
-                let mut titled = Vec::new();
-                for id in ids {
-                    let title = if id.starts_with("pag_") {
-                        store.find::<pill_proto::Page>(&id)?.map(|page| page.title)
-                    } else {
-                        store.find::<pill_proto::Ask>(&id)?.map(|ask| ask.title)
-                    };
-                    if let Some(title) = title.filter(|title| needle.scan(&pill_record::redact::secrets(title), 0).0 > 0) {
-                        titled.push((id, title));
-                    }
-                }
-                out.push(titled);
-            }
-            Ok(out)
+            // The member finds every one; a thread, what it sees now.
+            let reader = match &who {
+                Actor::Thread { thread } => match store.find::<Thread>(thread.as_str())? {
+                    Some(row) => Some(row),
+                    // Gone since: it sees none.
+                    None => return Ok(vec![Vec::new(); shown.len()]),
+                },
+                _ => None,
+            };
+            shown_titled(store, reader.as_ref(), &said::Needle::new(&query_words), shown)
         })
         .await
         .map_err(|err| err.to_string())?;

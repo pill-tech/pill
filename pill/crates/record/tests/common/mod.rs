@@ -616,3 +616,29 @@ pub fn turn_aside(output: Output) -> Output {
         other => other,
     }
 }
+
+/// Each section of the state read alone (`section`) says, row for row, what
+/// the whole `digest` read for the same caller, asked for the same page, does.
+pub fn sections_agree(w: &World, project: &ProjectId, caller: Option<&dyn Fn(&ThreadId) -> bool>, asked: &pill_proto::reads::CheckInStateArgs, digest: &pill_record::CheckInDigest) {
+    assert_eq!(w.store.check_in_ledger_filtered(project, w.now, caller).unwrap(), digest.ledger, "ledger");
+    let (recovery, count) = w.store.check_in_needs_recovery_filtered(project, w.now, caller).unwrap();
+    assert_eq!((&recovery, count), (&digest.needs_recovery, digest.needs_recovery_count), "needs_recovery");
+    let alone = w.store.check_in_stalled_filtered(project, w.now, caller, None).unwrap();
+    assert_eq!((&alone.stalled, alone.stalled_count, alone.failed_count), (&digest.stalled, digest.stalled_count, digest.failed_count), "stalled");
+    assert_eq!((&alone.stuck, alone.stuck_count, alone.nudge_after_ms), (&digest.stuck, digest.stuck_count, digest.nudge_after_ms), "stalled: stuck");
+    let alone = w.store.check_in_roles_filtered(project, w.now, caller).unwrap();
+    assert_eq!((&alone.roles, alone.free_slots, &alone.lanes), (&digest.roles, digest.free_slots, &digest.lanes), "roles");
+    let alone = w.store.check_in_ready_filtered(project, w.now, caller, asked).unwrap();
+    assert_eq!(alone.ready, digest.ready, "ready");
+    let counts = alone.counts;
+    assert_eq!(
+        [counts.ready_count, counts.ready_actionable_count, counts.ready_noted_count, counts.ready_held_count, counts.ready_conflicted_count],
+        [digest.ready_count, digest.ready_actionable_count, digest.ready_noted_count, digest.ready_held_count, digest.ready_conflicted_count],
+        "ready: counts"
+    );
+    match &digest.ready_page {
+        Some(page) => assert_eq!(&alone.page, page, "ready: page"),
+        // Alone it is always paged: its first 24, as the plain digest names.
+        None => assert_eq!((alone.page.ready_total_matching, alone.page.ready_offset, alone.page.ready_limit, alone.page.ready_has_more), (digest.ready_count, 0, 24, digest.ready_count > 24), "ready: page"),
+    }
+}

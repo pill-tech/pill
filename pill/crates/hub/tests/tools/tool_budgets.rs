@@ -496,8 +496,12 @@ mod budget {
         // approved ask a vaulted login among its `secrets` is given on: one
         // line and its id's pattern (Proxmox Heavy 1,
         // job_01MAVX7B9S7Z7XQRG76KAS379W). Was 4496 (4496). Its other words
-        // then cut by 88 B, to keep a writer's core within its quota.
-        ("job_start", 4576), // 4576
+        // then cut by 88 B, to keep a writer's core within its quota. Was
+        // 4576 (4576).
+        // 2026-12-30 (itm_01MB3PPRXEVZ8NVAKD2G753N3D): `if_allowed`, a
+        // boolean and one line (+89 B); its other words cut, to keep a
+        // writer's core within its quota.
+        ("job_start", 4608), // 4604
         // TP-3 (2026-12-17, boat.dev): tools now, measured as first
         // offered. `api_provider_add` carries a model's caps
         // (`ModelCapsPatch`) per model; the member's UI and notification
@@ -514,8 +518,11 @@ mod budget {
         // for the member and each device (`OverrideChoices`), a project's
         // switches apart (`ProjectOverrideChoices`) and quiet hours'
         // `allow_in_app_assistant`; each choice's values said once on its
-        // type, never one by one. Was 2496 (2445).
-        ("member_set_notification_prefs", 4672), // 4608
+        // type, never one by one. Was 2496 (2445). In-app and push apart
+        // (itm_01MAESRC2W0KKSCG05QFDC3GS5): `in_app` and `push` on the member
+        // and each device (`ChannelOverrideChoices`, said once), and what a
+        // name already says no longer said. Was 4672 (4608).
+        ("member_set_notification_prefs", 3968), // 3871
         // The member's UI preferences, TP-3's too: since Sidebar sections
         // SB-WAIT-1 (itm_01MA56PJ8ARAPMMF56PP94C7D1) also
         // `show_waiting_section`, `hide_working_section` and
@@ -649,7 +656,9 @@ mod budget {
         // wiki instead of a project's (its id's pattern alone, no words).
         // Hill-Climb 16B+17 (2026-12-26): `expected_version` said once and
         // shorter. Was 2176 (2121).
-        ("wiki_write", 2112), // 2111
+        // `watch_paths` in one repository (itm_01MB4AD0D5S2DNQMTS67RQ08F6),
+        // paid for by `body`, which said again what the description says.
+        ("wiki_write", 2112), // 2102
         ("node_vm_configure", 2176), // 2174
         ("git_account_add", 2112), // 2088
         ("place_update", 2112), // 2112
@@ -939,7 +948,18 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // read, always asked of the machine's owner; deferred, never core).
     // 230 since `files_send_to_node` (a file sent to a machine, beside the
     // writes above; deferred, never core, held from a reader).
-    assert!(worker.len() <= 230, "{} worker tools", worker.len());
+    // 233 since a cloud sandbox's screen (`sandbox_screen_start`, `_action`,
+    // `_stop`; +3; deferred, never core, held from a reader, listed by a hub
+    // that offers `sandbox_screens` alone).
+    // 234 since `wiki_clear_review` (a review mark made by mistake withdrawn,
+    // beside `wiki_check_watch_paths`; deferred, never core, held from a
+    // reader).
+    // 235 since a View's settings (`sidebar_page_customize`; deferred, never
+    // core, listed by a hub that offers `view_customize` alone).
+    // 236 since `item_update` (an open item's title or body edited in
+    // place; deferred, never core, held from a reader) sits beside
+    // `item_stuck`.
+    assert!(worker.len() <= 236, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1532,9 +1552,37 @@ mod ceilings {
     // each within its ceiling; Hive 553_867 B, home 546_734 B, owner
     // 622_200 B, each ceiling to the next 500 B: 553_000 -> 554_000,
     // 546_000 -> 547_000, 621_500 -> 622_500.
-    pub const WORKER_BYTES: usize = 235_000;
-    pub const WRITER_TOOLS: usize = 237;
-    pub const WRITER_BYTES: usize = 241_500;
+    // A cloud sandbox's screen (itm_01MB1PMPM2N3SK7TYPTJGNZHVW; +3 to every
+    // tier, deferred, never core): worker 233, writer 240. Its ceilings are
+    // those it was reviewed with, its words cut to fit beside
+    // `files_send_to_node`: 235_000 -> 236_500, 241_500 -> 243_000,
+    // 554_000 -> 556_500, 547_000 -> 549_000, 622_500 -> 624_500.
+    // `wiki_clear_review` and `repo` on `wiki_check_watch_paths`
+    // (itm_01MB4AD0D5S2DNQMTS67RQ08F6): +1 to every tier through
+    // `WORKER_TOOLS`, deferred, never core: worker 234, writer 241, Hive 537,
+    // home 534, owner 615. Measured as sent over main `1a3dddab`
+    // (`job_01MB4WYQW9XAK89H48TYCZZ2SP`): worker 237_259 B, writer 244_108 B,
+    // Hive 556_467 B, home 549_396 B, owner 624_662 B, each ceiling to the
+    // next 500 B: 236_500 -> 237_500, 243_000 -> 244_500, Hive unchanged at
+    // 556_500, 549_000 -> 549_500, 624_500 -> 625_000.
+    // `sidebar_page_customize` (itm_01MB4770DT7CQMF2N5W08RC0Z4): +1 to every
+    // tier through `WORKER_TOOLS`, deferred, never core, 858 B; only on a hub
+    // that offers `view_customize`, counted here as the most there is: worker
+    // 235, writer 242, Hive 538, home 535, owner 616. Each ceiling to the next
+    // 500 B: 237_500 -> 238_500, 244_500 -> 245_000, 556_500 -> 557_500,
+    // 549_500 -> 550_500, 625_000 -> 626_000.
+    // `item_update` (itm_01MAAGYZRMQS1K29B7ZMNS3JQ7): +1 to every tier
+    // through `WORKER_TOOLS`, deferred, never core: worker 236, writer 243,
+    // Hive 539, home 536, owner 617. +762 B as sent to each
+    // (`job_01MB4FDR7M6YSZ9S047343VYCD`, with and without it).
+    // Measured over main `c4f83620` (`job_01MB5BPJ63GCX4QX2Z8D1XH2MH`):
+    // worker 238_845 B, writer 245_694 B, Hive 558_053 B, home 550_982 B,
+    // owner 626_248 B, each ceiling to the next 500 B: 238_500 -> 239_000,
+    // 245_000 -> 246_000, 557_500 -> 558_500, 550_500 -> 551_500 (551_000
+    // left 18 B), 626_000 -> 626_500.
+    pub const WORKER_BYTES: usize = 239_000;
+    pub const WRITER_TOOLS: usize = 243;
+    pub const WRITER_BYTES: usize = 246_000;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1605,8 +1653,15 @@ mod ceilings {
     // it): Hive 531, inside the same bytes.
     // `sidebar_page_allow_paths` (+1, see the worker's note): Hive 532.
     // `files_send_to_node` (+1, see the worker's note): Hive 533.
-    pub const HIVE_TOOLS: usize = 533;
-    pub const HIVE_BYTES: usize = 554_000;
+    // In-app and push apart in `member_set_notification_prefs` (no new tool,
+    // itm_01MAESRC2W0KKSCG05QFDC3GS5): that tool is 3_871 B as sent, and the
+    // Hive's, home's and owner's lists stay within their ceilings.
+    // A cloud sandbox's screen (+3, see the worker's note): Hive 536.
+    // `wiki_clear_review` (+1, see the worker's note): Hive 537.
+    // `sidebar_page_customize` (+1, see the worker's note): Hive 538.
+    // `item_update` (+1, see the worker's note): Hive 539.
+    pub const HIVE_TOOLS: usize = 539;
+    pub const HIVE_BYTES: usize = 558_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1791,10 +1846,14 @@ mod ceilings {
     // `device_set_node` (+1, see the Hive's note): home 528, owner 609.
     // `sidebar_page_allow_paths` (+1, see the worker's note): home 529,
     // owner 610. `files_send_to_node` (+1, too): home 530, owner 611.
-    pub const HOME_TOOLS: usize = 530;
-    pub const HOME_BYTES: usize = 547_000;
-    pub const OWNER_TOOLS: usize = 611;
-    pub const OWNER_BYTES: usize = 622_500;
+    // A cloud sandbox's screen (+3, see the worker's note): home 533, owner 614.
+    // `wiki_clear_review` (+1, too): home 534, owner 615.
+    // `sidebar_page_customize` (+1, too): home 535, owner 616.
+    // `item_update` (+1, see the worker's note): home 536, owner 617.
+    pub const HOME_TOOLS: usize = 536;
+    pub const HOME_BYTES: usize = 551_500;
+    pub const OWNER_TOOLS: usize = 617;
+    pub const OWNER_BYTES: usize = 626_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its
@@ -3014,13 +3073,13 @@ fn lazy_first_reached_fit_the_opening() {
     // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
     // `item_hold` in); `HIVE_FULL` is the full surface's. Edited only on
     // purpose.
-    // Headroom (`LAZY-TRACE`, 2026-12-30): tiered, 19 tools in 14,752 B
-    // (1,632 B left), `job_start` (slim, 1,496 B) the last taken, so growth
-    // past 1,632 B evicts `job_start` and fails here at once; full, 23 in
-    // 16,321 B (63 B left), every one said before among them, but the seven
-    // after `wiki_index` are outside `HIVE_FULL`, so growth past 63 B evicts
+    // Headroom (`LAZY-TRACE`, 2026-12-30): tiered, 19 tools in 14,765 B
+    // (1,619 B left), `job_start` (slim, 1,525 B) the last taken, so growth
+    // past 1,619 B evicts `job_start` and fails here at once; full, 23 in
+    // 16,289 B (95 B left), every one said before among them, but the seven
+    // after `wiki_index` are outside `HIVE_FULL`, so growth past 95 B evicts
     // one of them unseen, and `HIVE_PREFIX_SPARE` is the first to fail (past
-    // 1,087 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
+    // 1,119 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
     // never bump a constant to pass.
     const HIVE_TIERED: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",

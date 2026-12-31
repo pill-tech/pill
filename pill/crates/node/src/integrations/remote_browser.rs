@@ -245,8 +245,8 @@ fn refused_batch(run: &IntegrationRunSpec, argv: &[String], stdin: Option<&[u8]>
 /// own, gone with it. Its program starts no browser there and keeps nothing.
 /// The profile's folder is where this machine's own runs install the browser
 /// they, and a held one, then run ([`find_browser`]): a call that could write
-/// there (`-p`, or one of a hub that offers no held browser) could leave
-/// another program in its place.
+/// there (`-p`, one sure to open no browser, as `skills` is, or one of a hub
+/// that offers no held browser) could leave another program in its place.
 pub(super) fn keep_apart(run: &IntegrationRunSpec, env: &mut BTreeMap<String, String>, scratch: &Path) -> Result<bool, String> {
     if run.integration_id != AGENT_BROWSER {
         return Ok(false);

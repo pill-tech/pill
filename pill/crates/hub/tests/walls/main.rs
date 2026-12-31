@@ -12,6 +12,8 @@ mod direct_authority;
 mod jobs_listed_by_their_columns;
 mod local_key_gate;
 mod scope;
+mod sealed_ask_auto_registration;
+mod sealed_ask_memory_reads;
 mod sealed_ask_parts_reads;
 mod sealed_ask_routine_trigger;
 mod sealed_behind_reads;

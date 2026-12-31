@@ -212,24 +212,69 @@ pub struct Handshake<'a> {
     pub hello: &'a [u8],
     pub reply: &'a [u8],
     pub device_secret: [u8; 32],
+    /// The hub's key early data was sealed to (version 3's).
+    pub early: [u8; 32],
 }
 
 impl Handshake<'_> {
     /// Everything secret the handshake derives (the crate docs' `dh`, `c2h`
-    /// and `h2c`, and HKDF's state between them). `sid` checks the sums.
+    /// and `h2c`, HKDF's state between them, and version 3's `es` and the key
+    /// of its early data). `sid` checks the sums.
     pub fn needles(&self, sid: [u8; 16]) -> Needles {
-        let v2 = self.hello.starts_with(pill_link_crypto::MAGIC_V2);
+        let v3 = self.hello.starts_with(pill_link_crypto::MAGIC_V3);
+        let v2 = v3 || self.hello.starts_with(pill_link_crypto::MAGIC_V2);
         let hub_public: [u8; 32] = self.reply[5..37].try_into().unwrap();
-        let version = if v2 { "v2" } else { "v1" };
+        let version = if v3 {
+            "v3"
+        } else if v2 {
+            "v2"
+        } else {
+            "v1"
+        };
+        let hashed = Sha256::digest(self.hello);
         let th = Sha256::new()
             .chain_update(format!("pill-link/{version}/e2e-transcript"))
             .chain_update(self.hub_key)
-            .chain_update(if v2 { self.hello } else { &self.hello[5..37] })
+            .chain_update(if v3 {
+                hashed.as_slice()
+            } else if v2 {
+                self.hello
+            } else {
+                &self.hello[5..37]
+            })
             .chain_update(hub_public)
-            .chain_update(if v2 { &self.reply[37..41] } else { &[] })
+            .chain_update(if v3 {
+                &self.reply[37..42]
+            } else if v2 {
+                &self.reply[37..41]
+            } else {
+                &[]
+            })
             .finalize();
-        let dh = StaticSecret::from(self.device_secret).diffie_hellman(&PublicKey::from(hub_public));
-        let (prk, hk) = Hkdf::<Sha256>::extract(Some(&th), dh.as_bytes());
+        let device = StaticSecret::from(self.device_secret);
+        let dh = device.diffie_hellman(&PublicKey::from(hub_public));
+        let mut needles = Needles::default().secret("dh", dh.as_bytes());
+        let mut ikm = dh.as_bytes().to_vec();
+        if v3 {
+            let es = device.diffie_hellman(&PublicKey::from(self.early));
+            ikm.extend_from_slice(es.as_bytes());
+            let head = &self.hello[..pill_link_crypto::HELLO_V3_LEN];
+            let salt = Sha256::new()
+                .chain_update("pill-link/v3/e2e-early")
+                .chain_update(self.hub_key)
+                .chain_update(self.early)
+                .chain_update(head)
+                .finalize();
+            let (prk, hk) = Hkdf::<Sha256>::extract(Some(&salt), es.as_bytes());
+            let mut key = [0; 32];
+            hk.expand(b"pill-link/v3 early", &mut key).unwrap();
+            needles = needles
+                .secret("es", es.as_bytes())
+                .hmac("early HKDF state", &prk.into())
+                .secret("early seal key", &key)
+                .aes(&key);
+        }
+        let (prk, hk) = Hkdf::<Sha256>::extract(Some(&th), &ikm);
         let expand = |label: &str, out: &mut [u8]| {
             hk.expand(format!("pill-link/{version} {label}").as_bytes(), out)
                 .unwrap();
@@ -240,9 +285,7 @@ impl Handshake<'_> {
         expand("sid", &mut got);
         assert_eq!(got, sid, "this no longer derives what the crate does");
 
-        let mut needles = Needles::default()
-            .secret("dh", dh.as_bytes())
-            .hmac("HKDF state", &prk.into());
+        needles = needles.hmac("HKDF state", &prk.into());
         for key in [c2h, h2c] {
             needles = needles.secret("key", &key);
             if v2 {

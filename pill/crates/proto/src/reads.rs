@@ -844,8 +844,10 @@ pub struct SandboxPreview {
     /// own jobs', or as its project's Hive one of the project's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
-    /// That sandbox's provider. Left out: the one its job ran on.
+    /// That sandbox's provider id (`sbx_…`) or name. Left out: the one its job ran on.
+    // A name too, made the id by `hub::tools::sandbox_provider_named`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<crate::ids::SandboxProviderId>,
 }
 
@@ -932,8 +934,10 @@ impl DownloadLinkArgs {
 pub struct SandboxDestroy {
     /// Its id: as its job said (`kept <id>`), or as `sandboxes.list` shows one a job left.
     pub sandbox: String,
-    /// Its provider. Left out: the one its job ran on; for one a job left, the default (name any other).
+    /// Its provider id (`sbx_…`) or name. Left out: the one its job ran on; for one a job left, the default (name any other).
+    // A name too, made the id by `hub::tools::sandbox_provider_named`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<crate::ids::SandboxProviderId>,
 }
 
@@ -943,10 +947,12 @@ pub struct SandboxDestroy {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxesList {
-    /// Its `sbx_` id (`places_targets` shows `sandbox:<id>`). Left out:
-    /// `live` asks every one; `warm` the default (the only one, else heavy
+    /// Its `sbx_` id or name (`places_targets` shows `sandbox:<id>`). Left
+    /// out: `live` asks all; `warm` the default (the only, else heavy
     /// jobs', else the target's).
+    // A name too, made the id by `hub::tools::sandbox_provider_named`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<crate::ids::SandboxProviderId>,
     #[serde(default)]
     pub list: SandboxList,
@@ -1859,22 +1865,46 @@ pub struct OnProjectRead {
     pub project: Option<ProjectId>,
 }
 
-/// `project.check_in_state`: a project, and which of its ready items to page.
+// One part of a check-in state, read alone and whole: no page cap and no
+// `digest_markdown`. `ledger`: the holds, commitments, asks waited on and
+// efficiency marks. `needs_recovery`: items whose claim lapsed or was taken
+// back. `stalled`: stalled and failed claims, and stuck items. `ready`: the
+// ready items, paged. `roles`: each role's room, and the lanes. Said with no
+// doc comment, as [`ReadView`]: the words say it and the tool's description
+// says the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckInStateSection {
+    Ledger,
+    NeedsRecovery,
+    Stalled,
+    Ready,
+    Roles,
+}
+
+/// `project.check_in_state`: a project, which of its ready items to page,
+/// and the one section to read alone, if any.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckInStateArgs {
     /// Left out by a thread in a project: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
-    /// Only ready items held for this role (id or name).
+    // Left out: the whole state, held to a page for a thread. No doc
+    // comment here or on `ready_offset`: a check-in's opening is given this
+    // schema whole, and has no room for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "CheckInStateSection")]
+    pub section: Option<CheckInStateSection>,
+    /// Ready items of this role (id or name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// Only ready items nothing holds back; ones Hive noted are left out.
+    /// Ready items nothing holds back, not even a note.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub actionable_only: bool,
-    /// Ready items per page (at most 50; default 24).
+    /// At most 50; default 24.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_limit: Option<u32>,
-    /// Ready items to skip.
+    // Ready items to skip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_offset: Option<u32>,
 }
@@ -2314,12 +2344,20 @@ pub const APP_ONLY_READS: &[&str] = &[
     SIGNATURE_STATUS_READ,
     SECRET_HISTORY_READ,
     WALLET_LIST_READ,
+    // A cloud sandbox screen's VNC, opened by the owner's app: a thread sees
+    // its screen through `sandbox_screen_action`.
+    SESSION_VNC_TICKET_READ,
 ];
 
 /// Each connected Stripe Link account's cards, bank accounts and balance,
 /// never a card's number: among [`APP_ONLY_READS`], for the owner's Settings
 /// alone. A thread reads its own account's with `integration_exec`.
 pub const WALLET_LIST_READ: &str = "integration.wallet_list";
+
+/// A ticket to a cloud sandbox screen's VNC, among [`APP_ONLY_READS`]: it
+/// opens one WebSocket the hub carries to the provider's. The owner's app's
+/// alone, as a running session's live frames are.
+pub const SESSION_VNC_TICKET_READ: &str = crate::integration_sessions::SESSION_VNC_TICKET_READ;
 
 /// The earlier versions kept of an agent-made secret, by their metadata
 /// ([`crate::vault::SecretHistoryArgs`]): among [`APP_ONLY_READS`], for
@@ -2918,7 +2956,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "project.check_in_state",
-            description: "Read a project's check-in state as its Hive's next check-in sees it: the digest (role room, board queues, changes since the last check-in, stalled claims, open asks, stale and ready items), the ledger of holds, commitments and asks waited on, the last scorecards, and the live sandbox job queue. Its own project's when none is named.",
+            description: "Read a project's check-in state as its Hive's next check-in sees it: the digest (role room, stalled claims, items to recover, ready items, asks), the ledger, scorecards and sandbox queue, cut to fit a page. `section` reads one part alone, whole. Its own project's when none is named.",
             args: schema_of::<CheckInStateArgs>(),
         },
         ReadSpec {
@@ -3182,13 +3220,13 @@ pub struct JobOutputArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "JobOutputFrom")]
     pub from: Option<JobOutputFrom>,
-    /// Keep only lines matching this text (`regex` for a regular expression).
+    /// Keep only lines matching this text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grep: Option<String>,
     /// `grep` is a regular expression.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub regex: bool,
-    /// Whether `grep` matches case. Left out: smart-case (sensitive only if `grep` holds an uppercase letter).
+    /// `grep` matches case. Left out: only if it holds an uppercase letter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_sensitive: Option<bool>,
 }
@@ -3502,6 +3540,38 @@ mod tests {
         assert_eq!(read_names(), expected);
     }
 
+    /// A check-in state's `section` is optional: arguments written before
+    /// there was one read as they did and are written back the same, and a
+    /// word that names none is refused.
+    #[test]
+    fn a_check_in_states_section_is_optional_and_one_of_five_words() {
+        use serde_json::{from_value, json, to_value};
+        let plain: CheckInStateArgs = from_value(json!({})).unwrap();
+        assert_eq!(plain, CheckInStateArgs::default());
+        assert_eq!(plain.section, None);
+        let before = json!({ "role": "workhorse", "actionable_only": true, "ready_limit": 50, "ready_offset": 3 });
+        let read: CheckInStateArgs = from_value(before.clone()).unwrap();
+        assert_eq!(read.section, None);
+        assert_eq!(to_value(&read).unwrap(), before, "written back with no `section`");
+        for (word, section) in [
+            ("ledger", CheckInStateSection::Ledger),
+            ("needs_recovery", CheckInStateSection::NeedsRecovery),
+            ("stalled", CheckInStateSection::Stalled),
+            ("ready", CheckInStateSection::Ready),
+            ("roles", CheckInStateSection::Roles),
+        ] {
+            let asked = json!({ "section": word });
+            let read: CheckInStateArgs = from_value(asked.clone()).unwrap();
+            assert_eq!(read.section, Some(section), "{word}");
+            assert_eq!(to_value(&read).unwrap(), asked, "{word}");
+        }
+        assert_eq!(from_value::<CheckInStateArgs>(json!({ "section": null })).unwrap().section, None);
+        assert!(from_value::<CheckInStateArgs>(json!({ "section": "scorecards" })).is_err());
+        let schema = schema_of::<CheckInStateArgs>();
+        assert!(schema.get("required").is_none(), "nothing is required: {schema}");
+        assert!(schema["properties"]["section"].is_object(), "{schema}");
+    }
+
     /// The composer's past messages are a read since TP-2: a lazy tool that
     /// changes nothing, in no other list of reads.
     #[test]
@@ -3542,7 +3612,7 @@ mod tests {
         assert_eq!(&APP_ONLY_READS[6..cards_end], CARD_READS, "pill.link cards in the In-app chat and the shared links ledger: the member's app's alone");
         assert_eq!(&APP_ONLY_READS[cards_end..view_contract_end], VIEW_CONTRACT_READS, "a mounted View's typed data: the host's alone");
         assert_eq!(&APP_ONLY_READS[view_contract_end..view_offer_end], VIEW_OFFER_READS, "a View offer's: the host's alone");
-        assert_eq!(&APP_ONLY_READS[view_offer_end..], ["media_renders.list", "media_renders.get", SIGNATURE_STATUS_READ, SECRET_HISTORY_READ, WALLET_LIST_READ], "metered renders, a Deliverable's signature, a secret's earlier versions, then the owner's wallet: the app's alone");
+        assert_eq!(&APP_ONLY_READS[view_offer_end..], ["media_renders.list", "media_renders.get", SIGNATURE_STATUS_READ, SECRET_HISTORY_READ, WALLET_LIST_READ, SESSION_VNC_TICKET_READ], "metered renders, a Deliverable's signature, a secret's earlier versions, the owner's wallet, then a sandbox screen's VNC ticket: the app's alone");
         // The probe's schema takes no key.
         let probe = reads().into_iter().find(|spec| spec.name == "pill_router.probe").unwrap();
         assert!(probe.args["properties"].get("api_key").is_none() && probe.args["properties"].get("url").is_some(), "{}", probe.args);

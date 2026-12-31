@@ -33,18 +33,18 @@
   "binary_name": "opa",
   "install": {
     "strategy": "github_release",
-    "version": "v1.23.2",
+    "version": "v1.23.3",
     "download_urls": {
-      "darwin_arm64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_darwin_arm64",
-      "darwin_x86_64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_darwin_amd64",
-      "linux_x86_64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_amd64_static",
-      "linux_arm64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_arm64_static"
+      "darwin_arm64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_darwin_arm64",
+      "darwin_x86_64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_darwin_amd64",
+      "linux_x86_64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_linux_amd64_static",
+      "linux_arm64": "https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_linux_arm64_static"
     },
     "sha256": {
-      "darwin_arm64": "be2c309fcc165ff6a8b265ff04b5e96be8b7898c9e3f655542d3a40999479088",
-      "darwin_x86_64": "69ba51f90105339b3803f57a855d01f8db1480616cd2a35d5630c3063aac1358",
-      "linux_x86_64": "287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b",
-      "linux_arm64": "180f52928b6463ea98c00888bcc2b099cfe2a0bbe1ba167d30c3fe9a1ea050cb"
+      "darwin_arm64": "25bb390076004088c21f5f8ecf99ff75f3d7510a208217301d8d009bc7d384f1",
+      "darwin_x86_64": "dd9596c39197c7aed6d828c96e44dab7014897f0dc50de1cb2f9c62a7fb8198d",
+      "linux_x86_64": "eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c",
+      "linux_arm64": "74ebcc877967025eefbf609436ae620470ddb6a504547d577b717c5610fc85c5"
     },
     "no_auto_update": true
   },

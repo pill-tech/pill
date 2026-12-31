@@ -2001,7 +2001,10 @@ async fn the_sessions_on_a_vms_own_disk_outlive_it_however_it_ends() {
         cmd.envs(kind.env.iter().map(|(name, value)| (*name, value))).env("TMPDIR", &w.vm.env_for(key).unwrap()["TMPDIR"]).env("PILL_VM_HARNESS_PATH", &bin).current_dir(w.folder(key));
         let said = cmd.output().unwrap();
         let (out, err) = (String::from_utf8_lossy(&said.stdout).into_owned(), String::from_utf8_lossy(&said.stderr).into_owned());
-        assert!(said.status.success() && err.is_empty(), "{name}: {err}\n{out}");
+        // This stand-in is no build of Muse Code seen to run no hook of its folder: it is
+        // not trusted with it, and that alone is said.
+        let untrusted = name == "muse" && err.lines().count() == 1 && err.starts_with("pill: this VM cannot keep a folder from running its hooks");
+        assert!(said.status.success() && (untrusted || name != "muse" && err.is_empty()), "{name}: {err}\n{out}");
         let had = |of: &str| out.lines().find_map(|line| line.strip_prefix(of)).map(|n| n.trim().parse::<usize>().unwrap());
         // OpenCode has no sign-in from the VM before, and none of its is lost in its own.
         (id, had("had").unwrap_or_else(|| panic!("{name}: {out}")), had("signed in"))

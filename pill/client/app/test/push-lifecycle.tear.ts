@@ -44,7 +44,8 @@ type Runtime = import("../src/platform/bridgeRuntime.ts").BridgeRuntime;
 const BUG = "drops-change-mid-register";
 
 // The planted bug: the module's own source with the loop's second look taken out, imported from a copy (every
-// relative import, `./deepLink`, `./quickReply` and whatever comes next, pointed back at the real file beside it).
+// relative import, `./deepLink`, `./quickReply`, a bare `import "…"` and whatever comes next, pointed back at the real
+// file beside it).
 const SRC = fileURLToPath(new URL("../src/platform/bridgeRuntime.ts", import.meta.url));
 const LOOP = "next = dirty;";
 const source = readFileSync(SRC, "utf8");
@@ -56,7 +57,7 @@ const real = (spec: string) => {
   return at;
 };
 const bugAt = join(mkdtempSync(join(tmpdir(), "tear-push-")), "bridgeRuntime.ts");
-writeFileSync(bugAt, source.replace(LOOP, "next = null;").replace(/(from\s+|import\s*\(\s*)(["'])(\.\.?\/[^"']+)\2/g, (_m, lead: string, _q: string, spec: string) => `${lead}${JSON.stringify(real(spec))}`));
+writeFileSync(bugAt, source.replace(LOOP, "next = null;").replace(/(from\s+|import\s*\(\s*|import\s+)(["'])(\.\.?\/[^"']+)\2/g, (_m, lead: string, _q: string, spec: string) => `${lead}${JSON.stringify(real(spec))}`));
 const Buggy = (await import(pathToFileURL(bugAt).href)) as RuntimeMod;
 
 /** The pairings this device may be in: the first, and the one it pairs anew to. */

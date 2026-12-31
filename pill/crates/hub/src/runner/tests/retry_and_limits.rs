@@ -191,9 +191,8 @@ fn a_queued_helper_is_told_with_its_place_in_line_its_wait_and_why() {
 /// A shared router serving every maker's models: a harness on it is
 /// told only the models it may run, as the record has it. Antigravity is
 /// never told of the router's Claude or GPT, Codex of no other maker's,
-/// OpenCode of all, Muse Code of Meta's and those of no maker's; a
-/// harness's own name for a model wins, and
-/// a model with no row goes by the id the router serves it as.
+/// OpenCode and Muse Code of all; a harness's own name for a model wins,
+/// and a model with no row goes by the id the router serves it as.
 #[test]
 fn a_turn_on_a_shared_router_is_told_only_the_models_its_harness_may_run() {
     let router: pill_proto::Account = serde_json::from_value(serde_json::json!({
@@ -216,15 +215,15 @@ fn a_turn_on_a_shared_router_is_told_only_the_models_its_harness_may_run() {
     let accounts = vec![router];
     let mut routing = pill_proto::Routing::default();
     // Muse Code too: an OpenAI-compatible provider fits it (it sends the
-    // Responses API), and it is told of Meta's models and those of no
-    // maker's, never another maker's.
+    // Responses API), and off its own account it is told of any maker's
+    // models, never of one a row names for another harness alone.
     for harness in ["antigravity", "codex", "opencode", "muse"] {
         routing.harnesses.insert(harness.into(), pill_proto::api::HarnessAuth { mode: pill_proto::api::AuthMode::Api, provider: Some("shared-router".into()) });
     }
     let told = |harness: &str| api_models_for(harness, &wire::TurnAuth::Api, &routing, &accounts, std::slice::from_ref(&named), None, None);
     assert_eq!(told("antigravity"), ["gemini-4-carbon", "glm-5.3"]);
     assert_eq!(told("codex"), ["claude-for-codex", "glm-5.3", "gpt-6-sol"]);
-    assert_eq!(told("muse"), ["glm-5.3", "muse-spark-1.3"]);
+    assert_eq!(told("muse"), ["claude-haiku-5-5", "gemini-4-carbon", "glm-5.3", "gpt-6-sol", "house-large", "muse-spark-1.3"]);
     assert_eq!(told("Muse Code"), told("muse"));
     assert_eq!(told("opencode"), ["claude-haiku-5-5", "gemini-4-carbon", "glm-5.3", "gpt-6-sol", "house-large", "muse-spark-1.3"]);
 }
@@ -537,6 +536,168 @@ fn media_only_a_switched_off_target_can_take_is_never_run_again() {
         for said in &worded {
             assert!(!limit_of_account(said), "{said}");
         }
+    }
+}
+
+/// pill-router's `400` for a request Anthropic's OAuth turned away with no
+/// API-key provider to take it quotes the `terse 429` it met, and its
+/// `client_tools_unsupported` is a refusal alike, as is the same `400`
+/// reworded (pill-router `915fb16`), which quotes no 429: in any harness's envelope,
+/// by code or by message alone, neither is waited out, run again, watched,
+/// or charged to an account or a sign-in (`bugs/triage` #93651).
+#[test]
+fn a_request_pill_routers_subscription_route_refuses_is_never_run_again() {
+    let oauth = |shape: &str| {
+        format!("Anthropic HTTP OAuth refused this request{shape} for `claude-opus-5-6` (terse 429) and no non-OAuth API provider is available; configure an API-key provider or send a tool-free request")
+    };
+    let refusals = [
+        ("oauth_terse_429_unsupported", oauth(" with client-side tools")),
+        ("oauth_terse_429_unsupported", oauth(" shape")),
+        ("client_tools_unsupported", "client-side `tools` are not supported on subscription (ACP harness) routes; connect via ACP (/acp), or add an API provider tier to this model (or re-enable one, or raise its $0 spend cap)".to_owned()),
+        ("oauth_terse_429_unsupported", "Claude accounts can't serve this request with client-side tools for `claude-opus-5-6`, and no API provider is available for it. Add an API provider for this model, or send the request without tools.".to_owned()),
+        ("oauth_terse_429_unsupported", "Claude accounts can't serve this kind of request for `claude-opus-5-6`, and no API provider is available for it. Add an API provider for this model.".to_owned()),
+    ];
+    for (code, message) in &refusals {
+        let body = format!(r#"{{"type":"error","error":{{"type":"invalid_request_error","message":"{message}"}}}}"#);
+        for said in [
+            // OpenCode, before and after its adapter says the status.
+            message.clone(),
+            format!("HTTP 400: {message}"),
+            // Pi, Claude Code, Codex and Antigravity.
+            format!("400 {body}"),
+            format!("API Error: 400 {body}"),
+            format!("unexpected status 400 Bad Request: {body}, url: http://127.0.0.1:4100/v1/responses"),
+            format!("Antigravity hit an internal error and ended the turn: Agent execution error: 400 INVALID_ARGUMENT: {body}"),
+            // By its code alone, in a header or in the body.
+            format!("HTTP 400\nx-should-retry: false\nx-pill-router-error: {code}"),
+            format!(r#"API Error: 400 {{"error":{{"type":"invalid_request_error","code":"{code}"}}}}"#),
+            // Whatever passing status or words stand beside it.
+            format!("429 Too Many Requests\n{body}"),
+            format!("stream disconnected before completion: {body}"),
+        ] {
+            assert_eq!(failure_class(&said), FailureClass::Terminal, "{said}");
+            assert!(!retryable(&said), "{said}");
+            assert_eq!(transient_resume_kind(&said), None, "{said}");
+            assert_eq!(stop_kind_of(&said), None, "{said}");
+            assert!(!limit_of_account(&said), "{said}");
+            assert!(!signin_refused(&said), "{said}");
+            assert!(!context_overflow(&said), "{said}");
+        }
+        // A compaction refused so failed for good
+        // ([`CompactionFailure::Terminal`]): never waited out nor run again.
+        let compacting = format!("Prompt is too long · automatic compaction failed: API Error: 400 {body}");
+        assert_eq!(failure_class(&compacting), FailureClass::Terminal, "{compacting}");
+        assert!(!limit_of_account(&compacting) && !transient_resume(&compacting), "{compacting}");
+        // The refusal beside the overflow is what the turn stopped on: the
+        // passing cause of a failed compaction after it is never read
+        // instead ([`refused_beside_overflow`]).
+        for refused in [message.as_str(), code] {
+            let beside = format!("{refused}: prompt is too long · automatic compaction failed: 503 Service Unavailable");
+            assert_eq!(failure_class(&beside), FailureClass::Terminal, "{beside}");
+            assert!(!retryable(&beside) && !transient_resume(&beside), "{beside}");
+            assert_eq!(stop_kind_of(&beside), None, "{beside}");
+        }
+    }
+}
+
+/// A 400, 403, 404 or 422 the headline opens on is the error's own status: a
+/// 429, 503 or 529 after it, on that line or below, is one its message
+/// quotes. A passing status named first is still the error's own, whatever
+/// refusal it quotes.
+#[test]
+fn a_client_error_quoting_a_passing_status_is_no_limit() {
+    for said in [
+        "HTTP 400: invalid_request_error: upstream returned (terse 429)",
+        "API Error: 400 {\"error\":{\"type\":\"invalid_request_error\",\"message\":\"upstream 429\"}}",
+        "HTTP 400 provider.invalid-request\nupstream: 429",
+        "400 invalid_request_error: upstream said 529",
+        "403 Forbidden: upstream 503",
+        "404 Not Found (after a 429)",
+        "422 Unprocessable Entity\nHTTP 429 from upstream",
+        // A number that is no status, then one that is.
+        "Retry-After: 400; HTTP 400: invalid_request_error (terse 429)",
+        "Failed after 400 ms: HTTP 403 Forbidden: upstream 503",
+        "{\"latency_ms\":404,\"status\":404,\"message\":\"upstream 429\"}",
+        // Named a status outright, whatever word follows it or key it has.
+        "HTTP 400 request failed: invalid_request_error (429)",
+        "HTTP/1.1 400 request refused: invalid_request_error (429)",
+        "received status code of 400: invalid_request_error (upstream 429)",
+        "{\"error\":{\"code\": 400,\"type\":\"invalid_request_error\",\"message\":\"upstream 429\"}}",
+        "{\"http_status\":\"400\",\"type\":\"invalid_request_error\",\"message\":\"upstream 429\"}",
+        "{\"message\":\"400 invalid_request_error: upstream 429\"}",
+        "response body: 400 invalid_request_error: upstream 429",
+        "sign-in 403 Forbidden: upstream 503",
+    ] {
+        assert_eq!(failure_class(said), FailureClass::Permanent, "{said}");
+        assert!(!retryable(said), "{said}");
+        assert!(!limit_of_account(said), "{said}");
+        assert_eq!(stop_kind_of(said), None, "{said}");
+    }
+    for said in [
+        "429 Too Many Requests: 400 requests a minute",
+        "HTTP 429: upstream answered 400 invalid_request_error",
+        "API Error: 429 after a 403",
+        "(429) then 404 Not Found",
+        "status=429 422 Unprocessable Entity",
+        "429 Too Many Requests\nHTTP 400 from the tool",
+        // No client error's status leads: digits in a name or a place in
+        // code are none.
+        "req_400a: HTTP 429",
+        "main.rs:404: HTTP 429",
+        "max_tokens=400: HTTP 429",
+    ] {
+        assert_eq!(failure_class(said), FailureClass::Transient, "{said}");
+        assert!(limit_of_account(said), "{said}");
+        assert_eq!(stop_kind_of(said), Some(crate::limit_watch::StopKind::Limit), "{said}");
+    }
+    for said in ["503 Service Unavailable: upstream 404", "529 overloaded after a 400"] {
+        assert_eq!(failure_class(said), FailureClass::Transient, "{said}");
+        assert!(!limit_of_account(said), "{said}");
+    }
+}
+
+/// A count, a wait or a place that holds a client error's digits is no
+/// status the headline opens on: the 429, 503 or 529 after it is the error's
+/// own, a limit or an outage to wait out.
+#[test]
+fn a_number_that_is_no_status_never_hides_a_passing_one() {
+    use crate::limit_watch::StopKind;
+    let limits = [
+        "Retry-After: 400 (429) for the context service",
+        "Retry-After: 403 (429)",
+        "retry_after = 400 (429)",
+        "Wait 400 seconds before retrying (HTTP 429)",
+        "request failed after 400 ms: HTTP 429",
+        "request failed after 404 ms: HTTP 429",
+        "retry in 400: HTTP 429",
+        "400 tokens used, HTTP 429",
+        "Exceeded 400 tokens: HTTP 429",
+        "400-token cap hit: HTTP 429",
+        "400 RPM limit (429)",
+        "400/min cap hit (HTTP 429)",
+        "400,000 tokens: HTTP 429",
+        "waited 400.5 s: HTTP 429",
+        "used 12,404 of 20,000 tokens: HTTP 429",
+        "404 of 1000 requests: HTTP 429",
+        "a limit of 400: HTTP 429",
+        "latency: 404, HTTP 429",
+        "{\"retry_after\": 400, \"status\": 429}",
+        "{\"retry_after\":\"400\",\"status\":\"429\"}",
+        "{\\\"retry_after\\\":400,\\\"status\\\":429}",
+    ];
+    let outages = [
+        "Retried after 400 ms: HTTP 503",
+        "body 400 bytes: HTTP 503",
+        "Upstream on port 404 returned HTTP 503",
+        "{\"latency_ms\":404,\"status\":503}",
+        "{\"timeout\": 400, \"code\": 503}",
+        "attempt 403: HTTP 529",
+    ];
+    for (said, stop) in limits.iter().map(|said| (said, StopKind::Limit)).chain(outages.iter().map(|said| (said, StopKind::Outage))) {
+        assert_eq!(failure_class(said), FailureClass::Transient, "{said}");
+        assert!(retryable(said), "{said}");
+        assert_eq!(limit_of_account(said), stop == StopKind::Limit, "{said}");
+        assert_eq!(stop_kind_of(said), Some(stop), "{said}");
     }
 }
 

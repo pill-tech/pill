@@ -416,6 +416,18 @@ async fn a_pages_bridge_does_only_what_its_agents_could() {
     let unknown = read_refused(&mut member, "sidebar_page.call", by_hash(&stray)).replace(&stray, "<h>");
     assert_eq!(known, unknown);
     assert!(known.contains("the hub's to fill"), "{known}");
+    // Nor from a file by its path or its id, kept or not: a View goes as the
+    // member, and would read any file of his so.
+    let kept = kept_file(&hub, "payroll.json");
+    let from = |source: Value| {
+        let mut args = json!({ "name": "prs" });
+        args.as_object_mut().unwrap().extend(source.as_object().unwrap().clone());
+        call("sidebar_page.dataset_put", args)
+    };
+    for source in [json!({ "attachment": kept }), json!({ "attachment": "att_01M9A5T4XQ0S44Q5BAK8ENDVZC" }), json!({ "path": "/etc/passwd" }), json!({ "path": "out/prs.json", "data": [1] })] {
+        let why = read_refused(&mut member, "sidebar_page.call", from(source.clone()));
+        assert!(why.contains("`path` and `attachment` are an agent's to name"), "{source}: {why}");
+    }
     read(&mut member, "sidebar_page.call", call("sidebar_page.dataset_put", json!({ "name": "prs", "data": { "open": [1, 2] } })));
     read(&mut member, "sidebar_page.call", call("sidebar_page.store_set", json!({ "key": "k", "value": 1 })));
 
@@ -2042,6 +2054,209 @@ async fn a_worker_publishes_a_view_from_its_tested_file_byte_for_byte() {
     assert_eq!(published().await.len(), 1, "no second page");
 }
 
+/// Answers every piece the hub asks of a file on the node with `bytes`, as
+/// a node reads one: how many it asked for, and the first order.
+async fn serve_file(node: &mut StandIn, bytes: &[u8]) -> (usize, pill_proto::wire::ReadFile) {
+    use pill_proto::wire::{FilePiece, NodeFrame};
+    let (mut pieces, mut first) = (0, None);
+    loop {
+        let order = node.until("a piece of the dataset's file", read_order).await;
+        let start = order.offset as usize;
+        let end = start.saturating_add(order.length.unwrap_or(u64::MAX) as usize).min(bytes.len());
+        let piece = &bytes[start..end];
+        node.send(&NodeFrame::FilePiece(FilePiece { id: order.id.clone(), path: order.path.clone(), offset: order.offset, size: bytes.len() as u64, base64: Some(pill_hub::pictures::base64_encode(piece)), length: piece.len() as u64, ..FilePiece::default() })).await;
+        pieces += 1;
+        first.get_or_insert(order);
+        // One over a dataset's most is refused from its first piece.
+        if end >= bytes.len() || bytes.len() > SIDEBAR_PAGE_DATASET_MOST {
+            return (pieces, first.unwrap());
+        }
+    }
+}
+
+/// A View's dataset filled from a file its thread made (`path`), never
+/// retyped into the call: read on the thread's own machine in the folder it
+/// works in, kept as inline `data` is. Named beside another source or an
+/// `error`, by the member, climbing out, over 1 MiB, not JSON or only
+/// `null`: each refused, what was there before left as it was; and for a
+/// View the thread may not touch no machine is asked for a byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_fills_a_dataset_from_a_file_in_its_folder() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start("sidebar-pages-dataset-path", t0).await;
+    let node_id: NodeId = IdGen::new().id(1);
+    let key = "the-key-this-node-was-given";
+    member.done("node.pair", json!({ "id": node_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));
+    let evals = member.created("project.create", json!({ "name": "Model evals" }));
+    let elsewhere = member.created("project.create", json!({ "name": "Elsewhere" }));
+    let mut worker_of = |project: &str, folder: &str| ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Fills the board", "folder": folder }))).unwrap();
+    let (worker, stranger) = (worker_of(&evals, "/work/evals"), worker_of(&elsewhere, "/work/elsewhere"));
+    let (mut node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), key).await;
+    wait("the node, connected", SOON, || (member.get("nodes", json!({}))["nodes"][0]["connected"] == true).then_some(()));
+    let mut client = as_thread(&hub, &worker, t0);
+    let page = id_in(&command(&mut client, "sidebar_page.upsert", json!({ "slug": "leaderboard", "title": "Leaderboard", "html": PAGE })), "spg_");
+    let put = |thread: &ThreadId, args: Value| {
+        let (way, actor) = (hub.way.clone(), Actor::Thread { thread: thread.clone() });
+        let mut whole = json!({ "page": page, "name": "scores" });
+        whole.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+        tokio::spawn(async move { way.send(actor, None, "sidebar_page.dataset_put", whole, vec![]).await.map(|_| ()).map_err(|why| format!("{why:?}")) })
+    };
+    let kept_now = |member: &mut Client| read(member, "sidebar_page.dataset_get", json!({ "page": page, "name": "scores" }))["data"].clone();
+
+    // Inline, a blank `path` and `attachment` beside it none at all.
+    for (n, blank) in ["", "   "].into_iter().enumerate() {
+        put(&worker, json!({ "data": [n], "path": blank, "attachment": blank })).await.unwrap().unwrap();
+        assert_eq!(kept_now(&mut member), json!([n]));
+    }
+    // Refused before any machine is asked.
+    let att = "att_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+    let hash = format!("sha256:{}", "ab".repeat(32));
+    for (args, why) in [
+        (json!({ "path": "out/scores.json", "data": [1] }), "give the dataset once"),
+        (json!({ "path": "out/scores.json", "attachment": att }), "give the dataset once"),
+        (json!({ "attachment": att, "data": [1] }), "give the dataset once"),
+        (json!({ "path": "out/scores.json", "error": "timed out" }), "not both"),
+        (json!({ "attachment": att, "error": "timed out" }), "not both"),
+        (json!({ "path": "out/scores.json", "data_sha256": hash }), "the hub's to fill"),
+        (json!({ "attachment": att, "data_sha256": hash }), "the hub's to fill"),
+        (json!({ "path": "../../etc/passwd" }), "climb"),
+        (json!({ "path": " " }), "send the dataset"),
+        (json!({ "path": " ", "attachment": "" }), "send the dataset"),
+    ] {
+        let refused = put(&worker, args.clone()).await.unwrap().unwrap_err();
+        assert!(refused.contains(why), "{args}: {refused}");
+    }
+    let refused = command_refused(&mut member, "sidebar_page.dataset_put", json!({ "page": page, "name": "scores", "path": "out/scores.json" }));
+    assert!(refused.contains("a `path` is read from a thread's own folder"), "{refused}");
+    // Not its View: as one not there, whatever it names.
+    let mut said = Vec::new();
+    for source in [json!({ "path": "out/scores.json" }), json!({ "path": "/etc/passwd" }), json!({ "attachment": att }), json!({ "data": [1] })] {
+        said.push(put(&stranger, source).await.unwrap().unwrap_err());
+    }
+    assert!(said.iter().all(|why| why == &said[0] && why.contains("NotFound") && why.contains(&page)), "{said:?}");
+    let until = std::time::Instant::now() + Duration::from_millis(800);
+    while std::time::Instant::now() < until {
+        if let Ok(frame) = node.next(Duration::from_millis(200)).await {
+            assert!(read_order(&frame).is_none(), "no machine is asked for a file: {frame:?}");
+        }
+    }
+
+    // From its file, by its path in the folder it works in.
+    let sent = put(&worker, json!({ "path": " out/scores.json ", "error": " ", "stale_after_ms": 60000 }));
+    let (_, order) = serve_file(&mut node, b"{\n  \"rows\": [1, 2, 3]\n}\n").await;
+    assert_eq!((order.thread.as_ref(), order.path.as_str()), (Some(&worker), "/work/evals/out/scores.json"));
+    sent.await.unwrap().unwrap();
+    assert_eq!(kept_now(&mut member), json!({ "rows": [1, 2, 3] }));
+    // Exactly 1 MiB, read in pieces.
+    let most = format!("\"{}\"", "x".repeat(SIDEBAR_PAGE_DATASET_MOST - 2));
+    let sent = put(&worker, json!({ "path": "out/most.json" }));
+    let (pieces, _) = serve_file(&mut node, most.as_bytes()).await;
+    sent.await.unwrap().unwrap();
+    assert!(pieces > 1, "read in pieces: {pieces}");
+    assert_eq!(kept_now(&mut member).as_str().map(str::len), Some(SIDEBAR_PAGE_DATASET_MOST - 2));
+
+    // Over it, and what is no JSON: refused, the last good content kept.
+    let over = format!("\"{}\"", "x".repeat(SIDEBAR_PAGE_DATASET_MOST - 1));
+    for (bytes, why) in [(over.as_bytes(), "over the"), (&b"rows: [1]"[..], "is not JSON"), (&b"[1] [2]"[..], "is not JSON"), (&[b'"', 0xff, b'"'][..], "is not JSON"), (&b" null\n"[..], "holds only `null`")] {
+        let sent = put(&worker, json!({ "path": "out/bad.json" }));
+        serve_file(&mut node, bytes).await;
+        let refused = sent.await.unwrap().unwrap_err();
+        assert!(refused.contains(why) && refused.contains("out/bad.json"), "{why}: {refused}");
+    }
+    assert_eq!(kept_now(&mut member).as_str().map(str::len), Some(SIDEBAR_PAGE_DATASET_MOST - 2), "nothing refused was kept");
+    // `null` inside a dataset is a value like any other.
+    let sent = put(&worker, json!({ "path": "out/scores.json" }));
+    serve_file(&mut node, b"[null]").await;
+    sent.await.unwrap().unwrap();
+    assert_eq!(kept_now(&mut member), json!([null]));
+}
+
+/// A View's dataset filled from a file the hub keeps (`attachment`), by the
+/// rule a wiki's picture is made of one: any for the member; for a thread of
+/// work only one carried into the View's own project, so none reaches a View
+/// across a project's or a sealed compartment's wall, nor one of Home's; one
+/// kept on another machine never. Each refused as one not kept, and the file
+/// stays kept whatever came of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dataset_takes_a_kept_file_only_within_its_walls() {
+    use pill_hub::attachments::{carry, keep_upload, own, recall, Stores, OWNER};
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start("sidebar-pages-dataset-attachment", t0).await;
+    let [open, other, client_a] = ["Open", "Other", "Client A"].map(|name| ProjectId::parse(&member.created("project.create", json!({ "name": name }))).unwrap());
+    let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": client_a, "compartment": sealed }));
+    let [worker, insider] = [&open, &client_a].map(|project| member.created("thread.create", json!({ "project": project, "title": "Fills the board" })));
+    let mut publish = |project: Value| {
+        let mut args = json!({ "slug": "board", "title": "Board", "html": PAGE });
+        args.as_object_mut().unwrap().extend(project.as_object().unwrap().clone());
+        id_in(&command(&mut member, "sidebar_page.upsert", args), "spg_")
+    };
+    let (board, vaulted, home) = (publish(json!({ "project": open })), publish(json!({ "project": client_a })), publish(json!({ "home": true })));
+    let mut outsider = as_thread(&hub, &ThreadId::parse(&worker).unwrap(), t0);
+    let mut insider = as_thread(&hub, &ThreadId::parse(&insider).unwrap(), t0);
+    let stores = Stores::under(&hub.config.data);
+    let keep = |bytes: &[u8], into: &[&ProjectId]| {
+        let id = keep_upload(&stores, bytes, Some("prs.json"), None, t0).unwrap().id;
+        own(&stores.uploads, &id, OWNER);
+        into.iter().for_each(|project| carry(&stores.uploads, &id, project));
+        id
+    };
+    let put = |client: &mut Client, page: &str, id: &str| client.cmd("sidebar_page.dataset_put", json!({ "page": page, "name": "prs", "attachment": id }));
+    let refused = |client: &mut Client, page: &str, id: &str| said_of(&put(client, page, id).unwrap_err()).replace(id, "<att>");
+    let mut kept_now = |page: &str| read(&mut member, "sidebar_page.dataset_get", json!({ "page": page, "name": "prs" }))["data"].clone();
+    let none = refused(&mut outsider, &board, "att_01M9A5T4XQ0S44Q5BAK8ENDVZC");
+    assert!(none.contains("no file is kept under that id for you to use"), "{none}");
+
+    // Carried into its project: taken, and still kept to be used again.
+    let mine = keep(br#"{ "open": [101, 102] }"#, &[&open]);
+    for _ in 0..2 {
+        put(&mut outsider, &board, mine.as_str()).unwrap();
+        assert_eq!(kept_now(&board), json!({ "open": [101, 102] }));
+        assert!(recall(&stores.uploads, &mine).is_some(), "never let go so");
+    }
+    // Carried nowhere, into another project or across the wall: as not kept.
+    let (loose, theirs, secret) = (keep(b"[1]", &[]), keep(b"[2]", &[&other]), keep(b"[3]", &[&client_a]));
+    for id in [&loose, &theirs, &secret] {
+        assert_eq!(refused(&mut outsider, &board, id.as_str()), none, "{id}");
+    }
+    for id in [&loose, &theirs, &mine] {
+        assert_eq!(refused(&mut insider, &vaulted, id.as_str()), none, "{id} into the sealed project");
+    }
+    put(&mut insider, &vaulted, secret.as_str()).unwrap();
+    assert_eq!(kept_now(&vaulted), json!([3]));
+    // On Home's View, whose project no file is carried into.
+    assert_eq!(refused(&mut outsider, &home, mine.as_str()), none);
+    // A View it may not touch is what it hears of, never the file.
+    let (kept, unkept) = (refused(&mut outsider, &vaulted, mine.as_str()), refused(&mut outsider, &vaulted, "att_01M9A5T4XQ0S44Q5BAK8ENDVZC"));
+    assert_eq!(kept, unkept);
+    assert!(!kept.contains("no file is kept"), "{kept}");
+    // Kept on another machine: as not kept.
+    let away = keep(b"[4]", &[&open]);
+    let index = stores.uploads.join(".index").join(format!("{away}.json"));
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    meta["runs_at"] = json!(format!("node:{}", IdGen::new().id::<NodeId>(1)));
+    std::fs::write(&index, meta.to_string()).unwrap();
+    assert_eq!(refused(&mut outsider, &board, away.as_str()), none);
+    // Over 1 MiB, no JSON, or only `null`: said so, and kept to be tried
+    // again.
+    let over = keep(format!("\"{}\"", "x".repeat(SIDEBAR_PAGE_DATASET_MOST - 1)).as_bytes(), &[&open]);
+    let (words, null) = (keep(b"open: 101", &[&open]), keep(b"null", &[&open]));
+    for (id, why) in [(&over, "over the 1 MiB"), (&words, "is not JSON"), (&null, "holds only `null`")] {
+        let said = refused(&mut outsider, &board, id.as_str());
+        assert!(said.contains(why) && said.contains("prs.json"), "{said}");
+        assert!(recall(&stores.uploads, id).is_some());
+    }
+    assert_eq!(kept_now(&board), json!({ "open": [101, 102] }), "nothing refused was kept");
+
+    // The member's own, carried nowhere, onto any View of his.
+    drop(kept_now);
+    for page in [&board, &vaulted, &home] {
+        put(&mut member, page, loose.as_str()).unwrap();
+        assert_eq!(read(&mut member, "sidebar_page.dataset_get", json!({ "page": page, "name": "prs" }))["data"], json!([1]));
+    }
+    assert!(recall(&stores.uploads, &loose).is_some());
+}
+
 /// What a refusal says, in words.
 fn said_of(refused: &Value) -> String {
     refused["error"].as_str().map(str::to_owned).unwrap_or_else(|| refused.to_string())
@@ -2362,12 +2577,216 @@ async fn a_view_opens_web_pages_only_where_the_hub_says_so() {
     }
 }
 
-/// A Stable hub offers kit 2, says so in its guide, and publishes no page that
-/// surely needs kit 3. One that only may is a kit 2 page there. Told it is
-/// Stable, so this holds in a tree stamped with a Redpill version too.
+/// `PAGE`, with a settings block of these controls before it.
+fn page_with(controls: Value) -> String {
+    format!("<script type=\"application/json\" id=\"pill-customize\">{}</script>{PAGE}", json!({ "v": 1, "live": true, "controls": controls }))
+}
+
+fn start_control(id: &str, options: &[&str], was: &[&str]) -> Value {
+    let mut control = json!({ "id": id, "at": "show", "type": "choice", "label": "Opens on", "options": options.iter().map(|o| [o, o]).collect::<Vec<_>>(), "default": options[0] });
+    if !was.is_empty() {
+        control["was"] = json!(was);
+    }
+    control
+}
+
+/// A View's settings, end to end where the hub offers them: read from its
+/// live bundle, changed by the member and by an agent's tool with no new
+/// version, held to what each takes, kept through an update that renames one
+/// or drops an option, and never changed by the View's own code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_views_settings_are_read_from_its_bundle_and_changed_without_an_edit() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start_with("sidebar-pages-customize", t0, Some("view_customize")).await;
+    assert!(hub.way.offers_feature("view_customize"));
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Builds" }))).unwrap();
+    let mut client = as_thread(&hub, &worker, t0);
+    let columns = json!({ "id": "columns", "at": "layout", "type": "set", "order": true, "label": "Columns", "options": [["checks", "Checks"], ["owner", "Owner"]], "default": ["checks"] });
+    let controls = json!([start_control("tab", &["all", "proof"], &[]), columns]);
+    let page = id_in(&command(&mut client, "sidebar_page.upsert", json!({ "slug": "prs", "title": "PRs", "html": page_with(controls.clone()) })), "spg_");
+    let row = || {
+        let (record, page) = (hub.record.clone(), page.clone());
+        async move { record.read(move |store| store.find::<SidebarPage>(&page)).await.unwrap().unwrap() }
+    };
+    let read_it = |client: &mut Client| read(client, "sidebar_page.read", json!({ "page": page }));
+
+    let said = read_it(&mut client);
+    assert_eq!(said["customize"], json!({ "controls": controls, "values": {}, "rev": 0 }), "{said}");
+    assert!(said.get("custom").is_none() && said.get("custom_rev").is_none(), "{said}");
+    let made = row().await;
+
+    // An agent's, then the member's: one setup, seen by both.
+    command(&mut client, "sidebar_page.customize", json!({ "page": page, "set": { "columns": ["owner", "checks"] } }));
+    command(&mut member, "sidebar_page.customize", json!({ "page": page, "set": { "tab": "proof" }, "expected_rev": 1 }));
+    for who in [&mut client, &mut member] {
+        let said = &read_it(who)["customize"];
+        assert_eq!((&said["values"], &said["rev"]), (&json!({ "columns": ["owner", "checks"], "tab": "proof" }), &json!(2)));
+    }
+    let now = row().await;
+    assert_eq!(SidebarPage { custom: None, custom_rev: 0, rev: made.rev, ..now }, made, "no version, no history, not updated");
+
+    // Held to the live block, in words that say what it takes.
+    for (args, why) in [
+        (json!({ "set": { "tab": "late" } }), "the setting `tab` takes one of `all`, `proof`"),
+        (json!({ "set": { "columns": ["checks", "checks"] } }), "each once"),
+        (json!({ "set": { "sort": "age" } }), "this View has no setting `sort`: it has `tab`, `columns`"),
+        (json!({ "set": { "Sort by": null } }), "this View has no setting `Sort by`"),
+        (json!({ "set": { "tab": "all" }, "expected_rev": 1 }), "at revision 2, not 1"),
+        (json!({}), "say what to change"),
+    ] {
+        let mut args = args;
+        args["page"] = json!(page);
+        for who in [&mut client, &mut member] {
+            let refused = command_refused(who, "sidebar_page.customize", args.clone());
+            assert!(refused.contains(why), "{args}: {refused}");
+        }
+    }
+
+    // The View's own code reads them and never chooses: refused by its
+    // bridge, under either name.
+    for tool in ["sidebar_page.customize", "sidebar_page_customize"] {
+        let refused = read_refused(&mut member, "sidebar_page.call", json!({ "page": page, "version": 1, "tool": tool, "args": { "page": page, "set": { "tab": "all" } } }));
+        assert!(refused.contains("does not send"), "{refused}");
+    }
+    assert_eq!(row().await.custom.unwrap().rev, 2);
+
+    // An update renames one and drops an option of the other: the first
+    // holds under its new id, the other keeps what is left, and the record
+    // still has both as they were chosen.
+    let renamed = json!([start_control("start", &["all", "proof"], &["tab"]), { "id": "columns", "at": "layout", "type": "set", "label": "Columns", "options": [["checks", "Checks"]], "default": [] }]);
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": page_with(renamed) }));
+    assert_eq!(read_it(&mut client)["customize"]["values"], json!({ "columns": ["checks"], "start": "proof" }));
+    assert_eq!(json!(row().await.custom.unwrap().values), json!({ "columns": ["owner", "checks"], "tab": "proof" }));
+    // An earlier version is read with its own settings.
+    let first = read(&mut client, "sidebar_page.read", json!({ "page": page, "version": 1 }));
+    assert_eq!(first["customize"]["values"], json!({ "columns": ["owner", "checks"], "tab": "proof" }), "{first}");
+    // Put back by its new id, it is put back whole.
+    command(&mut member, "sidebar_page.customize", json!({ "page": page, "set": { "start": null } }));
+    assert_eq!(json!(row().await.custom.unwrap().values), json!({ "columns": ["owner", "checks"] }));
+
+    // With no block there are none to change; what was chosen is let go of
+    // by name, or all at once.
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": PAGE }));
+    assert_eq!(read_it(&mut client)["customize"], json!({ "controls": [], "values": {}, "rev": 3 }));
+    let refused = command_refused(&mut client, "sidebar_page.customize", json!({ "page": page, "set": { "tab": "all" } }));
+    assert!(refused.contains("this View has no settings"), "{refused}");
+    command(&mut client, "sidebar_page.customize", json!({ "page": page, "clear": true }));
+    assert_eq!(row().await.custom, None);
+    // Put back, what they are at is still said, to change them from.
+    assert_eq!(read_it(&mut client)["customize"], json!({ "controls": [], "values": {}, "rev": 4 }));
+    let refused = command_refused(&mut client, "sidebar_page.customize", json!({ "page": page, "set": { "tab": null }, "expected_rev": 0 }));
+    assert!(refused.contains("at revision 4, not 0"), "{refused}");
+
+    // A bad block is never published, and says which of its settings is wrong.
+    let refused = command_refused(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": page_with(json!([{ "id": "start", "at": "top" }])) }));
+    assert!(refused.contains("[customize] `start: `at` is show, layout or badge`"), "{refused}");
+
+    // Another project's thread hears of the View alone, as one not there.
+    let elsewhere = member.created("project.create", json!({ "name": "Elsewhere" }));
+    let stranger = ThreadId::parse(&member.created("thread.create", json!({ "project": elsewhere, "title": "Looks" }))).unwrap();
+    let refused = command_refused(&mut as_thread(&hub, &stranger, t0), "sidebar_page.customize", json!({ "page": page, "set": { "tab": "late" } }));
+    assert!(refused.contains(&page) && !refused.contains("setting"), "{refused}");
+    // A pin has none.
+    command(&mut member, "wiki.write", json!({ "project": project, "slug": "spec", "title": "Spec", "summary": "The spec", "body": "Words." }));
+    let doc = id_in(&read(&mut member, "wiki.read", json!({ "project": project, "slug": "spec" })), "wk_");
+    let pinned = id_in(&command(&mut member, "sidebar_page.upsert", json!({ "project": project, "wiki_page": doc })), "spg_");
+    let refused = command_refused(&mut member, "sidebar_page.customize", json!({ "page": pinned, "clear": true }));
+    assert!(refused.contains("does not support settings"), "{refused}");
+    assert!(read(&mut member, "sidebar_page.read", json!({ "page": pinned })).get("customize").is_none());
+}
+
+/// The app sends a command again under its own id when the answer was lost.
+/// The first changed what is chosen, and the second is still the same
+/// command: answered as the first was, and changing nothing. A renamed
+/// setting's value moves to its new id with any change, never kept twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_of_a_views_settings_sent_twice_is_one_change() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start_with("sidebar-pages-customize-twice", t0, Some("view_customize")).await;
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let text = |id: &str, was: &[&str]| json!({ "id": id, "at": "show", "type": "text", "label": "Notes", "default": "", "was": was });
+    let before = json!([start_control("tab", &["all", "proof"], &[]), start_control("sort", &["age", "name"], &[]), text("notes", &[])]);
+    let after = json!([start_control("start", &["all", "proof"], &["tab"]), text("memo", &["notes"])]);
+    let long = |c: &str| c.repeat(5 * 1024);
+    // What was chosen of the version before, a change, and what is kept then.
+    let cases = [
+        ("a renamed one put back", json!({ "tab": "proof" }), json!({ "start": null }), json!({})),
+        ("by its earlier id", json!({ "tab": "proof" }), json!({ "tab": null }), json!({})),
+        ("a dropped one let go of", json!({ "sort": "name" }), json!({ "sort": null }), json!({})),
+        ("the same value under its earlier id", json!({ "tab": "proof" }), json!({ "tab": "proof" }), json!({ "start": "proof" })),
+        ("a long one, renamed", json!({ "notes": long("a") }), json!({ "memo": long("b") }), json!({ "memo": long("b") })),
+    ];
+    for (n, (name, chosen, set, kept)) in cases.into_iter().enumerate() {
+        let page = id_in(&command(&mut member, "sidebar_page.upsert", json!({ "project": project, "slug": format!("prs-{n}"), "title": "PRs", "html": page_with(before.clone()) })), "spg_");
+        let row = || {
+            let (record, page) = (hub.record.clone(), page.clone());
+            async move { record.read(move |store| store.find::<SidebarPage>(&page)).await.unwrap().unwrap() }
+        };
+        command(&mut member, "sidebar_page.customize", json!({ "page": page, "set": chosen }));
+        command(&mut member, "sidebar_page.upsert", json!({ "page": page, "html": page_with(after.clone()) }));
+        let send = json!({ "do": "command", "id": format!("customize-{n}"), "name": "sidebar_page.customize", "args": { "page": page, "set": set, "expected_rev": 1 } });
+        let first = member.ask(send.clone());
+        assert_eq!(first["ok"], true, "{name}: {first}");
+        let now = row().await;
+        assert_eq!((json!(now.custom.as_ref().map(|custom| custom.values.clone()).unwrap_or_default()), now.customized_rev()), (kept, 2), "{name}");
+        let again = member.ask(send);
+        assert_eq!(again["ok"], true, "{name}, sent again: {again}");
+        assert_eq!(again["result"]["output"], first["result"]["output"], "{name}");
+        assert_eq!(row().await, now, "{name}: changed once");
+    }
+
+    // Its bundle gone from the hub, which settings it has is not known: a
+    // read says none of them, rather than that it has none, and a change is
+    // told why it cannot be made.
+    let page = id_in(&command(&mut member, "sidebar_page.upsert", json!({ "project": project, "slug": "lost", "title": "Lost", "html": page_with(before) })), "spg_");
+    command(&mut member, "sidebar_page.customize", json!({ "page": page, "set": { "tab": "proof" } }));
+    std::fs::remove_dir_all(hub.config.data.join("sidebar_pages").join("bundles")).unwrap();
+    let said = read(&mut member, "sidebar_page.read", json!({ "page": page }));
+    assert!(said.get("customize").is_none() && said["custom"]["values"]["tab"] == "proof", "{said}");
+    let refused = command_refused(&mut member, "sidebar_page.customize", json!({ "page": page, "set": { "tab": "all" } }));
+    assert!(refused.contains("bundle is not kept on this hub"), "{refused}");
+}
+
+/// Hidden until its panel is whole: a hub not told to offer Views' settings
+/// changes none, whoever asks, and says nothing of them; a View may carry its
+/// block already, and a bad one is refused all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn views_settings_are_changed_only_where_the_hub_offers_them() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, owner } = start_with("sidebar-pages-no-customize", t0, None).await;
+    assert!(!hub.way.offers_feature("view_customize"));
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Builds" }))).unwrap();
+    let mut client = as_thread(&hub, &worker, t0);
+    let html = page_with(json!([start_control("start", &["all", "proof"], &[])]));
+    let page = id_in(&command(&mut client, "sidebar_page.upsert", json!({ "slug": "prs", "title": "PRs", "html": html })), "spg_");
+    // An agent has no such tool there; the member's app is told why.
+    for (who, why) in [(&mut client, "is not one of this thread's tools"), (&mut member, "does not offer Views' settings")] {
+        let refused = command_refused(who, "sidebar_page.customize", json!({ "page": page, "set": { "start": "proof" } }));
+        assert!(refused.contains(why), "{refused}");
+        assert!(read(who, "sidebar_page.read", json!({ "page": page })).get("customize").is_none());
+        assert!(!read(who, "sidebar_page.guide", json!({})).to_string().contains("customize"));
+    }
+    // Chosen while they were offered, and kept for when they are again: a
+    // read says nothing of them meanwhile.
+    let change: SidebarPageCustomize = serde_json::from_value(json!({ "page": page, "set": { "start": "proof" } })).unwrap();
+    apply(&hub, "chosen-before", Actor::Member { member: owner }, Command::SidebarPageCustomize(change)).await;
+    for who in [&mut client, &mut member] {
+        let said = read(who, "sidebar_page.read", json!({ "page": page }));
+        assert!(["custom", "custom_rev", "customize"].iter().all(|key| said.get(key).is_none()), "{said}");
+    }
+    let refused = command_refused(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": page_with(json!([{ "id": "Start" }])) }));
+    assert!(refused.contains("[customize]"), "{refused}");
+}
+
+/// A hub told to leave kit 3 out offers kit 2, says so in its guide, and
+/// publishes no page that surely needs kit 3. One that only may is a kit 2
+/// page there. Told it is Stable as well, so what else it offers is the same
+/// in a tree stamped with a Redpill version.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sidebar_page_that_needs_kit_3_is_refused_where_it_is_not_offered() {
-    let Started { _scratch, hub, mut member, owner } = start_with("sidebar-page-kit-2", 1_900_000_000_000, Some("stable")).await;
+    let Started { _scratch, hub, mut member, owner } = start_with("sidebar-page-kit-2", 1_900_000_000_000, Some("stable,-views_kit_3")).await;
     let me = Actor::Member { member: owner.clone() };
     let launch = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
     let worker: ThreadId = made(&apply(&hub, "worker", me, Command::ThreadCreate(thread_in(&launch, "Builds the board"))).await);

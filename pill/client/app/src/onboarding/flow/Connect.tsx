@@ -12,6 +12,8 @@ import { HarnessRow, RouterSection, SUGGESTED, useHarnessList } from "../Harness
 import type { RowItem } from "../HarnessesStep";
 import { I } from "../parts";
 import { Pane } from "./parts";
+import { onHubsComputer } from "../../shell/link";
+import { lessMotion } from "../../appearance/motion";
 import { t } from "../../i18n/t";
 import "../../i18n/catalogs/en/onboarding";
 
@@ -19,6 +21,23 @@ const rank = (id: string): number => {
   const i = HARNESS_IDS.indexOf(id);
   return i < 0 ? HARNESS_IDS.length : i;
 };
+
+/** The harness an API key goes on: Pi, which runs on nothing else. */
+export const KEY_HARNESS = "pi";
+
+/** Where what is typed and opened here goes: two facts, always on one line. */
+function Privacy(props: { s: Setup }): JSX.Element {
+  // From another device it is the hub's computer that has the files, by its name once that is read.
+  const files = () => (onHubsComputer() ? t("onboarding.privacy.here") : props.s.machine() ? t("onboarding.privacy.on", { machine: props.s.machine() }) : t("onboarding.privacy.yours"));
+  return (
+    <div class="onb-priv">
+      <ul aria-label={t("onboarding.privacy.label")}>
+        <li>{files()}</li>
+        <li>{t("onboarding.privacy.sent")}</li>
+      </ul>
+    </div>
+  );
+}
 
 /** How long a machine may take to say what it has before the two to start with are offered anyway. */
 const LOOK_MS = 1500;
@@ -64,6 +83,31 @@ export function Connect(props: { s: Setup; /** On to the step after this one. */
       if (inside) requestAnimationFrame(() => document.querySelector<HTMLElement>(".ofl-acts .onb-btn.pri")?.focus({ preventScroll: true }));
     },
   );
+  // An API key, with no harness to choose first: Pi is added where it is not yet, and opens on its providers.
+  const bringKey = async () => {
+    if (s.busy()) return;
+    const folded = under.has(KEY_HARNESS);
+    if (folded) setMore(true);
+    else here.add(KEY_HARNESS);
+    if (!s.rowOf(KEY_HARNESS) && !(await s.addHarness(KEY_HARNESS))) return;
+    s.api.setAdding(KEY_HARNESS);
+    if (open() !== KEY_HARNESS) toggle(KEY_HARNESS);
+    added(KEY_HARNESS, folded);
+    // It opens under what was pressed, past the fold on a phone: brought up from its name, so its providers are in sight.
+    // Only once they are drawn, and nothing over them is still unfolding (More): sooner, there is too little under it to
+    // scroll by. Left alone where that takes over two seconds, or it is folded again.
+    const until = performance.now() + 2000;
+    let was = NaN;
+    const bring = () => {
+      const row = document.querySelector<HTMLElement>(`.ofl .onb-hr[data-harness="${KEY_HARNESS}"]`);
+      const tall = row?.querySelector(".acx-preset") ? row.getBoundingClientRect().bottom : NaN;
+      if (tall === was) return row!.scrollIntoView({ block: "start", behavior: lessMotion() ? "auto" : "smooth" });
+      was = tall;
+      if (open() === KEY_HARNESS && performance.now() < until) requestAnimationFrame(bring);
+    };
+    // After the frames `added` puts the focus on it in.
+    requestAnimationFrame(() => requestAnimationFrame(bring));
+  };
   const Rows = (p: { of: RowItem[]; folded?: boolean }) => (
     <For each={p.of} keyed={(h) => h.id}>
       {(h) => <HarnessRow h={h()} s={s} direct open={open() === h().id} onToggle={() => toggle(h().id)} onAdded={(id) => added(id, !!p.folded)} />}
@@ -96,6 +140,7 @@ export function Connect(props: { s: Setup; /** On to the step after this one. */
         </>
       }
     >
+      <Privacy s={s} />
       <Show when={s.pillRouter()}>
         <div class="ofl-list ofl-router">
           <RouterSection s={s} />
@@ -106,6 +151,12 @@ export function Connect(props: { s: Setup; /** On to the step after this one. */
           <Rows of={first()} />
         </Show>
       </div>
+      {/* Open, the row it opens has the ways in: no second one right under it. */}
+      <Show when={open() !== KEY_HARNESS}>
+        <button type="button" class="onb-btn onb-key" aria-disabled={s.busy() ? "true" : undefined} onClick={() => void bringKey()}>
+          {t("onboarding.harness.bringKey")}
+        </button>
+      </Show>
       <Collapsible class="ofl-list ofl-more" open={more()} onOpenChange={(o: boolean) => setMore(o)}>
         <CollapsibleTrigger class="onb-lk">
           {t("common.more")}

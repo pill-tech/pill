@@ -1673,10 +1673,10 @@ export function Composer(props: {
   const keepTyped = (typed: string) => {
     takeReturned();
     const words = returned ? withReturned(typed) : typed;
-    const held = secretLooking(words);
     const wasHeld = heldDraft(shownKey);
-    // Spoken if either was: held words are joined with the store's, given another tab's meanwhile (`noteGiven`).
-    const spoken = wasHeld?.dictated || untrack(() => dictatedOf(shownKey));
+    // Spoken if the held words were, or the store's they are joined with (`noteGiven`): never by another tab's they replace.
+    const spoken = wasHeld?.dictated || ((!wasHeld || !!lastStored.trim()) && untrack(() => dictatedOf(shownKey)));
+    const held = secretLooking(words);
     // Any paste its chips name that the draft lacks (copied in, back by an undo) is kept first, so another tab never reads
     // the words before the pastes they name. Held, its pastes go with the words: this page alone has them (`pastesIn`).
     if (!held && words.includes("[[pill:paste:")) ensurePastesInDraft(shownKey, words);
@@ -1687,7 +1687,7 @@ export function Composer(props: {
     else if (openSecretAsk()) pruneOrphanPastes(shownKey, words);
     // Held words are this page's alone, so opening another thread and coming back gives them back (`givenWords`).
     holdDraft(shownKey, held ? words : "", spoken);
-    if (!held && wasHeld?.dictated && words.trim()) keepDictated(shownKey, true);
+    if (!held && wasHeld && words.trim()) keepDictated(shownKey, spoken);
     noteStored();
     lastKept = typed;
     // Emptied: the words are gone, and the mark that they were spoken with them (`keepDraft` drops it as kept).
@@ -1713,7 +1713,8 @@ export function Composer(props: {
   };
   const givenDictated = (key: string) => !!heldDraft(key)?.dictated || dictatedOf(key);
   /** Notes the shown draft as given back with `words`; held words joined with the store's are held as one again. Once no
-   *  secret is asked for, they are only shown: the device is given them as the member writes on, never by coming back. */
+   *  secret is asked for, they are only shown: the device is given them as the member writes on, never by coming back,
+   *  and until then they are joined again as the store changes. */
   const noteGiven = (words: string) => {
     letGoReturned();
     lastKept = words;
@@ -1807,7 +1808,7 @@ export function Composer(props: {
   // Another draft shown under it (a new thread's place switched): the picker was the last one's.
   createEffect(draftKey, () => void setVaultOpen(false));
   // The model picker's own open (`Picker` `opener`), and whether `/model` opened it: its close gives the words the focus.
-  let openPicker: (() => boolean) | null = null;
+  let openPicker: ((mine?: boolean) => boolean) | null = null;
   let pickerBySlash = false;
   const slashEffects: SlashEffects = {
     insert: (words) => field?.insertBlock(words),
@@ -1818,7 +1819,7 @@ export function Composer(props: {
       // Only a picker drawn now: one gone with the composer's row (a thread whose roles are still read) opens nothing.
       if (!openPicker || !box?.querySelector(".comp-r")?.getClientRects().length) return false;
       pickerBySlash = true;
-      if (openPicker()) return true;
+      if (openPicker(true)) return true;
       pickerBySlash = false;
       return false;
     },
@@ -2159,35 +2160,38 @@ export function Composer(props: {
     () => ({ key: draftKey(), words: draftOf(draftKey()), paste: pasteOpen(), again: followTick() }),
     ({ key, words, paste }) => {
       if (key !== shownKey || (words === lastStored && !returned) || editing() || paste || draftMoves(key) !== movesAt) return;
-      takeReturned();
+      // Held words no secret is asked for any more are shown, not kept (`noteGiven`): untouched, they are joined again with
+      // what the store says now, so the next key never writes older words over another tab's newer ones or its send.
+      const shown = untrack(() => givenWords(key));
+      const joined = !returned && !!heldDraft(key) && !untrack(() => secretLooking(shown));
+      if (!joined) takeReturned();
       if (returned && lastStored === untrack(() => draftOf(key))) return inTheWords() || guardedNow() ? followSoon() : drawReturned();
       // Another device's words (taken in by another tab, say) wait for the word being composed, and for a pause.
       if (hasFeature("synced_drafts") && inTheWords()) return followSoon();
       const kept = returned ? withReturned(lastKept) : lastKept;
-      if (draftNow() !== lastKept || (kept.trim() && kept !== lastStored) || field?.serialized().pending) return;
+      if (draftNow() !== lastKept || (!joined && kept.trim() && kept !== lastStored) || field?.serialized().pending) return;
       letGoReturned();
-      lastKept = lastStored = words;
+      lastKept = shown;
+      lastStored = words;
       // Its pastes read before its words are drawn, as a draft opened. One these words name and the draft no longer holds
       // (let go with an older copy's words, `pruneOrphanPastes`, before the journal gave these back) is held again.
       pastesFor(key);
       if (!secretLooking(words)) ensurePastesInDraft(key, words);
-      setDictatedSig(untrack(() => dictatedOf(key)));
-      if (!words) dropKeptTail(props.thread);
+      setDictatedSig(untrack(() => givenDictated(key)));
+      if (!shown) dropKeptTail(props.thread);
       if (browsing(hist)) {
         // A past message is shown (Up): the draft is the one stashed under it, given back by Down or Escape.
-        setHist({ ...hist, stash: { text: words, tagPicks: words ? (hist.stash?.tagPicks ?? []) : [] } });
+        setHist({ ...hist, stash: { text: shown, tagPicks: shown ? (hist.stash?.tagPicks ?? []) : [] } });
         return;
       }
       histGen++;
-      setText(words);
-      if (!words) {
-        setTagPicks([]);
-        calmSecretGuard(props.thread ?? null);
-      }
+      setText(shown);
+      if (!shown) setTagPicks([]);
+      if (!shown || joined) calmSecretGuard(props.thread ?? null);
       // The caret stays where it stood, as far as the new words go.
       const caret = hasFeature("synced_drafts") && wordsFocused() ? field?.caret() : null;
-      field?.load(words);
-      if (caret && words) field?.focus(true, caret);
+      field?.load(shown);
+      if (caret && shown) field?.focus(true, caret);
     },
   );
   const onHidden = () => document.visibilityState === "hidden" && flush();

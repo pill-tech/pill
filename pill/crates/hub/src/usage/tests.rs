@@ -1956,7 +1956,7 @@ fn gpt_6_3_astra_and_its_effort_names_are_priced_and_never_asked_for() {
     assert_eq!((view["modelPricing"][0]["name"].as_str(), view["modelPricing"][0]["priceDetected"].as_bool()), (Some("gpt-6.3-astra"), Some(true)));
     assert_eq!(usd(&view), 4.0, "250K in at 8, twice");
     assert_eq!(view["tierCrossings"], json!([]));
-    assert_eq!(view["priceBook"], "2026-12-21.2");
+    assert_eq!(view["priceBook"], "2026-12-21.3");
     assert_eq!(view["priceWarnings"], json!([]));
 }
 
@@ -1985,7 +1985,97 @@ fn gemini_helium_and_its_antigravity_effort_name_are_priced_with_their_cache_rea
     assert_eq!(usd(&view), 4.8, "2.25 + 2.25 + 0.30");
     assert_eq!(view["categoryUsd"]["cacheRead"], json!(0.3));
     assert_eq!(view["tierCrossings"], json!([]));
-    assert_eq!(view["priceBook"], "2026-12-21.2");
+    assert_eq!(view["priceBook"], "2026-12-21.3");
+}
+
+/// A request of `model` with a cache read, as the Muse, Antigravity and
+/// GLM checks below send them.
+fn cached(at: Millis, id: &str, model: &str, input: u64, output: u64, read: u64) -> RequestRecord {
+    RequestRecord { sizes: Sizes { input: Some(input), output: Some(output), cache_read: Some(read), ..Sizes::default() }, ..sized(at, id, model, input, output) }
+}
+
+#[test]
+fn the_neon_control_arm_muse_and_glm_5_3_are_priced_with_their_cache_reads() {
+    let dir = Scratch::new("neon-c-muse-glm");
+    let requests = Requests::open(&dir.db(), Keep::default()).unwrap();
+    utc(&requests);
+    requests.write(
+        &[
+            cached(NOW - HOUR_MS, "c1", "gemini-4-neon-c", 1_000_000, 100_000, 2_000_000),
+            cached(NOW - 2 * HOUR_MS, "c2", "muse-wonder-1.0-contributor", 1_000_000, 100_000, 1_000_000),
+            cached(NOW - 3 * HOUR_MS, "c3", "muse-spark-1.3", 2_000_000, 1_000_000, 2_000_000),
+            cached(NOW - 4 * HOUR_MS, "c4", "glm-5.3", 1_000_000, 500_000, 1_000_000),
+        ],
+        NOW,
+    );
+    let view = requests.dashboard(&ask(UsageRange::D7)).unwrap();
+    assert_eq!(view["unpricedModels"], json!([]), "{view}");
+    assert_eq!(view["priceWarnings"], json!([]));
+    assert_eq!(view["totals"]["unpricedTokens"], 0);
+    let names: Vec<&str> = view["modelPricing"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["gemini-4-neon-control", "glm-5.3", "muse-spark-1.3", "muse-wonder-1.0"], "kept under their own ids");
+    assert!(view["modelPricing"].as_array().unwrap().iter().all(|m| m["priceDetected"] == true && m["priceSource"] == "bundled"), "{}", view["modelPricing"]);
+    // Neon control: 3 + 1.50 + 0.30. Muse Wonder: 4 + 2 + 0.20. Muse Spark:
+    // 2.50 + 4.25 + 0.30. GLM 5.3: 1.40 + 2.20 + 0.26.
+    assert_eq!(usd(&view), 21.91);
+    assert_eq!(view["categoryUsd"]["cacheRead"], json!(1.06));
+    assert_eq!(view["tierCrossings"], json!([]));
+    assert_eq!(view["priceBook"], "2026-12-21.3");
+    assert_eq!(view["pricesAsOf"], "2026-12-21");
+}
+
+/// Usage kept under a harness's own spelling before the book knew it
+/// (`gemini-4-neon-c`, Muse's `-contributor` ids, under the provider it was
+/// then given) is priced by the new book as it stands, with no change to
+/// the store. An alias kept beside the model it names, counted since, is
+/// shown as written so the two are told apart; one alone is shown as its
+/// model.
+#[test]
+fn usage_kept_under_an_alias_before_the_book_knew_it_is_priced_as_it_stands() {
+    let dir = Scratch::new("alias-retro");
+    {
+        let requests = Requests::open(&dir.db(), Keep::default()).unwrap();
+        utc(&requests);
+        requests.write(&[cached(NOW - HOUR_MS, "r1", "gemini-4-neon-c", 1_000_000, 100_000, 2_000_000), cached(NOW - 2 * HOUR_MS, "r2", "muse-wonder-1.0-contributor", 1_000_000, 100_000, 1_000_000)], NOW);
+        // As a hub with the older book kept them: under the names as
+        // written, and Muse's under the provider the harness named.
+        let store = requests.lock();
+        for (kind, kept, now) in [
+            (pill_proto::usage::dim::MODEL, "gemini-4-neon-c", "gemini-4-neon-control"),
+            (pill_proto::usage::dim::MODEL, "muse-wonder-1.0-contributor", "muse-wonder-1.0"),
+            (pill_proto::usage::dim::PROVIDER, "muse", "meta"),
+        ] {
+            let n = store.conn.execute("UPDATE usage_dim SET name = ?1 WHERE kind = ?2 AND name = ?3", params![kept, kind, now]).unwrap();
+            assert_eq!(n, 1, "{now}");
+        }
+    }
+    let requests = Requests::open(&dir.db(), Keep::default()).unwrap();
+    utc(&requests);
+    // Counted since, under the model the alias names.
+    requests.write(&[cached(NOW - 3 * HOUR_MS, "r3", "gemini-4-neon-control", 1_000_000, 0, 0)], NOW);
+    let view = requests.dashboard(&ask(UsageRange::D7)).unwrap();
+    assert_eq!(view["unpricedModels"], json!([]), "{view}");
+    assert_eq!(view["priceWarnings"], json!([]));
+    assert_eq!(view["totals"]["unpricedTokens"], 0);
+    let pricing = view["modelPricing"].as_array().unwrap();
+    let names: Vec<&str> = pricing.iter().map(|m| m["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["gemini-4-neon-c", "gemini-4-neon-control", "muse-wonder-1.0-contributor"], "the store is as it was");
+    assert!(pricing.iter().all(|m| m["priceDetected"] == true && m["priceSource"] == "bundled" && m["estimatedAs"].is_null()), "{pricing:?}");
+    // 3 + 1.50 + 0.30, 4 + 2 + 0.20, and 3.
+    assert_eq!(usd(&view), 14.0);
+    assert_eq!(view["categoryUsd"]["cacheRead"], json!(0.5));
+    let providers: HashMap<u64, &str> = view["dims"]["providers"].as_array().unwrap().iter().map(|p| (p[0].as_u64().unwrap(), p[1].as_str().unwrap())).collect();
+    let shown: Vec<(&str, &str, &str)> = view["dims"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m[1].as_str().unwrap(), m[2].as_str().unwrap(), m[3].as_u64().and_then(|p| providers.get(&p).copied()).unwrap_or("?")))
+        .collect();
+    // Beside its model: told apart. Alone: shown as its model, under the
+    // provider it was kept with.
+    assert!(shown.contains(&("gemini-4-neon-c", "gemini-4-neon-c", "google")), "{shown:?}");
+    assert!(shown.contains(&("gemini-4-neon-control", "Gemini 4 Neon Control", "google")), "{shown:?}");
+    assert!(shown.contains(&("muse-wonder-1.0-contributor", "Muse Wonder 1.0", "muse")), "{shown:?}");
 }
 
 #[test]
@@ -2770,7 +2860,7 @@ fn the_diagnostics_of_a_frozen_window_part_sticky_from_switched_cache_misses() {
     let one_usd = 5.024;
     assert_eq!(diag["window"]["totalEvents"].as_u64(), Some(5));
     assert_eq!(diag["window"]["complete"].as_bool(), Some(true));
-    assert_eq!(diag["window"]["priceBook"], "2026-12-21.2");
+    assert_eq!(diag["window"]["priceBook"], "2026-12-21.3");
     assert_eq!(diag["window"]["gapBasis"], "event_at_ms");
     let bucket = |name: &str| diag["gapBuckets"].as_array().unwrap().iter().find(|b| b["bucket"] == name).unwrap().clone();
     assert_eq!(

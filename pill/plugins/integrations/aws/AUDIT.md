@@ -213,7 +213,7 @@ The result:
 Tests:
 
 - `crates/plugin/tests/aws_integration.rs`: the pins as shipped, and a runner run with a planted fake `HOME/.aws` and `HOME/.boto`, with a control.
-- `crates/hub/src/integrations.rs` (`aws_profiles_pin_the_shared_files_into_their_own_folder`): what the hub sends.
+- `crates/hub/src/integrations/tests/planning.rs` (`aws_profiles_pin_the_shared_files_into_their_own_folder`): what the hub sends.
 - `crates/node/src/integrations.rs` (`aws_runs_never_read_the_home_aws_files_without_a_key_id`): the node run from the bundled manifest.
 
 Live check, aws-cli 2.43.7 (the pinned `linux_x86_64` zip, sha256-checked) in a clean cloud sandbox:
@@ -424,7 +424,7 @@ Two kinds of call from elsewhere were refused though they name no file of the ma
 - `--cli-input-json file:///dev/stdin` on a pipe exits 252 with `Invalid JSON received` (`ssm get-parameter`, `ssm send-command`, `sts get-access-key-info`), and `--cli-input-yaml` with `expecting map, received <class 'NoneType'>`; neither sends a request. Inline text works. A FIFO filled anew at each open works too, and counts two opens.
 - `commands@=file://notes.txt` does load the file, which is why it is refused; `commands@=file:notes.txt` is sent as plain text.
 
-Regression tests: `crates/proto/src/integrations_exec.rs` (`aws_send_command_parameters_name_the_remote_machines_paths_and_never_this_ones`, `a_runs_own_standard_input_is_named_by_one_exact_word_alone`), `crates/hub/src/integrations.rs` and `crates/hub/tests/integrations/integrations_proxy.rs` (the hub, before any machine is asked), `crates/plugin/tests/aws_integration.rs` (what agents are told), `crates/node/src/integrations.rs` (the node again, and a program held in the OS's sandbox that opens `/dev/stdin` and reads exactly what was piped).
+Regression tests: `crates/proto/src/integrations_exec.rs` (`aws_send_command_parameters_name_the_remote_machines_paths_and_never_this_ones`, `a_runs_own_standard_input_is_named_by_one_exact_word_alone`), `crates/hub/src/integrations/tests/planning.rs` and `crates/hub/tests/integrations/integrations_proxy.rs` (the hub, before any machine is asked), `crates/plugin/tests/aws_integration.rs` (what agents are told), `crates/node/src/integrations.rs` (the node again, and a program held in the OS's sandbox that opens `/dev/stdin` and reads exactly what was piped).
 
 ## Read-only (2026-12-23)
 

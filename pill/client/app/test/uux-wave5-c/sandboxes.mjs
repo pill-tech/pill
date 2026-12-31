@@ -353,7 +353,7 @@ test("itm_01MA0E2BKC0NXY0MBT0CWCRMDZ: the page says display users; the rows say 
   assert.equal((S.match(/line=\{row\(\)\.parts\.length \? <Parts parts=\{row\(\)\.parts\} \/> : row\(\)\.line\}/g) ?? []).length, 0);
   assert.match(S, /line=\{<ProviderLine parts=\{ready\(\) \? row\(\)\.parts : \[\]\} text=\{ready\(\) \? row\(\)\.line : ""\} chips=\{accessChips\(p\(\), name\)\} \/>\}/);
   assert.match(S, /<ProviderLine parts=\{ready\(\) \? row\(\)\.parts : \[\]\} text=\{ready\(\) \? row\(\)\.line : ""\} chips=\{chips\(\)\} \/>/);
-  assert.match(S, /const chips = \(\) => \[\.\.\.sizeChips\(p\(\), integrated\(\)\), \.\.\.accessChips\(p\(\), name\)\];/);
+  assert.match(S, /const chips = \(\) => \[\.\.\.sizeChips\(p\(\), integrated\(\), hasFeature\("sandbox_screens"\)\), \.\.\.accessChips\(p\(\), name\)\];/);
   assert.doesNotMatch(S, /<Parts parts=\{row\(\)\.parts\}/);
   // Parts stand apart with no character between (the copy floor), a comma for a screen reader alone.
   assert.match(S, /\{i > 0 \? <span class="u-sr">\{PART_SAID\}<\/span> : null\}/);

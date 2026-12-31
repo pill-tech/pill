@@ -154,9 +154,14 @@ function everywhere() {
   test("All views' groups are the sidebar's, one press pins a suggestion, and a pinned row moves by its menu and by Alt+Arrow", async () => {
     await go({ kind: "views" });
     await app.until("document.querySelectorAll('.vw-index .vw-group').length > 1", 10_000);
-    const heads = await all(".vw-index .vw-group > h2");
-    const cap = await app.run("document.querySelectorAll('.vw-index .vw-group:first-child li').length");
-    assert.deepEqual(heads, [`On the sidebar ${cap}`, ...(pinned().length > cap ? [`More pinned ${pinned().length - cap}`] : []), "Suggested 1", "Hidden 1"]);
+    // Every pinned row is the sidebar's: one group of them all, the sidebar's own rows in its order.
+    assert.ok(pinned().length > 5, `${pinned().length} pinned, past the five the sidebar once kept`);
+    await app.until(`document.querySelectorAll('.vw-index .vw-group:first-child li').length === ${pinned().length}`, 10_000);
+    assert.deepEqual(await all(".vw-index .vw-group > h2"), [`On the sidebar ${pinned().length}`, "Suggested 1", "Hidden 1"]);
+    const inIndex = () => app.run("[...document.querySelectorAll('.vw-index .vw-group:first-child [data-row]')].map((b) => b.dataset.row)");
+    const inSidebar = () => app.run("[...document.querySelectorAll('.col li.vw-li > [data-view]')].map((b) => b.dataset.view)");
+    assert.deepEqual(await inSidebar(), pinned().map((slug) => row(slug).id));
+    assert.deepEqual(await inIndex(), await inSidebar());
     await press("Pin Deploy calendar to sidebar", ".vw-index");
     await held("the suggestion was not pinned", () => row("deploy-calendar").status === "pinned");
     const [first, second] = pinned();
@@ -169,13 +174,26 @@ function everywhere() {
     await key("ArrowDown", 1);
     await held(`${second} did not move back`, () => pinned()[0] === first && pinned()[1] === second);
     await app.until(at, 5000);
-    // One past the fold goes straight to the top.
+    // What each place offers: down from the first; up and down from the second (its top is a step up); all from the
+    // third on; no further down from the last.
+    const MOVES = ["Move to top", "Move up", "Move down"];
+    const offered = async (slug) => {
+      await press(`Actions for ${row(slug).title}`, ".vw-index");
+      await app.until("!!document.querySelector('[role=menu] [role=menuitem]')", 5000);
+      const lines = (await all("[role=menu] [role=menuitem]")).filter((x) => MOVES.includes(x));
+      await key("Escape");
+      await app.until("!document.querySelector('[role=menu]')", 5000);
+      return lines;
+    };
+    assert.deepEqual(await offered(pinned()[0]), ["Move down"]);
+    assert.deepEqual(await offered(pinned()[1]), ["Move up", "Move down"]);
+    assert.deepEqual(await offered(pinned()[2]), MOVES);
     const last = pinned().at(-1);
-    assert.ok(pinned().length > cap, "a row past the fold");
+    assert.deepEqual(await offered(last), ["Move to top", "Move up"]);
     await press(`Actions for ${row(last).title}`, ".vw-index");
-    assert.equal(await has("Move up", "[role=menu]"), false);
     await press("Move to top", "[role=menu]");
     await held(`${last} is not on top`, () => pinned()[0] === last);
+    await held("the sidebar and All views do not follow", async () => J(await inSidebar()) === J(pinned().map((slug) => row(slug).id)) && J(await inIndex()) === J(await inSidebar()));
   });
 
   test("a field and the kinds come with 8 rows, never before; Enter opens the first found; nothing stays hidden once they go", async () => {
@@ -762,7 +780,7 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
     await go({ kind: "views" });
     await press("New view", ".vw-index");
     await app.until("!!document.querySelector('.vw-new .vw-start')", 10_000);
-    assert.deepEqual(await all(".vw-new .vw-start .vw-ln"), ["Tracker", "Dashboard", "Board", "Calendar", "Table", "Timeline"]);
+    assert.deepEqual(await all(".vw-new .vw-start .vw-ln"), ["Workbench", "Tracker", "Dashboard", "Board", "Calendar", "Table"]);
     await app.run("([...document.querySelectorAll('.vw-new .vw-start')].find((b) => b.textContent.includes('Board')).click(), true)");
     await app.until("document.querySelector('.brc .brk')?.textContent === 'New view'", 15_000);
     assert.match(await text(".brc"), /Make a new board/);

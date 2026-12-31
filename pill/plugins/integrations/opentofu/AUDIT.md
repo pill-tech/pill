@@ -1,33 +1,33 @@
 # OpenTofu: audit
 
-`dev.pill.opentofu` · package `0.1.0` · audited 2026-12-13.
+`dev.pill.opentofu` · package `0.1.0` · audited 2026-12-13, pin moved to 1.13.14 on 2026-12-30.
 
 | | |
 |---|---|
 | Upstream | https://github.com/opentofu/opentofu |
 | License | `MPL-2.0` |
 | Program | `tofu` |
-| Pinned | `1.13.11` via `github_release` |
+| Pinned | `1.13.14` via `github_release` |
 | Catalog | `development` / `cloud_infra` · tier `open_source_cli` |
 | Sign-in | `none` |
 | Runs | `any_node` on macos, linux, windows |
 
 ## Provenance
 
-GitHub Releases `opentofu/opentofu` tag `v1.13.11` (`tofu_1.13.11_<os>_<arch>.tar.gz`); archive holds `tofu`.
+GitHub Releases `opentofu/opentofu` tag `v1.13.14` (`tofu_1.13.14_<os>_<arch>.tar.gz`); archive holds `tofu`.
 
-Every SHA-256 computed from the downloaded file matches `tofu_1.13.11_SHA256SUMS` and GitHub's release-asset digest.
+Every SHA-256 computed from the downloaded file matches `tofu_1.13.14_SHA256SUMS` and GitHub's release-asset digest.
 
 | Platform | File | SHA-256 | Upstream sums | GitHub digest |
 |---|---|---|---|---|
-| `darwin_arm64` | `tofu_1.13.11_darwin_arm64.tar.gz` | `c8ee182ccaef2385133724d5267143aa209908f959abfa90be327348f21d9c4e` | match | match |
-| `darwin_x86_64` | `tofu_1.13.11_darwin_amd64.tar.gz` | `d0710fc9792e7a5ff5b4d5e04a60c509c0bcb36cb85dbcb7c762e63a8c64597b` | match | match |
-| `linux_x86_64` | `tofu_1.13.11_linux_amd64.tar.gz` | `a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44` | match | match |
-| `linux_arm64` | `tofu_1.13.11_linux_arm64.tar.gz` | `f161e2190a1b1c743748bc73acb2a0d9f139e01334d10fbf5213ced0cf7484aa` | match | match |
+| `darwin_arm64` | `tofu_1.13.14_darwin_arm64.tar.gz` | `69c4cf501e9baf654238978d96f5fef4d08c9be5e012d22a7c259f3928114047` | match | match |
+| `darwin_x86_64` | `tofu_1.13.14_darwin_amd64.tar.gz` | `67c6dd9c31f2856225837f2d2bfebf282fb9d58c89a03afcc5fc3f834b11ac5b` | match | match |
+| `linux_x86_64` | `tofu_1.13.14_linux_amd64.tar.gz` | `6edc1135bf241ebed97821e0e818fdc0ce4e374e1650af6591002811b3a8b09c` | match | match |
+| `linux_arm64` | `tofu_1.13.14_linux_arm64.tar.gz` | `e266cf6a58b8e03c4ea49c1a8e56b764864f95ce2235cfbd56bf67478bf112fa` | match | match |
 
 ## Telemetry and updates
 
-OpenTofu has no telemetry and dropped HashiCorp's checkpoint update check (`go-checkpoint` is not in `go.mod` at v1.13.11). `TF_IN_AUTOMATION=1` and `TF_INPUT=0` keep runs non-interactive.
+OpenTofu has no telemetry and dropped HashiCorp's checkpoint update check (`go-checkpoint` is not in `go.mod` at v1.13.14). `TF_IN_AUTOMATION=1` and `TF_INPUT=0` keep runs non-interactive.
 
 `no_auto_update` is `true`; pill's baseline also sets `DO_NOT_TRACK=1`, `NO_UPDATE_NOTIFIER=1`, `OTEL_SDK_DISABLED=1` and `DISABLE_TELEMETRY=1`. No `env_overrides` entry touches TLS, proxies or certificates.
 
@@ -40,7 +40,7 @@ OpenTofu has no telemetry and dropped HashiCorp's checkpoint update check (`go-c
 - `-install-autocomplete`, `--install-autocomplete` (global)
 - `-uninstall-autocomplete`, `--uninstall-autocomplete` (global)
 
-Run on the pinned 1.13.11: each edits the shell startup file of the account OpenTofu runs as. `tofu -install-autocomplete` added a line to the real `~/.bashrc` with `HOME` set elsewhere, and `-uninstall-autocomplete` took it out. Both work with one dash or two, with `=true`, and after `-chdir=`. After a subcommand OpenTofu refuses them itself. They are blocked at every level.
+Run on 1.13.11, and again on the pinned 1.13.14: each edits the shell startup file of the account OpenTofu runs as. `tofu -install-autocomplete` added a line to the real `~/.bashrc` with `HOME` set elsewhere, and `-uninstall-autocomplete` took it out. Both work with one dash or two, with `=true`, and after `-chdir=`. After a subcommand OpenTofu refuses them itself. They are blocked at every level.
 
 `runtime.blocked_arg_substrings` holds `install-autocomplete` as well, so any word with it in is refused. OpenTofu's command-line library (`urfave/cli` v3.10.1, `command_parse.go`) trims the white space around each word before it reads it, and a flag rule reads only a word that starts with `-`: `" -install-autocomplete"`, and the same with a tab, a no-break space or a space after it, passed the four flags and edited `~/.bashrc`. A subcommand is not reached that way: `" login"` does not run.
 
@@ -54,7 +54,9 @@ Single profile. Provider plugins and CLI config come from the profile's XDG fold
 
 ## Advisories
 
-OSV query for `Go:github.com/opentofu/opentofu@1.13.11` on 2026-12-13: no known vulnerabilities.
+1.13.14 fixes three medium advisories that cover 1.13.11: `GHSA-6v8p-grxf-g7q5` (a third-party module could read files on the machine and send them out during `init`; first fixed in 1.13.12), and two ways around that fix, `GHSA-3mc8-9hxh-qf8w` (1.13.13) and `GHSA-9jm2-7fph-28cr` (1.13.14). Checked on 2026-12-30: no published advisory covers 1.13.14, and an OSV query for `Go:github.com/opentofu/opentofu@1.13.14` returns none.
+
+The help of every command is the same in 1.13.11 and 1.13.14. Run on the pinned Linux build: `init`, `validate`, `plan -out` and `show -json` on a small configuration; each autocomplete spelling above, which still edits the real `~/.bashrc`; `" login"`, which still does not run; and `state list` with an external `key_provider`, which still starts the command it names.
 
 ## Notes
 
@@ -90,6 +92,6 @@ A profile kept at Read-only from before is refused every call until its owner ra
 
 ## Windows (added 2026-12-27)
 
-`windows_x86_64` is [tofu_1.13.11_windows_amd64.zip](https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_windows_amd64.zip), SHA-256 `69c12bbd6b32a1f65bf7450a81085beae105ba40a06fc9d71f3009eac91182f0`, computed over the download and equal to the one its publisher gives. The program is `tofu.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+`windows_x86_64` is [tofu_1.13.14_windows_amd64.zip](https://github.com/opentofu/opentofu/releases/download/v1.13.14/tofu_1.13.14_windows_amd64.zip), SHA-256 `d803a2a1c26d5ee24d492efc1d14742ea62a77af2f008db0704caccbfcbaf6aa`, computed over the download and equal to the one its publisher gives. The program is `tofu.exe`. 1.13.11's imported no Visual C++ runtime (`objdump -p`), which a clean Windows lacks; 1.13.14's was not looked at again. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
-Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. Only `tofu version` was run (started by hand from Pill's install, with the environment Pill gives a run); no provider was downloaded.
+1.13.11 was run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. Only `tofu version` was run (started by hand from Pill's install, with the environment Pill gives a run); no provider was downloaded.

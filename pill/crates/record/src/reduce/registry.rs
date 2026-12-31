@@ -578,13 +578,22 @@ pub(crate) fn thread_answers_for(conn: &Connection, sender: &ThreadId, row: &Thr
 /// member named it. Returns the revision it stands at and whether it is new.
 fn write(ctx: &mut Ctx, row: &mut Thread, fields: RegFields, reason: Option<RegReason>) -> R<(u32, bool)> {
     let by = ctx.actor.clone();
-    write_with(ctx, row, fields, reason, &by, true)
+    write_with(ctx, row, fields, reason, &by, true, false)
 }
+
+/// Marks the event of a registration the record wrote from words typed in
+/// its thread ([`typed_in`]), never the hub's: what tells the two apart on
+/// every later open ([`unquote_told`]), so `retention` never compacts one.
+/// It speaks for the words beside it in that event alone. An older build
+/// writes none, and may let go of one: those words are then weighed as they
+/// were before it ([`from_typed_words`]).
+pub(crate) const TYPED: &str = "typed";
 
 /// [`write`], its revision kept as `by`'s, syncing the thread's title only
 /// when `sync_title`: a thread the record registers itself keeps its title
 /// and who named it, so the small model still names a thread named from
-/// its words.
+/// its words. `typed`: its event is marked [`TYPED`], for words of a message
+/// [`typed_in`] the thread alone.
 fn write_with(
     ctx: &mut Ctx,
     row: &mut Thread,
@@ -592,6 +601,7 @@ fn write_with(
     reason: Option<RegReason>,
     by: &Actor,
     sync_title: bool,
+    typed: bool,
 ) -> R<(u32, bool)> {
     let id = row.id.to_string();
     let before = load(ctx.conn, &id)?;
@@ -719,20 +729,20 @@ fn write_with(
             json!({ "title": row.title, "named_by": row.named_by }),
         );
     }
-    ctx.emit(
-        EventKind::ThreadRegistered,
-        ctx::row_ref(&*row),
-        json!({
-            "project": row.project,
-            "seq": seq,
-            "title": fields.title,
-            "short_desc": fields.short_desc,
-            "root": lineage.root,
-            "parent": lineage.parent,
-            "reason": reason.unwrap_or(if seq == 1 { RegReason::Initial } else { RegReason::Update }),
-            "changed": !same,
-        }),
-    );
+    let mut detail = json!({
+        "project": row.project,
+        "seq": seq,
+        "title": fields.title,
+        "short_desc": fields.short_desc,
+        "root": lineage.root,
+        "parent": lineage.parent,
+        "reason": reason.unwrap_or(if seq == 1 { RegReason::Initial } else { RegReason::Update }),
+        "changed": !same,
+    });
+    if typed {
+        detail[TYPED] = json!(true);
+    }
+    ctx.emit(EventKind::ThreadRegistered, ctx::row_ref(&*row), detail);
     Ok((seq, !same))
 }
 
@@ -798,7 +808,7 @@ pub(crate) fn register(ctx: &mut Ctx, a: &ThreadRegister) -> R<Output> {
         _ => fields_of(&title, &short_desc, a.focus_paths.as_deref().unwrap_or_default(), a.lineage_note.as_deref())?,
     };
     let note = fields.cut.clone();
-    let (seq, changed) = write_with(ctx, &mut row, fields, a.reason, &by, !summary_only)?;
+    let (seq, changed) = write_with(ctx, &mut row, fields, a.reason, &by, !summary_only, false)?;
     Ok(Output::Registered { thread: id, seq, changed, note })
 }
 
@@ -1038,7 +1048,7 @@ fn auto_register(ctx: &mut Ctx) -> R<()> {
                     continue;
                 }
                 let Some(fields) = auto_fields(&row, &msg.text) else { continue };
-                write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false)?;
+                write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false, true)?;
             }
             None => {
                 let current = load(ctx.conn, &id)?;
@@ -1070,8 +1080,9 @@ fn first_registering(conn: &Connection, row: &Thread) -> R<Option<RegFields>> {
 }
 
 /// A registration the record wrote and nobody touched, made what `wanted`
-/// says: left as it is when that is what it says, else taken away whole
-/// and, when there is something to register, written again.
+/// (of [`first_registering`]: words typed in the thread) says: left as it is
+/// when that is what it says, else taken away whole and, when there is
+/// something to register, written again.
 fn reregister(ctx: &mut Ctx, row: &mut Thread, current: Option<&ThreadRegistration>, wanted: Option<RegFields>) -> R<()> {
     if let (Some(current), Some(wanted)) = (current, &wanted) {
         if current.current_title == wanted.title
@@ -1085,7 +1096,7 @@ fn reregister(ctx: &mut Ctx, row: &mut Thread, current: Option<&ThreadRegistrati
         purge(ctx.conn, row.id.as_str())?;
     }
     if let Some(fields) = wanted {
-        write_with(ctx, row, fields, Some(RegReason::Initial), &Actor::Hub, false)?;
+        write_with(ctx, row, fields, Some(RegReason::Initial), &Actor::Hub, false, true)?;
     }
     Ok(())
 }
@@ -1105,7 +1116,8 @@ fn started_now(ctx: &Ctx) -> Vec<String> {
 /// - a project's thread with no registration yet registers now, as the
 ///   hub's: from the first message waiting with words in it from the
 ///   member, the hub, or a thread that answers for it (a discussion the
-///   hub opened, a board wake), else from its title alone (a helper, or a
+///   hub opened, a board wake; never what the hub tells it,
+///   [`crate::hub::hub_tells`]), else from its title alone (a helper, or a
 ///   first message with only attachments); its task's paths its focus
 ///   paths. A Home thread is registered only from the member's words.
 /// - one the record registered from its first message, untouched since,
@@ -1131,8 +1143,9 @@ fn at_first_turn(ctx: &mut Ctx) -> R<()> {
                 }
             }
             None if row.project.is_some() => {
+                // Never marked typed: these may be the hub's words.
                 if let Some(fields) = first_turn_fields(ctx.conn, &row)? {
-                    write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false)?;
+                    write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false, false)?;
                 }
             }
             None => {}
@@ -1144,14 +1157,17 @@ fn at_first_turn(ctx: &mut Ctx) -> R<()> {
 /// What a project's thread registers as its first turn starts: the first
 /// message waiting with words in it, typed in the thread (no `via`) by the
 /// member, the hub or a thread that answers for it; else its title, as its
-/// title and its description. Nothing when it has neither.
+/// title and its description. Nothing when it has neither. What the hub
+/// tells it ([`crate::hub::hub_tells`]) is passed over, and what an opening
+/// quotes of asks is left out ([`crate::hub::said_to_all`]): every thread
+/// reads a registration, and an ask may be put behind a sealed wall later.
 fn first_turn_fields(conn: &Connection, row: &Thread) -> R<Option<RegFields>> {
     for waiting in &row.queued {
-        let from = (waiting.via.is_none() && matches!(waiting.by, Actor::Hub)) || typed_in(conn, row, waiting)?;
-        if !from {
+        let by_hub = waiting.via.is_none() && matches!(waiting.by, Actor::Hub);
+        if crate::hub::hub_tells(waiting) || !(by_hub || typed_in(conn, row, waiting)?) {
             continue;
         }
-        if let Some(fields) = auto_fields(row, &waiting.text) {
+        if let Some(fields) = auto_fields(row, crate::hub::said_to_all(waiting)) {
             return Ok(Some(fields));
         }
     }
@@ -1234,9 +1250,10 @@ pub(crate) fn record_written(conn: &Connection, row: &Thread, reg: Option<&Threa
 /// A message that registers its thread: typed in it (no `via`); at Home by
 /// the member, in a project by the member or a thread that answers for it
 /// ([`thread_answers_for`]): never another thread's, nor an agent's
-/// message from the member's assistant.
+/// message from the member's assistant, nor one put back in the queue,
+/// which may join what the hub told it ([`crate::hub::hub_tells`]).
 fn typed_in(conn: &Connection, row: &Thread, message: &QueuedMessage) -> R<bool> {
-    if message.via.is_some() {
+    if message.via.is_some() || crate::hub::hub_tells(message) {
         return Ok(false);
     }
     Ok(match (&row.project, &message.by) {
@@ -1430,6 +1447,296 @@ fn purge(conn: &Connection, thread: &str) -> R<()> {
     .execute([thread])?;
     conn.prepare_cached("DELETE FROM thread_registry_history WHERE thread_id = ?1")?.execute([thread])?;
     conn.prepare_cached("DELETE FROM thread_registry WHERE thread_id = ?1")?.execute([thread])?;
+    Ok(())
+}
+
+/// The name a registration takes when neither it nor its thread has one fit
+/// to show.
+const UNNAMED: &str = "Untitled";
+
+/// Takes out of what other threads read of a thread (its registration, its
+/// name) what an older build put there of the hub's word to it
+/// ([`crate::hub::hub_tells`]: an ask's title, question and answer), and of
+/// the answered asks a worker's opening quotes.
+///
+/// Whose words are the hub's is read from where they stand, never from the
+/// words alone:
+/// - the first revision of a registration the record wrote, and its event,
+///   where they read as told ([`crate::hub::reads_told`]) or quote the asks
+///   ([`crate::hub::APPROVED_HEAD`]);
+/// - a title that reads as told, given by the hub from a thread's first
+///   message (`title:<thread>`), or still on a thread the member did not name;
+/// - the name the small model made (`title-model:<thread>`) of a thread with
+///   either of the first two (it was shown the same words), and of a worker
+///   the hub started on an item with an ask raised by then (it was shown the
+///   opening, which quotes the ones that approved its gates; one answered
+///   then may be open again now, its answer taken back).
+///
+/// A first message typed in the thread and written as such a list ("What
+/// happened:", then lines with a dash) reads the same, and stays, with the
+/// names made of it: the event of its registration is marked so ([`TYPED`]),
+/// or, from a build before that mark, tells whose words it took
+/// ([`from_typed_words`]). With an event of those builds let go of, it gives
+/// way too: the safe side.
+///
+/// Each of those texts goes wherever that thread has it: its row, every
+/// revision, the search, what it says now, the events that told of it. An
+/// opening is cut before the asks; anything else gives way to the thread's
+/// title, or, where that is one of them, to its item's, else [`UNNAMED`].
+/// Everything else, its times, revisions and who wrote it too, stays: a
+/// device keeps an old title it holds until the thread next changes.
+///
+/// A model's name is known by its event alone, so one whose event history
+/// was let go of (`retention`) stays; as does one of words that read as
+/// anyone's (a setting refused by the name of what it changes).
+///
+/// Run on every open, as [`super::remote::keep_said_off`] is, not as a
+/// schema step: no table changes, so an older build may still open the
+/// record, and what one writes meanwhile is taken out the next time. A
+/// record with nothing to take out has none of its threads read for it
+/// ([`quoting_reads`]).
+pub(crate) fn unquote_told(conn: &Connection) -> rusqlite::Result<()> {
+    let threads = quoting_threads(conn)?;
+    if threads.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    for thread in threads {
+        unquote_thread(&tx, &thread)?;
+    }
+    tx.commit()
+}
+
+/// How the commands begin that name a thread for the hub, as `pill-hub`'s
+/// runner sends them: from its first message's words, and by the small
+/// model. The thread's id follows.
+const TITLE_COMMAND: &str = "title:";
+const MODEL_TITLE_COMMAND: &str = "title-model:";
+
+/// Marks an event [`unquote_told`] took a worker's model-made name out of:
+/// its item's title stands there now, and is not taken out again.
+const UNQUOTED: &str = "unquoted";
+
+/// The threads [`unquote_told`] may have something to take out of: more than
+/// it will where the words alone cannot say.
+fn quoting_threads(conn: &Connection) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    let mut out = std::collections::BTreeSet::new();
+    for sql in quoting_reads() {
+        for id in conn.prepare(&sql)?.query_map([], |r| r.get::<_, String>(0))? {
+            out.insert(id?);
+        }
+    }
+    Ok(out)
+}
+
+/// The reads [`quoting_threads`] is made of: run on every open, so none
+/// reads every thread, nor every revision of every registration.
+fn quoting_reads() -> [String; 4] {
+    use crate::hub::{CHANGE_NOT_MADE, JOB_NOT_STARTED, TOLD_HEAD};
+    use crate::schema::{REG_HISTORY_TOLD, THREAD_SCOPE_ID, THREAD_TOLD_TITLE};
+    let renamed = EventKind::ThreadRenamed.as_str();
+    let scope = THREAD_SCOPE_ID.replace("(body", "(t.body");
+    let begins = |head: &str| format!("instr(json_extract(detail, '$.title'), '{head}') = 1");
+    let told = [TOLD_HEAD, JOB_NOT_STARTED[0], CHANGE_NOT_MADE[0]].map(begins).join(" OR ");
+    [
+        format!("SELECT thread_id FROM thread_registry_history {REG_HISTORY_TOLD}"),
+        format!("SELECT id FROM r_thread WHERE ({THREAD_TOLD_TITLE}) = 1"),
+        // Found by their commands' ids (`events_cause`), `;` being what
+        // follows `:`: never a walk of the events.
+        format!("SELECT row_id FROM events WHERE cause >= '{TITLE_COMMAND}' AND cause < 'title;' AND kind = '{renamed}' AND ({told})"),
+        // From the items asked about to their workers, then to the names the
+        // model gave those: the other way round reads the row of every
+        // thread it ever named. `CROSS JOIN` keeps SQLite to that order, and
+        // `+` takes the column's type off the item: with it, the index on the
+        // scope (an expression, of no type) would be walked, not searched.
+        format!(
+            "SELECT t.id FROM (SELECT DISTINCT item FROM r_ask WHERE item IS NOT NULL) i \
+             CROSS JOIN r_thread t ON {scope} = +i.item CROSS JOIN events e ON e.cause = '{MODEL_TITLE_COMMAND}' || t.id \
+             WHERE e.row_id = t.id AND e.kind = '{renamed}' AND json_extract(e.detail, '$.{UNQUOTED}') IS NULL \
+             AND json_extract(t.body, '$.origin.kind') = 'hub' \
+             AND EXISTS (SELECT 1 FROM r_ask a WHERE a.item = i.item AND a.created_rev < e.rev)"
+        ),
+    ]
+}
+
+/// Whether the first registration of `thread` told by the event `seq`, of
+/// revision `rev`, took words typed in it, never the hub's: written as the
+/// member or a thread sent or changed what waits ([`auto_register`], which
+/// passes over the hub's changes), not as a first turn started
+/// ([`at_first_turn`]). Not the event of a rename, which is of whoever
+/// renamed it, whosever words it carries; nor one of a thread with a message
+/// put back in its queue by then, which an older build registered as typed
+/// though it may join what the hub told ([`crate::hub::hub_tells`]). For an
+/// event of a build before [`TYPED`], for as long as it is kept.
+fn from_typed_words(conn: &Connection, thread: &str, seq: i64, rev: i64) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE seq = ?1 AND json_extract(actor, '$.kind') IN ('member', 'thread')) \
+         AND NOT EXISTS (SELECT 1 FROM events WHERE row_kind = ?2 AND row_id = ?3 \
+         AND ((kind = ?4 AND rev = ?6) OR (kind = ?5 AND rev <= ?6 AND json_extract(detail, '$.folded') = 1)))",
+    )?
+    .query_row(params![seq, RowKind::Thread.as_str(), thread, EventKind::TurnStarted.as_str(), EventKind::ThreadMessageQueued.as_str(), rev], |r| r.get(0))
+}
+
+/// One thread's part of [`unquote_told`].
+fn unquote_thread(conn: &Connection, thread: &str) -> rusqlite::Result<()> {
+    use crate::hub::{before_approved, reads_told, APPROVED_HEAD, CHANGE_NOT_MADE, JOB_NOT_STARTED};
+    let row: Option<Thread> = conn
+        .query_row("SELECT body FROM r_thread WHERE id = ?1", [thread], |r| r.get::<_, String>(0))
+        .optional()?
+        .and_then(|body| serde_json::from_str(&body).ok());
+    // A title the member gave is his, whatever it says.
+    let title = row.as_ref().map(|row| row.title.clone()).unwrap_or_default();
+    let by_member = row.as_ref().is_some_and(|row| row.named_by == NamedBy::Member);
+
+    struct Revision {
+        seq: i64,
+        words: [String; 2],
+        by_hub: bool,
+        initial: bool,
+        fts: Option<i64>,
+    }
+    let hub = json!(Actor::Hub).to_string();
+    let revisions: Vec<Revision> = conn
+        .prepare_cached("SELECT seq, title, short_desc, by_json, reason, fts_rowid FROM thread_registry_history WHERE thread_id = ?1 ORDER BY seq")?
+        .query_map([thread], |r| {
+            let (seq, reason): (i64, String) = (r.get(0)?, r.get(4)?);
+            Ok(Revision { seq, words: [r.get(1)?, r.get(2)?], by_hub: r.get::<_, String>(3)? == hub, initial: seq == 1 && reason == RegReason::Initial.as_str(), fts: r.get(5)? })
+        })?
+        .collect::<Result<_, _>>()?;
+    // The record's own, or taken away since: its first revision's events
+    // are the hub's. Otherwise someone else's words.
+    let first_by_hub = revisions.first().is_none_or(|first| first.initial && first.by_hub);
+
+    struct Told {
+        seq: i64,
+        cause: String,
+        registered: bool,
+        typed: bool,
+        detail: serde_json::Value,
+    }
+    let events: Vec<Told> = conn
+        .prepare_cached("SELECT seq, COALESCE(cause, ''), kind, detail, rev FROM events WHERE row_kind = ?1 AND row_id = ?2 AND kind IN (?3, ?4) ORDER BY seq")?
+        .query_map(params![RowKind::Thread.as_str(), thread, EventKind::ThreadRegistered.as_str(), EventKind::ThreadRenamed.as_str()], |r| {
+            let registered = r.get::<_, String>(2)? == EventKind::ThreadRegistered.as_str();
+            let (seq, detail): (i64, serde_json::Value) = (r.get(0)?, serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default());
+            let first = registered && first_by_hub && detail["seq"] == json!(1) && detail["renamed"].is_null();
+            let typed = first && (detail[TYPED] == json!(true) || from_typed_words(conn, thread, seq, r.get(4)?)?);
+            Ok(Told { seq, cause: r.get(1)?, registered, typed, detail })
+        })?
+        .collect::<Result<_, _>>()?;
+    let field = |detail: &serde_json::Value, name: &str| detail[name].as_str().unwrap_or_default().to_owned();
+
+    // What the hub wrote from a message: its descriptions, then its titles.
+    let (mut descs, mut titles): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for revision in revisions.iter().filter(|revision| revision.by_hub) {
+        titles.push(revision.words[0].clone());
+        if revision.initial {
+            descs.push(revision.words[1].clone());
+        }
+    }
+    for event in &events {
+        let first = event.registered && first_by_hub && event.detail["seq"] == json!(1);
+        if first {
+            descs.push(field(&event.detail, "short_desc"));
+        }
+        if first || event.detail["renamed"] == json!(true) || event.cause.strip_prefix(TITLE_COMMAND) == Some(thread) {
+            titles.push(field(&event.detail, "title"));
+        }
+    }
+    if !by_member {
+        titles.push(title.clone());
+    }
+    // Never a title the member gave, nor the item's: that one stands in its
+    // worker's opening, before any ask.
+    let item = match row.as_ref().map(|row| &row.origin) {
+        Some(ThreadOrigin::Hub { hidden: false, scope: Some(ReactionScope::Item { item }), .. }) => Some(item.clone()),
+        _ => None,
+    };
+    let of_item = match &item {
+        Some(item) => conn.query_row("SELECT json_extract(body, '$.title') FROM r_item WHERE id = ?1", [item.as_str()], |r| r.get::<_, Option<String>>(0)).optional()?.flatten(),
+        None => None,
+    };
+    let given: Vec<String> = [by_member.then_some(&title), of_item.as_ref()].into_iter().flatten().flat_map(|name| [name.clone(), clipped_line(name, MAX_REG_TITLE_CHARS)]).collect();
+    let mut quoting: Vec<String> = descs.into_iter().filter(|desc| reads_told(desc) || desc.contains(APPROVED_HEAD)).collect();
+    // A title made of a job's or a setting's refusal is cut before the words
+    // that tell it from anyone's: known by the hub having made it.
+    let refused = |text: &str| [JOB_NOT_STARTED, CHANGE_NOT_MADE].iter().any(|[head, _]| text.starts_with(head));
+    let from_refusal = quoting.iter().any(|desc| refused(desc));
+    let by_hub = |text: &String| events.iter().any(|event| event.cause.strip_prefix(TITLE_COMMAND) == Some(thread) && event.detail["title"] == json!(text));
+    quoting.extend(titles.into_iter().filter(|title| reads_told(title) || title.contains(APPROVED_HEAD) || (refused(title) && (from_refusal || by_hub(title)))));
+    // Nor what a registration took from words typed in the thread, nor a
+    // name cut from them.
+    let typed: Vec<String> = events.iter().filter(|event| event.typed).map(|event| field(&event.detail, "short_desc")).collect();
+    let is_typed = |text: &str| typed.iter().any(|words| words.starts_with(text.trim_end_matches('\u{2026}')));
+    quoting.retain(|text| !given.contains(text) && !is_typed(text));
+
+    // The small model was shown what they were made of; or a worker's
+    // opening, with the asks that approved its item.
+    let told = !quoting.is_empty();
+    for event in events.iter().filter(|event| !event.registered && event.cause.strip_prefix(MODEL_TITLE_COMMAND) == Some(thread) && event.detail[UNQUOTED].is_null()) {
+        let shown_asks = match &item {
+            Some(item) => conn
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM r_ask a WHERE a.item = ?1 AND a.created_rev < (SELECT rev FROM events WHERE seq = ?2))")?
+                .query_row(params![item.as_str(), event.seq], |r| r.get::<_, bool>(0))?,
+            None => false,
+        };
+        let made = field(&event.detail, "title");
+        if told || shown_asks {
+            quoting.extend([clipped_line(&made, MAX_REG_TITLE_CHARS), made]);
+        }
+    }
+    quoting.retain(|text| !text.is_empty() && !given.contains(text));
+    if quoting.is_empty() {
+        return Ok(());
+    }
+
+    let name = [Some(title.clone()), of_item].into_iter().flatten().find(|name| !name.trim().is_empty() && !quoting.contains(name)).unwrap_or_else(|| UNNAMED.to_owned());
+    // What stands in `text`'s place, at most `max` characters; none where it
+    // quotes nothing.
+    let instead = |text: &str, max: usize| -> Option<String> {
+        if !quoting.iter().any(|one| one == text) {
+            return None;
+        }
+        let kept = if reads_told(text) || !text.contains(APPROVED_HEAD) { "" } else { before_approved(text) };
+        Some(if kept.is_empty() { clipped_line(&name, max) } else { kept.to_owned() })
+    };
+    let both = |title: &str, desc: &str| (instead(title, MAX_REG_TITLE_CHARS), instead(desc, MAX_REG_DESC_CHARS));
+
+    if !by_member && quoting.contains(&title) {
+        conn.execute("UPDATE r_thread SET body = json_set(body, '$.title', ?2) WHERE id = ?1", params![thread, name])?;
+    }
+    for Revision { seq, words: [title, desc], fts, .. } in &revisions {
+        let (new_title, new_desc) = both(title, desc);
+        if new_title.is_none() && new_desc.is_none() {
+            continue;
+        }
+        let (title, desc) = (new_title.as_ref().unwrap_or(title), new_desc.as_ref().unwrap_or(desc));
+        conn.execute("UPDATE thread_registry_fts SET title = ?2, short_desc = ?3 WHERE rowid = ?1", params![fts, title, desc])?;
+        conn.execute("UPDATE thread_registry_history SET title = ?3, short_desc = ?4 WHERE thread_id = ?1 AND seq = ?2", params![thread, seq, title, desc])?;
+    }
+    let now: Option<(String, String)> = conn.query_row("SELECT current_title, current_desc FROM thread_registry WHERE thread_id = ?1", [thread], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    if let Some((title, desc)) = now {
+        let (new_title, new_desc) = both(&title, &desc);
+        if new_title.is_some() || new_desc.is_some() {
+            conn.execute("UPDATE thread_registry SET current_title = ?2, current_desc = ?3 WHERE thread_id = ?1", params![thread, new_title.unwrap_or(title), new_desc.unwrap_or(desc)])?;
+        }
+    }
+    for Told { seq, cause, registered, mut detail, .. } in events {
+        let was = detail.clone();
+        let (new_title, new_desc) = both(&field(&detail, "title"), &field(&detail, "short_desc"));
+        if let Some(title) = new_title {
+            detail["title"] = json!(title);
+            if !registered && cause.starts_with(MODEL_TITLE_COMMAND) {
+                detail[UNQUOTED] = json!(true);
+            }
+        }
+        if let Some(desc) = new_desc {
+            detail["short_desc"] = json!(desc);
+        }
+        if detail != was {
+            conn.execute("UPDATE events SET detail = ?2 WHERE seq = ?1", params![seq, detail.to_string()])?;
+        }
+    }
     Ok(())
 }
 
@@ -1676,6 +1983,92 @@ mod tests {
         ThreadId::parse(&format!("thr_01JD00000000000000000000{n:02}")).unwrap()
     }
 
+    /// What a project's thread registers from the hub's own message as its
+    /// first turn starts: the words of one that says what it is for or that
+    /// it is woken, never of one that tells it something, whatever it says
+    /// and even of a kind not known here; and of a worker's opening nothing
+    /// of the answered asks it quotes.
+    #[test]
+    fn a_first_turn_registers_only_the_hubs_words_that_are_not_told() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut row = thread(&id(1), None, None);
+        row.project = Some("prj_01JD0000000000000000000001".parse().unwrap());
+        row.title = "Press kit".into();
+        row.named_by = NamedBy::Hive;
+        let mut said = |id: &str, by: &Actor, text: &str| {
+            row.queued = vec![serde_json::from_value(json!({ "id": id, "text": text, "by": by, "at": 0 })).unwrap()];
+            first_turn_fields(&conn, &row).unwrap().expect("it has a title").short_desc
+        };
+        for stem in ["", "dispatch:", "setup:", "wiki-review:", "board:", "wake:", "job-ended:"] {
+            assert_eq!(said(&format!("{stem}01JD"), &Actor::Hub, "Look at the flyers"), "Look at the flyers", "`{stem}`");
+            assert_eq!(said(&format!("{stem}01JD"), &Actor::Hub, "What happened:\n- The member answered"), "Press kit", "`{stem}`, told");
+        }
+        for stem in ["told:", "folded-", "failed-", "bundle-lapsed:", "setting-refused:", "a-kind-made-later:"] {
+            assert_eq!(said(&format!("{stem}01JD"), &Actor::Hub, "The member said yes"), "Press kit", "`{stem}`");
+        }
+        let opening = "The hub started you as `dev` on this task: Go.\nApproved (its gated action may go ahead, within any note):\n- Ship it? (`ask_1`), for `deploy`; with: the new key";
+        assert_eq!(said("dispatch:01JD", &Actor::Hub, opening), "The hub started you as `dev` on this task: Go.");
+        // The member's own words are his, however they begin.
+        let member = Actor::Member { member: "mem_01JD0000000000000000000001".parse().unwrap() };
+        assert_eq!(said("01JD", &member, "What happened: the press jammed"), "What happened: the press jammed");
+        // But not joined with what the hub told, put back as one message.
+        let mixed = "And look at the flyers\n\nWhat happened:\n- The member answered your ask";
+        for stem in ["folded-", "failed-"] {
+            assert_eq!(said(&format!("{stem}01JD"), &member, mixed), "Press kit", "`{stem}`, a member's");
+        }
+        // A setting or a job refused as its yes was weighed again.
+        let refused = "The job you asked for (`send the pangolin`) did not start: it could no longer be run as you asked it (gone).";
+        assert_eq!(said("setting-refused:01JD", &Actor::Hub, refused), "Press kit");
+        // A wiki review's opening by its first line, never the record under it.
+        assert_eq!(said("wiki-review:01JD", &Actor::Hub, "Hive Review.\n- Work through it.\n\nAsks: the pangolin"), "Hive Review.");
+    }
+
+    /// A message put back registers nothing before a first turn either, when
+    /// what waits is edited or a thread is moved Home.
+    #[test]
+    fn a_message_put_back_never_registers_its_thread() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut row = thread(&id(1), None, None);
+        let by = json!(Actor::Member { member: "mem_01JD0000000000000000000001".parse().unwrap() });
+        for (stem, registers) in [("", true), ("folded-", false), ("failed-", false)] {
+            row.queued = vec![serde_json::from_value(json!({ "id": format!("{stem}01JD"), "text": "Flyers\n\nWhat happened:\n- The member answered", "by": by, "at": 0 })).unwrap()];
+            assert_eq!(first_registering(&conn, &row).unwrap().is_some(), registers, "`{stem}`");
+        }
+    }
+
+    /// What a registration or a name keeps of the hub's word reads as told,
+    /// a person's words do not.
+    #[test]
+    fn only_the_hubs_word_reads_as_told() {
+        use crate::hub::reads_told;
+        for told in ["What happened: - The member answered your", "What happened:\n- Closed: One", "What happened: -", "The job you asked for (`ls`) did not start: gone", "Your change (`role.update`) was not made: gone"] {
+            assert!(reads_told(told), "{told}");
+        }
+        for own in ["What happened: the press jammed", "What happened:", "What happened - again", "The job you asked for (`ls`) works", "Your change to the header was not made: why?", "So, What happened: - x"] {
+            assert!(!reads_told(own), "{own}");
+        }
+    }
+
+    /// The words a thread is named from: never the standing approvals the
+    /// hub added to them, whoever sent them, nor what a review quotes.
+    #[test]
+    fn a_thread_is_named_from_words_every_thread_may_read() {
+        let member = Actor::Member { member: "mem_01JD0000000000000000000001".parse().unwrap() };
+        let peer = Actor::Thread { thread: id(2) };
+        let words = |id: &str, by: &Actor, text: &str| {
+            let message: QueuedMessage = serde_json::from_value(json!({ "id": id, "text": text, "by": by, "at": 0 })).unwrap();
+            crate::hub::words_to_name(&message).map(|words| words.into_owned())
+        };
+        let note = crate::said::approvals_note(&["- `rul_1`, for every action behind the `deploy` gate: \u{201c}the pangolin\u{201d}".to_owned()]).unwrap();
+        for (by, his) in [(&member, true), (&peer, false), (&Actor::Hub, false)] {
+            let told = crate::said::with_approvals("Print the flyers", &note, false, his);
+            assert!(told.contains("pangolin"), "the premise: {told}");
+            assert_eq!(words("01JD", by, &told).as_deref(), Some("Print the flyers"), "{by:?}");
+        }
+        assert_eq!(words("wiki-review:01JD", &Actor::Hub, "Hive Review.\n\nAsks: the pangolin").as_deref(), Some("Hive Review."));
+        assert_eq!(words("dispatch:01JD", &Actor::Hub, "The hub started you"), None);
+    }
+
     /// The states `stale_work`'s view reads a project's open threads in
     /// are exactly those neither parked nor archived: the list the read
     /// names by text, the list kept beside it, and [`is_open_state`]'s
@@ -1798,6 +2191,96 @@ mod tests {
         assert!(plan.contains("SEARCH h USING INDEX idx_treg_hist_project_at (project_id=? AND at>"), "{plan}");
         assert!(plan.contains("SEARCH r USING PRIMARY KEY (thread_id=?)"), "{plan}");
         assert!(!plan.contains("SCAN"), "{plan}");
+    }
+
+    /// What every open reads for what it may have to take out is found
+    /// through indexes, without statistics (as every live record is) and
+    /// with them: never every thread, nor every revision, whatever the
+    /// record holds.
+    #[test]
+    fn an_open_with_nothing_to_take_out_reads_no_thread() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&conn).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        for n in 0..400 {
+            let thread = format!("thr_{n:04}");
+            let body = json!({ "title": format!("Desk {n}"), "named_by": "auto", "origin": { "kind": "member" }, "queued": [] });
+            tx.execute("INSERT INTO r_thread (id, rev, created_rev, body, state) VALUES (?1, ?2, ?2, ?3, 'warm')", params![thread, n, body.to_string()]).unwrap();
+            tx.execute(
+                "INSERT INTO thread_registry_history (thread_id, seq, at, title, short_desc, by_json, reason) VALUES (?1, 1, ?2, 'Desk', 'A desk', ?3, 'initial')",
+                params![thread, n, json!(Actor::Hub).to_string()],
+            )
+            .unwrap();
+            for by in [TITLE_COMMAND, MODEL_TITLE_COMMAND] {
+                tx.execute(
+                    "INSERT INTO events (rev, at, actor, cause, kind, row_kind, row_id, detail) VALUES (?1, ?1, '{}', ?2, ?3, 'thread', ?4, '{\"title\":\"Desk\"}')",
+                    params![n, format!("{by}{thread}"), EventKind::ThreadRenamed.as_str(), thread],
+                )
+                .unwrap();
+            }
+            tx.execute("INSERT INTO r_ask (id, rev, created_rev, body, item) VALUES (?1, ?2, ?2, '{}', ?3)", params![format!("ask_{n:04}"), n, format!("itm_{n:04}")]).unwrap();
+        }
+        tx.commit().unwrap();
+        assert!(quoting_threads(&conn).unwrap().is_empty());
+        for when in ["without statistics", "with them"] {
+            let plans = quoting_reads().map(|sql| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                stmt.query_map([], |r| r.get::<_, String>(3)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+            });
+            let [history, titles, named, workers] = &plans;
+            // An index that holds none but what may quote: walked whole.
+            assert!(history.len() == 1 && history[0].contains("INDEX idx_treg_hist_told"), "{when}: {history:?}");
+            assert!(titles.len() == 1 && titles[0].starts_with("SEARCH r_thread USING") && titles[0].contains("INDEX r_thread_j11 (<expr>=?)"), "{when}: {titles:?}");
+            assert!(named.len() == 1 && named[0].starts_with("SEARCH events USING INDEX events_cause (cause>? AND cause<?)"), "{when}: {named:?}");
+            for step in ["SEARCH t USING INDEX r_thread_j0 (<expr>=?)", "SEARCH e USING INDEX events_cause (cause=?)"] {
+                assert!(workers.iter().any(|s| s.starts_with(step)), "{when}: {step}: {workers:?}");
+            }
+            for step in plans.iter().flatten().filter(|step| step.starts_with("SCAN ")) {
+                assert!(["INDEX idx_treg_hist_told", "INDEX r_ask_i1", "SCAN i"].iter().any(|own| step.contains(own)), "{when}: {step}");
+            }
+            conn.execute_batch("ANALYZE").unwrap();
+        }
+    }
+
+    /// The indexes of what may quote the hub hold every head it tells a
+    /// thread under, as its own code writes them: one changed there alone
+    /// would never be looked for.
+    #[test]
+    fn each_head_the_hub_tells_under_is_found_on_open() {
+        use crate::hub::{APPROVED_HEAD, CHANGE_NOT_MADE, JOB_NOT_STARTED, TOLD_HEAD};
+        let hub = json!(Actor::Hub).to_string();
+        let own = json!(Actor::Thread { thread: id(9) }).to_string();
+        let within = format!("Go. {APPROVED_HEAD} - Ship it");
+        let put = |conn: &Connection, seq: i64, title: &str, desc: &str, by: &str| {
+            conn.execute(
+                "INSERT INTO thread_registry_history (thread_id, seq, at, title, short_desc, by_json, reason) VALUES ('thr_a', ?1, 0, ?2, ?3, ?4, 'initial')",
+                params![seq, title, desc, by],
+            )
+            .unwrap();
+        };
+        let row = |conn: &Connection, title: &str, named_by: NamedBy| {
+            let body = json!({ "title": title, "named_by": named_by }).to_string();
+            conn.execute("INSERT INTO r_thread (id, rev, created_rev, body) VALUES ('thr_a', 1, 1, ?1)", [body]).unwrap();
+        };
+        let found = |fill: &dyn Fn(&Connection)| {
+            let conn = Connection::open_in_memory().unwrap();
+            crate::schema::create(&conn).unwrap();
+            fill(&conn);
+            !quoting_threads(&conn).unwrap().is_empty()
+        };
+        for desc in [TOLD_HEAD, JOB_NOT_STARTED[0], CHANGE_NOT_MADE[0], &within] {
+            assert!(found(&|conn| put(conn, 1, "Desk", desc, &hub)), "{desc}");
+            assert!(!found(&|conn| put(conn, 1, "Desk", desc, &own)), "{desc}: a thread's own");
+            assert!(!found(&|conn| put(conn, 2, "Desk", desc, &hub)), "{desc}: no first revision");
+        }
+        assert!(found(&|conn| put(conn, 2, TOLD_HEAD, "A desk", &hub)));
+        for (named_by, may) in [(NamedBy::Auto, true), (NamedBy::Hive, true), (NamedBy::Member, false)] {
+            assert_eq!(found(&|conn| row(conn, TOLD_HEAD, named_by)), may, "{named_by:?}");
+        }
+        assert!(found(&|conn| {
+            conn.execute("INSERT INTO r_thread (id, rev, created_rev, body) VALUES ('thr_a', 1, 1, ?1)", [json!({ "title": TOLD_HEAD }).to_string()]).unwrap();
+        }), "named by no one");
+        assert!(!found(&|conn| row(conn, "Desk", NamedBy::Auto)));
     }
 
     #[test]

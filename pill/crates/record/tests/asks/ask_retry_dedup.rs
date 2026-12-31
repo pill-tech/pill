@@ -501,7 +501,7 @@ fn heavy_provider(w: &mut World) {
 }
 
 fn in_sandbox(thread: &ThreadId, command: &str, sandbox: JobSandbox) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 fn started(applied: &Applied) -> String {
@@ -615,7 +615,7 @@ fn a_job_that_ended_or_differs_is_started_anew() {
     let by_member = new_job(&mut w, member.clone(), start(&t), &late);
     new_job(&mut w, member.clone(), start(&t), &by_member);
     // A chosen id.
-    let chosen = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: Some("job_01JD0000000000000000000001".parse().unwrap()), thread: t.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None });
+    let chosen = Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: Some("job_01JD0000000000000000000001".parse().unwrap()), thread: t.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false });
     assert_eq!(new_job(&mut w, member.clone(), chosen, &late), "job_01JD0000000000000000000001");
 }
 

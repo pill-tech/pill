@@ -519,7 +519,7 @@ fn a_full_checkout_with_its_own_head_is_bridged_thin_and_never_made_shallow() {
     let lone_checked = check(&git, &lone, &b1);
     assert!(!lone_checked.is_shallow && lone_checked.known_commits.is_empty(), "{lone_checked:?}");
     let why = git.build_bridge(&cache, &b1, &lone_checked, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &tmp.at("q.pack")).unwrap_err();
-    assert!(why.contains("git fetch origin"), "{why}");
+    assert!(why.contains("git fetch origin") && !why.contains("branch_fetch"), "{why}");
     assert!(!lone.join(".git/shallow").exists());
 }
 
@@ -587,15 +587,150 @@ fn a_full_checkouts_meeting_point_comes_first_and_each_is_told_how_to_catch_up()
     let cache = tmp.at("cache.git");
     git.sync_cache(&cache, &local(&bare)).unwrap();
     let why = git.build_bridge(&cache, &b1, &checked, 0, GIT_HANDOFF_BRIDGE_MOST, &tmp.at("p.pack")).unwrap_err();
-    assert!(why.contains("git fetch origin"), "{why}");
-    // A shallow one, to start from a newer checkout.
+    assert!(why.contains("git fetch origin") && !why.contains("branch_fetch"), "{why}");
+    // A shallow one, to unshallow or start from a newer checkout.
     commit_file(&dev, "lib.txt", "B2\n", "B2");
     sh(&dev, &["push", "-q", "origin", "main"]);
     git.sync_cache(&cache, &local(&bare)).unwrap();
     let late = sandbox(&tmp, "late", &bare);
     let checked = check(&git, &late, &b0);
     let why = git.build_bridge(&cache, &b0, &checked, 0, GIT_HANDOFF_BRIDGE_MOST, &tmp.at("q.pack")).unwrap_err();
-    assert!(why.contains("newer checkout"), "{why}");
+    assert!(why.contains("git_fetch with unshallow: true") && why.contains("newer checkout"), "{why}");
+}
+
+/// Adds `n` commits on top of origin's `main` in the bare repository itself,
+/// in one git run: its new tip.
+fn grow_main(bare: &Path, n: usize) -> String {
+    let from = sh(bare, &["rev-parse", "refs/heads/main"]);
+    let at: u64 = sh(bare, &["log", "-1", "--format=%ct", "refs/heads/main"]).parse().unwrap();
+    let mut stream = String::new();
+    for i in 1..=n {
+        let (said, body) = (format!("G{i}"), format!("{i}\n"));
+        stream += &format!("commit refs/heads/main\ncommitter Pill Test <test@pill.invalid> {} +0000\ndata {}\n{said}\n", at + i as u64, said.len());
+        if i == 1 {
+            stream += &format!("from {from}\n");
+        }
+        stream += &format!("M 100644 inline grown.txt\ndata {}\n{body}\n", body.len());
+    }
+    let stream_at = bare.with_extension("stream");
+    std::fs::write(&stream_at, stream).unwrap();
+    let out = Command::new("git").args(NO_UPKEEP).args(["fast-import", "--quiet"]).current_dir(bare).stdin(std::fs::File::open(&stream_at).unwrap()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    sh(bare, &["rev-parse", "refs/heads/main"])
+}
+
+/// A full checkout further behind a handoff's base than a shallow one is
+/// ever bridged: refused past the most it is given, saying what it can do;
+/// within it, bridged whole, left full, its history joined.
+#[test]
+fn a_full_checkout_is_bridged_past_what_a_shallow_one_is() {
+    let tmp = Dir::new("full-far");
+    let git = Git::default();
+    let (bare, _dev, b0) = origin(&tmp);
+    let full = full_clone(&tmp, "full", &bare);
+    let mine = commit_file(&full, "mine.txt", "mine\n", "local, never pushed");
+    let behind = BRIDGE_COMMITS_MOST + 5;
+    let tip = grow_main(&bare, behind);
+    let a = sandbox(&tmp, "a", &bare);
+    sh(&a, &["checkout", "-q", "-b", "feat/far"]);
+    let c1 = commit_file(&a, "far.txt", "far\n", "C1");
+    let bundle = tmp.at("far.bundle");
+    let info = export(&git, &a, None, &bundle);
+    assert_eq!(info.base_commit, tip);
+    let cache = tmp.at("cache.git");
+
+    let why = fetch_within(&git, &tmp, &cache, &bare, &full, &info, &bundle, BRIDGE_COMMITS_MOST).unwrap_err();
+    assert!(why.contains(&format!("more than {BRIDGE_COMMITS_MOST} commits from the handoff's base")), "{why}");
+    assert!(why.contains("git fetch origin") && why.contains("origin credentials") && !why.contains("branch_fetch"), "{why}");
+    assert!(sh(&full, &["for-each-ref", "refs/pill/"]).is_empty(), "nothing applied");
+
+    // Exactly as many as it may, then.
+    let (got, plan) = fetch_within(&git, &tmp, &cache, &bare, &full, &info, &bundle, behind).unwrap();
+    let plan = plan.unwrap();
+    assert!(got.bridged);
+    assert_eq!(plan.commits, behind, "{plan:?}");
+    assert!(plan.new_shallow_roots.is_empty() && plan.drop_shallow_roots.is_empty(), "{plan:?}");
+    assert_eq!(sh(&full, &["rev-parse", "--is-shallow-repository"]), "false");
+    assert!(!full.join(".git/shallow").exists());
+    assert_eq!(sh(&full, &["rev-parse", "refs/pill/handoffs/feat/far"]), c1);
+    assert_eq!(sh(&full, &["merge-base", &mine, &c1]), b0);
+    assert!(fsck_full(&full));
+}
+
+/// What `git_fetch` landed on its own refs is known to be shared with
+/// origin, so the next bridge carries only what came after it; never a
+/// handoff's own ref, and neither those nor origin's branches crowd the
+/// other out, however many there are.
+#[test]
+fn what_git_fetch_landed_is_known_and_bridged_from() {
+    let tmp = Dir::new("known-fetched");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let full = full_clone(&tmp, "full", &bare);
+    let mine = commit_file(&full, "mine.txt", "mine\n", "local, never pushed");
+    let push = |n: usize| {
+        let sha = commit_file(&dev, "lib.txt", &format!("C{n}\n"), &format!("C{n}"));
+        sh(&dev, &["push", "-q", "origin", "main"]);
+        sha
+    };
+    // origin/main (and origin/HEAD) at C1, a commit landed at C3, and a
+    // branch served from the hub's cache at C4; origin itself at C6.
+    let c1 = push(1);
+    sh(&full, &["fetch", "-q", "origin"]);
+    push(2);
+    let c3 = push(3);
+    let land = |onto: String| sh(&full, &["fetch", "-q", &file_url(&bare), &format!("main:{onto}")]);
+    land(format!("refs/pill/handoffs/commits/{}", &c3[..12]));
+    let c4 = push(4);
+    land("refs/pill/handoffs/origin/main".to_owned());
+    push(5);
+    let c6 = push(6);
+    // A handoff fetched, never on origin, and a tag's own object.
+    sh(&full, &["update-ref", "refs/pill/handoffs/feat/own", &mine]);
+    sh(&full, &["tag", "-a", "-m", "t", "noted", &b0]);
+    let tag = sh(&full, &["rev-parse", "refs/tags/noted"]);
+    sh(&full, &["update-ref", "refs/pill/handoffs/commits/noted", &tag]);
+    // More branches of origin's than are named, each newer than those.
+    let later = |n: u64| {
+        let date = format!("@{} +0000", 4_000_000_000 + n);
+        let out = Command::new("git")
+            .args(["-c", "user.name=Pill Test", "-c", "user.email=test@pill.invalid", "commit-tree", "-p", &b0, "-m", &format!("side {n}"), &format!("{b0}^{{tree}}")])
+            .current_dir(&full)
+            .env("GIT_COMMITTER_DATE", date)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let branches: Vec<String> = (0..40).map(later).collect();
+    for (n, sha) in branches.iter().enumerate() {
+        sh(&full, &["update-ref", &format!("refs/remotes/origin/a{n:02}"), sha]);
+    }
+
+    let checked = check(&git, &full, &c6);
+    let known = &checked.known_commits;
+    assert_eq!((known.len(), &known[0]), (pill_git_handoff::KNOWN_COMMITS_MOST, &b0), "where HEAD meets origin, first: {known:?}");
+    for (what, sha) in [("origin/HEAD's", &c1), ("the commit landed", &c3), ("the branch landed", &c4)] {
+        assert!(known.contains(sha), "{what}: {known:?}");
+    }
+    assert!(!known.contains(&mine) && !known.contains(&tag), "{known:?}");
+    // Two commits past C4, where six are past HEAD.
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    let cut = |checked: &BaseCheck| git.build_bridge_for(&cache, std::slice::from_ref(&c6), Some(&c6), checked, 2, GIT_HANDOFF_BRIDGE_MOST, &tmp.at(&unique_name("known-")));
+    assert_eq!(cut(&checked).unwrap().commits, 2);
+    assert!(cut(&BaseCheck { known_commits: vec![b0.clone(), c1.clone()], ..checked.clone() }).unwrap_err().contains("more than 2 commits"));
+
+    // As many landed commits, newer still: origin's own are not left out.
+    for n in 40..80 {
+        let sha = later(n);
+        sh(&full, &["update-ref", &format!("refs/pill/handoffs/commits/{}", &sha[..12]), &sha]);
+    }
+    let known = check(&git, &full, &c6).known_commits;
+    assert_eq!((known.len(), &known[0]), (pill_git_handoff::KNOWN_COMMITS_MOST, &b0), "{known:?}");
+    assert!(known.contains(&c1), "{known:?}");
+    let of_origin = known.iter().filter(|sha| branches.contains(sha)).count();
+    assert!((14..=16).contains(&of_origin), "half each: {of_origin} of {known:?}");
 }
 
 /// Wave J: a depth-1 sandbox holds the handoff's base (its shallow root),

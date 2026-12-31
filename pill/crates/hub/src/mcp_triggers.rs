@@ -48,7 +48,7 @@ use tokio::time::Instant;
 
 use crate::clock::Clock;
 use crate::integrations::hub_trigger_host;
-use crate::mcp_proxy::{kept_tools, remote_policy, take_page, McpHub, RemotePlan, Renewal, HYDRATE_PAGES_MOST, SIGNED_OUT};
+use crate::mcp_proxy::{remote_policy, take_page, McpHub, RemotePlan, Renewal, HYDRATE_PAGES_MOST, SIGNED_OUT};
 use crate::remote_mcp::{failure, McpEra, McpMessage, McpPosted, PostFailure, RemoteMcpTokens, SharedTransport, VersionsNamed};
 use crate::routines::Msg;
 
@@ -556,7 +556,7 @@ impl HostedSession {
         if cursor.is_some() || full {
             return Err(failed(TOO_MANY_TOOLS));
         }
-        let tools = kept_tools(None, given);
+        let tools = given;
         crate::remote_mcp::authorize_tool_call(&call.tool_name, &tools, &remote_policy(&self.plan, self.tokens.as_ref()).speaking(self.era)).map_err(failed)?;
         check_polled_tool(call, &tools).map_err(failed)?;
         self.tool = tools.iter().filter(|tool| tool.get("name").and_then(Value::as_str) == Some(call.tool_name.as_str())).cloned().collect();
@@ -702,8 +702,9 @@ mod tests {
         /// The `nextCursor` its list of tools ends with.
         next: Mutex<Value>,
         /// How many pages its list has: `tools`, then the rest with nothing
-        /// new.
+        /// new, each described in `wordy` bytes.
         pages: std::sync::atomic::AtomicU64,
+        wordy: std::sync::atomic::AtomicUsize,
     }
 
     fn answer(status: u16, headers: &[(&str, &str)], body: Value) -> HttpResponse {
@@ -725,7 +726,7 @@ mod tests {
     impl Server {
         fn new(tool: impl Fn(u32) -> HttpResponse + Send + Sync + 'static) -> Arc<Server> {
             let tools = json!([{ "name": "monitor", "annotations": { "readOnlyHint": true } }, { "name": "create_monitor" }]);
-            Arc::new(Server { tools: Mutex::new(tools), next: Mutex::default(), tool: Mutex::new(Box::new(tool)), calls: Default::default(), seen: Mutex::default(), takes: Mutex::default(), hangs: AtomicBool::new(false), pages: std::sync::atomic::AtomicU64::new(1) })
+            Arc::new(Server { tools: Mutex::new(tools), next: Mutex::default(), tool: Mutex::new(Box::new(tool)), calls: Default::default(), seen: Mutex::default(), takes: Mutex::default(), hangs: AtomicBool::new(false), pages: std::sync::atomic::AtomicU64::new(1), wordy: Default::default() })
         }
 
         fn methods(&self) -> Vec<String> {
@@ -759,7 +760,7 @@ mod tests {
                 "initialize" => answer(200, &[("mcp-session-id", "s-1")], json!({ "jsonrpc": "2.0", "id": null, "result": { "protocolVersion": "2025-06-18", "capabilities": {} } })),
                 "tools/list" => {
                     let page = body["params"]["cursor"].as_u64().unwrap_or(0);
-                    let tools = if page == 0 { self.tools.lock().unwrap().clone() } else { json!([{ "name": format!("t{page}") }]) };
+                    let tools = if page == 0 { self.tools.lock().unwrap().clone() } else { json!([{ "name": format!("t{page}"), "description": "x".repeat(self.wordy.load(Ordering::SeqCst)) }]) };
                     let next = if page + 1 < self.pages.load(Ordering::SeqCst) { json!(page + 1) } else { self.next.lock().unwrap().clone() };
                     ok(json!({ "tools": tools, "nextCursor": next }))
                 }
@@ -1075,10 +1076,15 @@ mod tests {
         let monitor = json!({ "name": "monitor", "annotations": { "readOnlyHint": true } });
         let most = HYDRATE_PAGES_MOST as u64;
         let many: Vec<Value> = std::iter::once(monitor.clone()).chain((0..crate::mcp_proxy::TOOLS_KEPT_MOST).map(|n| json!({ "name": format!("u{n}") }))).collect();
-        let long = vec![monitor.clone(), json!({ "name": "long", "description": "x".repeat(crate::mcp_proxy::TOOLS_CACHE_BYTES_MOST) })];
-        for (what, pages, tools, polled) in [("pages", most + 1, vec![monitor.clone()], false), ("tools", 1, many, false), ("bytes", 1, long, false), ("whole", most, vec![monitor], true)] {
+        // Each page is within what a poll reads of one answer: two are within
+        // the bytes kept, three past them.
+        const WORDY: usize = 3 * 1024 * 1024;
+        const { assert!(WORDY < EXEC_OUTPUT_MOST - 1024 && 2 * WORDY < crate::mcp_proxy::TOOLS_CACHE_BYTES_MOST - 1024 && 3 * WORDY > crate::mcp_proxy::TOOLS_CACHE_BYTES_MOST) };
+        let long = vec![monitor.clone(), json!({ "name": "long", "description": "x".repeat(WORDY) })];
+        for (what, pages, wordy, tools, polled) in [("pages", most + 1, 0, vec![monitor.clone()], false), ("tools", 1, 0, many, false), ("bytes", 3, WORDY, long.clone(), false), ("long", 2, WORDY, long, true), ("whole", most, 0, vec![monitor], true)] {
             let server = Server::new(|_| ok(record("up")));
             server.pages.store(pages, Ordering::SeqCst);
+            server.wordy.store(wordy, Ordering::SeqCst);
             *server.tools.lock().unwrap() = json!(tools);
             let mut b = bench(&format!("cut-{what}"), &server).await;
             b.triggers.sync(vec![spec(RTN)]).await;

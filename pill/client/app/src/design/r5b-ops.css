@@ -166,12 +166,16 @@ html[data-u-at="phone"] .us-row-v>.sbx-parts.sbx-aside{flex-direction:column;ali
 html[data-u-at="phone"] .sbx-aside>.sbx-part~.sbx-part{font:var(--u-t-small)}
 /* A provider's line on the Providers page: its parts, then its max job size and GPUs as chips, each a quiet label
    before its value with a gap between (no character, as the parts). */
-.sbx-line{display:inline-flex;flex-wrap:wrap;align-items:center;column-gap:14px;row-gap:4px;max-width:100%;vertical-align:baseline}
+.sbx-line{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px 8px;max-width:100%;vertical-align:baseline}
 /* Its chips together, so on the phone they always stand under its status, never beside it on one row and below on the next. */
-.sbx-chips{display:inline-flex;flex-wrap:wrap;gap:4px 14px;max-width:100%}
+.sbx-chips{display:inline-flex;flex-wrap:wrap;gap:6px 8px;max-width:100%}
 html[data-u-at="phone"] .sbx-line:has(>.sbx-chips){flex-direction:column;align-items:flex-start}
+/* Chips alone stand under the name of their row: as far from it as Advanced's. */
+.us-row-s .sbx-line:has(>.sbx-chip:first-child,>.sbx-chips:first-child){margin-top:6px}
 .u-chip.sbx-chip{gap:6px;color:var(--u-text);font-variant-numeric:tabular-nums}
 .sbx-chip>.sbx-chip-k{color:var(--u-text-2)}
+/* A chip that is its label alone says it in the text's own tone. */
+.sbx-chip>.sbx-chip-k:last-child{color:inherit}
 /* ---------- Providers in order (settings/SandboxOrder.tsx) ----------
    A grip before each row, beside its press and never inside it: the grip alone takes a touch (`touch-action`), so the
    page scrolls under a finger anywhere else. The names stand past one leading column (`--sbx-col`), as Machines' do past
@@ -219,7 +223,7 @@ html[data-u-at="phone"] .us-page .sbxs>.us-rows+.us-rows{margin-top:8px}
 .sbxcap-adv .sbxcap-c{transition:scale .16s ease}
 /* Turned over in place: a half turn would carry the few px a row's chevron is set out by to its other side. */
 .sbxcap-adv>[aria-expanded="true"] .sbxcap-c{scale:1 -1}
-.sbxcap-adv .us-row-s.sbx-line{margin-top:6px;column-gap:8px}
+.sbxcap-adv .us-row-s.sbx-line{margin-top:6px}
 .us-page .us-rows .us-rows.us-rows.sbxcap-in{padding:0 0 0 16px;border-radius:0;background:none}
 /* While sandboxes are unlimited each kind has its switch, and its number under it: the two pairs stand apart. */
 .sbxcap-in.sbxcap-pair+.sbxcap-pair{margin-top:12px}

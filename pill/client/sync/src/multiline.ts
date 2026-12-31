@@ -41,6 +41,12 @@
 // longer alone: ways that cannot be reached from there would only take up the
 // link beside it.
 //
+// A way through a relay dialled first in its race may say the line's hello
+// inside the end-to-end one (`early`): sealed to the hub's key, it is read by
+// that hub or by nobody, so nothing goes to a way that is not proved. Only the
+// first, given a start on the others: a hello said down every way would have
+// the hub begin a catch-up on each. A way tried in the background says none.
+//
 // While the line is up on a way that is not the best, and the page is shown,
 // the better ways are tried now and then in the background. One that answers
 // several times in a row (once the line has stayed a while where it is, and
@@ -49,9 +55,10 @@
 // offline. Choosing a way moves the line the same way.
 
 import { authOf, setAuth } from "./deviceAuth.js";
+import type { Welcome } from "./frames.js";
 import type { Line, LineState } from "./line.js";
-import { RELAY_DIAL_MOST, E2E_KEY_MISMATCH, e2eSocket, relaySocket } from "./relay.js";
-import type { Activity, RelayTarget } from "./relay.js";
+import { RELAY_DIAL_MOST, E2E_KEY_MISMATCH, e2eSocket, hubGaveEarlyKey, relayHint, relaySocket, rememberRelayHint, watchRelayHints } from "./relay.js";
+import type { Activity, RelayLine, RelayTarget } from "./relay.js";
 import { ROUTE_ORDER, SLOW_ROUTE_RTT, e2eUrlOf, feedOf, isE2eKey, isHubKey, kindOfFeed, mixedContentBlocked, needsE2e, pageIsSecure, pillJsonOf, relayRoute, routeRank, sortRoutes, wayOf } from "./routes.js";
 import type { LastRoute, Route, RouteKind, RouteState, RouteStatus } from "./routes.js";
 
@@ -69,7 +76,9 @@ export interface MultiLineOptions {
   /** The WebSocket for direct ways: the global one by default. */
   socket?: typeof WebSocket;
   /** The WebSocket for a way through a relay: `relaySocket` by default. */
-  relaySocket?: (target: RelayTarget) => typeof WebSocket;
+  relaySocket?: (target: RelayTarget, options?: undefined, line?: RelayLine) => typeof WebSocket;
+  /** The line's first frames, for a relay way to say in its end-to-end hello (`RelayLine.early`). */
+  early?: () => readonly Uint8Array[] | null;
   /** The WebSocket for an end-to-end way straight to the hub, given its Ed25519 key: `e2eSocket` by default. */
   e2eSocket?: (hubKey: string) => typeof WebSocket;
   /**
@@ -224,6 +233,16 @@ class RaceSocket {
   /** The most data one sealed frame carries on the way this line won (`RelaySocket.fragment`); 0 when not sealed. */
   get fragment(): number {
     return (this.ws as { fragment?: number } | null)?.fragment ?? 0;
+  }
+
+  /** The hub's Ed25519 key, where the way proved it end to end (`RelaySocket.provenKey`). */
+  get provenKey(): string | null {
+    return (this.ws as { provenKey?: string | null } | null)?.provenKey ?? null;
+  }
+
+  /** The line's first frames went in the way's end-to-end hello (`RelaySocket.saidEarly`). */
+  get saidEarly(): readonly Uint8Array[] | null {
+    return (this.ws as { saidEarly?: readonly Uint8Array[] | null } | null)?.saidEarly ?? null;
   }
   private race: Race | null = null;
   private ended = false;
@@ -387,6 +406,7 @@ export class MultiLine {
   private fastArmed: boolean;
   /** The line is on a slow link through a relay (`setSlow`). */
   private slow = false;
+  private readonly unwatchHints: () => void;
 
   constructor(opts: MultiLineOptions) {
     this.opts = opts;
@@ -397,6 +417,20 @@ export class MultiLine {
     this.last = opts.lastRoute ?? null;
     this.fastArmed = this.last !== null;
     this.setRoutes(opts.routes ?? [], false);
+    this.unwatchHints = watchRelayHints((target) => this.sawHint(target));
+  }
+
+  /** A hub that proved `proven` on the line gave the key to say the next hello to: good for every relay way to that hub. */
+  gaveEarlyKey(proven: string, said: Welcome["relay_early_key"]): void {
+    for (const r of this.list) if (r.relay?.hubKey === proven) hubGaveEarlyKey(r.relay, said);
+  }
+
+  /** More is known of a relay's way: kept with it, when it is the way that answered last. */
+  private sawHint(target: RelayTarget): void {
+    const { last, active } = this;
+    if (!last || !active?.relay || active.id !== last.id || active.relay.hubKey !== target.hubKey || active.relay.relayUrl !== target.relayUrl) return;
+    this.last = this.answered(active);
+    this.opts.won?.(this.last);
   }
 
   /** The way that answered last, read from the device after this was made: the next race dials it first. */
@@ -830,8 +864,11 @@ export class MultiLine {
   }
 
   /** The WebSocket a way is dialled with, and the address it is made with. */
-  private socketFor(route: Route): { Socket: typeof WebSocket; url: string } {
-    if (route.kind === "relay" && route.relay) return { Socket: (this.opts.relaySocket ?? relaySocket)(route.relay), url: route.url };
+  private socketFor(route: Route, first: boolean): { Socket: typeof WebSocket; url: string } {
+    if (route.kind === "relay" && route.relay) {
+      const line: RelayLine = first && this.opts.early ? { early: this.opts.early } : {};
+      return { Socket: (this.opts.relaySocket ?? relaySocket)(route.relay, undefined, line), url: route.url };
+    }
     if (needsE2e(route)) return { Socket: (this.opts.e2eSocket ?? e2eSocket)(this.e2e!), url: e2eUrlOf(route.url) };
     return { Socket: this.opts.socket ?? WebSocket, url: route.url };
   }
@@ -839,9 +876,10 @@ export class MultiLine {
   /**
    * Dials one way: checked, then opened; `together`, opened while it is checked (the way that answered last). Either
    * way it resolves only once both are done, with it open, so nothing goes down a way before it proves the hub; a
-   * socket opened for a way whose check fails is closed unused. `aborted` stops it between steps.
+   * socket opened for a way whose check fails is closed unused. `aborted` stops it between steps. `first`: the first of
+   * a race for the line, which may say the line's hello early.
    */
-  private async attempt(route: Route, sockets: Set<WebSocket>, aborted: () => boolean, most?: number, signal?: AbortSignal, together = false): Promise<WebSocket> {
+  private async attempt(route: Route, sockets: Set<WebSocket>, aborted: () => boolean, most?: number, signal?: AbortSignal, together = false, first = false): Promise<WebSocket> {
     const t0 = this.now();
     this.set(route, "trying");
     const refuse = (verdict: Verdict & { ok: false }): Error => {
@@ -851,7 +889,7 @@ export class MultiLine {
     };
     let ws: WebSocket;
     if (together) {
-      const opening = this.open(route, sockets, aborted, most);
+      const opening = this.open(route, sockets, aborted, most, first);
       const checked = this.verify(route, signal).then((verdict) => {
         if (verdict.ok || aborted()) return;
         // Not the hub (or not known to be): the socket, open or opening, is closed with nothing sent down it.
@@ -869,7 +907,7 @@ export class MultiLine {
       const verdict = await this.verify(route, signal);
       if (aborted()) throw new Error("not needed");
       if (!verdict.ok) throw refuse(verdict);
-      ws = await this.open(route, sockets, aborted, most);
+      ws = await this.open(route, sockets, aborted, most, first);
     }
     // Only now that the way proved the hub: a proof, or an access token, is the device's word.
     const settling = aborted() ? null : this.opts.authorise?.(ws, route.kind === "relay" ? null : route.url);
@@ -891,9 +929,9 @@ export class MultiLine {
     return ws;
   }
 
-  /** Opens a way's socket. Resolves with it open; nothing is sent down it here. */
-  private open(route: Route, sockets: Set<WebSocket>, aborted: () => boolean, most?: number): Promise<WebSocket> {
-    const { Socket, url } = this.socketFor(route);
+  /** Opens a way's socket. Resolves with it open; nothing is sent down it here, but what the `first` says early. */
+  private open(route: Route, sockets: Set<WebSocket>, aborted: () => boolean, most?: number, first = false): Promise<WebSocket> {
+    const { Socket, url } = this.socketFor(route, first);
     const within = most ?? (route.kind === "relay" ? RELAY_DIAL_MOST : this.opts.dialMost ?? 10_000);
     return new Promise<WebSocket>((resolve, reject) => {
       let ws: WebSocket;
@@ -957,6 +995,9 @@ export class MultiLine {
   /** Races the ways best first, each `stagger` after the one before or at once when one fails; the first open wins. */
   race(): Race {
     const list = this.candidates();
+    // What the device kept of the relay the line was last on.
+    const kept = this.last?.relay && list.find((r) => r.id === this.last!.id)?.relay;
+    if (kept) rememberRelayHint(kept, this.last!.relay);
     // The way that answered last goes first, alone for `fastWait`, opened while it is checked.
     const fast = this.fastRoute(list);
     if (fast) {
@@ -999,7 +1040,7 @@ export class MultiLine {
       tried.push(route);
       running++;
       const isFast = fast === route;
-      this.attempt(route, sockets, () => finished, undefined, checks.signal, isFast).then(
+      this.attempt(route, sockets, () => finished, undefined, checks.signal, isFast, tried.length === 1).then(
         (ws) => {
           running--;
           if (finished) {
@@ -1049,7 +1090,8 @@ export class MultiLine {
   /** `route` as the way that answered last. The same way as before is as slow as it was until measured again. */
   private answered(route: Route): LastRoute {
     const rtt = this.last?.id === route.id && this.last.url === route.url ? this.last.rttMs : undefined;
-    return { id: route.id, kind: route.kind, url: route.url, hubKey: this.key, at: Date.now(), ...(rtt !== undefined ? { rttMs: rtt } : {}) };
+    const hint = route.relay ? relayHint(route.relay) : null;
+    return { id: route.id, kind: route.kind, url: route.url, hubKey: this.key, at: Date.now(), ...(rtt !== undefined ? { rttMs: rtt } : {}), ...(hint ? { relay: hint } : {}) };
   }
 
   /** A socket of the line's closed: `dropped` when its way went away, not when the line closed or left it, nor when the hub is updating. */
@@ -1223,6 +1265,7 @@ export class MultiLine {
   stop(): void {
     this.stopped = true;
     this.stopUpgrades();
+    this.unwatchHints();
   }
 }
 

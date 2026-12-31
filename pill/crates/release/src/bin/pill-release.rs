@@ -147,7 +147,7 @@
 //! does the signing, on the YubiKey, and asks for the touch and the PIN.
 //! That `ssh-keygen` is `PILL_SSH_KEYGEN`, else on macOS Homebrew's
 //! (`/opt/homebrew/bin`, then `/usr/local/bin`: Apple's has no FIDO2), else
-//! the one on `PATH` ([`pill_release::keygen`]).
+//! the one in the absolute folders on `PATH` ([`pill_release::keygen`]).
 //! `--test-key` signs with one of the published test keys, for the tests
 //! and the e2e alone; `publish` refuses anything signed under a test root.
 
@@ -326,7 +326,7 @@ fn sign_file(args: &Args, file: &Path, namespace: &str, channel: &str) -> Result
     let needed = if redpill { "--key (the Redpill signing key's file) or --test-key is needed" } else { "--key (the YubiKey's key handle) or --test-key is needed" };
     let key = args.one("key").ok_or(needed)?;
     let _ = std::fs::remove_file(&sig_path);
-    let program = keygen::ssh_keygen();
+    let program = keygen::ssh_keygen()?;
     if redpill {
         eprintln!("pill-release: signing with {} and the Redpill signing key", program.display());
     } else {
@@ -339,9 +339,8 @@ fn sign_file(args: &Args, file: &Path, namespace: &str, channel: &str) -> Result
         Err(err) => Some(format!("{}: {err}", program.display())),
     };
     if let Some(failed) = failed {
-        let path = std::env::var_os("PATH");
         // The hint is of FIDO2 (YubiKeys), nothing a Redpill key needs.
-        let hint = if redpill { None } else { keygen::failure_hint(&program, cfg!(target_os = "macos"), path.as_deref(), Path::is_file) };
+        let hint = if redpill { None } else { keygen::failure_hint(&program, cfg!(target_os = "macos")) };
         return Err(match hint {
             Some(hint) => format!("{failed}: {hint}"),
             None => failed,

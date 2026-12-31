@@ -11,6 +11,7 @@ import { isPopoutWindow } from "./shell/popoutDesktop";
 import { isMobileViewport } from "./thread/deskState";
 import { parentOf as folderOf } from "./files/paths";
 import { entryShown } from "./shell/historyEntry";
+import { overviewOffered } from "./project/overviewOffered";
 import { classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir } from "./shell/spatialTransition";
 
 export type Screen = { kind: "thread"; id: string; lineage?: boolean; run?: string } | { kind: "needs"; home?: true; ask?: string; notice?: string; history?: boolean } | { kind: "deliverable"; id: string; rev?: string; compare?: string; view?: "compare"; note?: string; page?: boolean } | { kind: "runs"; id?: string } | { kind: "queue" } | { kind: "files"; node?: string; path?: string; view?: "expanded" | "compare"; note?: string } | { kind: "terminal"; node?: string; session?: string; cwd?: string } | { kind: "board"; channel?: string; post?: string } | { kind: "wiki"; slug?: string; folder?: string; contact?: string } | { kind: "settings"; part?: string } | { kind: "settings-page"; area?: SettingsArea; path?: string[]; unknown?: boolean } | { kind: "roles"; role?: string } | { kind: "agent-discussions" } | { kind: "deliverables" } | { kind: "views" } | { kind: "view"; slug: string; params?: Record<string, string> } | { kind: "usage"; range?: string } | { kind: "outcome"; id: string; item?: string } | { kind: "new" } | { kind: "chat"; channel: string; contact: string } | { kind: "assistant"; tab?: AssistantTab; sel?: string; add?: boolean; plugins?: AssistantPlugins } | { kind: "onboarding"; step: OnboardingStep; beat?: number } | { kind: "in-app" } | { kind: "overview" } | { kind: "none" };
@@ -935,7 +936,7 @@ export function taskRefPlace(project: string | null | undefined, itemId: string,
  * The screen above this one, for a Back with no screen behind it in this session (an address opened from outside, a
  * notification, a reload): a Settings page its area, an area the list of areas; an ask or a notice its Inbox, a
  * project's Inbox the project; a routine its list; a thread's run or lineage the thread, a thread its project; a task
- * its outcome, an outcome its project; a board post its channel, a channel the board, the board its project; a wiki
+ * its outcome, an outcome its project (on a phone the Overview that lists it, where there is one); a board post its channel, a channel the board, the board its project; a wiki
  * page its folder, a folder the wiki above it, a project's wiki the project and a contact's the contact; a file
  * expanded the file, a file or folder the folder it is in; a Deliverable compared or expanded the Deliverable, a
  * Deliverable its project; an Assistant page its tab, a chat the Assistant; a View its project's views. None for a
@@ -966,7 +967,8 @@ export function parentOf(p: Place): Place | null {
       return { project: p.project, screen: { kind: "none" } };
     case "outcome":
       if (s.item) return { project: p.project, screen: { kind: "outcome", id: s.id } };
-      return { project: p.project, screen: { kind: "none" } };
+      // A phone's bare project is the sidebar's list, which has no outcomes then: they are on the Overview it opens.
+      return { project: p.project, screen: { kind: p.project && phone() && overviewOffered() ? "overview" : "none" } };
     case "board":
       if (s.channel && s.post) return { project: p.project, screen: { kind: "board", channel: s.channel } };
       if (s.channel) return { project: p.project, screen: { kind: "board" } };

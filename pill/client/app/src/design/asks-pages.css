@@ -16,11 +16,12 @@
    screen where every other page has Add notes and Expand. A track is the tone of the buttons beside it and its part
    in force the tone of what the ask stands on (`--step`, `--surf`: the pair every choice in the app is drawn with), on
    the ground and on a panel alike. Note and Full screen are pressed as the tracks are (44px under a finger) and painted
-   as they are (the app's 32px button; a phone's 44px one), so the line is one height. */
+   as they are (the app's 32px button; a phone's 44px one), so the line is one height, and their ends are as round
+   (canvas.css `.vsg`: a clear border above and below alone). */
 .pgr-v{display:inline-flex;flex:none;align-items:center;gap:6px;margin-inline-end:2px}
-.pgr-a.is-view{--vt-h:32px;--vt-pad:calc((var(--u-tap,32px) - var(--vt-h)) / 2);--vt-track:var(--step,var(--u-step));--vt-on:var(--surf,var(--u-surf))}
+.pgr-a.is-view{--vt-h:min(32px,var(--u-tap,32px));--vt-pad:calc((var(--u-tap,32px) - var(--vt-h)) / 2);--vt-track:var(--step,var(--u-step));--vt-on:var(--surf,var(--u-surf))}
 :where(html[data-u-at="phone"],.phn) .pgr-a.is-view{--vt-h:44px}
-.pgr-a.is-view>.btn{box-sizing:border-box;height:auto;min-height:var(--u-tap,32px);border:solid transparent;border-width:var(--vt-pad) 0;background-clip:padding-box}
+.pgr-a.is-view>.btn{box-sizing:border-box;height:auto;min-height:var(--u-tap,32px);border:solid transparent;border-width:var(--vt-pad) 0;border-radius:calc(var(--vt-h) / 2) / calc(var(--u-tap,32px) / 2);background-clip:padding-box}
 .pgr-a .btn:is(.pgr-note,.pgr-full)>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
 /* One line too narrow for the name and the tools: the tools take the next, the page's whole width, the tracks at its
    start under the name and Note and Full screen at its end; Full screen is then its glyph alone. */
@@ -132,6 +133,9 @@
   .pgr-c.is-html .vhv:not(.vfull)>.vpw{max-height:min(560px,65dvh);overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
 }
 @media (forced-colors:active){
+  /* Expand and a web page's Full screen have a fill at rest, as the Note beside them has: so they have its edge too,
+     where the app's other `.ghost` buttons, with none, have a line under a mouse alone (forms.css). */
+  .pgr-a>.btn.ghost{--_edge:ButtonBorder;background-color:ButtonFace!important}
   .rvn,.rvln{forced-color-adjust:none;background:CanvasText;color:Canvas}
   .pgr-vs button.on{outline:1px solid CanvasText}
 }

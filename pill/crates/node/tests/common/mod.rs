@@ -1371,7 +1371,8 @@ impl Shared {
                 let answered = seen.applied.contains_key(&said.id);
                 seen.previews_made.push((said, answered));
             }
-            NodeFrame::Unknown => {}
+            // No hub here says it answers who asks for a run, so none is asked.
+            NodeFrame::AskerCheck(_) | NodeFrame::Unknown => {}
         }
         drop(seen);
         self.changed.notify_waiters();
@@ -1538,6 +1539,7 @@ fn line_for(frame: &NodeFrame) -> String {
         NodeFrame::Terminal(pill_proto::terminal::NodeTerminalFrame::Unknown) => String::new(),
         NodeFrame::Storage(report) => format!("storage {} bytes, {} reclaimable", report.total_bytes, report.reclaimable_bytes),
         NodeFrame::Spotlight(report) => format!("spotlight {}, {} excluded", if report.enabled { "on" } else { "off" }, report.managed_count),
+        NodeFrame::AskerCheck(asked) => format!("may {} still ask for a run in {}", asked.parent, asked.thread),
         NodeFrame::Heartbeat(_) | NodeFrame::Unknown => String::new(),
     }
 }

@@ -156,12 +156,12 @@ export function attributable(change, markers) {
 
 /**
  * The guard for one run.
- * @param {{ dirs?: string[], mode?: "strict"|"attributed", markers?: string[] }} opts
+ * @param {{ dirs?: string[], mode?: "strict"|"attributed", markers?: string[], maxEntries?: number }} opts
  */
-export function createIsolationGuard({ dirs = realHarnessDirs(), mode = "strict", markers = [] } = {}) {
+export function createIsolationGuard({ dirs = realHarnessDirs(), mode = "strict", markers = [], maxEntries } = {}) {
   let before = null;
   const markerSet = new Set(markers.filter(Boolean));
-  const snapOpts = mode === "attributed" ? { skip: attributedSkip } : {};
+  const snapOpts = { maxEntries, ...(mode === "attributed" ? { skip: attributedSkip } : {}) };
   return {
     dirs,
     mode,
@@ -187,9 +187,8 @@ export function createIsolationGuard({ dirs = realHarnessDirs(), mode = "strict"
       const all = [...d.created.map((c) => ({ ...c, change: "created" })), ...d.modified.map((c) => ({ ...c, change: "modified" })), ...d.removed.map((c) => ({ ...c, change: "removed" }))];
       const violations = mode === "strict" ? all : all.filter((c) => (c.type !== "dir" && isCredentialFile(c.path)) || attributable(c, marks));
       const noise = mode === "strict" ? [] : all.filter((c) => !violations.includes(c));
-      const truncated = Object.entries(after.dirs)
-        .filter(([, v]) => v.truncated)
-        .map(([k]) => k);
+      // Cut short on either side: what lies past the cut was not compared.
+      const truncated = Object.keys(after.dirs).filter((k) => after.dirs[k].truncated || before.dirs[k]?.truncated);
       return {
         mode,
         dirs: Object.fromEntries(Object.entries(after.dirs).map(([k, v]) => [k, { exists: v.exists, entries: Object.keys(v.entries).length, truncated: v.truncated }])),

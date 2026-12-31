@@ -23,7 +23,10 @@
 //!   always for anyone not the owner, with the provider's own most closed
 //!   inbound mode where it names one, else its default), sent its secret
 //!   over `exec`'s stdin, then reached at its private `endpoint`:
-//!   `wss://…/ws?_token=…` with `X-Pill-Sandbox-Secret`.
+//!   `wss://…/ws?_token=…` with `X-Pill-Sandbox-Secret`. Its workspace is
+//!   seeded meanwhile ([`crate::sandbox_git`]), and no turn is handed to it
+//!   before both are done ([`Making`]). How long each step took is logged
+//!   and kept for a while ([`SandboxTiming`]).
 //! - **Tried in order.** A target that names several providers
 //!   (`sandbox:auto`, `sandbox:<p1>,<p2>`) makes a new thread's sandbox at
 //!   the first that can: one that cannot now (out of room, paused, down,
@@ -42,7 +45,7 @@
 //! - **Gone with its thread.** Archived or removed, its sandbox is
 //!   destroyed and its secret dropped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -59,6 +62,7 @@ use crate::outbox::Outbox;
 use crate::placement::{Scheduler, ThreadCap, ThreadSlot, ThreadWait, Turn};
 use crate::runner::Msg;
 use crate::sandbox_bin::{is_push_limiter_wait, EnsureError, EnsureErrorKind, MayReplace, Push, PushTurn};
+use crate::sandbox_git::{Phase, SeedTimes};
 use crate::sandboxes::{redact_token, ResumeOutcome, SandboxEndpoint, Sandboxes, StopOutcome, ThreadSandbox};
 use crate::transcripts::{Host, Meta, Transcripts};
 
@@ -481,6 +485,12 @@ impl Store {
         put
     }
 
+    /// Where the thread of `b` works in its sandbox: nothing else of its
+    /// binding changes, which moves on meanwhile.
+    fn set_workspace(&self, b: &Binding, at: &str) {
+        let _ = self.conn().execute("UPDATE thread_sandboxes SET workspace = ?1 WHERE thread_id = ?2 AND link_id = ?3", params![at, b.thread.as_str(), b.link.as_str()]);
+    }
+
     /// Moves the thread's sandbox to `state`. In any but running, no shell
     /// noted open in it ([`Store::shell_at`]) is left: every wake passes
     /// through one, so none noted before a sleep outlives it.
@@ -791,6 +801,12 @@ pub struct EnsureOpts {
 }
 
 impl EnsureOpts {
+    /// The project whose repositories the thread works in: none for a
+    /// contact's conversation, or a thread outside any project.
+    fn owners_project(&self) -> Option<pill_proto::ProjectId> {
+        self.project.as_deref().and_then(|p| pill_proto::ProjectId::parse(p).ok()).filter(|_| !self.contact)
+    }
+
     /// The base a new sandbox is asked for at `provider`: the thread's own,
     /// else the provider's default template. None: the provider's default,
     /// or its warm base.
@@ -902,6 +918,9 @@ pub struct SandboxLinks {
     /// Providers removed while sandboxes of theirs were still to destroy:
     /// kept, as they were, until those are gone.
     gone_providers: Mutex<HashMap<SandboxProviderId, SandboxProvider>>,
+    /// Providers a sweep left something to do at, off its way, that is not
+    /// done yet ([`SandboxLinks::clear_aside`]).
+    clearing: Mutex<HashSet<SandboxProviderId>>,
     /// Providers being removed: no sandbox is made at one any more.
     leaving: Mutex<HashSet<SandboxProviderId>>,
     /// Each provider's warm base ([`crate::sandbox_warm`]).
@@ -1027,6 +1046,9 @@ pub struct SandboxLinks {
     looks: AtomicU64,
     /// One look at who may be let in at a time ([`SandboxLinks::admit_waiting`]).
     letting_in: tokio::sync::Mutex<()>,
+    /// How the last sandboxes made for threads went, oldest first
+    /// ([`TIMINGS_KEPT`]): in memory alone.
+    timings: Mutex<VecDeque<SandboxTiming>>,
 }
 
 /// Where one that asks for room ([`SandboxLinks::room_for`]) stands to the
@@ -1464,6 +1486,11 @@ const PROVIDER_PASSING: &[&str] = &[
     "it exited 124",
 ];
 
+/// How often in a row a sandbox just made may be said stopped before it is
+/// taken to have failed ([`SandboxLinks::running`]): about 3 s, so one its
+/// provider shows late is waited for.
+const FRESH_STOPPED_LOOKS: u32 = 6;
+
 /// Whether a provider's call failed for now (slow, busy, or not reached),
 /// so says nothing of the sandbox asked about nor of the warm base it was
 /// booted from. Never one refused for good
@@ -1589,7 +1616,7 @@ t="$$"
 ( set +e; PILL_SANDBOX_READY_FILE="$r" setsid nohup pill-node sandbox-server --listen "$h:$1" --secret-file "$d/sandbox-secret" > "$d/sandbox-server.log" 2>&1 < /dev/null; c=$?; echo "$t $c" > "$x" ) > /dev/null 2>&1 < /dev/null &
 command -v sleep >/dev/null 2>&1 || exit 0
 n=0
-while [ "$n" -lt 100 ]; do
+while [ "$n" -lt 400 ]; do
   [ -s "$r" ] && exit 0
   if [ -s "$x" ]; then
     xt=""; xc=""
@@ -1601,7 +1628,7 @@ while [ "$n" -lt 100 ]; do
       exit 3
     fi
   fi
-  sleep 0.2 2>/dev/null || { sleep 1 2>/dev/null || exit 0; n=$((n + 4)); }
+  sleep 0.05 2>/dev/null || { sleep 1 2>/dev/null || exit 0; n=$((n + 19)); }
   n=$((n + 1))
 done
 exit 0
@@ -1710,6 +1737,165 @@ struct Tried {
     /// server never reached or answering. Else the way to it, its
     /// provider's calls.
     sandbox_failed: bool,
+    /// The sandbox being made it is reached for, where it is.
+    making: Option<Arc<Making>>,
+}
+
+/// A thread's sandbox being made ([`SandboxLinks::provision_from`]): its
+/// server is started and reached while its workspace is seeded, and what
+/// each needs of the other is here.
+#[derive(Default)]
+struct Making {
+    times: MakingTimes,
+    /// Its server's address, where its `create` said it: for the first dial
+    /// alone, asked for after.
+    endpoint: Mutex<Option<SandboxEndpoint>>,
+    /// Whether its workspace is seeded, and kept with its binding.
+    seeded: tokio::sync::watch::Sender<bool>,
+    /// The sandbox, or the way to it, failed its seeding.
+    unseeded: AtomicBool,
+    /// It is started from a warm base with its project's repositories.
+    on_repos: bool,
+}
+
+impl Making {
+    /// Waits until its workspace is seeded. Where that fails this never
+    /// ends: whoever waits is let go with the sandbox.
+    async fn seeded(&self) {
+        let _ = self.seeded.subscribe().wait_for(|seeded| *seeded).await;
+    }
+}
+
+/// How long each step of making a sandbox takes.
+#[derive(Default)]
+struct MakingTimes {
+    create: Phase,
+    poll: Phase,
+    seed: SeedTimes,
+    bin: Phase,
+    bootstrap: Phase,
+    endpoint: Phase,
+    dial: Phase,
+}
+
+/// How many [`SandboxTiming`]s are kept ([`SandboxLinks::timings`]).
+pub const TIMINGS_KEPT: usize = 128;
+
+/// How making one sandbox for a thread went: how long each step was under
+/// way, in milliseconds, which may overlap (its workspace is seeded while
+/// its server is started and reached), so they add up to more than
+/// `total_ms`. One not reached is 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SandboxTiming {
+    pub thread: ThreadId,
+    pub provider: SandboxProviderId,
+    /// `ready`; `<step>_failed` (`plan`, `create`, `run`, `seed`,
+    /// `connect`); or `let_go`, its making given up part way.
+    pub outcome: &'static str,
+    /// Asked to boot from a warm base.
+    pub warm_base_hit: bool,
+    /// A repository was there already, and sent only what changed.
+    pub repo_delta_hit: bool,
+    /// The provider's `create`.
+    pub create_ms: u64,
+    /// Its status asked until it runs; 0 where its `create` said so.
+    pub running_poll_ms: u64,
+    /// Its workspace made, and what its disk came with looked at.
+    pub prepare_ms: u64,
+    pub git_clone_ms: u64,
+    pub git_send_ms: u64,
+    pub git_checkout_ms: u64,
+    /// A `pill-node` of the right release put in, where it had none.
+    pub bin_ensure_ms: u64,
+    pub bootstrap_ms: u64,
+    pub endpoint_ms: u64,
+    /// Its server dialled, until it was welcomed.
+    pub ws_dial_ms: u64,
+    pub total_ms: u64,
+}
+
+impl SandboxTiming {
+    /// Each step's name and time.
+    pub fn steps(&self) -> [(&'static str, u64); 11] {
+        [
+            ("create_ms", self.create_ms),
+            ("running_poll_ms", self.running_poll_ms),
+            ("prepare_ms", self.prepare_ms),
+            ("git_clone_ms", self.git_clone_ms),
+            ("git_send_ms", self.git_send_ms),
+            ("git_checkout_ms", self.git_checkout_ms),
+            ("bin_ensure_ms", self.bin_ensure_ms),
+            ("bootstrap_ms", self.bootstrap_ms),
+            ("endpoint_ms", self.endpoint_ms),
+            ("ws_dial_ms", self.ws_dial_ms),
+            ("total_ms", self.total_ms),
+        ]
+    }
+}
+
+impl std::fmt::Display for SandboxTiming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "thread={} provider={} outcome={} warm_base_hit={} repo_delta_hit={}", self.thread, self.provider, self.outcome, self.warm_base_hit, self.repo_delta_hit)?;
+        self.steps().iter().try_for_each(|(step, ms)| write!(f, " {step}={ms}"))
+    }
+}
+
+/// How long one step took over several sandboxes, in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepSummary {
+    pub step: &'static str,
+    pub p50_ms: u64,
+    pub p95_ms: u64,
+}
+
+/// `timings` summed up: how many, and each step's median and 95th
+/// percentile (the nearest one that was measured). No step for none.
+pub fn summarize_timings(timings: &[SandboxTiming]) -> (usize, Vec<StepSummary>) {
+    let count = timings.len();
+    let Some(first) = timings.first() else { return (0, Vec::new()) };
+    let steps = first.steps().into_iter().enumerate().map(|(n, (step, _))| {
+        let mut took: Vec<u64> = timings.iter().map(|t| t.steps()[n].1).collect();
+        took.sort_unstable();
+        let at = |percent: usize| took[(count * percent).div_ceil(100).max(1) - 1];
+        StepSummary { step, p50_ms: at(50), p95_ms: at(95) }
+    });
+    (count, steps.collect())
+}
+
+/// Notes how making a sandbox went ([`SandboxTiming`]) as it ends, however
+/// it does: let go part way too.
+struct Timed<'a> {
+    links: &'a SandboxLinks,
+    thread: &'a ThreadId,
+    provider: &'a SandboxProvider,
+    warm_base_hit: bool,
+    began: std::time::Instant,
+    making: Arc<Making>,
+    outcome: &'static str,
+}
+
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        let times = &self.making.times;
+        self.links.note_timing(SandboxTiming {
+            thread: self.thread.clone(),
+            provider: self.provider.id.clone(),
+            outcome: self.outcome,
+            warm_base_hit: self.warm_base_hit,
+            repo_delta_hit: times.seed.delta_hit.load(Ordering::Relaxed),
+            create_ms: times.create.ms(),
+            running_poll_ms: times.poll.ms(),
+            prepare_ms: times.seed.prepare.ms(),
+            git_clone_ms: times.seed.clone.ms(),
+            git_send_ms: times.seed.send.ms(),
+            git_checkout_ms: times.seed.checkout.ms(),
+            bin_ensure_ms: times.bin.ms(),
+            bootstrap_ms: times.bootstrap.ms(),
+            endpoint_ms: times.endpoint.ms(),
+            ws_dial_ms: times.dial.ms(),
+            total_ms: self.began.elapsed().as_millis() as u64,
+        });
+    }
 }
 
 /// An upgrade of a live server ([`SandboxLinks::upgrade_live`]) looked at
@@ -2028,6 +2214,7 @@ impl SandboxLinks {
             updating: Mutex::default(),
             generation: AtomicU64::new(1),
             gone_providers: Mutex::default(),
+            clearing: Mutex::default(),
             leaving: Mutex::default(),
             warm,
             warm_swept: AtomicBool::new(false),
@@ -2061,6 +2248,7 @@ impl SandboxLinks {
             line: Mutex::default(),
             looks: AtomicU64::new(0),
             letting_in: tokio::sync::Mutex::default(),
+            timings: Mutex::default(),
         }))
     }
 
@@ -4059,8 +4247,8 @@ impl SandboxLinks {
         Ok((link, self.begin_transfer(&owner)))
     }
 
-    /// A read of the record a pull is brought back by: one that fails says
-    /// so for now ([`TRANSFER_RECORD_UNREAD`]), never that what it asked for
+    /// A read of the record a pull is brought back by, or a sandbox let go
+    /// by: one that fails says so for now ([`TRANSFER_RECORD_UNREAD`]), never that what it asked for
     /// is not there.
     async fn pull_read<T: Send + 'static>(&self, read: impl FnOnce(&pill_record::SqliteStore) -> Result<T, pill_record::StoreError> + Send + 'static) -> Result<T, String> {
         #[cfg(test)]
@@ -4068,7 +4256,7 @@ impl SandboxLinks {
             return Err(TRANSFER_RECORD_UNREAD.into());
         }
         self.record.read(read).await.map_err(|why| {
-            eprintln!("pill-hub: the record could not be read to bring a job's files back: {why}");
+            eprintln!("pill-hub: the record could not be read for now: {why}");
             TRANSFER_RECORD_UNREAD.to_owned()
         })
     }
@@ -4614,7 +4802,7 @@ impl SandboxLinks {
                 Err(Unwoken::transient(format!("{} is paused and cannot wake this thread's sandbox now ({why}). {WAKES_LATER}", provider.name)))
             }
             Ok(ResumeOutcome::Running | ResumeOutcome::Starting) => {
-                if let Err(why) = self.running(provider, &b.sandbox_id).await {
+                if let Err(why) = self.running(provider, &b.sandbox_id, false).await {
                     self.store.set_state(&b.thread, BindingState::Sleeping);
                     return self.wedged_or(b, provider, why, allow_wedged_expire, never_welcomed).await.map_err(Unwoken::failed);
                 }
@@ -5103,41 +5291,130 @@ impl SandboxLinks {
     /// at once (nothing of the thread's is in it yet), and the next provider
     /// tried where there is one (`next`).
     async fn provision(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, made: (bool, bool, &str), next: bool) -> Result<NodeId, Unmade> {
-        // Booted from the provider's warm base where one is ready; where that
-        // does not boot, or run, the sandbox is made cold, and the base put
-        // aside once it is known not to be a glitch ([`BaseFault`]).
-        // The base is of the release the provider's sandboxes are given
+        // Booted from a warm base where one is ready: the one with its
+        // project's repositories in it, else the provider's own; where that
+        // does not boot, or run, from the next of these, and cold last. A
+        // base is put aside once it is known not to be a glitch
+        // ([`BaseFault`]); a project's own at once, as another stands behind it.
+        // The provider's is of the release its sandboxes are given
         // now, which may have moved past the last one.
         self.warm.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(&self.places, &provider.id));
-        // Never for one that starts from a template: the warm base was made
-        // from the provider's own.
-        let from = match opts.image_at(provider) {
-            Some(_) => None,
-            None => self.warm.ready_base(&self.places, provider).await,
-        };
-        let Some(base) = from else { return self.provision_from(thread, provider, opts, made, next, None).await };
-        let unmade = match self.provision_from(thread, provider, opts, made, next, Some(base.clone())).await {
-            Ok(link) => {
-                self.warm.note_boot_ok(&provider.id, &base);
-                return Ok(link);
+        let (mut repos_too, mut warm) = (true, true);
+        loop {
+            // Planned for each try: what it may reach is as it is then.
+            let plan = self.plan_workspace(thread, provider, opts).await;
+            // Never for one that starts from a template: the warm base was
+            // made from the provider's own.
+            let release = match opts.image_at(provider) {
+                None if warm => self.warm.ready_base(&self.places, provider).await,
+                _ => None,
+            };
+            let scope = plan.as_ref().ok().and_then(|seeds| crate::sandbox_git::repo_scope(&opts.owners_project()?, seeds));
+            let on = release.as_deref().zip(scope.as_ref());
+            let repos = on.filter(|_| repos_too).and_then(|(release, scope)| self.warm.repo_base(&provider.id, release, scope));
+            let making = Arc::new(Making { on_repos: repos.is_some(), ..Making::default() });
+            let from = repos.clone().or_else(|| release.clone());
+            let unmade = match self.provision_from(thread, provider, opts, made, next, from.clone(), plan, making.clone()).await {
+                Ok(link) => {
+                    let renew = match &repos {
+                        Some(base) => {
+                            let seeding = &making.times.seed;
+                            let lag = crate::sandbox_warm::RepoLag { delta_bytes: seeding.delta_bytes.load(Ordering::Relaxed), sent_whole: seeding.sent_whole.load(Ordering::Relaxed) };
+                            self.warm.repo_base_used(&provider.id, base, lag)
+                        }
+                        None => {
+                            if let Some(base) = &release {
+                                self.warm.note_boot_ok(&provider.id, base);
+                            }
+                            true
+                        }
+                    };
+                    if let Some((release, scope)) = on.filter(|_| renew) {
+                        self.make_repo_base(thread, provider, opts, release, scope, repos);
+                    }
+                    return Ok(link);
+                }
+                Err(unmade) => unmade,
+            };
+            let (Some(base), Some(release)) = (from, release) else { return Err(unmade) };
+            if let Some(repos) = &repos {
+                let gone = match unmade.base {
+                    // Its sandbox ran, and was not seeded: nothing says it is
+                    // not its disk, which the next would have too.
+                    BaseFault::None => {
+                        if making.unseeded.load(Ordering::Relaxed) {
+                            self.warm.repo_base_failed(&self.places, provider, repos, true);
+                        }
+                        return Err(unmade);
+                    }
+                    BaseFault::Missing { .. } => true,
+                    BaseFault::Unfit | BaseFault::BootFailed => false,
+                };
+                self.warm.repo_base_failed(&self.places, provider, repos, !gone);
+                eprintln!("pill-hub: {}'s warm base {base} of a project's repositories did not give a running sandbox, so this one boots from {release}, and it is let go: {}", provider.name, unmade.why);
+                repos_too = false;
+                continue;
             }
-            Err(unmade) => unmade,
-        };
-        let now = match unmade.base {
-            BaseFault::None => return Err(unmade),
-            BaseFault::Missing => {
-                self.warm.forget(&provider.id);
-                "looked for again at the next sandbox"
+            let now = match unmade.base {
+                BaseFault::None => return Err(unmade),
+                BaseFault::Missing { listed } => {
+                    self.warm.lost(&provider.id, &base, listed);
+                    self.warm_again(provider);
+                    "looked for again, and made anew where it is gone"
+                }
+                BaseFault::Unfit => {
+                    self.warm.broke(&provider.id, &base);
+                    "put aside for a while"
+                }
+                BaseFault::BootFailed if self.warm.note_boot_failed(&provider.id, &base) => "failed so again, and put aside for a while",
+                BaseFault::BootFailed => "kept for the next sandbox",
+            };
+            eprintln!("pill-hub: {}'s warm base {base} did not give a running sandbox, so this one boots cold (the base is {now}): {}", provider.name, unmade.why);
+            warm = false;
+        }
+    }
+
+    /// Has the base of `scope`'s repositories made at `provider`, from
+    /// `release`'s, off the caller's way: in place of `instead_of`, or where
+    /// there was none ([`crate::sandbox_warm::Warm::ensure_repos_in_background`]).
+    /// They are planned and their keys asked for afresh as it is made, as for
+    /// `thread`, which had them; where they are others by then, it is not made.
+    fn make_repo_base(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, release: &str, scope: &crate::sandbox_git::RepoScope, instead_of: Option<String>) {
+        use futures_util::FutureExt;
+        let (links, id) = (Arc::downgrade(self), provider.id.clone());
+        let look = move || {
+            let (links, id) = (links.clone(), id.clone());
+            async move {
+                let links = links.upgrade()?;
+                let workspace = links.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.ok().flatten()?;
+                workspace.sandbox_providers.into_iter().find(|p| p.id == id).filter(|p| links.warmed_ahead(p))
             }
-            BaseFault::Unfit => {
-                self.warm.broke(&provider.id, &base);
-                "put aside for a while"
-            }
-            BaseFault::BootFailed if self.warm.note_boot_failed(&provider.id, &base) => "failed so again, and put aside for a while",
-            BaseFault::BootFailed => "kept for the next sandbox",
+            .boxed()
         };
-        eprintln!("pill-hub: {}'s warm base {base} did not give a running sandbox, so this one boots cold (the base is {now}): {}", provider.name, unmade.why);
-        self.provision_from(thread, provider, opts, made, next, None).await
+        let (links, thread, opts, wanted) = (Arc::downgrade(self), thread.clone(), opts.clone(), scope.clone());
+        let seed = move |provider: SandboxProvider, sandbox: String| {
+            let (links, thread, opts, wanted) = (links.clone(), thread.clone(), opts.clone(), wanted.clone());
+            async move {
+                let links = links.upgrade().ok_or("the hub is stopping")?;
+                let mut seeds = links.plan_workspace(&thread, &provider, &opts).await?;
+                let now = opts.owners_project().and_then(|project| crate::sandbox_git::repo_scope(&project, &seeds));
+                if now.as_ref() != Some(&wanted) {
+                    return Err("the project's repositories, or what they are reached with, changed meanwhile".into());
+                }
+                let limits = links.with_keys(&mut seeds).await;
+                crate::sandbox_git::seed_warm_base(links.sandboxes(), &provider, &sandbox, &links.config.workspace, &seeds, &limits).await
+            }
+            .boxed()
+        };
+        let work = crate::sandbox_warm::RepoWork { provider: provider.id.clone(), release: release.to_owned(), scope: scope.clone(), instead_of, look: Box::new(look), seed: Box::new(seed) };
+        self.warm.ensure_repos_in_background(&self.places, work);
+    }
+
+    /// Has `provider`'s warm base, just found gone, looked for again and made
+    /// where it is, off the caller's way.
+    fn warm_again(self: &Arc<Self>, provider: &SandboxProvider) {
+        let links = Arc::downgrade(self);
+        self.warm.ensure_in_background(&self.places, provider.clone(), move |now| links.upgrade().is_some_and(|links| links.may_warm(now)));
     }
 
     /// A new sandbox link's id at `now`, from the hub's shared generator.
@@ -5145,8 +5422,48 @@ impl SandboxLinks {
         self.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).id(now)
     }
 
-    /// [`SandboxLinks::provision`], from the warm base `from` or cold.
-    async fn provision_from(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, made: (bool, bool, &str), next: bool, from: Option<String>) -> Result<NodeId, Unmade> {
+    /// Logs how making a sandbox went, and keeps it among the last
+    /// ([`TIMINGS_KEPT`]). Nothing of it leaves the hub.
+    fn note_timing(&self, timing: SandboxTiming) {
+        eprintln!("pill-hub: pill_hub::sandbox_timing {timing}");
+        let mut timings = self.timings.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while timings.len() >= TIMINGS_KEPT {
+            timings.pop_front();
+        }
+        timings.push_back(timing);
+    }
+
+    /// How the last sandboxes made for threads went, oldest first.
+    pub fn timings(&self) -> Vec<SandboxTiming> {
+        self.timings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect()
+    }
+
+    /// [`SandboxLinks::provision`], from the warm base `from` or cold, seeded
+    /// as `plan` says, timed.
+    #[allow(clippy::too_many_arguments)]
+    async fn provision_from(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, made: (bool, bool, &str), next: bool, from: Option<String>, plan: Result<Vec<crate::sandbox_git::Seed>, String>, making: Arc<Making>) -> Result<NodeId, Unmade> {
+        let mut timed = Timed { links: self, thread, provider, warm_base_hit: from.is_some(), began: std::time::Instant::now(), making: making.clone(), outcome: "let_go" };
+        let mut fails = "plan_failed";
+        let made = self.provision_making(thread, provider, opts, made, next, from, plan, making, &mut fails).await;
+        timed.outcome = if made.is_ok() { "ready" } else { fails };
+        made
+    }
+
+    /// [`SandboxLinks::provision_from`]; `fails`: what it is said to have
+    /// come to, should it end as it is.
+    #[allow(clippy::too_many_arguments)]
+    async fn provision_making(
+        self: &Arc<Self>,
+        thread: &ThreadId,
+        provider: &SandboxProvider,
+        opts: &EnsureOpts,
+        made: (bool, bool, &str),
+        next: bool,
+        from: Option<String>,
+        plan: Result<Vec<crate::sandbox_git::Seed>, String>,
+        making: Arc<Making>,
+        fails: &mut &'static str,
+    ) -> Result<NodeId, Unmade> {
         // A new one, whatever was being done to the one before.
         self.say_readying(thread, pill_proto::SandboxReadying::Starting);
         let (isolated, closed, inbound) = made;
@@ -5155,7 +5472,7 @@ impl SandboxLinks {
         // any sandbox is made: one its own repository could never be seeded
         // into (the settings, the record) is said at once, never made and
         // destroyed again at every try, nor tried at another provider.
-        let seeds = self.plan_workspace(thread, provider, opts).await.map_err(|why| {
+        let seeds = plan.map_err(|why| {
             let why = crate::sandbox_git::without_url_userinfo(&crate::sandboxes::redact_token(&why));
             eprintln!("pill-hub: thread {thread}'s sandbox is not made at {}: {why}", provider.name);
             Unmade::here(why)
@@ -5206,9 +5523,21 @@ impl SandboxLinks {
         // whose answer never comes (this is let go, the hub stops) is looked
         // for ([`SandboxLinks::reconcile_creates`]).
         let creating = self.creating.note_creating_thread(provider.id.as_str(), thread.as_str());
-        let started;
-        (b.sandbox_id, started) = match self.sandboxes().create_thread_sandbox_said(provider, &asked).await {
-            Ok(made) => made,
+        *fails = "create_failed";
+        let answered = {
+            let _timed = making.times.create.begin();
+            self.sandboxes().create_thread_sandbox_ready(provider, &asked, self.config.port, self.config.loopback_http).await
+        };
+        let (started, runs) = match answered {
+            Ok(made) => {
+                // Asked for again as it is dialled ([`SandboxLinks::connect`]).
+                if let Some(why) = &made.endpoint_error {
+                    eprintln!("pill-hub: thread {thread}'s sandbox {} was made at {} with no address of its server, which is asked for next: {why}", made.id, provider.name);
+                }
+                b.sandbox_id = made.id;
+                *making.endpoint.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = made.endpoint;
+                (made.image, made.running)
+            }
             Err(refused) => {
                 // Not refused: one may have been made all the same.
                 if crate::sandboxes::nothing_made(&refused) {
@@ -5220,10 +5549,11 @@ impl SandboxLinks {
                 // The base itself refused (gone, not one it boots from):
                 // made cold instead. Out of room, down or slow: on to the
                 // next provider, never asked twice.
-                let base = match refused.code.as_deref().map(|c| c.trim().to_ascii_lowercase()).as_deref() {
-                    Some("not_found") if warm => BaseFault::Missing,
-                    Some("invalid_input") if warm => BaseFault::Unfit,
-                    _ => BaseFault::None,
+                let base = match crate::sandbox_warm::base_lost(&refused) {
+                    _ if !warm => BaseFault::None,
+                    Some(listed) => BaseFault::Missing { listed },
+                    None if refused.code.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case("invalid_input")) => BaseFault::Unfit,
+                    None => BaseFault::None,
                 };
                 return Err(Unmade { failover: base == BaseFault::None && refused.failover_eligible(), why: refused.said(), base });
             }
@@ -5277,36 +5607,77 @@ impl SandboxLinks {
         self.transcripts.set(thread, Meta::Tools(String::new()));
         // One that never runs has nothing of the thread's yet: let go, never
         // left billed or wedged in the making, and the next provider tried.
-        if let Err(why) = self.running(provider, &b.sandbox_id).await {
+        // Not asked of one its `create` said runs already.
+        *fails = "run_failed";
+        let ran = if runs {
+            Ok(())
+        } else {
+            let _timed = making.times.poll.begin();
+            self.running(provider, &b.sandbox_id, true).await
+        };
+        if let Err(why) = ran {
             self.expire(&b, Some(provider)).await;
             // The provider slow to say, not its base: made nowhere cold.
             let base = if warm && !is_transient_provider_error(&why) { BaseFault::BootFailed } else { BaseFault::None };
             return Err(Unmade { why, failover: next, base });
         }
         // Its workspace, seeded with its project's repositories where the
-        // thread is the owner's work: before the thread is made there, so
-        // it is made in it.
+        // thread is the owner's work, while its server is started and
+        // reached: that never counts as reached before its workspace is
+        // seeded and kept ([`Making::seeded`]), so no turn is handed to it,
+        // and the thread is not made there, before.
+        let release = crate::sandbox_bin::effective_sandbox_release(&self.places, &provider.id);
+        let mut tried = Tried { making: Some(making.clone()), ..Tried::default() };
+        let (seeded, reached) = {
+            let seeding = async {
+                let at = self.seed_workspace(provider, &b.sandbox_id, seeds, &making).await?;
+                self.store.set_workspace(&b, &at);
+                making.seeded.send_replace(true);
+                Ok::<_, crate::sandbox_git::SeedError>(())
+            };
+            let connecting = async {
+                match self.connect_for(&b, provider, Start::Bootstrap, &release, &mut tried).await {
+                    // Its link dropped while it was seeded: dialled again.
+                    Ok(_) if self.live(thread).is_none() => self.connect_for(&b, provider, Start::Running, &release, &mut tried).await,
+                    reached => reached,
+                }
+            };
+            tokio::pin!(seeding, connecting);
+            tokio::select! {
+                biased;
+                seeded = &mut seeding => match seeded {
+                    Ok(()) => (Ok(()), Some(connecting.await)),
+                    // Reaching it is given up at once: it is let go.
+                    Err(fail) => (Err(fail), None),
+                },
+                // Not reached: what its seeding comes to is waited for all
+                // the same. A failure there is said first, as it would be
+                // anywhere, and one kept for later (below) is kept seeded.
+                reached = &mut connecting => (seeding.await, Some(reached)),
+            }
+        };
         // One its thread's own repository could not be seeded into is let
         // go at once, never left billed, and never the one the thread
         // starts in half seeded: the sandbox failing, the next provider
         // tried; the hub, the forge or the settings failing (as they would
         // anywhere), said at once.
-        b.workspace = match self.seed_workspace(provider, &b.sandbox_id, seeds).await {
-            Ok(at) => at,
-            Err(fail) => {
+        *fails = "seed_failed";
+        let reached = match (seeded, reached) {
+            (Ok(()), Some(reached)) => reached,
+            (Ok(()), None) => Err("its server was not reached".into()),
+            (Err(fail), _) => {
                 self.expire(&b, Some(provider)).await;
                 let why = crate::sandbox_git::without_url_userinfo(&crate::sandboxes::redact_token(&fail.why));
                 eprintln!("pill-hub: thread {thread}'s fresh sandbox at {} was let go, its repository not seeded: {why}", provider.name);
+                making.unseeded.store(fail.kind == crate::sandbox_git::SeedFailKind::Sandbox, Ordering::Relaxed);
                 return Err(match fail.kind {
                     crate::sandbox_git::SeedFailKind::Sandbox => Unmade { why, failover: next, base: BaseFault::None },
                     crate::sandbox_git::SeedFailKind::Hub => Unmade::here(why),
                 });
             }
         };
-        let _ = self.store.put(&b);
-        let release = crate::sandbox_bin::effective_sandbox_release(&self.places, &provider.id);
-        let mut tried = Tried::default();
-        match self.connect_for(&b, provider, Start::Bootstrap, &release, &mut tried).await {
+        *fails = "connect_failed";
+        match reached {
             Ok(link) => Ok(link),
             // It runs, seeded, and only the hub's own pushes had no turn for
             // it, with no other provider to try: kept, and reached at the
@@ -5351,7 +5722,7 @@ impl SandboxLinks {
     /// that cannot be seeded (or the record could not be read to tell),
     /// never a plan without it.
     async fn plan_workspace(&self, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts) -> Result<Vec<crate::sandbox_git::Seed>, String> {
-        let Some(project) = opts.project.as_deref().and_then(|p| pill_proto::ProjectId::parse(p).ok()).filter(|_| !opts.contact) else { return Ok(Vec::new()) };
+        let Some(project) = opts.owners_project() else { return Ok(Vec::new()) };
         let (keys, thread) = (self.keys.clone(), thread.clone());
         // Clones into a sandbox of this provider: a forge profile's key only
         // where the project may use it there.
@@ -5371,18 +5742,11 @@ impl SandboxLinks {
     /// A required one that cannot be seeded is an error, never a workspace
     /// without it. With none required, a workspace that could not be made
     /// is empty, and the thread works in a folder of its own.
-    async fn seed_workspace(&self, provider: &SandboxProvider, sandbox: &str, mut seeds: Vec<crate::sandbox_git::Seed>) -> Result<String, crate::sandbox_git::SeedError> {
+    async fn seed_workspace(&self, provider: &SandboxProvider, sandbox: &str, mut seeds: Vec<crate::sandbox_git::Seed>, making: &Making) -> Result<String, crate::sandbox_git::SeedError> {
         let needs = seeds.iter().any(|seed| seed.required);
-        // A CLI account's key, asked of its node for this seeding alone,
-        // within the seeding's one deadline: what asking takes is not given
-        // again to the clones.
-        let started = tokio::time::Instant::now();
-        match self.forges.get() {
-            Some(forges) => crate::sandbox_git::resolve_cli_tokens(&mut seeds, forges, &self.keys, self.config.seed.total).await,
-            None => crate::sandbox_git::cli_unasked(&mut seeds, "the hub cannot ask a Git CLI for a token here; add an app/token Git account in Settings for private repositories"),
-        }
-        let limits = crate::sandbox_git::SeedLimits { total: self.config.seed.total.saturating_sub(started.elapsed()), ..self.config.seed.clone() };
-        let seeded = crate::sandbox_git::seed(self.sandboxes(), provider, sandbox, &self.config.workspace, &seeds, &limits).await;
+        let limits = self.with_keys(&mut seeds).await;
+        let into = if making.on_repos { crate::sandbox_git::SeedInto::RepoBase } else { crate::sandbox_git::SeedInto::Thread };
+        let seeded = crate::sandbox_git::seed(self.sandboxes(), provider, sandbox, &self.config.workspace, &seeds, &limits, &making.times.seed, into).await;
         // Every key goes as soon as seeding is done.
         drop(seeds);
         match seeded {
@@ -5393,6 +5757,18 @@ impl SandboxLinks {
             }
             Err(fail) => Err(fail),
         }
+    }
+
+    /// Has `seeds` hold their keys: a CLI account's is asked of its node for
+    /// this seeding alone, within the seeding's one deadline: what asking
+    /// takes is not given again to the clones, as the limits given say.
+    async fn with_keys(&self, seeds: &mut [crate::sandbox_git::Seed]) -> crate::sandbox_git::SeedLimits {
+        let started = tokio::time::Instant::now();
+        match self.forges.get() {
+            Some(forges) => crate::sandbox_git::resolve_cli_tokens(seeds, forges, &self.keys, self.config.seed.total).await,
+            None => crate::sandbox_git::cli_unasked(seeds, "the hub cannot ask a Git CLI for a token here; add an app/token Git account in Settings for private repositories"),
+        }
+        crate::sandbox_git::SeedLimits { total: self.config.seed.total.saturating_sub(started.elapsed()), ..self.config.seed.clone() }
     }
 
     /// Whether the thread is archived, or gone from the record.
@@ -5435,16 +5811,26 @@ impl SandboxLinks {
 
     /// Waits until the provider says the sandbox runs. A status that could
     /// not be read for now ([`is_transient_provider_error`]) is asked again
-    /// within the same wait.
-    async fn running(&self, provider: &SandboxProvider, sandbox: &str) -> Result<(), String> {
-        let until = tokio::time::Instant::now() + self.config.ready_within;
+    /// within the same wait. One just made (`fresh`) that is said stopped
+    /// [`FRESH_STOPPED_LOOKS`] times in a row failed as it was made, and is
+    /// not waited for; one being woken may be said so until it wakes.
+    async fn running(&self, provider: &SandboxProvider, sandbox: &str, fresh: bool) -> Result<(), String> {
+        let began = tokio::time::Instant::now();
+        let until = began + self.config.ready_within;
         let mut every = Duration::from_millis(100);
         let mut glitch = None;
+        let mut stopped = 0;
         loop {
             match self.sandboxes().status(provider, sandbox).await {
                 Ok(state) if state == "running" => return Ok(()),
                 Ok(state) if state == "not_found" => return Err(format!("{} lost the sandbox before it ran", provider.name)),
-                Ok(_) => {}
+                Ok(state) if fresh && state == "stopped" => {
+                    stopped += 1;
+                    if stopped >= FRESH_STOPPED_LOOKS {
+                        return Err(format!("{0}'s sandbox did not run within {1} s: {0} says it is stopped", provider.name, began.elapsed().as_secs().max(1)));
+                    }
+                }
+                Ok(_) => stopped = 0,
                 Err(why) if is_transient_provider_error(&why) => glitch = Some(why),
                 Err(why) => return Err(why),
             }
@@ -5479,7 +5865,9 @@ impl SandboxLinks {
         let mut wanted = release.clone();
         let mut provisioned = false;
         let mut deferred = false;
-        *tried = Tried { bootstrapped: true, sandbox_failed: false };
+        (tried.bootstrapped, tried.sandbox_failed) = (true, false);
+        let making = tried.making.clone();
+        let times = making.as_deref().map(|making| &making.times);
         // Held from its update to its server's start on it.
         let mut _updating = None;
         // Its server binds every interface only where its provider's edge
@@ -5488,11 +5876,15 @@ impl SandboxLinks {
         let host = listen_host(self.sandboxes().binds_all_interfaces(provider).await);
         loop {
             let command = ["sh", "-c", BOOTSTRAP, "pill", port.as_str(), wanted.as_str(), host];
-            let (code, out, err) = self.sandboxes().exec_in(provider, &b.sandbox_id, &command, Some(secret.as_bytes().to_vec()), Duration::from_secs(60)).await?;
+            let (code, out, err) = {
+                let _timed = times.map(|times| times.bootstrap.begin());
+                self.sandboxes().exec_in(provider, &b.sandbox_id, &command, Some(secret.as_bytes().to_vec()), Duration::from_secs(60)).await?
+            };
             // Only the bootstrap's own word for it: a shell's 127 for some
             // other command not found is not a missing pill-node.
             if code == Some(127) && err.contains(NO_PILL_NODE) && !provisioned {
                 provisioned = true;
+                let _timed = times.map(|times| times.bin.begin());
                 let put = crate::sandbox_bin::ensure_in_sandbox_for(&self.places, provider, &b.sandbox_id, &release, true).await.map_err(|why| redact_token(why.message.trim()).replace(secret, "[redacted]"))?;
                 // The hub's own, where the sandboxes' would not go in.
                 release.clone_from(&put);
@@ -5517,6 +5909,7 @@ impl SandboxLinks {
                     provisioned = true;
                     eprintln!("pill-hub: WARNING: thread {}'s sandbox at {} has pill-node {had}, not the sandboxes' release {release}: that release is put in before its first turn", b.thread, provider.name);
                     let turn = if may_serve_meanwhile(&had) { PushTurn::Now } else { PushTurn::Wait };
+                    let _timed = times.map(|times| times.bin.begin());
                     match self.put_in_for(b, provider, &release, Some(had.as_str()), turn.into()).await {
                         Err(why) if turn == PushTurn::Now && is_push_limiter_wait(&why.message) => {
                             eprintln!("pill-hub: thread {}'s sandbox at {} is served on pill-node {had} for now, upgraded at a later turn: {why}", b.thread, provider.name);
@@ -5636,10 +6029,14 @@ impl SandboxLinks {
         // Its link is refused: only what else runs in it is looked at, and
         // only where it can serve meanwhile.
         let may_replace = || -> futures_util::future::BoxFuture<'_, bool> { Box::pin(async { self.upgrade_would_cut(b).await.is_none() }) };
+        let making = tried.making.clone();
+        let pushing = || making.as_deref().map(|making| making.times.bin.begin());
+        let timed = pushing();
         let mut put = match turn {
             PushTurn::Now => self.put_in_now(b, provider, release, had.as_deref(), &may_replace).await,
             _ => self.put_in_for(b, provider, release, had.as_deref(), turn.into()).await,
         };
+        drop(timed);
         if turn == PushTurn::Now && put.as_ref().is_err_and(|why| why.kind == EnsureErrorKind::Withheld || is_push_limiter_wait(&why.message)) {
             eprintln!("pill-hub: thread {}'s sandbox at {} is served on the pill-node it runs for now, upgraded at a later turn: no push has a turn to replace it, or it is in use", b.thread, provider.name);
             self.say_readying(&b.thread, self.readying(&b.thread));
@@ -5652,6 +6049,7 @@ impl SandboxLinks {
             stale = false;
             self.close(&b.thread, "the sandbox's pill-node is upgraded");
             tried.sandbox_failed = false;
+            let _timed = pushing();
             put = self.put_in_for(b, provider, release, had.as_deref(), PushTurn::Wait.into()).await;
         }
         let put = match put {
@@ -5702,9 +6100,18 @@ impl SandboxLinks {
             release = started;
             meanwhile |= older;
         }
-        let endpoint = self.sandboxes().private_endpoint(provider, &b.sandbox_id, self.config.port, self.config.loopback_http).await?;
+        let making = tried.making.clone();
+        let making = making.as_deref();
+        let endpoint = match making.and_then(|making| making.endpoint.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()) {
+            Some(said) => said,
+            None => {
+                let _timed = making.map(|making| making.times.endpoint.begin());
+                self.sandboxes().private_endpoint(provider, &b.sandbox_id, self.config.port, self.config.loopback_http).await?
+            }
+        };
         // From here its own server is to answer.
         tried.sandbox_failed = true;
+        let dialling = making.map(|making| making.times.dial.begin());
         let (socket, progress) = match dial_until(&endpoint, &secret, probe_for(start, self.config.ready_within)).await {
             Ok(dialled) => dialled,
             Err(_) if !matches!(start, Start::Bootstrap | Start::Attach) => {
@@ -5736,13 +6143,20 @@ impl SandboxLinks {
             let why = me.nodes.serve_sandbox(link.clone(), thread.clone(), socket, progress, forwarder, welcomed, fresh, allow_older, &expected).await;
             me.ended(&thread, generation, meant.load(Ordering::Acquire), start == Start::Attach, &why);
         });
-        match heard.await {
+        let heard = heard.await;
+        drop(dialling);
+        match heard {
             Ok(Ok(version)) => {
                 // Older is welcomed only for what runs on it (`allow_older`).
                 match node_release(&version, &release) {
                     NodeRelease::Same => {}
                     NodeRelease::Older => eprintln!("pill-hub: WARNING: thread {}'s sandbox at {} serves pill-node {}, older than the sandboxes' release {release}: kept for now, upgraded before a later turn", b.thread, provider.name, shown_version(&version)),
                     NodeRelease::Newer => eprintln!("pill-hub: WARNING: thread {}'s sandbox at {} serves pill-node {}, newer than the sandboxes' release {release}", b.thread, provider.name, shown_version(&version)),
+                }
+                // One being made is not the thread's before its workspace is
+                // whole: it waits for that here.
+                if let Some(making) = making {
+                    making.seeded().await;
                 }
                 // Welcomed: handed out as the thread's link from here on.
                 if let Some(live) = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_mut(&b.thread).filter(|l| l.generation == generation) {
@@ -5943,8 +6357,9 @@ impl SandboxLinks {
         self.provider_in(found, &key)
     }
 
-    /// [`SandboxLinks::provider_of`] for a transfer: None only for one the
-    /// record was read not to have, Err when it could not be read.
+    /// [`SandboxLinks::provider_of`] for a transfer, or to destroy what is
+    /// there: None only for one the record was read not to have, Err when it
+    /// could not be read.
     async fn try_provider_of(&self, id: &SandboxProviderId) -> Result<Option<SandboxProvider>, String> {
         let found = self.pull_read(move |store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await?;
         Ok(self.provider_in(found, id))
@@ -6021,8 +6436,18 @@ impl SandboxLinks {
         let _counted = self.count_until_gone(b, still_runs);
         if let Some(provider) = provider.filter(|p| p.id == b.provider) {
             self.destroy_or_doom(provider, b, still_runs).await;
-        } else if let Some(provider) = self.provider_of(&b.provider).await {
-            self.destroy_or_doom(&provider, b, still_runs).await;
+        } else {
+            match self.try_provider_of(&b.provider).await {
+                Ok(Some(provider)) => self.destroy_or_doom(&provider, b, still_runs).await,
+                // Removed: nothing can reach the sandbox now.
+                Ok(None) => {}
+                // Not known to be removed: the reaper's, once it is read.
+                Err(why) if !b.sandbox_id.is_empty() => {
+                    eprintln!("pill-hub: thread {}'s sandbox {} could not be destroyed yet, and is tried again: {why}", b.thread, b.sandbox_id);
+                    self.doom(&b.provider, &b.sandbox_id, b.thread.as_str(), still_runs);
+                }
+                Err(_) => {}
+            }
         }
         self.forget_expired(b, why).await;
     }
@@ -6151,16 +6576,16 @@ impl SandboxLinks {
         // hold the destroy as long as a provider that hangs.
         if let Err(why) = self.sandboxes().destroy_gone_ok_fast(provider, &b.sandbox_id).await {
             eprintln!("pill-hub: thread {}'s sandbox {} at {} could not be destroyed yet, and is tried again: {why}", b.thread, b.sandbox_id, provider.name);
-            self.doom(provider, &b.sandbox_id, b.thread.as_str(), still_runs);
+            self.doom(&provider.id, &b.sandbox_id, b.thread.as_str(), still_runs);
         }
     }
 
     /// Notes `thread`'s sandbox for the reaper to destroy, counted at its
     /// provider until it is where it may run still (`still_runs`).
-    fn doom(&self, provider: &SandboxProvider, sandbox: &str, thread: &str, still_runs: bool) {
-        self.doomed.add(crate::sandboxes::Leased { provider: provider.id.to_string(), sandbox: sandbox.to_owned(), job: format!("{DOOMED_OF}{thread}"), doomed: true, kept: false });
+    fn doom(&self, provider: &SandboxProviderId, sandbox: &str, thread: &str, still_runs: bool) {
+        self.doomed.add(crate::sandboxes::Leased { provider: provider.to_string(), sandbox: sandbox.to_owned(), job: format!("{DOOMED_OF}{thread}"), doomed: true, kept: false });
         if let Some(scheduler) = self.store.ledger.get().filter(|_| still_runs) {
-            scheduler.note_undestroyed(provider.id.clone(), sandbox.to_owned());
+            scheduler.note_undestroyed(provider.clone(), sandbox.to_owned());
         }
     }
 
@@ -6281,13 +6706,15 @@ impl SandboxLinks {
     }
 
     async fn destroy_now(&self, b: &Binding) {
-        let gone = match self.provider_of(&b.provider).await {
+        let gone = match self.try_provider_of(&b.provider).await {
             // One already gone (`not_found`) counts as destroyed: never left
             // `destroying`, tried again each sweep. No `status` asked first.
-            Some(provider) => self.sandboxes().destroy_gone_ok_fast(&provider, &b.sandbox_id).await.map(|_| ()),
+            Ok(Some(provider)) => self.sandboxes().destroy_gone_ok_fast(&provider, &b.sandbox_id).await.map(|_| ()),
             // Its provider was removed before it could be: nothing can reach
             // the sandbox now.
-            None => Ok(()),
+            Ok(None) => Ok(()),
+            // Not known to be removed: its binding stays, and it runs still.
+            Err(why) => Err(why),
         };
         match gone {
             Ok(()) => {
@@ -6304,28 +6731,33 @@ impl SandboxLinks {
 
     /// Lets go of each removed provider kept with nothing left there to
     /// destroy or look for: no thread bound, none doomed, none left being
-    /// made. One let go sooner could never be asked again, and what is left
-    /// there would run for ever. Kept where any of those cannot be read.
+    /// made, no warm base of a project's repositories. One let go sooner could
+    /// never be asked again, and what is left there would run for ever. Kept
+    /// where any of those cannot be read.
     ///
     /// Read in this order: a binding let go is noted before it goes, and one
     /// left being made is doomed before it is settled, so what is left is
     /// found in one of them at any moment.
     fn forget_gone_providers(&self) {
-        let left_at = |id: &SandboxProviderId| -> Result<bool, String> { Ok(self.store.any_at(id)? || self.creating.any_at(id.as_str())? || self.doomed.try_all()?.iter().any(|l| l.provider == id.as_str())) };
+        let left_at = |id: &SandboxProviderId| -> Result<bool, String> { Ok(self.store.any_at(id)? || self.creating.any_at(id.as_str())? || self.warm.repos_noted_at(id) || self.doomed.try_all()?.iter().any(|l| l.provider == id.as_str())) };
         self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id, _| left_at(id).unwrap_or(true));
     }
 
     /// A provider is about to be removed: every thread's sandbox of its is
     /// destroyed now, with the provider as it is, and any turn open in one
-    /// ended. One that cannot be destroyed yet is tried again by the reaper,
-    /// the provider kept for it.
+    /// ended. So are the warm bases there with projects' repositories in them.
+    /// One that cannot be destroyed yet is tried again by the reaper,
+    /// the provider kept for it. Then its plugin's daemon is let go
+    /// ([`Sandboxes::provider_left`]).
     pub async fn provider_removed(&self, provider: &SandboxProvider) {
         // No sandbox is made there any more, by a turn racing this one; and
         // one being made already is in what is looked at next, or lets itself
         // go once made (`provision`).
         self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(provider.id.clone());
         let bound: Vec<Binding> = self.store.all().into_iter().filter(|b| b.provider == provider.id).collect();
-        if bound.is_empty() {
+        let bases = self.warm.provider_leaves(&provider.id);
+        if bound.is_empty() && !bases {
+            self.sandboxes().provider_left(&provider.id);
             return;
         }
         self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(provider.id.clone(), provider.clone());
@@ -6334,6 +6766,11 @@ impl SandboxLinks {
         for b in bound {
             self.teardown_if(&b.thread, Some(&format!("its sandbox provider {} was removed", provider.name)), Some(&b.link)).await;
         }
+        if bases {
+            self.warm.delete_repos_leaving(self.sandboxes(), provider).await;
+            self.forget_gone_providers();
+        }
+        self.sandboxes().provider_left(&provider.id);
     }
 
     /// The thread whose sandbox this is, if it is one's.
@@ -6739,18 +7176,52 @@ impl SandboxLinks {
 
     /// Looks for idle sandboxes now and then, the first time at once: started
     /// after [`SandboxLinks::prepare_recovering`] has marked those to be
-    /// reached again.
+    /// reached again. Beside it, and never behind a sweep that takes a while,
+    /// warm bases are begun as the hub starts and as the release sandboxes
+    /// are given moves on ([`SandboxLinks::warm_as_released`]).
     pub fn reaping(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         self.note_start(|order, now| order.reaping = Some(now));
         let me = self.clone();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(me.config.check_every);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                ticker.tick().await;
-                me.reap_now().await;
-            }
+            let sweeps = async {
+                let mut ticker = tokio::time::interval(me.config.check_every);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    me.reap_now().await;
+                }
+            };
+            let warms = async {
+                let mut ticker = tokio::time::interval(RELEASE_LOOK_EVERY);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut warmed = None;
+                loop {
+                    ticker.tick().await;
+                    me.warm_as_released(&mut warmed, me.released()).await;
+                }
+            };
+            tokio::join!(sweeps, warms);
         })
+    }
+
+    /// The release cloud sandboxes are given now
+    /// ([`crate::sandbox_bin::sandbox_release`]). None while the hub starts
+    /// and has not read yet what its machines took: its own would be taken
+    /// for it, and bases made of a release the sandboxes moved on from.
+    fn released(&self) -> Option<String> {
+        (self.places.config.sandbox_node_bin.is_some() || self.places.fleet.get().is_some()).then(|| crate::sandbox_bin::sandbox_release(&self.places))
+    }
+
+    /// Has warm bases begun ([`SandboxLinks::warm_ahead`]) where `released`,
+    /// once known, is not the release they were last begun for (`warmed`): as
+    /// the hub starts, and as that moves on. Whether it did.
+    async fn warm_as_released(self: &Arc<Self>, warmed: &mut Option<String>, released: Option<String>) -> bool {
+        let Some(released) = released.filter(|now| warmed.as_ref() != Some(now)) else { return false };
+        // Not read: at the next look.
+        let Ok(workspace) = self.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await else { return false };
+        self.warm_ahead(&workspace.map(|w| w.sandbox_providers).unwrap_or_default());
+        *warmed = Some(released);
+        true
     }
 
     /// Looks for threads' sandboxes left being made
@@ -6864,7 +7335,7 @@ impl SandboxLinks {
                             eprintln!("pill-hub: {}'s sandbox {sandbox}, left being made for thread {}, was destroyed", provider.name, p.thread);
                         }
                         Err(why) => {
-                            self.doom(&provider, sandbox, &p.thread, true);
+                            self.doom(&provider.id, sandbox, &p.thread, true);
                             eprintln!("pill-hub: {}'s sandbox {sandbox}, left being made for thread {}, could not be destroyed yet, and is tried again: {why}", provider.name, p.thread);
                         }
                     }
@@ -6945,7 +7416,9 @@ impl SandboxLinks {
     /// as any idle one is, work held in the background or not.
     ///
     /// Those that run on have their checkpoints refreshed where due
-    /// ([`SandboxLinks::refresh_due_checkpoints`]), never waited for.
+    /// ([`SandboxLinks::refresh_due_checkpoints`]), never waited for. Nor is
+    /// what is left at a provider removed, nor the deletion of projects' warm
+    /// bases anywhere ([`SandboxLinks::clear_aside`]).
     ///
     /// How long they may be idle is `idle_after`, shortened at a provider
     /// whose live threads' sandboxes come near the most jobs the member set
@@ -6971,13 +7444,33 @@ impl SandboxLinks {
         let (now, live) = (self.clock.now(), self.live_thread_counts());
         let in_use: Vec<Binding> = self.store.all().into_iter().filter(|b| b.state == BindingState::Running && !quiet(b, now, idle_ms_at(live.get(&b.provider).copied().unwrap_or(0), set_most(&b.provider)))).collect();
         self.refresh_due_checkpoints(&in_use);
+        // Those removed with something of theirs still to destroy, as they
+        // were then: seen to off this sweep's way, as they may not answer.
+        let gone: Vec<SandboxProvider> = self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().filter(|p| !providers.iter().any(|q| q.id == p.id)).cloned().collect();
+        // Not where the workspace could not be read: each would seem gone.
+        if workspace.is_some() {
+            let known: Vec<SandboxProvider> = providers.iter().chain(&gone).cloned().collect();
+            self.warm.forget_repos_out_of_reach(&known);
+            self.warm.forget_staging_out_of_reach(&known);
+            for left in self.doomed.all().into_iter().filter(|l| l.doomed && !known.iter().any(|p| p.id.as_str() == l.provider)) {
+                self.doomed.remove(&left.provider, &left.sandbox);
+            }
+        }
+        self.warm.retire_unused_repos();
+        for provider in &providers {
+            if self.warm.repos_to_delete_at(&provider.id) {
+                self.clear_aside(provider, None);
+            }
+        }
+        for provider in &gone {
+            self.clear_aside(provider, Some(first));
+        }
         self.warm.reap_leftovers(self.sandboxes(), &providers, !first).await;
-        // Threads' sandboxes let go whose destroy failed, at their providers
-        // as they are, or as they were when removed.
-        let mut at = providers.clone();
-        at.extend(self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().filter(|p| !providers.iter().any(|q| q.id == p.id)).cloned());
+        // Threads' sandboxes let go whose destroy failed.
         let counted = self.store.ledger.get().map(|scheduler| (scheduler, scheduler.undestroyed()));
-        crate::sandboxes::destroy_leftovers(self.sandboxes(), &at, &self.doomed, true).await;
+        for provider in &providers {
+            crate::sandboxes::destroy_doomed_at(self.sandboxes(), provider, &self.doomed).await;
+        }
         self.forget_gone_providers();
         // Noted before they are counted: one counted and noted no more is
         // gone.
@@ -6995,22 +7488,8 @@ impl SandboxLinks {
         let up: Vec<Binding> = self.store.all().into_iter().filter(|b| b.state == BindingState::Running).collect();
         futures_util::future::join_all(up.iter().map(|b| self.link_has_open_shell(b))).await;
         let (destroying, mut running): (Vec<Binding>, Vec<Binding>) = self.store.all().into_iter().filter(|b| matches!(b.state, BindingState::Destroying | BindingState::Expired | BindingState::Running)).partition(|b| b.state != BindingState::Running);
-        for b in destroying {
-            // Never one being torn down now (its checkpoint taken under
-            // its lock): looked at again, held.
-            let Some(_held) = self.try_hold(&b.thread) else { continue };
-            let Some(b) = self.binding(&b.thread).filter(|cur| cur.link == b.link) else { continue };
-            match b.state {
-                BindingState::Destroying => {
-                    // The hub may have stopped before its helpers' turns
-                    // were ended ([`SandboxLinks::teardown`]).
-                    self.forget_helpers(&b.link, "the thread's sandbox is destroyed").await;
-                    self.destroy_now(&b).await
-                }
-                // The hub stopped as it was let go.
-                BindingState::Expired => self.expire(&b, None).await,
-                _ => {}
-            }
+        for b in destroying.iter().filter(|b| !gone.iter().any(|p| p.id == b.provider)) {
+            self.go_on_destroying(b).await;
         }
         // Idle longest first: under pressure, those go to sleep first.
         running.sort_by_cached_key(|b| self.link_last_active(b));
@@ -7079,9 +7558,111 @@ impl SandboxLinks {
         let left: Vec<Binding> = bound.into_iter().filter(|b| b.state == BindingState::Running && !in_use.iter().any(|used| used.thread == b.thread)).collect();
         self.refresh_due_checkpoints(&left);
         // Never waited for: a provider slow to answer holds up no sweep.
-        let me = self.clone();
-        tokio::spawn(async move { me.renew_used(&providers).await });
+        let (me, at) = (self.clone(), providers.clone());
+        tokio::spawn(async move { me.renew_used(&at).await });
+        self.warm_ahead(&providers);
         slept
+    }
+
+    /// Goes on with letting go of the sandbox of `b`, left part way.
+    async fn go_on_destroying(&self, b: &Binding) {
+        // Never one being torn down now (its checkpoint taken under
+        // its lock): looked at again, held.
+        let Some(_held) = self.try_hold(&b.thread) else { return };
+        let Some(b) = self.binding(&b.thread).filter(|cur| cur.link == b.link) else { return };
+        match b.state {
+            BindingState::Destroying => {
+                // The hub may have stopped before its helpers' turns
+                // were ended ([`SandboxLinks::teardown`]).
+                self.forget_helpers(&b.link, "the thread's sandbox is destroyed").await;
+                self.destroy_now(&b).await
+            }
+            // The hub stopped as it was let go.
+            BindingState::Expired => self.expire(&b, None).await,
+            _ => {}
+        }
+    }
+
+    /// Deletes at `provider`, off a sweep's way, the warm bases of projects'
+    /// repositories no thread boots from any more. Of one removed (`gone`:
+    /// whether this is the hub's first sweep), destroys all else left there
+    /// too, and lets go of it once nothing is. One that does not answer so
+    /// keeps no idle sandbox awake, and is not begun with again meanwhile.
+    fn clear_aside(self: &Arc<Self>, provider: &SandboxProvider, gone: Option<bool>) {
+        struct Clearing(Arc<SandboxLinks>, SandboxProviderId);
+        impl Drop for Clearing {
+            fn drop(&mut self) {
+                self.0.clearing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.1);
+            }
+        }
+        if !self.clearing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(provider.id.clone()) {
+            return;
+        }
+        let (clearing, provider) = (Clearing(self.clone(), provider.id.clone()), provider.clone());
+        tokio::spawn(async move {
+            let me = &clearing.0;
+            if let Some(first) = gone {
+                // What runs there, and is billed, before what is only kept.
+                for b in me.store.all().into_iter().filter(|b| b.provider == provider.id && matches!(b.state, BindingState::Destroying | BindingState::Expired)) {
+                    me.go_on_destroying(&b).await;
+                }
+                crate::sandboxes::destroy_doomed_at(me.sandboxes(), &provider, &me.doomed).await;
+                me.warm.reap_leftovers(me.sandboxes(), std::slice::from_ref(&provider), !first).await;
+            }
+            me.warm.delete_retired_repos(me.sandboxes(), &provider).await;
+            if gone.is_some() {
+                me.forget_gone_providers();
+            }
+        });
+    }
+
+    /// Waits until nothing a sweep left to be done off its way
+    /// ([`SandboxLinks::clear_aside`]) is under way: tests alone.
+    #[doc(hidden)]
+    pub async fn cleared_for_tests(&self) {
+        while !self.clearing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Has a warm base of the release sandboxes are given now ready, or
+    /// begun, at each provider that is to have one
+    /// ([`SandboxLinks::warmed_ahead`]): once that release moves on, its base
+    /// is made then, not as the next thread waits for a sandbox. A base
+    /// ready, being made, or waiting out a failure is left as it is. Never
+    /// waited for: a few providers' are made at once, off the caller's way,
+    /// none held up by another's, and each is asked again whether it is to
+    /// have one as its turn comes
+    /// ([`crate::sandbox_warm::Warm::ensure_in_background`]). Nothing is
+    /// begun before that release is known ([`SandboxLinks::released`]).
+    fn warm_ahead(self: &Arc<Self>, providers: &[SandboxProvider]) {
+        if self.released().is_none() {
+            return;
+        }
+        for provider in providers {
+            if !self.warmed_ahead(provider) {
+                // Asked for before, and edited since: its turn is told.
+                self.warm.provider_changed(provider);
+                continue;
+            }
+            let links = Arc::downgrade(self);
+            self.warm.ensure_in_background(&self.places, provider.clone(), move |now| links.upgrade().is_some_and(|links| links.warmed_ahead(now)));
+        }
+    }
+
+    /// Whether `provider`'s warm base is made ahead of need: only where
+    /// threads have sandboxes (it would be billed for nothing elsewhere), and
+    /// not where a template of its own is what they start from, so no base is
+    /// ever booted; nor at one being removed, or paused.
+    fn warmed_ahead(&self, provider: &SandboxProvider) -> bool {
+        self.may_warm(provider) && self.store.any_at(&provider.id).unwrap_or(false)
+    }
+
+    /// Whether threads at `provider` could boot from its warm base, were one
+    /// made: as [`SandboxLinks::warmed_ahead`], whether any are there yet or not.
+    fn may_warm(&self, provider: &SandboxProvider) -> bool {
+        let leaving = self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&provider.id);
+        !leaving && provider.supports_threads() && provider.default_base().is_none() && self.sandboxes().provider_paused_reason(&provider.id).is_none()
     }
 
     /// Has the provider of each running sandbox in use move on the time it
@@ -7241,6 +7822,11 @@ pub const STOP_FAILED_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// ([`SandboxLinks::renew_used`]): several times within the shortest time
 /// one gives (boat.dev's trial, two hours), so one that fails is made up for.
 pub const RENEW_EVERY: Duration = Duration::from_secs(20 * 60);
+
+/// How often the release sandboxes are given is looked at, for warm bases to
+/// be begun as it moves on ([`SandboxLinks::warm_as_released`]): read from
+/// memory alone.
+const RELEASE_LOOK_EVERY: Duration = Duration::from_secs(2);
 
 /// How many are renewed at once: each runs its provider's plugin.
 const RENEWALS_AT_ONCE: usize = 4;
@@ -8041,7 +8627,7 @@ struct Unmade {
     why: String,
     failover: bool,
     /// What the warm base it was made from is to blame for: its sandbox is
-    /// let go, and one is made cold instead.
+    /// let go, and one is made from the base behind it, or cold, instead.
     base: BaseFault,
 }
 
@@ -8050,8 +8636,11 @@ struct Unmade {
 enum BaseFault {
     /// It did not, or none was booted from.
     None,
-    /// Its provider has it no more: looked for again at once.
-    Missing,
+    /// Its provider has it no more, or (`listed` as ready still) boots
+    /// nothing from it any more, its host's image replaced since
+    /// ([`crate::sandbox_warm::base_lost`]): looked for again at once, and
+    /// made anew.
+    Missing { listed: bool },
     /// Its provider refuses it, or its `pill-node` could not be made to go
     /// on with the thread: as it would every time, so put aside.
     Unfit,
@@ -8183,7 +8772,7 @@ async fn dial_until(endpoint: &SandboxEndpoint, secret: &str, within: Duration) 
     }
 }
 
-fn tls() -> Result<tokio_rustls::TlsConnector, String> {
+pub(crate) fn tls() -> Result<tokio_rustls::TlsConnector, String> {
     static CONFIG: std::sync::OnceLock<Result<Arc<tokio_rustls::rustls::ClientConfig>, String>> = std::sync::OnceLock::new();
     CONFIG.get_or_init(|| pill_gateway::tls::client_config(&[])).clone().map(tokio_rustls::TlsConnector::from)
 }
@@ -9409,6 +9998,40 @@ pub(crate) mod tests {
         assert!(!line.waits(&Some(c)) && !line.waits(&None));
     }
 
+    /// Each step's median and 95th percentile are ones that were measured;
+    /// of none, nothing is said.
+    #[test]
+    fn timings_are_summed_up_by_their_median_and_95th_percentile() {
+        assert_eq!(summarize_timings(&[]), (0, Vec::new()));
+        let mut ids = pill_proto::IdGen::new();
+        let one = SandboxTiming {
+            thread: ids.id(1),
+            provider: ids.id(1),
+            outcome: "ready",
+            warm_base_hit: true,
+            repo_delta_hit: false,
+            create_ms: 7,
+            running_poll_ms: 0,
+            prepare_ms: 0,
+            git_clone_ms: 0,
+            git_send_ms: 0,
+            git_checkout_ms: 0,
+            bin_ensure_ms: 0,
+            bootstrap_ms: 0,
+            endpoint_ms: 0,
+            ws_dial_ms: 0,
+            total_ms: 9,
+        };
+        let (count, steps) = summarize_timings(std::slice::from_ref(&one));
+        assert_eq!((count, steps.len(), steps[0]), (1, 11, StepSummary { step: "create_ms", p50_ms: 7, p95_ms: 7 }));
+        // 100, 99, … 1: in any order.
+        let many: Vec<SandboxTiming> = (1..=100).rev().map(|n| SandboxTiming { total_ms: n, ..one.clone() }).collect();
+        let (count, steps) = summarize_timings(&many);
+        assert_eq!((count, *steps.last().unwrap()), (100, StepSummary { step: "total_ms", p50_ms: 50, p95_ms: 95 }));
+        let said = one.to_string();
+        assert!(said.starts_with(&format!("thread={} provider={} outcome=ready warm_base_hit=true repo_delta_hit=false create_ms=7 running_poll_ms=0 ", one.thread, one.provider)) && said.ends_with(" total_ms=9"), "{said}");
+    }
+
     /// Transfers to and from a thread's cloud sandbox
     /// (`itm_01MA4W44YPBKZPAPJFDA6899CK`): a hub of its own, a stand-in
     /// provider (a shell script keeping each sandbox as a folder) and a
@@ -9441,11 +10064,18 @@ pub(crate) mod tests {
         /// `bootstrap-late`, it is stopped past its time, that on its stderr.
         /// `glitches`:
         /// how many more `status` calls fail for now (`always`: each).
+        /// `states`: what the next ones say, a line each, before the truth.
         /// `base`: the warm base it lists as ready; a sandbox made from it
         /// notes so in `from-base`, does not run with `base-breaks`, runs a
         /// server that takes no connection with `base-refuses`, and is not
-        /// made at all with `base-gone`. A base saved is noted in `saved`. What is destroyed is noted in
-        /// `destroyed`.
+        /// made at all with `base-gone`. A base saved is noted in `saved`, and
+        /// which plugin's in `saved-by`; a plugin's bases are not listed while
+        /// `list-held-<its name>` is there. What is destroyed is noted in
+        /// `destroyed`. With `runs-at-once`, `create` says it runs already,
+        /// and with `create-endpoint` its address too, as that file has it;
+        /// `statuses` and `endpoints` note each time those are asked.
+        /// Its workspace is made (`prepares`) once `prepare-held` is gone,
+        /// its server started once `bootstrap-held` is.
         const PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
@@ -9464,34 +10094,39 @@ create)
   mkdir "$root/$n"; echo running > "$root/$n/state"; echo "$n" >> "$here/created"; echo "$2" >> "$here/images"
   case "$*" in *--from*) if [ -f "$here/base-breaks" ]; then echo broken > "$root/$n/state"; fi ;; esac
   i=""; if [ -f "$here/says-$me" ]; then i=",\"image\":\"$(cat "$here/says-$me")\""; fi
-  echo "{\"id\":\"$n\",\"state\":\"starting\"$i}" ;;
-status) shift; [ -d "$root/$1" ] || gone
+  s=starting; if [ -f "$here/runs-at-once" ]; then s=running; fi
+  if [ -f "$here/create-endpoint" ]; then i="$i,\"endpoint\":$(cat "$here/create-endpoint")"; fi
+  echo "{\"id\":\"$n\",\"state\":\"$s\"$i}" ;;
+status) shift; [ -d "$root/$1" ] || gone; echo "$1" >> "$here/statuses"
   g="$(cat "$here/glitches" 2>/dev/null)"
   if [ -n "$g" ] && [ "$g" != 0 ]; then
     [ "$g" = always ] || echo $((g - 1)) > "$here/glitches"
     echo '{"error":{"code":"network","message":"home-sandboxd did not answer in time (reading the answer)"}}'; exit 1
   fi
   if [ "$(cat "$root/$1/state")" = broken ]; then echo '{"error":{"code":"internal","message":"its disk would not mount"}}'; exit 1; fi
-  echo "{\"id\":\"$1\",\"state\":\"$(cat "$root/$1/state")\"}" ;;
-endpoint) shift; id="$1"; [ -d "$root/$id" ] || gone
+  s="$(cat "$root/$1/state")"
+  if [ -s "$here/states" ]; then s="$(head -n 1 "$here/states")"; sed 1d "$here/states" > "$here/states.rest"; mv "$here/states.rest" "$here/states"; fi
+  echo "{\"id\":\"$1\",\"state\":\"$s\"}" ;;
+endpoint) shift; id="$1"; [ -d "$root/$id" ] || gone; echo "$id" >> "$here/endpoints"
   port="$(cat "$here/port")"; if [ -f "$here/base-refuses" ] && grep -qx "$id" "$here/from-base"; then port=1; fi
   echo "{\"url\":\"http://127.0.0.1:$port/?_token=tok-$id\",\"port\":41932,\"public\":false}" ;;
 exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; echo "$id" >> "$here/execs"; cat > /dev/null
   case "$4" in
   *'uname -s'*) printf 'os=Linux\narch=x86_64\ngzip=0\nbase64=1\n'; exit 0 ;;
-  *'.pill-node.parts"; if'*) echo "$id" >> "$here/parts"; while [ -f "$here/parts-held" ]; do sleep 0.02; done; exit 0 ;;
+  *'came after the others were let go'*) echo "$id" >> "$here/parts"; while [ -f "$here/parts-held" ]; do sleep 0.02; done; exit 0 ;;
   *'bin/pill-node" --version'*) [ -f "$here/in-place" ] || exit 127; echo "pill-node $(cat "$here/in-place")"; exit 0 ;;
   *'WantedBy=multi-user.target'*) if [ -f "$here/node-missing" ]; then echo 'pill-node is not installed in this sandbox' >&2; exit 127; fi; exit 0 ;;
   *'.pill-node.sent'*) echo "$id" >> "$here/pushes"; rm -f "$here/version" "$here/wire" "$here/no-bases" "$here/node-missing"; exit 0 ;;
+  *'pill-zstd'*) echo "$id" >> "$here/prepares"; while [ -f "$here/prepare-held" ]; do sleep 0.02; done
+    if [ -f "$here/workspace" ]; then cat "$here/workspace"; fi; exit 0 ;;
   *'cat > "$d/sandbox-secret"'*)
+    echo "$id" >> "$here/bootstraps"; while [ -f "$here/bootstrap-held" ]; do sleep 0.02; done
     if [ -f "$here/bootstrap-late" ]; then cat "$here/bootstrap-late" >&2; exit 124; fi
     if [ -f "$here/node-missing" ]; then echo 'pill-node is not installed in this sandbox' >&2; exit 127; fi
     if [ -f "$here/in-place" ] && [ "$7" = "$(cat "$here/in-place")" ]; then rm -f "$here/version"; fi
     if [ -f "$here/version" ] && [ -n "$7" ] && [ "$7" != "$(cat "$here/version")" ]; then echo "this sandbox's pill-node is \"pill-node $(cat "$here/version")\", not release $7" >&2; exit 2; fi
     echo "$id" >> "$here/started"; exit 0 ;;
-  esac
-  for last; do :; done
-  if [ "$last" = /workspace ] && [ -f "$here/workspace" ]; then cat "$here/workspace"; fi ;;
+  esac ;;
 resume) shift; id="$1"; echo "$id" >> "$here/resumes"
   if [ -f "$here/expire" ]; then echo '{"error":{"code":"snapshot_expired","message":"the snapshot is gone"}}'; exit 1; fi
   [ -d "$root/$id" ] || gone; echo running > "$root/$id/state"; echo "{\"id\":\"$id\",\"state\":\"running\"}" ;;
@@ -9499,7 +10134,8 @@ stop) shift; id="$1"; [ -d "$root/$id" ] || gone; echo stopped > "$root/$id/stat
 destroy) shift; rm -rf "$root/$1"; echo "$1" >> "$here/destroyed"; echo "{\"id\":\"$1\",\"state\":\"destroyed\"}" ;;
 list) echo '{"sandboxes":[],"next":null}' ;;
 warm)
-  if [ "$1" = save ]; then echo "$3" >> "$here/saved"; echo "{\"name\":\"$3\",\"state\":\"ready\"}"; exit 0; fi
+  me=$(basename "$0"); while [ -f "$here/list-held-$me" ]; do sleep 0.02; done
+  if [ "$1" = save ]; then echo "$me" >> "$here/saved-by"; echo "$3" >> "$here/saved"; echo "{\"name\":\"$3\",\"state\":\"ready\"}"; exit 0; fi
   if [ -f "$here/base" ]; then echo "{\"bases\":[{\"name\":\"$(cat "$here/base")\",\"state\":\"ready\"}],\"next\":null}"; else echo '{"bases":[],"next":null}'; fi ;;
 count) echo '{"active":0}' ;;
 *) echo '{"error":{"code":"unsupported","message":"no"}}'; exit 3 ;;
@@ -9793,13 +10429,18 @@ esac
             /// The links of a hub started again on what this one kept, and
             /// what they tell its runner: nothing of theirs runs unasked.
             fn links_again(&self, config: LinksConfig) -> (Arc<SandboxLinks>, mpsc::UnboundedReceiver<Msg>) {
+                self.links_at(config, self.links().places.clone())
+            }
+
+            /// [`World::links_again`], of a hub whose `places` are these.
+            fn links_at(&self, config: LinksConfig, places: Arc<crate::places::Places>) -> (Arc<SandboxLinks>, mpsc::UnboundedReceiver<Msg>) {
                 let old = self.links();
                 let (tx, told) = mpsc::unbounded_channel();
                 let links = SandboxLinks::new(
                     config,
                     &old.data,
                     old.keys.clone(),
-                    old.places.clone(),
+                    places,
                     old.record.clone(),
                     old.nodes.clone(),
                     old.outbox.clone(),
@@ -9852,11 +10493,16 @@ esac
             /// A provider that keeps warm bases, one of the hub's release
             /// ready there.
             async fn warm_provider(&mut self) -> SandboxProvider {
-                let program = self.here.join("pill-sandbox-warm");
+                self.warm_provider_named("Warm Cloud", "pill-sandbox-warm").await
+            }
+
+            /// [`World::warm_provider`], called `name`, its plugin `plugin`.
+            async fn warm_provider_named(&mut self, name: &str, plugin: &str) -> SandboxProvider {
+                let program = self.here.join(plugin);
                 std::os::unix::fs::symlink(self.here.join("pill-sandbox-mock"), &program).unwrap();
                 self.tell("base", self.links().warm().base());
-                self.said("sandbox_provider.add", json!({ "kind": "custom", "plugin": program, "name": "Warm Cloud", "fields": { "live_sandboxes": true, "stop_action": true, "warm_bases": true }, "capabilities": { "endpoint": true, "resume": true } })).await;
-                self.hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == "Warm Cloud").expect("the provider")
+                self.said("sandbox_provider.add", json!({ "kind": "custom", "plugin": program, "name": name, "fields": { "live_sandboxes": true, "stop_action": true, "warm_bases": true }, "capabilities": { "endpoint": true, "resume": true } })).await;
+                self.hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == name).expect("the provider")
             }
 
             /// Every turn `provider`'s pushes have at once, held until this is
@@ -10467,10 +11113,12 @@ esac
                     // The reaper destroys the thread's own, not yet the one left.
                     std::fs::write(first.at.join("destroy-fails"), &made[1]).unwrap();
                     w.links().reap_now().await;
+                    w.links().cleared_for_tests().await;
                     assert!(w.links().binding(&bound).is_none() && first.runs(&made[1]));
                     assert!(kept(), "one is doomed there");
                     first.unset("destroy-fails");
                     w.links().reap_now().await;
+                    w.links().cleared_for_tests().await;
                 } else {
                     w.past_settling();
                     w.links().reconcile_creates().await;
@@ -11311,6 +11959,327 @@ esac
             assert_eq!(w.noted("images"), ["default"]);
         }
 
+        /// A sandbox its `create` says runs already is not asked whether it
+        /// does; one starting still is, until it runs. How each went is
+        /// kept, and says so.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_said_to_run_as_it_is_made_is_not_asked_whether_it_does() {
+            let mut w = World::start("runs-at-once").await;
+            w.made("Starting").await;
+            assert_eq!((w.noted("statuses").len(), w.noted("endpoints").len()), (1, 1));
+            w.tell("runs-at-once", "");
+            let (thread, _) = w.made("Running").await;
+            assert_eq!((w.noted("statuses").len(), w.noted("endpoints").len()), (1, 2), "asked its address alone");
+            let timings = w.links().timings();
+            assert_eq!(timings.len(), 2);
+            assert!(timings.iter().all(|t| t.outcome == "ready" && t.provider == w.provider.id && t.create_ms > 0 && t.prepare_ms > 0 && t.bootstrap_ms > 0 && t.total_ms >= t.create_ms + t.bootstrap_ms), "{timings:?}");
+            assert!(timings[0].running_poll_ms > 0 && timings[1].running_poll_ms == 0, "{timings:?}");
+            assert_eq!(timings[1].thread, thread);
+            assert!(!timings[1].warm_base_hit && !timings[1].repo_delta_hit);
+        }
+
+        /// An address its `create` says of the port asked for, private, is
+        /// dialled with no other asked; any that would not be taken from
+        /// `endpoint` either, or is of another port, is passed over.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_address_said_as_a_sandbox_is_made_is_used_where_it_is_private() {
+            let mut w = World::start("create-endpoint").await;
+            let (port, at) = (w.links().config.port, w.noted("port").remove(0));
+            let said = |url: &str, public: bool, port: u16| json!({ "url": url, "public": public, "port": port }).to_string();
+            let here = format!("http://127.0.0.1:{at}/?_token=tok");
+            let good = said(&here, false, port);
+            for (n, (endpoint, asked)) in [(good, 0), (said(&here, true, port), 1), (said("http://203.0.113.9/", false, port), 2), (said(&here, false, 1), 3), (json!(here).to_string(), 4), ("{}".into(), 5)].into_iter().enumerate() {
+                w.tell("create-endpoint", &endpoint);
+                w.made("Build").await;
+                assert_eq!(w.noted("endpoints").len(), asked, "{n}: {endpoint}");
+            }
+            assert_eq!(w.links().timings()[0].endpoint_ms, 0);
+
+            // Nothing is made where no address could be given, or none asked.
+            let made = w.noted("created").len();
+            let mut none = w.provider.clone();
+            none.capabilities.endpoint = false;
+            let asked = ThreadSandbox { image: None, thread: "thr_x".into(), project: None, from: None, inbound: None, isolated: false, ttl: None };
+            for (provider, port) in [(&none, port), (&w.provider, 0)] {
+                assert!(w.links().sandboxes().create_thread_sandbox_ready(provider, &asked, port, true).await.is_err());
+            }
+            assert_eq!(w.noted("created").len(), made);
+        }
+
+        /// Its server is started and welcomed while its workspace is still
+        /// being made, and it is no thread's to hand a turn to before that
+        /// is done, and kept.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_is_reached_while_it_is_seeded_and_ready_only_once_both_are_done() {
+            let mut w = World::start("overlapped").await;
+            w.tell("workspace", "/work/here\n");
+            w.tell("prepare-held", "");
+            let thread = w.thread("Build").await;
+            let (links, provider) = (w.links().clone(), w.provider.clone());
+            let making = tokio::spawn({
+                let thread = thread.clone();
+                async move { links.ensure_ready(&thread, std::slice::from_ref(&provider), EnsureOpts::default()).await }
+            });
+            let welcomed = w.welcomed.clone();
+            until("welcomed", || welcomed.load(Ordering::Acquire) == 1).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let at = [w.provider.clone()];
+            assert!(!making.is_finished());
+            assert!(w.links().live(&thread).is_none() && w.links().use_live(&thread, &at, &EnsureOpts::default()).is_none(), "handed no turn yet");
+            assert_eq!(w.links().binding(&thread).unwrap().state, BindingState::Creating);
+            assert_eq!(w.links().workspace_of(&thread), None);
+
+            std::fs::remove_file(w.here.join("prepare-held")).unwrap();
+            let link = making.await.unwrap().unwrap();
+            assert_eq!(w.links().use_live(&thread, &at, &EnsureOpts::default()), Some(link));
+            assert_eq!(w.links().workspace_of(&thread).as_deref(), Some("/work/here"));
+            assert_eq!(w.links().binding(&thread).unwrap().state, BindingState::Running);
+            assert_eq!((w.noted("created").len(), w.noted("destroyed").len()), (1, 0));
+
+            // The other way about: seeded, and its server not started yet.
+            w.tell("bootstrap-held", "");
+            let thread = w.thread("Slow server").await;
+            let (links, provider) = (w.links().clone(), w.provider.clone());
+            let making = tokio::spawn({
+                let thread = thread.clone();
+                async move { links.ensure_ready(&thread, std::slice::from_ref(&provider), EnsureOpts::default()).await }
+            });
+            let links = w.links().clone();
+            until("seeded", || links.workspace_of(&thread).is_some()).await;
+            assert!(!making.is_finished() && w.links().live(&thread).is_none());
+            std::fs::remove_file(w.here.join("bootstrap-held")).unwrap();
+            making.await.unwrap().unwrap();
+            assert!(w.links().live(&thread).is_some());
+        }
+
+        /// A link that drops while the workspace is still being made is
+        /// dialled again once it is, never handed out dead.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_link_dropped_while_its_sandbox_is_seeded_is_dialled_again() {
+            let mut w = World::start("overlapped-drop").await;
+            w.tell("prepare-held", "");
+            let thread = w.thread("Build").await;
+            let (links, provider) = (w.links().clone(), w.provider.clone());
+            let making = tokio::spawn({
+                let thread = thread.clone();
+                async move { links.ensure_ready(&thread, std::slice::from_ref(&provider), EnsureOpts::default()).await }
+            });
+            let welcomed = w.welcomed.clone();
+            until("welcomed", || welcomed.load(Ordering::Acquire) == 1).await;
+            let link = w.links().binding(&thread).unwrap().link;
+            let links = w.links().clone();
+            until("up", || links.outbox.connected(&link)).await;
+            w.links().outbox.drop_node(&link, "cut on the way");
+            until("down", || !links.live.lock().unwrap().contains_key(&thread)).await;
+            std::fs::remove_file(w.here.join("prepare-held")).unwrap();
+            assert_eq!(making.await.unwrap().unwrap(), link);
+            assert!(w.links().live(&thread).is_some());
+            // The server counts a welcome as it reads it, after the hub sent it.
+            until("welcomed again", || welcomed.load(Ordering::Acquire) == 2).await;
+            assert_eq!((w.noted("created").len(), w.noted("destroyed").len()), (1, 0));
+        }
+
+        /// A sandbox whose thread's repository cannot be had is let go at
+        /// once, its server not waited for and nothing of it left; and where
+        /// both fail, the repository is what is said, as it would fail
+        /// anywhere: no other provider is tried.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_that_cannot_be_seeded_is_let_go_whatever_its_server_does() {
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let dir = crate::sandbox_git::tests::scratch("overlapped-unseeded");
+            let git = dir.join("git");
+            crate::sandbox_git::tests::exec_ready_script(&git, "#!/bin/sh\nwhile [ -f \"$(dirname \"$0\")/held\" ]; do sleep 0.02; done\necho 'remote: Repository not found.' >&2\nexit 128\n");
+            let program = git.display().to_string();
+            let mut w = World::start_with("overlapped-unseeded", clock.clone(), clock, |config| config.sandbox_seed.git = program).await;
+            let made = |out: pill_proto::Output| match out {
+                pill_proto::Output::Created { row } => row.id.to_string(),
+                other => panic!("{other:?}"),
+            };
+            w.links().keys.put_secret("git:repo-key", "a-key-of-no-forge", 1).unwrap();
+            let account = made(w.said("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:repo-key" } })).await);
+            let project = made(w.said("project.create", json!({ "name": "Site" })).await);
+            w.said("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] })).await;
+            let opts = EnsureOpts { project: Some(project), ..EnsureOpts::default() };
+            let other = w.another_provider("Other Cloud", false).await;
+            let at = [w.provider.clone(), other];
+            w.tell("workspace", "/work/here\n");
+
+            for (n, held) in ["bootstrap-held", "held"].into_iter().enumerate() {
+                let held = if n == 0 { w.here.join(held) } else { dir.join(held) };
+                std::fs::write(&held, "").unwrap();
+                if n == 1 {
+                    w.tell("bootstrap-late", "stopped");
+                }
+                let (thread, before) = (w.thread("Build").await, w.noted("bootstraps").len());
+                let making = tokio::spawn({
+                    let (links, thread, at, opts) = (w.links().clone(), thread.clone(), at.clone(), opts.clone());
+                    async move { links.ensure_ready(&thread, &at, opts).await }
+                });
+                if n == 1 {
+                    // Its server failed first, and the seeding is waited for.
+                    let here = w.here.clone();
+                    until("not started", || lines(&here.join("bootstraps")).len() > before).await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    assert!(!making.is_finished());
+                    std::fs::remove_file(&held).unwrap();
+                }
+                let why = tokio::time::timeout(Duration::from_secs(30), making).await.expect("not waited for").unwrap().unwrap_err();
+                assert!(why.contains("https://github.com/acme/site") && why.contains("could not be seeded"), "{n}: {why}");
+                assert_eq!((w.noted("created").len(), w.noted("destroyed").len()), (n + 1, n + 1), "{n}: no other tried");
+                assert!(w.links().binding(&thread).is_none() && w.links().live(&thread).is_none());
+                assert!(!w.links().live.lock().unwrap().contains_key(&thread), "{n}");
+                assert_eq!(w.links().timings().last().unwrap().outcome, "seed_failed");
+                let _ = std::fs::remove_file(&held);
+            }
+            assert_eq!(w.welcomed.load(Ordering::Acquire), 0);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A provider threads have sandboxes at has its warm base begun by
+        /// the sweep, before any thread asks for the next; one no thread
+        /// uses has none made, as it would be billed for nothing.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_warm_base_is_made_ahead_only_where_threads_have_sandboxes() {
+            let mut w = World::start("warm-ahead").await;
+            let warm = w.warm_provider().await;
+            let base = w.links().warm().base().to_owned();
+            let (thread, _) = {
+                let thread = w.thread("Build").await;
+                let link = w.ready(&thread, std::slice::from_ref(&warm)).await.unwrap();
+                (thread, link)
+            };
+            // Its base gone, as when the release moves on.
+            std::fs::remove_file(w.here.join("base")).unwrap();
+            w.links().warm().forget(&warm.id, &base);
+            let at = std::slice::from_ref(&warm);
+            let kept = w.links().binding(&thread).unwrap();
+            w.links().store.remove(&thread);
+            let none_begun = || !w.links().warm().pending_in_background(&warm.id) && !w.links().warm().making_now(&warm.id) && w.noted("saved").is_empty();
+            w.links().warm_ahead(at);
+            assert!(none_begun(), "no thread uses it");
+
+            w.links().store.put(&kept).unwrap();
+            let templated = SandboxProvider { default_image: Some("mine".into()), ..warm.clone() };
+            w.links().warm_ahead(std::slice::from_ref(&templated));
+            assert!(none_begun(), "its own template is what they start from");
+            w.leaves(&warm);
+            w.links().warm_ahead(at);
+            assert!(none_begun(), "it is being removed");
+            w.links().leaving.lock().unwrap().clear();
+
+            w.links().reap_now().await;
+            let here = w.here.clone();
+            until("saved", || lines(&here.join("saved")) == [base.clone()]).await;
+        }
+
+        /// A provider slow to say what bases it has holds up no other's: the
+        /// next one's is made meanwhile, and the slow one's once it answers.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_slow_providers_warm_base_holds_up_no_others() {
+            let mut w = World::start("warm-ahead-slow").await;
+            let slow = w.warm_provider().await;
+            let quick = w.warm_provider_named("Quick Cloud", "pill-sandbox-quick").await;
+            let base = w.links().warm().base().to_owned();
+            for provider in [&slow, &quick] {
+                let thread = w.thread("Build").await;
+                w.ready(&thread, std::slice::from_ref(provider)).await.unwrap();
+            }
+            std::fs::remove_file(w.here.join("base")).unwrap();
+            for provider in [&slow, &quick] {
+                w.links().warm().forget(&provider.id, &base);
+            }
+            w.tell("list-held-pill-sandbox-warm", "");
+            w.links().warm_ahead(&[slow.clone(), quick.clone()]);
+            let here = w.here.clone();
+            let saved_by = || lines(&here.join("saved-by"));
+            until("the quick one's saved", || saved_by() == ["pill-sandbox-quick"]).await;
+            assert!(w.links().warm().pending_in_background(&slow.id), "the slow one asked still");
+            std::fs::remove_file(w.here.join("list-held-pill-sandbox-warm")).unwrap();
+            until("the slow one's saved too", || saved_by() == ["pill-sandbox-quick", "pill-sandbox-warm"]).await;
+        }
+
+        /// Warm bases are begun once as the hub starts, as soon as the
+        /// release sandboxes are given is known and never before, and again
+        /// each time it moves on: with no sweep.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn warm_bases_are_begun_as_the_hub_starts_and_as_the_release_moves_on() {
+            let mut w = World::start("warm-released").await;
+            let warm = w.warm_provider().await;
+            let base = w.links().warm().base().to_owned();
+            let thread = w.thread("Build").await;
+            w.ready(&thread, std::slice::from_ref(&warm)).await.unwrap();
+            std::fs::remove_file(w.here.join("base")).unwrap();
+            let here = w.here.clone();
+            let saved = || lines(&here.join("saved"));
+
+            let links = w.links().clone();
+            let mut warmed = None;
+            for released in [None, Some("1.0.0"), Some("1.0.0"), None, Some("1.0.1")] {
+                links.warm().forget(&warm.id, &base);
+                let before = saved().len();
+                let moved = released.is_some_and(|now| warmed.as_deref() != Some(now));
+                assert_eq!(links.warm_as_released(&mut warmed, released.map(str::to_owned)).await, moved, "{released:?}");
+                if !moved {
+                    assert!(!links.warm().pending_in_background(&warm.id) && !links.warm().making_now(&warm.id), "{released:?}");
+                    continue;
+                }
+                assert_eq!(warmed.as_deref(), released);
+                until("saved", || saved().len() == before + 1).await;
+                until("its make over", || !links.warm().pending_in_background(&warm.id) && !links.warm().making_now(&warm.id)).await;
+            }
+            assert_eq!(saved(), [base.clone(), base.clone()]);
+            assert_eq!(links.released(), Some(crate::sandbox_bin::sandbox_release(&links.places)));
+        }
+
+        /// The hub's own reaping task has warm bases begun, beside its sweeps:
+        /// neither before the release sandboxes are given is known, a sweep's
+        /// end included, and as soon as it is, with no other sweep.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_reaper_begins_warm_bases_once_the_release_is_known_and_never_before() {
+            let mut w = World::start("warm-reaping").await;
+            let warm = w.warm_provider().await;
+            let base = w.links().warm().base().to_owned();
+            let thread = w.thread("Build").await;
+            w.ready(&thread, std::slice::from_ref(&warm)).await.unwrap();
+            std::fs::remove_file(w.here.join("base")).unwrap();
+
+            // A hub started again that has not read what its machines took.
+            let mut config = crate::Config::clone(&w.hub.config);
+            config.sandbox_node_bin = None;
+            let old = w.links().clone();
+            let places = crate::places::Places::new(Arc::new(config), old.record.clone(), old.keys.clone());
+            let (links, _told) = w.links_at(old.config.clone(), places.clone());
+            assert!(links.released().is_none() && links.warmed_ahead(&warm), "the premise: only the release is not known");
+            let reaping = links.reaping();
+            until("its first sweep", || links.warm_swept.load(Ordering::Acquire)).await;
+            links.reap_now().await;
+            tokio::time::sleep(RELEASE_LOOK_EVERY + Duration::from_millis(500)).await;
+            let begun = || links.warm().pending_in_background(&warm.id) || links.warm().making_now(&warm.id) || !w.noted("saved").is_empty();
+            assert!(!begun(), "none of a release its sandboxes may have moved on from");
+
+            assert!(places.fleet.set(old.places.fleet.get().unwrap().clone()).is_ok());
+            until("begun by the reaper", || w.noted("saved") == [base.clone()]).await;
+            reaping.abort();
+        }
+
+        /// The last [`TIMINGS_KEPT`] alone are kept, a making given up part
+        /// way among them.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_last_timings_alone_are_kept_and_one_let_go_part_way_too() {
+            let mut w = World::start("timings").await;
+            w.tell("prepare-held", "");
+            let thread = w.thread("Given up").await;
+            let made = tokio::time::timeout(Duration::from_millis(500), w.links().provision(&thread, &w.provider, &EnsureOpts::default(), (false, false, DEFAULT_INBOUND), false)).await;
+            assert!(made.is_err());
+            let [given_up] = <[SandboxTiming; 1]>::try_from(w.links().timings()).unwrap();
+            assert_eq!((given_up.outcome, given_up.thread.clone()), ("let_go", thread));
+            for n in 0..TIMINGS_KEPT as u64 + 3 {
+                w.links().note_timing(SandboxTiming { total_ms: n, ..given_up.clone() });
+            }
+            let kept: Vec<u64> = w.links().timings().iter().map(|t| t.total_ms).collect();
+            assert_eq!(kept, (3..TIMINGS_KEPT as u64 + 3).collect::<Vec<_>>());
+        }
+
         /// A fresh sandbox, running and seeded, that only the hub's own wait
         /// to push kept from being reached: with no other provider it is kept
         /// and reached at the next try; with one, it is let go and that one
@@ -11396,10 +12365,73 @@ esac
             let sandbox = w.links().binding(&thread).unwrap().sandbox_id;
             std::fs::write(w.here.join("boxes").join(&sandbox).join("state"), "starting").unwrap();
             w.tell("glitches", "1");
-            let why = w.links().running(&w.provider, &sandbox).await.unwrap_err();
+            let why = w.links().running(&w.provider, &sandbox, true).await.unwrap_err();
             assert!(why.contains("(last status error: ") && is_transient_provider_error(&why), "{why}");
-            let why = w.links().running(&w.provider, &sandbox).await.unwrap_err();
+            let why = w.links().running(&w.provider, &sandbox, true).await.unwrap_err();
             assert!(!why.contains("last status error") && !is_transient_provider_error(&why), "{why}");
+        }
+
+        /// A sandbox just made that its provider says is stopped is given up
+        /// after a few looks in a row, far within the time it may take to
+        /// run; one being woken is waited for, as it may be said so until it
+        /// wakes.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_fresh_sandbox_said_stopped_is_not_waited_for() {
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let mut w = World::start_with("fresh-stopped", clock.clone(), clock, |config| config.sandbox_wake_ms = 600_000).await;
+            let (thread, _) = w.made("Build").await;
+            let sandbox = w.links().binding(&thread).unwrap().sandbox_id;
+            let before = w.noted("statuses").len();
+            // Never as many in a row: waited for.
+            w.tell("states", "stopped\nstopped\nstopped\nstarting\nstopped\nstopped\nstopped\n");
+            w.links().running(&w.provider, &sandbox, true).await.expect("it runs");
+            assert_eq!(w.noted("statuses").len() - before, 8);
+
+            let (before, looks) = (w.noted("statuses").len(), FRESH_STOPPED_LOOKS as usize);
+            std::fs::write(w.here.join("boxes").join(&sandbox).join("state"), "stopped").unwrap();
+            let why = w.links().running(&w.provider, &sandbox, true).await.unwrap_err();
+            assert!(why.starts_with("Mock Cloud's sandbox did not run within ") && why.ends_with(" s: Mock Cloud says it is stopped"), "{why}");
+            assert!(crate::runner::sandbox_says_transient(&why.to_lowercase()) && !is_transient_provider_error(&why), "{why}");
+            assert_eq!(w.noted("statuses").len() - before, looks);
+
+            let before = w.noted("statuses").len();
+            let woken = w.links().running(&w.provider, &sandbox, false);
+            tokio::pin!(woken);
+            tokio::select! {
+                came = &mut woken => panic!("{came:?}"),
+                () = async { while w.noted("statuses").len() - before <= looks { tokio::time::sleep(Duration::from_millis(20)).await } } => {}
+            }
+            std::fs::write(w.here.join("boxes").join(&sandbox).join("state"), "running").unwrap();
+            woken.await.expect("woken");
+        }
+
+        /// A sandbox let go while the record cannot be read is not taken for
+        /// one whose provider was removed: it is kept in mind, and destroyed
+        /// once the record is read.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_let_go_while_the_record_is_not_read_is_destroyed_once_it_is() {
+            let mut w = World::start("destroy-unread").await;
+            for left_expired in [false, true] {
+                let (thread, _) = w.made("Build").await;
+                let sandbox = w.links().binding(&thread).unwrap().sandbox_id;
+                let doomed = || w.links().doomed.all().into_iter().any(|l| l.doomed && l.sandbox == sandbox);
+                if left_expired {
+                    // The hub stopped as it was let go: gone on with by a sweep.
+                    w.links().store.set_state(&thread, BindingState::Expired);
+                    w.unread_at(1);
+                    w.links().reap_now().await;
+                    assert!(w.links().binding(&thread).is_none() && doomed());
+                } else {
+                    w.unread_at(1);
+                    assert!(w.links().teardown(&thread, None).await);
+                    assert_eq!(w.state(&thread), BindingState::Destroying);
+                }
+                assert!(w.here.join("boxes").join(&sandbox).is_dir(), "expired {left_expired}: it runs still");
+                w.links().reap_now().await;
+                assert!(!w.here.join("boxes").join(&sandbox).exists(), "expired {left_expired}");
+                assert_eq!(w.noted("destroyed").last(), Some(&sandbox));
+                assert!(w.links().binding(&thread).is_none() && !doomed());
+            }
         }
 
         /// A sandbox is never taken for wedged for the hub's own wait to push

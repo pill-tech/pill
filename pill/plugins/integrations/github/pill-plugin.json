@@ -21,20 +21,20 @@
   "binary_name": "gh",
   "install": {
     "strategy": "github_release",
-    "version": "2.107.0",
+    "version": "2.108.0",
     "download_urls": {
-      "darwin_arm64": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_macOS_arm64.zip",
-      "darwin_x86_64": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_macOS_amd64.zip",
-      "linux_x86_64": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz",
-      "linux_arm64": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_arm64.tar.gz",
-      "windows_x86_64": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.zip"
+      "darwin_arm64": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_macOS_arm64.zip",
+      "darwin_x86_64": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_macOS_amd64.zip",
+      "linux_x86_64": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz",
+      "linux_arm64": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_arm64.tar.gz",
+      "windows_x86_64": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_windows_amd64.zip"
     },
     "sha256": {
-      "darwin_arm64": "91e143fc21df77ec3130b7e68711f71075dd6aae330296f25fc8819a2f574fbe",
-      "darwin_x86_64": "fdaeb8bc75e2af94ef5beb57723c9d7521e546070479dffa370f98de95f006be",
-      "linux_x86_64": "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270",
-      "linux_arm64": "2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f",
-      "windows_x86_64": "c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135"
+      "darwin_arm64": "1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509",
+      "darwin_x86_64": "6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4",
+      "linux_x86_64": "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e",
+      "linux_arm64": "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02",
+      "windows_x86_64": "fbf16c540c4c167fd0b55da15e52cd62ee47a36bdb54e3092583699eff301ef7"
     },
     "no_auto_update": true
   },
@@ -252,7 +252,7 @@
       "client_id": "178c6fc778ccc68e1d6a",
       "scopes": ["repo", "read:org", "gist", "workflow", "admin:org", "project", "notifications", "user", "delete_repo", "write:packages", "delete:packages", "write:discussion", "admin:public_key", "admin:gpg_key", "admin:repo_hook", "admin:org_hook", "codespace"]
     },
-    "login_args": ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https", "--insecure-storage", "--scopes", "repo,read:org,gist,workflow,admin:org,project,notifications,user,delete_repo,write:packages,delete:packages,write:discussion,admin:public_key,admin:gpg_key,admin:repo_hook,admin:org_hook,codespace"],
+    "login_args": ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https", "--insecure-storage", "--no-expiring", "--scopes", "repo,read:org,gist,workflow,admin:org,project,notifications,user,delete_repo,write:packages,delete:packages,write:discussion,admin:public_key,admin:gpg_key,admin:repo_hook,admin:org_hook,codespace"],
     "test_args": ["api", "user"]
   },
   "triggers_policy": "enabled",

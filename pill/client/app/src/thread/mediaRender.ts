@@ -9,6 +9,7 @@ import type { TrayItem } from "./blocks";
 import { plainWords } from "../shell/refusals";
 import { t } from "../i18n/t";
 import type { Key } from "../i18n/types";
+import "../i18n/catalogs/en/shell";
 import "../i18n/catalogs/en/thread";
 import "../i18n/catalogs/en/threadBoot";
 
@@ -364,13 +365,32 @@ export const timedOutToken = (): string => t("thread.media.timedOutNotRetried");
 
 /** The hub's own status tokens on a render that ended, said as they are (after their paths and names are scrubbed). */
 const HUB_TOKEN = /^(Tracking stopped|Output not registered|Interrupted|Timed out|Not started|Not run|Not registered)\b/;
+/**
+ * What the hub puts between an error a render's thread gave and its own why (`clip 3 failed · Output not registered · …`):
+ * the one token it says after another's words. Any other found there is a provider's (`Exit 1 · Interrupted …`).
+ */
+const NOT_REGISTERED_AFTER = " · Output not registered · ";
+/** How much of what the thread said is kept before the hub's why, so the why is never cut off the line. */
+const THREAD_SAID_MOST = 64;
+
+/** What a render's thread said, before the hub's why: its plain words, else nothing (never `Provider error`, or the hub out of reach). */
+function threadSaid(text: string): string {
+  const said = plainWords(cleanText(scrubPaths(text), 400), "");
+  return said === t("shell.refusal.hub") ? "" : cleanText(said, THREAD_SAID_MOST);
+}
 
 /**
  * A render's error, as one short token: the hub's own token as it is (`Tracking stopped · provider run may finish`,
  * `Output not registered · …`, `Interrupted · not retried`), a provider's reason when it is plain words, else
- * `Provider error`. Never a raw id, a path, a version hash or one of Pill's command or field names.
+ * `Provider error`. A thread's own error before the hub's token is said before it when it is plain words. Never a raw id, a path, a version hash or one of Pill's command or field names.
  */
 export function errorToken(j: Pick<MediaRenderJob, "error"> & Partial<Pick<MediaRenderJob, "state">>): string {
+  const at = j.state === "timed_out" ? -1 : (j.error ?? "").indexOf(NOT_REGISTERED_AFTER);
+  if (at > 0) {
+    // Each read on its own, before either is cut.
+    const why = cleanText(scrub(j.error!.slice(at + " · ".length)), 400);
+    return cleanText([threadSaid(j.error!.slice(0, at)), why].filter(Boolean).join(" · "), 160);
+  }
   // Pill's names are left in for plainWords to see: a sentence that carries them is said as the fallback.
   const raw = cleanText(scrubPaths(j.error), 400);
   // A render whose time ran out says so, whatever words its machine used: plainWords would read `timed out` as the

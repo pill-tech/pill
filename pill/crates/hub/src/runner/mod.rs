@@ -342,6 +342,8 @@ pub enum Msg {
     /// probability it does and who judged, or none where none could judge.
     ActionJudged { thread: ThreadId, ask: AskId, detail: AskDetail, judged: Option<(f64, String)> },
     Helper { node: NodeId, frame: HelperFrame },
+    /// A node asks whether a thread may still ask for runs from it.
+    AskerCheck { node: NodeId, frame: wire::AskerCheck },
     /// A node no longer waits to hear whether a helper may start.
     HelperWithdrawn { node: NodeId, frame: wire::HelperWithdrawn },
     /// Durable messages of the hub's own a node held for a thread, its
@@ -574,6 +576,7 @@ impl Msg {
             Msg::QuietDecided { .. } => "msg:quiet_decided",
             Msg::ActionJudged { .. } => "msg:action_judged",
             Msg::Helper { .. } => "msg:helper",
+            Msg::AskerCheck { .. } => "msg:asker_check",
             Msg::HelperWithdrawn { .. } => "msg:helper_withdrawn",
             Msg::HeldReturned { .. } => "msg:held_returned",
             Msg::Gap { .. } => "msg:gap",
@@ -2414,6 +2417,7 @@ impl Runner {
                 Msg::QuietDecided { thread, turn, stuck, decided } => Box::pin(self.on_quiet_decided(thread, turn, stuck, decided)).await,
                 Msg::ActionJudged { thread, ask, detail, judged } => Box::pin(self.on_action_judged(thread, ask, detail, judged)).await,
                 Msg::Helper { node, frame } => Box::pin(self.on_helper(node, frame)).await,
+                Msg::AskerCheck { node, frame } => built_on_heap(|| self.on_asker_check(node, frame)).await,
                 Msg::HelperWithdrawn { node, frame } => built_on_heap(|| self.on_helper_withdrawn(node, frame)).await,
                 Msg::HeldReturned { node, thread, messages, host } => built_on_heap(|| self.on_held_returned(node, thread, messages, host)).await,
                 Msg::Gap { node: _, thread, at } => {

@@ -25,13 +25,24 @@ pub fn call_timeout(raw: Option<&str>) -> Option<u64> {
 /// The time a call has to answer in: pill's, less [`ANSWER_MARGIN`], one
 /// second at least. None when pill gives none.
 pub fn answer_deadline(call_s: Option<u64>) -> Option<Duration> {
-    call_s.map(|t| Duration::from_secs(t).saturating_sub(ANSWER_MARGIN).max(Duration::from_secs(1)))
+    answer_within(call_s.map(Duration::from_secs))
+}
+
+/// [`answer_deadline`] of a time given to the millisecond, as a daemon's
+/// request is (`timeout_ms`).
+pub fn answer_within(call: Option<Duration>) -> Option<Duration> {
+    call.map(|t| t.saturating_sub(ANSWER_MARGIN).max(Duration::from_secs(1)))
 }
 
 /// `wait`, cut to end [`ANSWER_MARGIN`] before the time pill gives the
 /// whole call, when it gives one.
 pub fn within_call(wait: Duration, call_s: Option<u64>) -> Duration {
-    match answer_deadline(call_s) {
+    within_time(wait, call_s.map(Duration::from_secs))
+}
+
+/// [`within_call`] of a time given to the millisecond.
+pub fn within_time(wait: Duration, call: Option<Duration>) -> Duration {
+    match answer_within(call) {
         Some(answer) => wait.min(answer),
         None => wait,
     }
@@ -70,6 +81,13 @@ impl Deadline {
         }
         Ok(left.min(self.request))
     }
+
+    /// The time the delete of a sandbox that failed may take: what is left,
+    /// [`REQUEST`] at most and a second at least, so what became of it is
+    /// still answered in pill's time ([`crate::fail::failed_create`]).
+    pub fn cleanup(&self) -> Duration {
+        self.left().clamp(Duration::from_secs(1), REQUEST)
+    }
 }
 
 #[cfg(test)]
@@ -83,6 +101,7 @@ mod tests {
         assert_eq!(within_call(wait, Some(60)), Duration::from_secs(57));
         assert_eq!(within_call(wait, Some(600)), wait);
         assert_eq!(within_call(wait, Some(2)), Duration::from_secs(1));
+        assert_eq!((within_time(wait, Some(Duration::from_millis(4500))), within_time(wait, None)), (Duration::from_millis(1500), wait));
         assert_eq!(answer_deadline(Some(180)), Some(Duration::from_secs(177)));
         assert_eq!((call_timeout(Some(" 60 ")), call_timeout(Some("soon")), call_timeout(Some("0")), call_timeout(None)), (Some(60), None, None, None));
     }
@@ -92,6 +111,7 @@ mod tests {
         let d = Deadline::within(Duration::from_secs(60), "count");
         assert_eq!(d.request().unwrap(), REQUEST);
         assert_eq!(d.clone().with_request(Duration::from_secs(5)).request().unwrap(), Duration::from_secs(5));
+        assert_eq!((d.cleanup(), Deadline::within(Duration::ZERO, "create").cleanup()), (REQUEST, Duration::from_secs(1)));
         let gone = Deadline::within(Duration::ZERO, "count").request().unwrap_err();
         assert_eq!((gone.code.as_str(), gone.message.as_str()), ("timeout", "`count` did not finish within 0 ms"));
     }

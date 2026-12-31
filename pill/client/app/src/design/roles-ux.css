@@ -185,7 +185,7 @@ html[data-u-at="phone"] .rx-sh{--rl-band:44px;--rl-clear:4px}
 @container rlpl (width >= 601px){.rlp .rx-on>.rx-why{flex-basis:auto;width:0;min-width:100%}}
 :is(.rlp,.rx-sh) .rxm>.cr{display:flex;min-width:0;max-width:100%}
 :is(.rlp,.rx-sh) .rxm .u-btn.u-mp-chip.u-mp-chip{box-sizing:border-box;min-width:0;max-width:100%;height:var(--rl-band);margin-inline-start:0;padding-inline:12px 10px;border:0;border-radius:999px;background:var(--rl-tint);background-clip:padding-box;box-shadow:none;color:var(--u-text)}
-:is(.rlp,.rx-sh) .rxm .u-btn.u-mp-chip.u-mp-chip:is(:hover,[aria-expanded=true],[data-state=open],[data-expanded]){background-color:var(--rl-tint-2)}
+:is(.rlp,.rx-sh) .rxm .u-btn.u-mp-chip.u-mp-chip:is([aria-expanded=true],[data-state=open],[data-expanded]){background-color:var(--rl-tint-2)}
 /* Keyboard focus two steps up: the app's rings are off, so the fill alone says it. */
 :is(.rlp,.rx-sh) .rxm .u-btn.u-mp-chip.u-mp-chip:focus-visible{background-color:var(--rl-tint-3)}
 :is(.rlp,.rx-sh) .rxm .u-btn.u-mp-chip>.u-ic{color:var(--u-text-2)}
@@ -229,8 +229,8 @@ html[data-u-at="phone"] .rx-sh{--rl-band:44px;--rl-clear:4px}
    as at rest: else its focus, which stays, would leave an inheriting place a step past a place of its own. A finger has no
    pointer to rest on it: its tap would leave the pointer's step behind. */
 @media (hover:hover){
-  .rlp.rlp .rx-ctl>.rx-at .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-3)}
-  .rlp.rlp .rx-ctl>.rx-at[data-inherit] .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-2)}
+  .rlp.rlp .rx-ctl>.rx-at .sel.pd-sel.pd-sel:hover>select{--u-wash:transparent;background-color:var(--rl-tint-3)}
+  .rlp.rlp .rx-ctl>.rx-at[data-inherit] .sel.pd-sel.pd-sel:hover>select{--u-wash:transparent;background-color:var(--rl-tint-2)}
 }
 .rlp.rlp .rx-ctl>.rx-at:not([data-ptr]) .sel.pd-sel.pd-sel>select:focus-visible{background-color:var(--rl-tint-4)}
 .rlp.rlp .rx-ctl>.rx-at[data-inherit]:not([data-ptr]) .sel.pd-sel.pd-sel>select:focus-visible{background-color:var(--rl-tint-3)}
@@ -359,7 +359,7 @@ html[data-u-at="phone"] .rx-sh.u-sheet-in .u-sheet-b{padding-bottom:28px;scroll-
 :is(.rlp,.rx-sh) .rp-v>.rx-at{display:flex;justify-content:flex-end;min-width:0;max-width:100%}
 /* Its controls are the ledger's: one flat quiet fill, a step firmer under a pointer or in use. */
 :is(.rlp.rlp,.rx-sh.rx-sh) .rp-v>.rx-at .sel.pd-sel.pd-sel>select{background-color:var(--rl-tint)}
-@media (hover:hover){:is(.rlp.rlp,.rx-sh.rx-sh) .rp-v>.rx-at .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-2)}}
+@media (hover:hover){:is(.rlp.rlp,.rx-sh.rx-sh) .rp-v>.rx-at .sel.pd-sel.pd-sel:hover>select{--u-wash:transparent;background-color:var(--rl-tint-2)}}
 :is(.rlp.rlp,.rx-sh.rx-sh) .rp-v>.rx-at:not([data-ptr]) .sel.pd-sel.pd-sel>select:focus-visible{background-color:var(--rl-tint-3)}
 :is(.rlp,.rx-sh) .rp-v>.rx-at[data-inherit]{--text:var(--u-text-2);--u-text:var(--u-text-2)}
 :is(.rlp,.rx-sh) .rp-v>.rx-ao.nst{padding-inline-end:2px;background-color:var(--rl-tint)}

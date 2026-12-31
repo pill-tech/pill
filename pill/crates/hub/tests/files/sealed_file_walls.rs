@@ -15,9 +15,9 @@
 //! - N2: a kept file carried only into a sealed compartment's project is
 //!   refused alike by `wiki.asset_upload`, `thread.send_attached` (a send to
 //!   a thread across the wall tells nothing of where a file was carried),
-//!   `ask.answer` and `ask.answer_many`, as one the hub does not keep, to a
-//!   thread of work outside it and to the owner's assistant, by
-//!   `channel.send` too; several ids are refused by the first named; one it
+//!   `ask.answer`, `ask.answer_many` and `sidebar_page.dataset_put` (an
+//!   `attachment`), as one the hub does not keep, to a thread of work
+//!   outside it and to the owner's assistant, by `channel.send` too; several ids are refused by the first named; one it
 //!   may use is taken, and the member uses either.
 //! - M8: `attachment.picture` and `attachment.file` read by a thread
 //!   itself: a thread of work in a project only what was made or carried
@@ -172,6 +172,13 @@ fn kept(data: &Path, bytes: &[u8], name: &str, projects: &[&str]) -> AttachmentM
         pill_hub::attachments::carry(&stores.uploads, &kept.id, &project.parse().unwrap());
     }
     kept
+}
+
+/// A View the member publishes on `project`'s sidebar: its id.
+fn view_on(member: &mut Client, project: &str) -> String {
+    let html = "<main class=\"u-page\"><h2>Tasks</h2><div id=\"rows\"></div></main><script>pill.ready();</script>";
+    let said = member.done("sidebar_page.upsert", json!({ "project": project, "slug": "tasks", "title": "Tasks", "html": html })).to_string();
+    said.split("spg_").nth(1).map(|rest| format!("spg_{}", &rest[..26])).unwrap_or_else(|| panic!("no View in {said}"))
 }
 
 fn resolved(path: &str) -> String {
@@ -395,9 +402,9 @@ async fn the_hubs_kept_files_are_read_by_a_thread_only_where_it_may_use_them() {
 /// N2: a kept file carried only into a sealed compartment's project is
 /// refused alike to a thread of work outside the wall and to the owner's
 /// assistant, as one the hub does not keep, whatever it is used for: a
-/// wiki's picture, a message (one to a thread behind the wall too), an
-/// answer; one carried into the open project is used. The member uses
-/// either.
+/// wiki's picture, a View's dataset, a message (one to a thread behind the
+/// wall too), an answer; one carried into the open project is used. The
+/// member uses either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_kept_file_carried_only_behind_a_wall_is_used_by_no_one_outside_it() {
     let mut w = world("sealed-file-walls-carries").await;
@@ -418,6 +425,21 @@ async fn a_kept_file_carried_only_behind_a_wall_is_used_by_no_one_outside_it() {
             args
         };
         assert_eq!(refused(client, "wiki.asset_upload", with(&secret), &secret), refused(client, "wiki.asset_upload", with(&unknown), &unknown), "a wiki's picture");
+    }
+
+    // A View's dataset, on the open project's View: both are JSON the View
+    // would take, so the wall alone refuses the sealed one.
+    let view = view_on(&mut w.member, &w.open);
+    let sealed_rows = kept(&w.data, br#"{ "rows": ["Client A"] }"#, "plan.json", &[&w.client_a]).id.to_string();
+    let open_rows = kept(&w.data, br#"{ "rows": ["Open"] }"#, "notes.json", &[&w.open]).id.to_string();
+    for (client, name) in [(&mut worker, "workers"), (&mut assistant, "assistants")] {
+        let fill = |id: &str| json!({ "page": view, "name": name, "attachment": id });
+        let sealed_said = refused(client, "sidebar_page.dataset_put", fill(&sealed_rows), &sealed_rows);
+        assert_eq!(sealed_said, refused(client, "sidebar_page.dataset_put", fill(&unknown), &unknown), "a View's dataset, {name}");
+        assert!(sealed_said.contains("no file is kept under that id for you to use"), "{sealed_said}");
+        client.done("sidebar_page.dataset_put", fill(&open_rows));
+        let filled = w.member.ask(json!({ "do": "read", "name": "sidebar_page.dataset_get", "args": { "page": view, "name": name } })).to_string();
+        assert!(filled.contains(r#"{"rows":["Open"]}"#), "{filled}");
     }
 
     // A message, to a thread of the open project; and the assistant's to
@@ -547,7 +569,7 @@ async fn answer_q3(node: &mut StandIn) -> pill_proto::wire::ReadFile {
 /// side is given it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_straddling_a_wall_relays_no_file_of_its_own_project() {
-    let w = world("sealed-file-walls-straddler").await;
+    let mut w = world("sealed-file-walls-straddler").await;
     let open = kept(&w.data, b"Open notes.", "notes.txt", &[&w.open]).id.to_string();
     let unknown = format!("att_{}", "0".repeat(26));
     let straddler = ThreadId::parse(&{
@@ -578,6 +600,21 @@ async fn a_thread_straddling_a_wall_relays_no_file_of_its_own_project() {
     let path = resolved(&loose.path);
     let by_path = files.agent_read(&w.hub.record, Some(&w.hub.way), &thread(&straddler), "files.read_from_node", json!({ "node": "hub", "path": path })).await.expect_err("by its path");
     assert_eq!(by_path, format!("{path}: there is no such file among the hub's kept files"));
+
+    // A View's dataset: it sees no View of its own project's either, so it
+    // hears of the View alone, as one not there, in the same words whatever
+    // file it names; the thread wholly on the open side fills it.
+    let view = view_on(&mut w.member, &w.open);
+    let [rows, sealed_rows] = [&w.open, &w.client_a].map(|project| kept(&w.data, br#"{ "rows": [1] }"#, "rows.json", &[project]).id.to_string());
+    let fill = |client: &mut Client, page: &str, id: &str| client.cmd("sidebar_page.dataset_put", json!({ "page": page, "name": "rows", "attachment": id }));
+    let mut hears = |page: &str, id: &str| fill(&mut across, page, id).expect_err("a straddler fills no View").to_string().replace(id, "<att>").replace(page, "<view>");
+    let never = hears(&view, &unknown);
+    for id in [&rows, &sealed_rows, &loose_id] {
+        assert_eq!(hears(&view, id), never, "a View's dataset from {id}");
+    }
+    assert_eq!(hears("spg_01JD0000000000000000000002", &rows), never, "as a View never there");
+    assert!(never.contains("not_found") && !never.contains("no file is kept"), "{never}");
+    assert!(fill(&mut worker, &view, &rows).is_ok(), "a thread wholly on the open side fills it");
 }
 
 fn search_of(frame: &HubFrame) -> Option<pill_proto::wire::SearchFiles> {

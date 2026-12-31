@@ -11,7 +11,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, EVENT_COALESCE_MS, TOLD, UNASKED_ON_MEMBER_LABEL, UNSCHEDULED_OUTSIDE_LABEL};
+use pill_record::{RecordStore, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, DISPATCH_COOLDOWN_MS, EVENT_COALESCE_MS, OWNER_REACT_LINE, TOLD, UNASKED_ON_MEMBER_LABEL, UNSCHEDULED_OUTSIDE_LABEL};
 
 /// Every message waiting in the project's threads taken, as a turn would.
 fn drain(w: &mut World, project: &ProjectId) {
@@ -735,6 +735,10 @@ fn an_expired_hold_tags_nothing_and_one_item_is_never_let_go_and_held_at_once() 
     scheduled(&mut w, &project);
     let (_, digest) = scheduled(&mut w, &project);
     assert!(section(&digest, "Held").contains("EXPIRED"), "{digest}");
+    let (now, _) = digest_now(&w, &project);
+    let ledger = w.store.check_in_ledger_filtered(&project, w.now, None).unwrap();
+    assert_eq!(ledger.holds.iter().map(|h| (&h.item, h.remaining_check_ins)).collect::<Vec<_>>(), [(&item, 0)], "read alone, expired too");
+    assert_eq!(ledger, now.ledger);
     assert!(!section(&digest, "Ready, unclaimed, placeable first, roles with room in turn").contains("[HELD"), "{digest}");
 
     let mut both = hold(&item, "the printer is closed", "the printer opens");
@@ -855,6 +859,29 @@ fn raise_with(w: &mut World, by: &ThreadId, item: Option<&ItemId>, title: &str, 
     raise_as(w, World::agent(by), Some(by), item, title, part)
 }
 
+/// The command that raises an ask of one part on `thread` about `item`.
+fn ask_of(thread: &ThreadId, item: &ItemId, title: &str, part: serde_json::Value) -> AskRaise {
+    AskRaise {
+        deliverables: Vec::new(),
+        retention_sources: Default::default(),
+        kept_media: Vec::new(),
+        project: None,
+        id: None,
+        item: Some(item.clone()),
+        thread: Some(thread.clone()),
+        to: None,
+        title: title.into(),
+        attachments: Vec::new(),
+        blocking: false,
+        gate: None,
+        gates: Vec::new(),
+        parts: vec![serde_json::from_value(part).unwrap()],
+        together: false,
+        brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
+        blocks: Vec::new(),
+    }
+}
+
 /// An ask of one part raised by `actor` (from `thread`, if any), about
 /// `item` if one is named.
 fn raise_as(w: &mut World, actor: Actor, thread: Option<&ThreadId>, item: Option<&ItemId>, title: &str, part: serde_json::Value) -> AskId {
@@ -882,9 +909,12 @@ fn raise_as(w: &mut World, actor: Actor, thread: Option<&ThreadId>, item: Option
     ))
 }
 
-/// The project's digest as it stands, and its text.
+/// The project's digest as it stands, and its text; each section read alone
+/// says the same ([`sections_agree`]).
 fn digest_now(w: &World, project: &ProjectId) -> (pill_record::CheckInDigest, String) {
-    w.store.check_in_digest(project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap()
+    let read = w.store.check_in_digest(project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    sections_agree(w, project, None, &pill_proto::reads::CheckInStateArgs::default(), &read.0);
+    read
 }
 
 /// The items the digest names as left on the owner with no ask.
@@ -1316,9 +1346,30 @@ fn cancel_wakes(w: &mut World, hive: &ThreadId, item: &ItemId) {
     }
 }
 
+/// The Hive thread placing an item now, or about to.
+fn placer_of(w: &World, item: &ItemId) -> ThreadId {
+    w.item(item).placing.expect("a Hive thread was told of it")
+}
+
+/// `thread`'s turn starts and reads all that waits for it.
+fn begin(w: &mut World, thread: &ThreadId) {
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started, "the premise");
+    for message in w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
+    }
+}
+
+fn end(w: &mut World, thread: &ThreadId, how: HowEnded) {
+    let turn = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn;
+    let reason = (how != HowEnded::Completed).then(|| "it went wrong".to_owned());
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how, reason })).unwrap();
+}
+
 /// An open item held outside is named until something will wake it: a wake
 /// at a time, a wake on an event alone (due at no time), a park, or an open
-/// wait. Once that is gone it is named again.
+/// wait. Once that is gone it is named again, but not while the Hive thread
+/// that wake told of it has it.
 #[test]
 fn an_item_held_outside_is_named_until_something_will_wake_it() {
     let mut w = World::new();
@@ -1354,6 +1405,12 @@ fn an_item_held_outside_is_named_until_something_will_wake_it() {
     w.tick();
     let back = w.item(&proofs);
     assert!(back.state == ItemState::Open && matches!(back.holder, Holder::Outside { .. }) && back.wake_due.is_none(), "{back:?}");
+    // The Hive thread that wake told has it: about to start, then at work.
+    let worker = placer_of(&w, &proofs);
+    assert!(unscheduled(&w, &project).is_empty(), "its worker is about to look at it");
+    begin(&mut w, &worker);
+    assert!(unscheduled(&w, &project).is_empty(), "its worker looks at it");
+    end(&mut w, &worker, HowEnded::Completed);
     assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs), "parked again if it still waits");
 
     // An open wait: not named; cleared, named.
@@ -1364,6 +1421,7 @@ fn an_item_held_outside_is_named_until_something_will_wake_it() {
     assert!(w.item(&waiting).open_waits().next().is_some(), "the premise: it waits");
     assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs));
     w.close(&job, "laid out");
+    // Ready by rule, held outside: no Hive thread was told, so none has it.
     let mut both = vec![proofs.clone(), waiting];
     both.sort();
     assert_eq!(unscheduled(&w, &project), both);
@@ -1375,8 +1433,91 @@ fn an_item_held_outside_is_named_until_something_will_wake_it() {
     assert!(unscheduled(&w, &project).is_empty());
 }
 
+/// Woken, an item held outside is its own hidden worker's while that is
+/// about to start ([`DISPATCH_COOLDOWN_MS`] at most) or runs, however long:
+/// not named. It is named again once that worker never started, or its turn
+/// ended, failed or not, with nothing left to wake it.
+#[test]
+fn an_outside_item_its_worker_has_is_not_named_until_that_worker_leaves_it() {
+    for case in ["never starts", "leaves it", "fails", "parks it again"] {
+        let mut w = World::new();
+        let (project, hive, outcome, _) = launch(&mut w);
+        let proofs = outside(&mut w, &hive, &outcome, "Proofs from the print shop");
+        let until = w.now + HOUR;
+        park(&mut w, &hive, &proofs, Some(until), None);
+        w.pass(HOUR + MINUTE);
+        w.tick();
+        let worker = placer_of(&w, &proofs);
+        let row = w.store.find::<Thread>(worker.as_str()).unwrap().unwrap();
+        assert!(row.origin.is_hidden_hub() && row.state == ThreadState::Asleep && !row.queued.is_empty(), "{case}: the premise: told, not started: {row:?}");
+        w.pass(DISPATCH_COOLDOWN_MS - 1);
+        assert!(unscheduled(&w, &project).is_empty(), "{case}: about to start");
+        if case == "never starts" {
+            w.pass(1);
+            assert_eq!(w.item(&proofs).placing.as_ref(), Some(&worker), "{case}: the premise: the row names it still");
+            assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs), "{case}");
+            continue;
+        }
+        begin(&mut w, &worker);
+        w.pass(HOUR);
+        assert!(unscheduled(&w, &project).is_empty(), "{case}: at work, however long");
+        if case == "parks it again" {
+            let until = w.now + DAY;
+            park(&mut w, &worker, &proofs, Some(until), None);
+        }
+        end(&mut w, &worker, if case == "fails" { HowEnded::Failed } else { HowEnded::Completed });
+        assert_eq!(w.item(&proofs).placing, None, "{case}");
+        let named = unscheduled(&w, &project);
+        if case == "parks it again" {
+            assert!(named.is_empty(), "{case}: its park will wake it: {named:?}");
+        } else {
+            assert_eq!(named, std::slice::from_ref(&proofs), "{case}");
+        }
+    }
+}
+
+/// So too of the Hive thread that owns the item, no hidden one: told that it
+/// woke and about to start, then at work, it has it; left with nothing to
+/// wake it, or never started on, the item is named again.
+#[test]
+fn an_outside_item_its_owner_has_is_not_named_until_that_owner_leaves_it() {
+    for case in ["never starts", "leaves it", "fails"] {
+        let mut w = World::new();
+        let (project, hive, outcome, workhorse) = launch(&mut w);
+        let role = w.project_role(&project, ProjectRole::Hive);
+        let owner = w.thread_in(&project, &role, "Coord: the proofs");
+        let (job, _) = w.file(World::agent(&hive), held_for(&outcome, "Lay out the kit", &workhorse));
+        let proofs = outside(&mut w, &owner, &outcome, "Proofs from the print shop");
+        park(&mut w, &hive, &proofs, None, Some(format!("item.closed:{job}")));
+        // At rest, its prompt cache warm: what happens to the item is told it.
+        begin(&mut w, &owner);
+        end(&mut w, &owner, HowEnded::Completed);
+        w.close(&job, "laid out");
+        assert_eq!(w.item(&proofs).state, ItemState::Open, "{case}: the premise: woken");
+        assert_eq!(placer_of(&w, &proofs), owner, "{case}: the premise");
+        let row = w.store.find::<Thread>(owner.as_str()).unwrap().unwrap();
+        assert!(!row.origin.is_hidden_hub() && row.state == ThreadState::Warm, "{case}: the premise: {row:?}");
+        assert!(row.queued.iter().any(|m| m.text.contains(OWNER_REACT_LINE) && m.text.contains(proofs.as_str())), "{case}: the premise: {:?}", row.queued);
+        w.pass(DISPATCH_COOLDOWN_MS - 1);
+        assert!(unscheduled(&w, &project).is_empty(), "{case}: about to start");
+        if case == "never starts" {
+            w.pass(1);
+            assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs), "{case}");
+            continue;
+        }
+        begin(&mut w, &owner);
+        w.pass(HOUR);
+        assert!(unscheduled(&w, &project).is_empty(), "{case}: at work, however long");
+        end(&mut w, &owner, if case == "fails" { HowEnded::Failed } else { HowEnded::Completed });
+        assert_eq!(w.item(&proofs).placing, None, "{case}");
+        assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs), "{case}");
+    }
+}
+
 /// An open ask about an item held outside, the owner's or Hive's, is heard
-/// when it is answered: not named while it is open.
+/// when it is answered: not named while it is open. Hive's opened a worker
+/// for the item, which has it until its turn on it is over, the ask
+/// withdrawn meanwhile or not.
 #[test]
 fn an_open_ask_about_an_item_held_outside_quiets_the_line() {
     let mut w = World::new();
@@ -1390,6 +1531,10 @@ fn an_open_ask_about_an_item_held_outside_quiets_the_line() {
         assert!(unscheduled(&w, &project).is_empty());
         w.ok(World::agent(by), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask, note: String::new() }));
     }
+    let told = placer_of(&w, &proofs);
+    assert!(unscheduled(&w, &project).is_empty(), "the worker told of Hive's ask is about to look at it");
+    begin(&mut w, &told);
+    end(&mut w, &told, HowEnded::Completed);
     assert_eq!(unscheduled(&w, &project), [proofs]);
 }
 
@@ -1488,9 +1633,12 @@ fn a_ledger_hold_quiets_the_outside_line_until_it_expires_and_the_line_is_capped
 
 // -------------------------------------- ready blind spot (actionable first)
 
-/// The project's digest read as `project.check_in_state` pages it.
+/// The project's digest read as `project.check_in_state` pages it; each
+/// section read alone says the same ([`sections_agree`]).
 fn digest_paged(w: &World, project: &ProjectId, caller: Option<&dyn Fn(&ThreadId) -> bool>, asked: pill_proto::reads::CheckInStateArgs) -> (pill_record::CheckInDigest, String) {
-    w.store.check_in_digest_filtered(project, w.now, caller, Some(&pill_record::ReadGate::open()), None, None, &asked, true).unwrap()
+    let read = w.store.check_in_digest_filtered(project, w.now, caller, Some(&pill_record::ReadGate::open()), None, None, &asked, true).unwrap();
+    sections_agree(w, project, caller, &asked, &read.0);
+    read
 }
 
 /// A role of the project, bounded to `at_once` (none: unbounded).
@@ -3151,7 +3299,7 @@ fn the_check_in_state_pages_ready_items_by_role_and_actionable() {
     assert_eq!(whole.ready_count, 32);
     assert!(whole.ready_page.is_none());
 
-    let asked = |role: Option<&str>, actionable_only: bool, limit: Option<u32>, offset: Option<u32>| CheckInStateArgs { project: None, role: role.map(str::to_owned), actionable_only, ready_limit: limit, ready_offset: offset };
+    let asked = |role: Option<&str>, actionable_only: bool, limit: Option<u32>, offset: Option<u32>| CheckInStateArgs { role: role.map(str::to_owned), actionable_only, ready_limit: limit, ready_offset: offset, ..CheckInStateArgs::default() };
     // By id, and by name in any case: the role's items alone.
     for by in [reviewer.as_str(), "reviewer", "REVIEWER"] {
         let (digest, text) = digest_paged(&w, &project, None, asked(Some(by), false, None, None));
@@ -3170,6 +3318,8 @@ fn the_check_in_state_pages_ready_items_by_role_and_actionable() {
     for by in [theirs.as_str(), "Reviewer two", "nobody"] {
         let refused = w.store.check_in_digest_filtered(&project, w.now, None, Some(&pill_record::ReadGate::open()), None, None, &asked(Some(by), false, None, None), true).expect_err(by);
         let said = refused.to_string();
+        let alone = w.store.check_in_ready_filtered(&project, w.now, None, &asked(Some(by), false, None, None)).expect_err(by);
+        assert_eq!(alone.to_string(), said, "the ready section alone refuses it in the same words");
         assert!(said.contains(&format!("no role `{by}` in this project")), "{by}: {said}");
         let own = said.split("its roles: ").nth(1).unwrap_or_else(|| panic!("the roles said: {said}"));
         assert!(own.contains("Reviewer") && own.contains("workhorse"), "the project's own roles: {said}");
@@ -3317,6 +3467,123 @@ fn a_paged_check_in_state_never_shows_or_counts_an_unseen_item() {
     assert_eq!(digest.ready_page.clone().unwrap().ready_total_matching, 1);
     assert!(!text.contains(unseen.as_str()) && !text.contains("Unseen work"), "{text}");
     assert_eq!(digest.roles.iter().find(|r| r.role == workhorse).unwrap().ready, 1, "{text}");
+}
+
+/// A section read alone (`section`) is held to the digest's own sight: an
+/// item owed by a helper of the owner's assistant moved out of the project,
+/// or by a thread moved behind a sealed wall, is in none, by id, title or
+/// the words of its hold or its trouble; nor is an ask of the assistant's
+/// the ledger tracks, nor a hold's `release_item` behind the wall. A caller
+/// that does not see the thread owing the project's own is told none of
+/// those either. What the ledger holds, and what a blocking ask holds back,
+/// needs no recovery there either.
+#[test]
+fn a_section_read_alone_is_held_to_the_digests_own_sight() {
+    use pill_proto::reads::CheckInStateArgs;
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let assistant = owners_assistant(&mut w);
+    let vault = sealed_project(&mut w, "Client A");
+    let ours = w.discussion(&project, "Print run");
+    let mut helper = new_thread(Some(&project), "Dinner notes");
+    helper.parent = Some(ThreadParent { thread: assistant.clone(), parent_as: ParentAs::Helper });
+    let his: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(helper)));
+    let walled = w.discussion(&project, "Client brief");
+    let (lapser, idler) = (w.thread_in(&project, &workhorse, "Lapser"), w.thread_in(&project, &workhorse, "Idler"));
+
+    // One of each kind owed by each thread, named by whose it is.
+    let mut owed: Vec<(&str, [ItemId; 4])> = Vec::new();
+    for (who, owner) in [("ours", &ours), ("his", &his), ("walled", &walled)] {
+        let items = ["held", "lapsed", "stuck", "claimed"].map(|what| {
+            let mut file = item_under(&outcome, &format!("{who} {what} task"));
+            file.outcome = None;
+            file.thread = Some(owner.clone());
+            file.holder = Some(Holder::Agent { role: None });
+            file.auto_dispatch = Some(false);
+            w.file(w.member(), file).0
+        });
+        let [_, lapsed, stuck, claimed] = &items;
+        w.claim(&lapser, lapsed, 5 * MINUTE).unwrap();
+        w.ok(w.member(), Command::ItemStuck(ItemStuck { retention_sources: Default::default(), item: stuck.clone(), reason: format!("{who} venue has not answered"), epoch: None }));
+        w.claim(&idler, claimed, 50 * HOUR).unwrap();
+        owed.push((who, items));
+    }
+    // The project's own work, lapsed too: one Hive holds after, one a
+    // blocking ask holds back.
+    let [on_purpose, asked_about] = ["Held on purpose", "Asked about"].map(|title| w.file(World::agent(&hive), held_for(&outcome, title, &workhorse)).0);
+    for item in [&on_purpose, &asked_about] {
+        w.claim(&lapser, item, 5 * MINUTE).unwrap();
+    }
+    let print = raise(&mut w, &hive, "May we print?");
+    let dinner = raise_on(&mut w, &assistant, &owed[0].1[0], "Book the private dinner?");
+
+    let walled_claimed = owed[2].1[3].clone();
+    let holds = owed.iter().map(|(who, items)| CheckInHoldInput {
+        item: items[0].clone(),
+        reason: format!("{who} waits on the proofs"),
+        recheck_condition: format!("{who} proofs are back"),
+        release_item: (*who == "ours").then(|| walled_claimed.clone()),
+        remaining_check_ins: (),
+        updated_at: (),
+    });
+    let asks = [&print, &dinner].map(|ask| CheckInPendingAskInput { ask: ask.clone(), note: "tracked".into(), recorded_at: () });
+    let kept = ProjectSetCheckInLedger { upsert_holds: Some(holds.collect()), commitments: Some(vec!["Ship the kit by Friday".into()]), pending_asks: Some(asks.to_vec()), ..ledger(Some(&project)) };
+    w.ok(w.member(), Command::ProjectSetCheckInLedger(kept));
+    for (thread, to) in [(&his, None), (&walled, Some(&vault))] {
+        w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: thread.clone(), project: to.cloned() }));
+    }
+    w.pass(6 * MINUTE);
+    w.tick();
+    for item in owed.iter().map(|(_, items)| &items[1]).chain([&on_purpose, &asked_about]) {
+        assert!(w.item(item).claim.is_none(), "the premise: {item} lapsed");
+    }
+    w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(hold(&on_purpose, "the print run first", "the print run is over")));
+    let mut part = PartKind::Approve.example();
+    part["id"] = "p1".into();
+    w.ok(World::agent(&hive), Command::AskRaise(AskRaise { blocking: true, ..ask_of(&hive, &asked_about, "Which venue?", part) }));
+    // Past the grace in which the workers Hive was opened with place them.
+    w.pass(EVENT_COALESCE_MS);
+    let stored = project_row(&w, &project).check_in_ledger;
+    assert_eq!((stored.holds.len(), stored.pending_asks.len()), (4, 2), "the premise: the row keeps them all");
+    assert_eq!(stored.holds[0].release_item.as_ref(), Some(&walled_claimed), "the premise");
+
+    let everyone = |_: &ThreadId| true;
+    let not_ours = |thread: &ThreadId| thread != &ours;
+    type Caller<'a> = Option<&'a dyn Fn(&ThreadId) -> bool>;
+    let callers: [(&str, Caller<'_>, bool); 3] = [("the member", None, true), ("a caller seeing every thread", Some(&everyone), true), ("a caller not seeing the print run", Some(&not_ours), false)];
+    for (who, caller, sees_ours) in callers {
+        // The whole digest agrees with each, in `digest_paged`.
+        digest_paged(&w, &project, caller, CheckInStateArgs::default());
+        let ledger = w.store.check_in_ledger_filtered(&project, w.now, caller).unwrap();
+        let recovery = w.store.check_in_needs_recovery_filtered(&project, w.now, caller).unwrap();
+        let stalled = w.store.check_in_stalled_filtered(&project, w.now, caller, None).unwrap();
+        let ready = w.store.check_in_ready_filtered(&project, w.now, caller, &CheckInStateArgs::default()).unwrap();
+        let roles = w.store.check_in_roles_filtered(&project, w.now, caller).unwrap();
+        let told = serde_json::to_string(&(&ledger, &recovery, &stalled, &ready, &roles)).unwrap();
+
+        let [held, lapsed, stuck, claimed] = &owed[0].1;
+        let only = |item: &ItemId| if sees_ours { vec![item.clone()] } else { Vec::new() };
+        let mut holds = only(held);
+        holds.push(on_purpose.clone());
+        assert_eq!(ledger.holds.iter().map(|h| h.item.clone()).collect::<Vec<_>>(), holds, "{who}");
+        assert!(ledger.holds.iter().all(|h| h.release_item.is_none()), "{who}: the release item behind the wall is told: {told}");
+        assert_eq!(ledger.pending_asks.iter().map(|p| p.ask.clone()).collect::<Vec<_>>(), std::slice::from_ref(&print), "{who}");
+        assert_eq!(ledger.commitments, ["Ship the kit by Friday"], "{who}");
+        assert_eq!((recovery.0.iter().map(|r| r.item.clone()).collect::<Vec<_>>(), recovery.1), (only(lapsed), usize::from(sees_ours)), "{who}: neither held nor asked about");
+        assert_eq!((stalled.stuck.iter().map(|s| s.item.clone()).collect::<Vec<_>>(), stalled.stuck_count), (only(stuck), usize::from(sees_ours)), "{who}");
+        assert_eq!((stalled.stalled.iter().map(|s| s.item.clone()).collect::<Vec<_>>(), stalled.stalled_count), (only(claimed), usize::from(sees_ours)), "{who}");
+        assert_eq!(ready.ready.iter().any(|r| r.item == *held), sees_ours, "{who}: {told}");
+
+        assert!(!told.contains(dinner.as_str()), "{who}: the assistant's ask is told: {told}");
+        for (whose, items) in &owed[usize::from(sees_ours)..] {
+            for item in items {
+                assert!(!told.contains(item.as_str()), "{who}: {whose} item {item} is told: {told}");
+            }
+            for words in ["task", "waits on the proofs", "proofs are back", "venue has not answered"] {
+                assert!(!told.contains(&format!("{whose} {words}")) && !["held", "lapsed", "stuck", "claimed"].iter().any(|what| told.contains(&format!("{whose} {what} {words}"))), "{who}: {whose} words are told: {told}");
+            }
+        }
+    }
 }
 
 /// A hold's `release_item` is told as it stands on the `Held` line, only
@@ -3907,7 +4174,7 @@ fn the_check_in_state_of_a_busy_project_is_read_well_under_a_second() {
     let _scratch = Scratch(dir.clone());
     let (w, project, releasing, late) = busy_project(&dir.join("record.db"));
 
-    let asked = CheckInStateArgs { project: None, role: None, actionable_only: true, ready_limit: Some(50), ready_offset: None };
+    let asked = CheckInStateArgs { actionable_only: true, ready_limit: Some(50), ..CheckInStateArgs::default() };
     let mut best = std::time::Duration::MAX;
     let mut read = None;
     for _ in 0..3 {

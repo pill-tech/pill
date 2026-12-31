@@ -1142,7 +1142,7 @@ fn a_providers_fields_and_capabilities_follow_what_its_plugin_says_now() {
     // boat.dev, as its plugin (`pill-sandbox-boat describe`) says it now:
     // `isolated` from its `create`, and no `closed_inbound` of its own.
     let boat_fields = SandboxFields { active_count: true, live_sandboxes: true, warm_bases: true, owning_thread: true, age: true, stop_action: true, resources: true, ..Default::default() };
-    let boat_caps = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false };
+    let boat_caps = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() };
     let described = |provider: &SandboxProvider, fields: SandboxFields, capabilities: SandboxCapabilities| Command::HubSandboxDescribed(SandboxDescribed { provider: provider.id.clone(), fields, capabilities, resources: Default::default() });
     let applied = w.hub(described(&boat, boat_fields, boat_caps.clone())).unwrap();
     assert_eq!(applied.output, Output::Done);
@@ -1168,7 +1168,7 @@ fn a_providers_fields_and_capabilities_follow_what_its_plugin_says_now() {
 
     // The custom plugin, upgraded: both change, in place.
     let new = SandboxFields { warm_bases: true, stop_action: true, ..old };
-    let caps = SandboxCapabilities { endpoint: true, resume: false, isolated: true, closed_inbound: Some("private-only".into()), endpoint_revoke: false };
+    let caps = SandboxCapabilities { endpoint: true, resume: false, isolated: true, closed_inbound: Some("private-only".into()), endpoint_revoke: false, ..Default::default() };
     let applied = w.hub(described(&lab, new, caps.clone())).unwrap();
     let said = events_of(&applied.events, EventKind::SandboxProviderUpdated);
     assert_eq!(said[0].detail["changed"], serde_json::json!(["fields", "capabilities"]));

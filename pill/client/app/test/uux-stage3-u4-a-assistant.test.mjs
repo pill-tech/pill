@@ -295,8 +295,8 @@ test("Pre-approve sheet: one rail, the sheet scrolls its body, groups by a rule,
   assert.match(ACSS, /@media \(pointer:coarse\)\{(?:\n {2}[^\n]*)*\n {2}\.apd \.apf>\.atwo\{grid-template-columns:minmax\(0,1fr\)\}(?:\n {2}[^\n]*)*\n\}/);
   // On a desktop a part shrinks to the row, so a name longer than the sheet ends in an ellipsis too.
   assert.match(ACSS, /\n\.apd \.aseg>:is\(button,\[data-slot=segmented-control-item\]\)\{[^}]*min-width:0[;}]/, "a desktop part shrinks to the row");
-  // Selects answer hover and focus as the fields do, never r5c-polish's dimming.
-  assert.match(ACSS, /\.apd :is\(\.awir,\.acapl\) \.sel\.pd-sel\.asel>select:hover:not\(:disabled\)\{[^}]*opacity:1\}/);
+  // Selects answer hover and focus as the fields do: a step of their own, never the shared one over it (hover-fill.css).
+  assert.match(ACSS, /\.apd :is\(\.awir,\.acapl\) \.sel\.pd-sel\.asel>select:hover:not\(:disabled\)\{--u-wash:transparent;background-color:color-mix\(in srgb,var\(--text\) 5%,var\(--fld\)\)\}/);
   // Focused, a select shows it by a deeper step (any outline it names is taken off by no-focus-outline.css: no focus rings).
   assert.match(ACSS, /\.apd :is\(\.awir,\.acapl\) \.sel\.pd-sel\.asel>select:focus-visible\{background-color:color-mix\(in srgb,var\(--text\) 9%,var\(--fld\)\);/);
   assert.match(ACSS, /html\[data-u-at="phone"\] \.apd>\.u-sheet-h\{padding-block:4px 8px;padding-inline:16px 10px\}/, "Close clear of the phone's edge");

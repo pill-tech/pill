@@ -832,7 +832,7 @@ fn joined_job_ends_carry_his_word_only_when_each_does() {
     assert!(directed.directed_by.is_some());
     ended(&mut w, &worker);
     // Its own sandbox job, on no one's word.
-    let own: JobId = made(&w.ok(World::agent(&worker), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None })));
+    let own: JobId = made(&w.ok(World::agent(&worker), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false })));
     assert_eq!(w.store.find::<Job>(own.as_str()).unwrap().unwrap().directed_by, None);
     job_ends(&mut w, &directed.id);
     let told = |w: &World| -> Vec<QueuedMessage> { row(w, &worker).queued.into_iter().filter(|m| !m.job_ended.is_empty()).collect() };
@@ -1043,7 +1043,7 @@ fn careful_worker(w: &mut World) -> (ProjectId, ThreadId, ThreadId) {
 }
 
 fn sandbox_job(thread: &ThreadId) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "cargo test --locked".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 /// The job an ask's first part keeps, as the record holds it now.
@@ -1184,7 +1184,7 @@ fn a_persons_pinned_page_is_asked_of_him_from_a_cloud_sandbox() {
                     name: Some("Lab".into()),
                     credential: None,
                     fields: Some(SandboxFields::default()),
-                    capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false }),
+                    capabilities: Some(SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false, ..Default::default() }),
                     key: None,
                     setup_url: None,
                     tier: None,

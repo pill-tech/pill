@@ -565,7 +565,7 @@ describe("the wiring, read from source", () => {
   });
   test("Step 4b: drawers, cover, overlay pick, same-thread leave, bars counted, linked reads gated", () => {
     const thread = code(read("thread/Thread.tsx"));
-    assert.match(thread, /found=\{foundRows\(\)\.has\(r\(\)\.key\)\}/, "each RunStep is told whether Find found words in it");
+    assert.match(thread, /found=\{foundRows\(\)\.has\(r\(\)\.key\) \? foundFor\(\) : ""\}/, "each RunStep is told the words Find found in it, if any");
     assert.match(thread, /if \(on && !untrack\(open\)\) \{\s*byFind = true;\s*setOpen\(true\);\s*\} else if \(!on && byFind\) \{\s*byFind = false;\s*setOpen\(false\);/, "a found step opens its own drawer, and folds again once its words no longer match (Review 2b P2-new)");
     assert.match(thread, /const next = !open\(\);\s*byFind = false;/, "the reader's own press makes the drawer theirs");
     assert.match(thread, /m === "over" && layout\.host\(\) < COVER_UNDER \? "cover" : m/, "no room beside: the bar is covered, not crushed");

@@ -919,7 +919,7 @@ mod tests {
         ("item_renew", 357, 357, 116),
         ("item_stuck", 379, 379, 149),
         ("job_output", 941, 941, 374),
-        ("job_start", 4_129, 1_496, 398),
+        ("job_start", 4_163, 1_525, 395),
         ("node_pair", 121, 121, 85),
         ("outcome_propose", 174, 174, 347),
         ("project_create", 1_682, 1_682, 279),
@@ -1042,8 +1042,8 @@ mod tests {
     ///
     /// The tripwire's headroom on this fixture (as the hub's own list, held
     /// by `hub/tests/tools/tool_budgets.rs`): the tiered Hive says 19 tools
-    /// in 14,752 B of [`BUDGET`] (1,632 B left), `job_start` (slim, 1,496 B)
-    /// the last taken, so a schema there that grows by more than 1,632 B
+    /// in 14,781 B of [`BUDGET`] (1,603 B left), `job_start` (slim, 1,525 B)
+    /// the last taken, so a schema there that grows by more than 1,603 B
     /// evicts `job_start` and fails here at once. The full Hive says 23 in
     /// 16,321 B (63 B left), every one it said before among them; those
     /// ranked after `wiki_index` are not in its golden set, so growth past
@@ -1116,7 +1116,7 @@ mod tests {
                 "thread_create", "thread_send", "wiki_read",
             ]
         );
-        assert_eq!(schemas_said(&tiered), 14_752);
+        assert_eq!(schemas_said(&tiered), 14_781);
         let full = note("antigravity", "pill", true, &live_full(Core::Hive)).unwrap();
         assert_eq!((names_said(&full).len(), schemas_said(&full)), (23, 16_321), "every one said before 5B, and more");
         for name in ["ask_raise", "channel_edit", "channel_react", "channel_unsend", "board_task_create", "channel_send"] {

@@ -35,6 +35,7 @@
 .dlv-sheet-tools .dlv-sheet-viewmenu{gap:2px;padding-inline:10px 6px}
 .dlv-sheet-viewmenu>.ic{color:var(--u-text-2)}
 .dlv-sheet-find-i{position:absolute;inset-inline-start:18px;top:50%;width:16px;height:16px;margin-top:-8px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2);pointer-events:none}
+@media (forced-colors:active){.dlv-sheet-find-i{forced-color-adjust:none;color:FieldText}}
 /* A cell being typed in: the words at rest stay in the cell, unseen, with the cell's own padding, so neither its column
    nor its row moves as the editor opens, is typed in or closes, whatever is typed. The editor lies over them, out of the
    flow: across the whole cell, one line tall, where the first line of the words stands (its place in the flow, which
@@ -115,6 +116,10 @@
 @container dlv (max-width:600px){
   .dlv-ss-find-anchor{block-size:auto}
   .dlv-ss-find{position:static;inline-size:auto;border-radius:0;box-shadow:none;padding:6px 8px}
+}
+/* Over the grid it has a frame in Windows' High Contrast, which draws no shadow; as a row, above, none. */
+@media (forced-colors:active){
+  @container dlv not (max-width:600px){.dlv-ss-find:not(.dlv-mfind){outline:1px solid CanvasText;outline-offset:-1px}}
 }
 @media (pointer:coarse){
   .dlv-ss-find .dlv-input,.dlv-ss-find .dlv-tool,.dlv-ss-find .dlv-btn{min-height:44px}

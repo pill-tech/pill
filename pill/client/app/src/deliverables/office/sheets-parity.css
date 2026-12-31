@@ -139,7 +139,7 @@ html[data-mode="paper"] .dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var
 @media (pointer:coarse){
   .dlv-sheet-foot{min-height:44px;padding-block:0}
   .dlv-sheet-foot .dlv-tab,.dlv-sheet-foot .dlv-tab-add,.dlv-sheet-foot .dlv-sheet-stat-pick{min-height:44px}
-  .dlv-sheet-foot .dlv-tab-add{min-width:44px;box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlv-sheet-foot .dlv-tab-add{--u-clear:6px;min-width:44px;box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
 }
 
 /* ------------------------------------------------------------------- Iter 2C · the file's own look, sizes and panes */

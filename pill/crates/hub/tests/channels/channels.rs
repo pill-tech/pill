@@ -316,6 +316,46 @@ fn a_channel_that_does_not_start_is_down_in_the_record_until_it_does() {
     down(&mut client);
 }
 
+/// A channel at fault for another reason than its start (its key missing or
+/// refused) is good again as soon as it starts well with that mended, by a
+/// change to it and at the hub's own start alike. The cadence here is the
+/// usual five minutes, so no check on it lands while the test runs.
+#[test]
+fn a_channel_that_starts_well_after_any_fault_is_good_at_once() {
+    let scratch = Scratch::new("channels-mended");
+    let mut hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.get("secret", json!({ "name": "example/token", "value": "a-token" }));
+    let dir = package(&scratch.dir);
+    let main = dir.join("main.mjs");
+    let sound = std::fs::read_to_string(&main).unwrap();
+    let refused = sound.replacen("return { state: \"ok\" };", "return { state: \"needs_setup\", reason: \"the API token was refused\" };", 1);
+    assert_ne!(refused, sound, "the fixture's health is where it was");
+    let install = pill_hub::channels::install_of(&Package::open(&dir).unwrap(), PluginSource::File { path: dir.display().to_string() }).unwrap();
+    client.done("plugin.install", serde_json::to_value(&install).unwrap());
+    client.done("channel.add", json!({ "name": "Example line", "plugin": "dev.example.channel", "secrets": [{ "name": "token", "secret_ref": "example/unset" }] }));
+    let is = |client: &mut Client, state: &str| wait(&format!("the channel, {state}"), SOON, || channel_health(client).filter(|row| row["state"] == state));
+    assert_eq!(is(&mut client, "signed_out")["reason"], "the API token is not set");
+
+    // Its key named, it is started again.
+    client.done("channel.update", json!({ "channel": "Example line", "secrets": [{ "name": "token", "secret_ref": "example/token" }] }));
+    is(&mut client, "good");
+    drop(client);
+
+    // At fault as the hub starts, and mended while it is stopped.
+    hub.stop();
+    std::fs::write(&main, &refused).unwrap();
+    hub.start_again();
+    let mut client = hub.client();
+    assert_eq!(is(&mut client, "signed_out")["reason"], "the API token was refused");
+    drop(client);
+    hub.stop();
+    std::fs::write(&main, &sound).unwrap();
+    hub.start_again();
+    let mut client = hub.client();
+    is(&mut client, "good");
+}
+
 /// A burst the hub's debounce holds when a move's export freezes the
 /// record is flushed into it first, so the snapshot carries it. A folder
 /// that can never take the snapshot is refused before that: the burst stays

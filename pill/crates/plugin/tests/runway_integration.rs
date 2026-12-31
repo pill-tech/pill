@@ -121,6 +121,37 @@ fn members_and_agents_are_told_where_data_and_credits_go() {
 }
 
 #[test]
+fn agents_price_a_render_first_and_live_calls_wait_for_it() {
+    let (_, v) = load();
+    let notes: Vec<&str> = v["agent_hints"]["safety_notes"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+    let metered: Vec<&&str> = notes.iter().filter(|note| note.contains("media_render_")).collect();
+    assert_eq!(metered, [&notes[0]], "one note, the first, left out whole by a hub with no render tools");
+    // As ElevenLabs's says it: held before anything is sent, and where each
+    // tool's price is read (`media_render::mcp_direct_check`).
+    for needle in [
+        "Until it is queued or running",
+        "under the threshold, or on the owner's Approve",
+        "refused before anything is sent",
+        "live_quote",
+        "estimate_cost for generate_image/generate_video",
+        "validate_workflow_graph for run_workflow",
+        "the tool's description",
+        "operation: the tool's name",
+        "media_render_estimate",
+        "media_render_start without command",
+        "working_asset with parent_deliverable",
+        "final_deliverable",
+        "get_task",
+        "media_render_update",
+        "actual_credits",
+        "output_file_path",
+    ] {
+        assert!(notes[0].contains(needle), "the first note says {needle:?}: {}", notes[0]);
+    }
+    assert!(notes[0].trim() == notes[0] && !notes[0].contains(char::is_control) && notes[0].chars().count() <= 600, "{}", notes[0].chars().count());
+}
+
+#[test]
 fn agents_upload_files_themselves_and_never_run_what_the_server_returns() {
     let (_, v) = load();
     // runway-media/SKILL.md: init_upload returns "ready-to-run curl

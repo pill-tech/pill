@@ -12,6 +12,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { HEvent, runBundle } from "./stock-view-harness.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const NICHE = resolve(here, "../../../crates/hub/stock_views/cybersecurity");
@@ -25,10 +26,10 @@ const FROZEN = ["work.items@1", "crm.pipeline@1", "security.findings@1", "accoun
 const MANIFEST_KEYS = ["contracts", "icon", "kit", "layout", "niche", "scope", "spec", "summary", "template_id", "template_version", "title", "workflow_id"];
 const SLOT_KEYS = ["contract", "fallback", "mode", "optional", "slot"];
 
-/** What each view in this niche must be, as the Step 0 spec names it. */
+/** What each view in this niche must be, as the Step 0 spec names it; `kit` 3 (wiki `stock-views-kit-3-retrofit`) at 2.0.0. */
 const VIEWS = {
-  coverage: { title: "Coverage", contracts: ["security.findings@1", "storage.table@1"], prefix: "cv" },
-  asset_inventory: { title: "Asset Inventory", contracts: ["storage.table@1", "security.findings@1"], prefix: "ai" },
+  coverage: { title: "Coverage", contracts: ["security.findings@1", "storage.table@1"], prefix: "cv", kit: 3 },
+  asset_inventory: { title: "Asset Inventory", contracts: ["storage.table@1", "security.findings@1"], prefix: "ai", kit: 2 },
 };
 
 const read = (slug, file) => readFileSync(join(NICHE, slug, file), "utf8");
@@ -65,6 +66,8 @@ const BORDER_OK = (p, [sel, prop, value]) => {
   );
 };
 
+/** What a kit 3 View adds to the shared sheet, which has a test of its own (stock-views-kit3-shared.test.mjs). */
+const ownOf = (html) => html.replace(/\/\*sheet:begin\*\/[\s\S]*\/\*sheet:end\*\//, "").replace(/\/\*parts:begin\*\/[\s\S]*\/\*parts:end\*\//, "");
 /** The six Direction A house rules (beside the kit's own): each returns what it found wrong, or nothing. */
 const HOUSE = {
   // Achromatic: no status dots, no orange, no accent or brand hue; the fault hue is a word or a 2px edge, never a fill.
@@ -119,8 +122,32 @@ const HOUSE = {
       .concat(/limit: (?!PAGE_MOST)\d+/.test(html) ? ["a list limit other than PAGE_MOST"] : []),
 };
 
-test("the niche's two new views are each a manifest, an index.html and a sample.json", () => {
-  for (const slug of Object.keys(VIEWS)) assert.deepEqual(readdirSync(join(NICHE, slug)).sort(), ["index.html", "manifest.json", "sample.json"], slug);
+/** The same six for a View on kit 3, where the kit's bars, tabs, cells and sections are what is drawn. */
+const HOUSE3 = {
+  // No 2px edge any more: the fault's hue is an icon, a word, or a cell's tint.
+  achromatic: (html) => HOUSE.achromatic(ownOf(html)).concat(rulesOf(ownOf(html)).filter((r) => /--u-(fault|ok)\b/.test(r.body)).map((r) => `a signal hue of its own ${r.sel}`)),
+  "tabular-numerals": HOUSE["tabular-numerals"],
+  // Every control is the kit's, a finger high; a cell or a row is never made lower than the sheet's.
+  "touch-targets": (html) =>
+    [".sk-cell", ".sk-row"].filter((sel) => !ruleFor(html, sel).some((r) => /min-height:\s*var\(--_wrow\)/.test(r.body))).map((sel) => `${sel} under a row's height`).concat(rulesOf(ownOf(html)).filter((r) => /(?:^|;)\s*(?:min-|max-)?height:/.test(r.body) && !/min-height:\s*0\b/.test(r.body)).map((r) => `a height of its own ${r.sel}`)),
+  "pill-geometry": (html) => bordersOf(ownOf(html)).filter(([, , value]) => !/^(0|none)$/.test(value)).map((b) => b.join(" ")).concat(rulesOf(ownOf(html)).filter((r) => /border-radius|inset\s+0\s+0\s+0|dashed|box-shadow/.test(r.body)).map((r) => `${r.sel} radius, ring, dash or shadow`)),
+  "minimal-inspector": (html, p) => {
+    const bad = [];
+    const own = ownOf(html);
+    for (const k of ["u-bar-back", "u-bar-t", "u-acts", "u-pane-body", "sk-dl", "u-insp-links", "u-insp-link"]) if (!new RegExp(`"[^"]*\\b${k}\\b[^"]*"`).test(own)) bad.push(`no .${k}`);
+    for (const k of ["skCall(", "skSec(", "skAttn("]) if (!own.includes(k)) bad.push(`no ${k}`);
+    if (!own.includes(`<section class="u-split-detail u-pane" id="${p}-insp"`)) bad.push("the detail is not a pane");
+    const pri = own.match(/skButton\("[^"]*", "pri"/g) ?? [];
+    if (pri.length !== 1 || !pri[0].startsWith('skButton("Discuss"')) bad.push(`primary buttons: ${pri.join(", ")}`);
+    const typed = own.match(/\\u203a|\\u2039|\\u25be|\\u22ef|[\u203a\u2039\u25be\u22ef]/g) ?? [];
+    if (typed.length) bad.push(`a sign typed, not an icon: ${typed.join(" ")}`);
+    return bad;
+  },
+  "native-handoff": (html, p) => HOUSE["native-handoff"](html, p).filter((x) => x !== "pill.ui.filterBar(").concat(["pill.ui.tabs(", "pill.ui.groupedList(", "skMenu("].filter((x) => !html.includes(x))),
+};
+
+test("the niche's two new views are each a manifest, an index.html and a sample.json (kit 3: its settings' ids too)", () => {
+  for (const slug of Object.keys(VIEWS)) assert.deepEqual(readdirSync(join(NICHE, slug)).sort(), [...(VIEWS[slug].kit === 3 ? ["customize.ids.json"] : []), "index.html", "manifest.json", "sample.json"], slug);
 });
 
 test("the frozen F2 majors here are proto's starter catalog, in its order", () => {
@@ -136,7 +163,8 @@ for (const [slug, want] of Object.entries(VIEWS)) {
     const m = json(slug, "manifest.json");
     assert.deepEqual(Object.keys(m).sort(), MANIFEST_KEYS, "no key more or less");
     assert.equal(m.spec, 2);
-    assert.equal(m.kit, 2);
+    assert.equal(m.kit, want.kit);
+    if (m.kit === 3) assert.equal(m.template_version, "2.0.0");
     assert.equal(m.template_id, `cybersecurity.${slug}`);
     assert.match(m.template_id, /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/);
     assert.match(m.template_version, /^\d+\.\d+\.\d+$/);
@@ -171,13 +199,16 @@ for (const [slug, want] of Object.entries(VIEWS)) {
   test(`${slug}: the bundle passes the kit's publish rules, held to its own slots, and Direction A's 6`, () => {
     const html = read(slug, "index.html");
     const declaredSlots = json(slug, "manifest.json").contracts.map((c) => c.slot);
-    assert.deepEqual(lintPage(html, { declaredSlots }), [], "0 FAIL on the kit's publish rules");
-    const found = Object.fromEntries(Object.entries(HOUSE).map(([id, rule]) => [id, rule(html, want.prefix)]));
+    assert.deepEqual(lintPage(html, { declaredSlots, kit: want.kit }), [], "0 FAIL on the kit's publish rules");
+    const house = want.kit === 3 ? HOUSE3 : HOUSE;
+    assert.deepEqual(Object.keys(house), Object.keys(HOUSE));
+    const found = Object.fromEntries(Object.entries(house).map(([id, rule]) => [id, rule(html, want.prefix)]));
     assert.deepEqual(found, Object.fromEntries(Object.keys(HOUSE).map((id) => [id, []])), "0 FAIL on the house rules");
     assert.equal(Object.keys(HOUSE).length, 6);
     assert.ok(Buffer.byteLength(html) < BUNDLE_MOST);
-    assert.match(html, /^<main class="u-page [a-z]+" id="[a-z]+" data-layout="full">/, "one u-page main, its layout the manifest's");
-    assert.match(html, /<\/script>\n<\/main>\n?$/, "its style and script inside the main");
+    if (want.kit === 3) assert.match(html, /^<script type="application\/json" id="pill-customize">[^<]*<\/script>\n<main class="u-page u-wb sk [a-z]+" id="[a-z]+" data-layout="full">/, "its settings, then one u-page main, its layout the manifest's");
+    else assert.match(html, /^<main class="u-page [a-z]+" id="[a-z]+" data-layout="full">/, "one u-page main, its layout the manifest's");
+    assert.match(html, want.kit === 3 ? /<\/main>\n<style>[\s\S]*<\/script>\n?$/ : /<\/script>\n<\/main>\n?$/, "its style and script inside the main; on kit 3, after it");
     assert.doesNotMatch(html, /<h1|box-shadow|gradient|#[0-9a-f]{3,8}\b|https?:|\b\d+(d|s|l)?vh\b|position:\s*fixed/i);
   });
 
@@ -372,10 +403,21 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(
  * One View running: its markup, its own script in a fresh context, and a host whose contract slots answer as
  * `slots[slot](op, input, opts)` says (a `list` above 100 rows is refused `invalid`, as proto's `check_list` does).
  */
+/** A kit 3 View run on the shared harness (its own markup), its list as wide as the frame leaves it. */
+const runKit3 = async (slug, pill, width) => {
+  const Elem = Object.getPrototypeOf((await runBundle("", {})).doc.body);
+  if (!("clientWidth" in Elem)) Object.defineProperty(Elem, "clientWidth", { get() { return this.ownerDocument.defaultView.innerWidth < 600 ? 358 : 900; } });
+  const clock = { now: () => Date.now(), set: (f, ms) => setTimeout(f, ms), clear: clearTimeout };
+  const got = await runBundle(read(slug, "index.html"), pill, { width, narrow: width < 900, clock });
+  got.win.crypto = globalThis.crypto;
+  return got;
+};
+
 const run = async (slug, { width = 1440, slots = {}, select = [], menu = [], confirm = true, rows = {} } = {}) => {
   const html = read(slug, "index.html");
-  const doc = new Doc(width < 600 ? 358 : 900);
-  build(doc, html);
+  const kit3 = VIEWS[slug].kit === 3;
+  let doc = new Doc(width < 600 ? 358 : 900);
+  if (!kit3) build(doc, html);
   const seen = { calls: [], briefs: [], toasts: [], opened: [], stored: [], ready: 0, subscribed: [], selectAsked: [], listeners: {} };
   const answer = (slot, op, input, opts) => {
     seen.calls.push({ slot, op, input: structuredClone(input), opts: structuredClone(opts ?? {}) });
@@ -410,15 +452,22 @@ const run = async (slug, { width = 1440, slots = {}, select = [], menu = [], con
       timeline: (el, o) => { el.textContent = o.events.map((e) => `${e.at} ${e.title}`).join("\n"); seen.events = o.events; },
     },
   };
+  let ui = null;
+  if (kit3) {
+    pill.ui = { timeline: pill.ui.timeline };
+    ({ doc, ui } = await runKit3(slug, pill, width));
+    // A search and a tab, as a person makes them.
+    seen.filter = { onChange({ query, tab }) { const q = doc.querySelector(".u-bar-q input"); q.value = query; q.dispatchEvent(new HEvent("input")); if (tab !== ui.tabs[0].active) ui.tabs[0].pick(tab); } };
+  }
   const ctx = { document: doc, pill, innerWidth: width, innerHeight: 900, setTimeout, clearTimeout, crypto: globalThis.crypto, Uint8Array, Promise, JSON, CSS: { escape: (s) => String(s) }, addEventListener() {}, console };
   ctx.window = ctx;
   const vm = await import("node:vm");
-  vm.runInNewContext(/<script>([\s\S]*)<\/script>/.exec(html)[1], ctx, { filename: `${slug}/index.html` });
+  if (!kit3) vm.runInNewContext(/<script>([\s\S]*)<\/script>/.exec(html)[1], ctx, { filename: `${slug}/index.html` });
   await settle();
   const $ = (sel) => doc.querySelector(sel);
   const $$ = (sel) => doc.documentElement.querySelectorAll(sel);
   const btn = (scope, label) => doc.querySelector(scope).querySelectorAll("button").find((b) => b.textContent.trim().startsWith(label));
-  return { doc, seen, $, $$, btn, settle };
+  return { doc, seen, ui, $, $$, btn, settle };
 };
 /** A bound slot of `rows` (`{ id, rev, cells }`), paged 100 at a time with an opaque cursor, as the hub pages. */
 /**
@@ -459,7 +508,7 @@ test("coverage, run: the sample at once, ready once, every list at most 100, sub
   assert.ok(!v.$("#cv-attn").hasAttribute("role"), "buttons sit outside the status region");
   assert.equal(v.$("#cv-attn").querySelectorAll('[role="status"] button').length, 0);
   v.$('.cv-cell[data-id="COV-04"]').click();
-  v.btn("#cv-insp .u-insp-acts", "Assign").click();
+  v.btn("#cv-insp .u-acts", "Assign").click();
   await v.settle();
   // The sample answers here alone: the bound slot never sees a write.
   assert.ok(!v.seen.calls.some((c) => c.op === "patch"));
@@ -471,7 +520,7 @@ test("coverage, run: every one of the 21 checks opens a Discuss brief the bridge
   assert.equal(ids.length, 21);
   for (const id of ids) {
     v.$(`.cv-cell[data-id="${id}"]`).click();
-    v.btn("#cv-insp .u-insp-acts", "Discuss").click();
+    v.btn("#cv-insp .u-acts", "Discuss").click();
   }
   await v.settle();
   assert.equal(v.seen.briefs.length, 21);
@@ -491,7 +540,7 @@ test("coverage, run: every row and column says its verified of required, and the
   assert.deepEqual(add(rows), [14, 21]);
   assert.deepEqual(add(foot.slice(0, 4)), [14, 21]);
   assert.deepEqual(foot[4], [14, 21]);
-  assert.match(v.$("#cv-kpis").textContent, /^14\/ 21Verified/, "the headline's own");
+  assert.match(v.$("#cv-scope").textContent, /^14 of 21 verified/, "the headline's own");
 });
 
 test("coverage, run: a check with no events has no empty History, and each day is said as Pill says it", async () => {
@@ -507,7 +556,7 @@ test("coverage, run: a check with no events has no empty History, and each day i
 test("coverage, run: a check's linked finding is a fact the member sees, never a hidden context", async () => {
   const v = await run("coverage");
   v.$('.cv-cell[data-id="COV-01"]').click();
-  v.btn("#cv-insp .u-insp-acts", "Discuss").click();
+  v.btn("#cv-insp .u-acts", "Discuss").click();
   await v.settle();
   const b = v.seen.briefs[0];
   assert.deepEqual(b.facts.find((f) => f[0] === "Finding"), ["Finding", "FND-014 \u00b7 OpenSSL X.509 name-constraint bypass"]);
@@ -527,13 +576,13 @@ test("coverage, live: pages of 100 followed to the end, rows not sample, owners 
   assert.deepEqual(lists.slice(-2).map((c) => c.input), [{ limit: 100 }, { limit: 100, cursor: "c100" }]);
   assert.equal(v.$("#cv-mode").textContent, "", "live, not sample");
   const required = rows.filter((r) => r.cells.state !== "N/A").length;
-  assert.match(v.$("#cv-kpis").textContent, new RegExp(`/ ${required}Verified`), "the denominator counts every page");
+  assert.match(v.$("#cv-scope").textContent, new RegExp(`of ${required} verified`), "the denominator counts every page");
   assert.ok(!/M\. Chen|Gateway 2\.14/.test(v.$("#cv-insp").textContent + v.$("#cv-scope").textContent), "no sample persona or scope in live mode");
   v.seen.filter.onChange({ query: "", tab: "pending" });
-  const sel = v.$$('.cv-cell[aria-pressed="true"]')[0].getAttribute("data-id");
+  const sel = v.$$('.cv-cell[aria-current="true"]')[0].getAttribute("data-id");
   assert.equal(rows.find((r) => r.id === sel).cells.state, "Pending");
   assert.ok(v.$("#cv-insp").textContent.includes(rows.find((r) => r.id === sel).cells.target), "the inspector shows the newly selected check");
-  v.btn("#cv-insp .u-insp-acts", "Assign").click();
+  v.btn("#cv-insp .u-acts", "Assign").click();
   await v.settle();
   assert.deepEqual(JSON.parse(JSON.stringify(v.seen.selectAsked[0].options.map((o) => o.id))), ["Owner 0", "Owner 1", "Owner 2"]);
 });
@@ -544,7 +593,7 @@ test("coverage, live: a write names its row and revision under a fresh key; conf
   const v = await run("coverage", { slots: { coverage: paged(rows, { patch: () => answers.shift() }) }, select: ["Owner 1", "Owner 2", "Owner 0", "Owner 0", "Owner 2"] });
   const pending = rows.find((r) => r.cells.state === "Pending");
   v.$(`.cv-cell[data-id="${pending.id}"]`).click();
-  const assign = async () => { v.btn("#cv-insp .u-insp-acts", "Assign").click(); await v.settle(); };
+  const assign = async () => { v.btn("#cv-insp .u-acts", "Assign").click(); await v.settle(); };
   await assign(); // ok
   await assign(); // conflict
   await assign(); // unknown_outcome
@@ -561,7 +610,7 @@ test("coverage, live: a write names its row and revision under a fresh key; conf
   assert.equal(patches[1].opts.expectedRev, "2", "the revision the last write answered");
   assert.ok(v.seen.toasts.includes("Changed elsewhere \u00b7 reloaded"));
   assert.ok(v.seen.toasts.includes("May have saved \u00b7 reloading"));
-  assert.equal(v.$$('.cv-cell[aria-pressed="true"]')[0].getAttribute("data-id"), pending.id, "selection kept across reloads");
+  assert.equal(v.$$('.cv-cell[aria-current="true"]')[0].getAttribute("data-id"), pending.id, "selection kept across reloads");
   // The same change again after unknown_outcome reuses its key; a different one gets a new key.
   answers.unshift({ ok: false, code: "unknown_outcome" });
   await assign();
@@ -577,15 +626,15 @@ test("coverage, live: verify needs a current receipt; reopen goes to Pending or 
   const v = await run("coverage", { slots: { coverage: paged(rows) }, menu: ["accept", "reopen", "reject"] });
   const pending = rows.find((r) => r.cells.state === "Pending");
   v.$(`.cv-cell[data-id="${pending.id}"]`).click();
-  v.btn("#cv-insp .u-insp-acts", "Disposition").click();
+  v.btn("#cv-insp .u-acts", "Disposition").click();
   await v.settle();
   const accept = v.seen.calls.filter((c) => c.op === "patch").at(-1);
   assert.equal(accept.input.cells.state, "Verified");
-  v.btn("#cv-insp .u-insp-acts", "Disposition").click();
+  v.btn("#cv-insp .u-acts", "Disposition").click();
   await v.settle();
   const reopen = v.seen.calls.filter((c) => c.op === "patch").at(-1);
   assert.ok(["Pending", "Gap"].includes(reopen.input.cells.state), reopen.input.cells.state);
-  v.btn("#cv-insp .u-insp-acts", "Disposition").click();
+  v.btn("#cv-insp .u-acts", "Disposition").click();
   await v.settle();
   const reject = v.seen.calls.filter((c) => c.op === "patch").at(-1);
   assert.equal(reject.input.cells.state, "Gap");
@@ -734,8 +783,8 @@ test("coverage, live: a pass may be a number (storage.table@1): the ledger is wh
   const deferred = rows.find((r) => r.cells.state === "Deferred");
   assert.match(v.$(`.cv-cell[data-id="${deferred.id}"]`).textContent, /^DeferredTo 2\.15$/);
   v.$(`.cv-cell[data-id="${rows.find((r) => r.cells.state === "Gap").id}"]`).click();
-  assert.ok(v.btn("#cv-insp .cv-call", "Defer to 2.15"));
-  v.btn("#cv-insp .cv-call", "Defer to 2.15").click();
+  assert.ok(v.btn("#cv-insp .sk-call", "Defer to 2.15"));
+  v.btn("#cv-insp .sk-call", "Defer to 2.15").click();
   await v.settle();
   assert.strictEqual(v.seen.calls.find((c) => c.op === "patch").input.cells.deferred_to, 2.15, "written as its source typed it");
 });
@@ -752,5 +801,100 @@ test("coverage, run: a refusal is said plainly, and denied never claims the sour
   const html = read("coverage", "index.html") + read("asset_inventory", "index.html");
   assert.match(html, /denied: "Not changed"/);
   assert.match(html, /unsupported: "Not saved: source is read only"/);
-  assert.match(read("coverage", "index.html"), /\.cv-list\[data-mode="matrix"\] > \.cv-body \{ flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; \}/, "the matrix frame is a bounded flex child, so it scrolls");
+  assert.match(read("coverage", "index.html"), /#cv-list\[data-mode="matrix"\] > \.u-pane-body \{ display: flex; flex-direction: column; overflow: hidden; \}\n\.cv-mxw \{ flex: 1 1 auto; min-height: 0; overflow: auto;/, "the matrix frame is a bounded flex child, so it scrolls");
+});
+
+/* ---- Coverage on kit 3: a matrix, and on a phone a list ---- */
+
+test("coverage, kit 3: each check's first line names the review; Details has its state only where no callout does", async () => {
+  const v = await run("coverage");
+  const said = (id) => {
+    v.$(`.sk-cell[data-id="${id}"]`).click();
+    const facts = Object.fromEntries(v.$$("#cv-body .u-isec")[0].querySelectorAll("dt").map((d, i) => [d.textContent, v.$$("#cv-body .u-isec")[0].querySelectorAll("dd")[i].textContent]));
+    return [v.$("#cv-body .sk-lead").textContent, facts.State ?? null, facts.Pass];
+  };
+  assert.deepEqual(said("COV-01"), ["COV-01 \u00b7 Gateway 2.14 release review \u00b7 r7", null, "Release 2.14"], "expired: its callout says so");
+  assert.deepEqual(said("COV-02").slice(1), ["Verified", "Release 2.14"]);
+  // Over the list a phone leaves the review out, and keeps the count and the time.
+  assert.match(v.$("#cv-scope").textContent, /^14 of 21 verified \u00b7 Gateway 2\.14 release review \u00b7 r7 \u00b7 As of /);
+  assert.deepEqual(v.$$("#cv-scope .cv-of").map((s) => s.textContent), ["Gateway 2.14 release review", "r7"]);
+  assert.match(read("coverage", "index.html"), /@container u-page \(max-width: 480px\) \{ #cv-scope > \.sk-f:has\(> \.cv-of\) \{ display: none; \} \}/);
+});
+
+test("coverage, kit 3: Back on one pane goes to the cell it came from; `d` is of the row lit, before the list has told of it", async () => {
+  const v = await run("coverage", { width: 834 });
+  v.$('.sk-cell[data-id="COV-06"]').click();
+  v.$("#cv-back").focus();
+  v.ui.splitPanes[0].opts.onBack();
+  await v.settle();
+  assert.equal(v.doc.activeElement.getAttribute("data-id"), "COV-06");
+  const phone = await run("coverage", { width: 390 });
+  const lit = phone.doc.createElement("div");
+  for (const [k, val] of [["class", "u-wrow"], ["data-key", "COV-06"], ["aria-selected", "true"]]) lit.setAttribute(k, val);
+  phone.$("#cv-rows").append(lit);
+  lit.dispatchEvent(new HEvent("keydown", { key: "d" }));
+  assert.match(phone.seen.briefs[0].subject, /^COV-06/);
+});
+
+test("coverage, kit 3: only what needs a look is tinted, with its icon; the chosen cell says so; a filter leaves the rest in place, quiet", async () => {
+  const v = await run("coverage");
+  const cells = () => v.$$(".sk-cell").map((c) => ({ id: c.getAttribute("data-id"), state: c.getAttribute("data-state"), tone: c.getAttribute("data-tone"), fine: c.hasAttribute("data-fine"), dim: c.hasAttribute("data-dim"), icon: c.querySelector("pill-icon")?.getAttribute("name") ?? null }));
+  const said = {};
+  for (const c of cells()) said[c.state] = [c.icon, c.tone, c.fine];
+  assert.deepEqual(said, { Expired: ["alert-circle", "fault", false], Gap: ["alert-circle", "fault", false], Pending: ["clock", "info", false], Verified: ["check", "muted", true], Deferred: ["skip", "muted", true], "N/A": [null, null, true] });
+  assert.deepEqual(cells().filter((c) => !c.fine).length, 5);
+  assert.deepEqual(v.$$('.sk-cell[aria-current="true"]').map((c) => c.getAttribute("data-id")), ["COV-01"]);
+  v.seen.filter.onChange({ query: "", tab: "gaps" });
+  const kept = cells().filter((c) => c.state !== "N/A");
+  assert.deepEqual(kept.filter((c) => !c.dim).map((c) => c.id), ["COV-01", "COV-06", "COV-14", "COV-17"]);
+  assert.ok(kept.filter((c) => c.dim).every((c) => c.fine), "no tint on what does not match");
+  // Over a third in need of a look: the icon alone says it.
+  const rows = liveCoverage(24);
+  for (const r of rows.slice(0, 12)) Object.assign(r.cells, { state: "Gap", proof: null, observed: null, expires: null });
+  const loud = await run("coverage", { slots: { coverage: paged(rows) } });
+  assert.ok(loud.$$(".sk-cell").every((c) => c.hasAttribute("data-fine")));
+  assert.ok(loud.$$('.sk-cell[data-state="Gap"]').every((c) => c.querySelector("pill-icon").getAttribute("data-tone") === "fault"));
+});
+
+test("coverage, kit 3: on a phone each target is a group that says its verified of required, each check a row", async () => {
+  const v = await run("coverage", { width: 390 });
+  const [list] = v.ui.groupedLists;
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+  assert.deepEqual([v.$("#cv-matrix").hidden, v.$("#cv-rows").hidden, v.$$(".sk-cell").length], [true, false, 0]);
+  assert.deepEqual(plain(list.groups.map((g) => [g.label, g.count, g.rows.length])), [["gateway-api \u00b7 2/4 verified", false, 4], ["orders-svc \u00b7 3/4 verified", false, 4], ["billing-xml \u00b7 2/3 verified", false, 3], ["ingest-worker \u00b7 3/4 verified", false, 4], ["web-console \u00b7 2/4 verified", false, 4], ["edge-tls \u00b7 2/2 verified", false, 2]]);
+  const row = (id) => plain(list.groups.flatMap((g) => g.rows).find((r) => r.id === id));
+  assert.deepEqual(row("COV-01"), { id: "COV-01", title: "Dependency audit", icon: { name: "alert-circle", tone: "fault", label: "Expired" }, meta: [{ text: "Expired", tone: "fault" }, "Lapsed Dec 12", "M. Chen"] });
+  assert.deepEqual(row("COV-06").meta, [{ text: "No proof", tone: "fault" }, "M. Chen", ""], "its owner once");
+  list.select("COV-06");
+  assert.equal(v.$("#cv-split").getAttribute("data-show"), "detail");
+  assert.equal(v.$("#cv-title").textContent, "orders-svc Static analysis");
+  // Its third action hides at 350px and under, so the menu has it too.
+  v.$("#cv-more").click();
+  await v.settle();
+  assert.deepEqual(plain(v.ui.menus.at(-1).items.map((i) => i.label ?? i)), ["Copy summary", "Export this check", "-", "Disposition"]);
+});
+
+test("coverage, kit 3: Disposition opens under its button with all five, what cannot be done now disabled", async () => {
+  const v = await run("coverage");
+  const offered = async (id) => {
+    v.$(`.sk-cell[data-id="${id}"]`).click();
+    const button = v.btn("#cv-insp .u-acts", "Disposition");
+    button.click();
+    await v.settle();
+    const { items, anchor } = v.ui.menus.at(-1);
+    assert.equal(anchor, button);
+    assert.deepEqual(items.map((i) => i.label), ["Accept proof", "Reject proof", "Open task", "Defer to 2.15", "Reopen"]);
+    return items.filter((i) => !i.disabled).map((i) => i.id);
+  };
+  assert.deepEqual(await offered("COV-04"), ["accept", "reject", "defer"], "pending");
+  assert.deepEqual(await offered("COV-06"), ["defer"], "no proof");
+  assert.deepEqual(await offered("COV-12"), ["reopen"], "deferred");
+  assert.deepEqual(await offered("COV-02"), ["defer", "reopen"], "verified");
+});
+
+test("coverage, kit 3: it opens on the member's tab, and History may be left out, Details never", async () => {
+  const html = read("coverage", "index.html").replace('{"v":1,', '{"v":1,"values":{"start":"gaps","sections":[]},');
+  const { doc, ui } = await runBundle(html, { ready() {}, toast() {}, store: { get: async () => null, set: async () => null } });
+  assert.equal(ui.tabs[0].active, "gaps");
+  assert.deepEqual(doc.querySelectorAll("#cv-body .u-isec-t").map((t) => t.textContent), ["Details", "Linked in Pill"]);
 });

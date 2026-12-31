@@ -199,6 +199,28 @@ test("nothing drawn over the whole window is mounted in a turn, and no `:has()` 
 function sheets(dir = SRC) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? sheets(join(dir, d.name)) : d.name.endsWith(".css") ? [[join(dir, d.name).slice(SRC.length + 1), readFileSync(join(dir, d.name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")]] : []));
 }
+/** Every rule of a sheet (its comments taken out), as its selector list and the blocks it stands in, outermost first. */
+function placed(css) {
+  const out = [];
+  const inside = [];
+  let from = 0, q = null;
+  for (let k = 0; k < css.length; k++) {
+    const c = css[k];
+    if (c === "\\") k++;
+    else if (q) q = c === q ? null : q;
+    else if (c === '"' || c === "'") q = c;
+    else if (c === "{") {
+      const said = css.slice(from, k).trim();
+      if (!said.startsWith("@")) out.push([said, [...inside]]);
+      inside.push(said);
+      from = k + 1;
+    } else if (c === "}" || c === ";") {
+      if (c === "}") inside.pop();
+      from = k + 1;
+    }
+  }
+  return out;
+}
 /** Splits at the characters `at` says, outside brackets. */
 function outside(text, at) {
   const out = [];
@@ -264,8 +286,8 @@ test("no sheet has every turn on the page styled again as one is drawn or let go
   //   says the same, at the same weight, and is asked of the first child alone.
   // - Chrome: the thread's own pane asked what it holds with `:has()`. A new discussion's and Home's hold no turns: theirs may.
   // - WebKit: how far from the end a child is, asked of the thread's own children (thread/paneMarks.ts marks the last).
-  //   Only where nothing hovers (a phone, a tablet): with a pointer the last reply's row is in the flow by it, which must
-  //   be so in the very change that draws it (design/message-actions.css).
+  //   Let be only where a pointer hovers, by where the rule stands and never by what it says: the same selector copied out
+  //   of that block costs a phone and a tablet all of it.
   // - Chrome: the same where what is styled is a bare tag (`.x>span+span`, `.x>:focus-visible+span`): every such tag in the list.
   //   `li+li` and a table's cells were measured too, and cost next to nothing (waves/active #76454).
   // - Chrome: a `::highlight()` said of any element: each element drawn is given its own. It is held to the part it marks,
@@ -273,6 +295,23 @@ test("no sheet has every turn on the page styled again as one is drawn or let go
   //   (thread/search/search.css): they alone cost little, and held to the thread, or put on while Find is open, more.
   const FINDS = new Set(["::highlight(pill-find)", "::highlight(pill-find-current)"]);
   const FROM_END = /:(?:nth-last-child|nth-last-of-type|last-of-type|only-of-type)\b/;
+  const HOVERS = /^@media\s*\(any-hover:\s*hover\)$/;
+  const fromEnd = (css) =>
+    placed(css).flatMap(([list, inside]) =>
+      HOVERS.test(inside.at(-1) ?? "") ? [] : split(list).filter((sel) => compounds(sel).some(([how, c], i, parts) => i > 0 && how === ">" && /\.msgs\b/.test(parts[i - 1][1]) && FROM_END.test(c))),
+    );
+  const LAST = ".msgs>.ag:not(:nth-last-child(1 of :not(.sr)))>.ag-tl";
+  const HOVERED = `@media (any-hover:hover){\n  .x{color:red}\n  ${LAST}{top:100%}\n}`;
+  assert.deepEqual(fromEnd(HOVERED), [], "where a pointer hovers");
+  for (const [css, what] of [
+    [`${HOVERED}\n${LAST}{top:100%}`, "copied word for word after the block"],
+    [`${LAST}{top:100%}\n${HOVERED}`, "and before it"],
+    [`${HOVERED}\n.x,${LAST}{top:100%}`, "in a list"],
+    [`${HOVERED}\n@media (any-hover:none){${LAST}{top:100%}}`, "where nothing hovers"],
+    [`${HOVERED}\n@media (pointer:coarse){${LAST}{top:100%}}`, "on a finger's screen"],
+    [`.y::after{content:"@media (any-hover:hover){"}${LAST}{top:100%}`, "after a block only written in a string"],
+  ])
+    assert.deepEqual(fromEnd(css), [LAST], what);
   const without = (c) => c.replace(/:not\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, "");
   // Held to a class, an id or an attribute: its own, or one in every alternative of an `:is()` or a `:where()`.
   const held = (c) => {
@@ -329,7 +368,7 @@ test("no sheet has every turn on the page styled again as one is drawn or let go
   const bad = [];
   for (const [file, css] of sheets()) {
     const calm = outsideForced(css);
-    const hovers = [...css.matchAll(/@media \(any-hover:hover\)\{((?:[^{}]|\{[^{}]*\})*)\}/g)].flatMap(([, b]) => [...b.matchAll(/([^{};]+)\{/g)].flatMap(([, l]) => split(l).map((x) => x.trim())));
+    for (const sel of fromEnd(css)) bad.push(`${file}: from the end, of a turn: ${sel.slice(0, 140)}`);
     for (const [, list] of css.matchAll(/([^{};]+)\{/g)) {
       if (list.trim().startsWith("@")) continue;
       for (const sel of split(list)) {
@@ -338,9 +377,6 @@ test("no sheet has every turn on the page styled again as one is drawn or let go
         if (wideHighlight(sel)) bad.push(`${file}: a highlight of every element: ${sel.trim().slice(0, 140)}`);
         for (const [, c] of parts) if (asked(c)) bad.push(`${file}: asked of the pane: ${sel.trim().slice(0, 140)}`);
         if (anySibling(sel)) bad.push(`${file}: any child, anything: ${sel.trim().slice(0, 140)}`);
-        parts.forEach(([how, c], i) => {
-          if (i && how === ">" && /\.msgs\b/.test(parts[i - 1][1]) && FROM_END.test(c) && !hovers.includes(sel.trim())) bad.push(`${file}: from the end, of a turn: ${sel.trim().slice(0, 140)}`);
-        });
       }
     }
   }
@@ -370,7 +406,7 @@ test("the screens off the first screen's path are chunks of their own, preloaded
   assert.match(later, /loading = undefined;\s*throw e;/, "a chunk that failed is asked for again");
   // Fetched after the first screen (`shell/ahead.ts`, ahead.test.mjs), started once by the app as it settles; never as
   // the app's module runs, which held the first screen back (170 ms of every measured launch).
-  assert.match(app, /const rest = ahead\(\{\s*soon: SOON,/);
+  assert.match(app, /const rest = ahead\(\{\s*soon: \(\) => SOON\.filter\(/);
   assert.match(app, /onSettled\(\(\) => \{\s*if \(frame\) watchPane\(frame\);\s*rest\.start\(\);/);
   assert.equal(app.match(/\brest\.start\(\)/g).length, 1);
   // A chunk that fails while preloading is met as any other: no listener of its own swallows main.tsx's

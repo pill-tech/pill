@@ -219,6 +219,11 @@ fn check_in(
             if name == EventKind::NodeSeen.as_str() {
                 return invalid(format!("a routine never runs on `{name}`: it says only when a machine was last connected"));
             }
+            // Nor by a metered session's use, written every few seconds: a
+            // routine whose turn uses one would set itself off again.
+            if name == EventKind::IntegrationSessionUpdated.as_str() {
+                return invalid(format!("a routine never runs on `{name}`: it says only that a running session was used or changed"));
+            }
             // Nor by a draft kept or let go: that is told to its member's own
             // screens alone.
             if name.starts_with("composer_draft.") {

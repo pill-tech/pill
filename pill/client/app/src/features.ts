@@ -13,6 +13,7 @@ import { capsulesSaidBy } from "./craft/which";
 import { archivesOfferedBy } from "./deliverables/archive/offered";
 import { chineseOfferedBy } from "./i18n/offered";
 import { lowBandwidthReadBy } from "./lowBandwidth";
+import { overviewSaidBy } from "./project/overviewOffered";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { lowBandwidthMode, status } from "./sync";
 import { terminalOfferedBy } from "./terminal/offered";
@@ -87,6 +88,7 @@ export const PRODUCT_FEATURE_IDS = [
   "appearance_customization",
   "ask_dismiss_attachments",
   "update_controls_v2",
+  "notification_channels",
   "roles_ux_v2",
   "linux_appimage_integration",
   "deliverables_library_v2",
@@ -102,12 +104,15 @@ export const PRODUCT_FEATURE_IDS = [
   "antigravity_verification",
   "views_kit_3",
   "view_open_links",
+  "view_customize",
   "asks_notices_ux_v2",
   "low_bandwidth_mode",
   "vault_card_save",
   "sandbox_screens",
   "web_token_hardening",
   "sandbox_provider_pinned_only",
+  "native_action_ui",
+  "project_overview_v2",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];
@@ -137,6 +142,8 @@ chineseOfferedBy(() => (status()?.features ? hasFeature("i18n_chinese") : null))
 remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
 // And those that lead to the Terminal's screen, or draw it.
 terminalOfferedBy(() => hasFeature("terminal"));
+// And those that draw a project's Overview, or list its outcomes in the sidebar: null until the hub has said what it offers.
+overviewSaidBy(() => (status()?.features ? hasFeature("project_overview_v2") : null));
 // And what words a View's briefs: the kit an agent makes it with, and the shapes it may start from.
 kit3OfferedBy(() => hasFeature("views_kit_3"));
 // And every screen that holds what would load by itself on a slow line, with what that line says of itself.

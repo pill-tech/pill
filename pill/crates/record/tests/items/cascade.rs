@@ -399,7 +399,7 @@ fn checked_in_with_an_open_ask(w: &mut World) -> (ProjectId, ThreadId, ThreadId,
 }
 
 fn job(thread: &ThreadId) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "print flyers".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "print flyers".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 /// Archived for good: no turn started or let in by it, `thread` at rest

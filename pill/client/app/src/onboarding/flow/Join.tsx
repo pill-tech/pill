@@ -150,8 +150,10 @@ export function Join(props: { take: Take; host: JoinHost; onLanded: (landed: boo
     input.setSelectionRange(0, 0);
     input.scrollLeft = 0;
   });
-  // Each new stage takes the focus to its heading, as a move does; the field's own again when it was called off. Never
-  // for its words alone: they change with the language too, which the other Pill's word turns while it is being reached.
+  // Each new stage takes the focus to its heading, as a move does, and so does the form when Cancel brings it back from
+  // `waiting` or `confirm`. Called off while it connects, the form was there all along: no stage is new, and the field has
+  // the focus again (`off`). Never for its words alone: they change with the language too, which the other Pill's word
+  // turns while it is being reached.
   let first = true;
   const stage = createMemo(() => (at() === "confirm" || at() === "waiting" || at() === "paired" ? at() : unsaved() ? fault() : "form"));
   const heading = createMemo(() => (at() === "confirm" ? t("panels.relay.check") : at() === "waiting" ? t("onboarding.join.approve") : at() === "paired" ? t("onboarding.join.connected") : unsaved() ? unsaved()!.head : t("onboarding.join.title")));

@@ -1410,7 +1410,7 @@ fn a_thread_between_turns_that_still_waits_is_joined_not_reported() {
                 w.member(),
                 Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: Default::default() }),
             );
-            w.ok(World::agent(t), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None }));
+            w.ok(World::agent(t), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: t.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: None, node: None, folder: None, if_allowed: false }));
         }),
         ("an open ask that blocks it", |w, t, _| {
             blocking_ask(w, t);
@@ -1921,7 +1921,7 @@ fn boat(w: &mut World) {
 
 /// `thread` starts a job; `notify_on_end` as given.
 fn job_of(w: &mut World, thread: &ThreadId, notify_on_end: Option<bool>) -> JobId {
-    made(&w.ok(World::agent(thread), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None })))
+    made(&w.ok(World::agent(thread), Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make test".into(), place: None, sandbox: Some(JobSandbox::default()), notify_on_end, node: None, folder: None, if_allowed: false })))
 }
 
 /// The thread's only job ends, done.

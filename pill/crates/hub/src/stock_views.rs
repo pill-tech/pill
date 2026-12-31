@@ -30,13 +30,19 @@ use std::sync::{Arc, OnceLock};
 use pill_proto::view_offers::StockViewUpdate;
 use pill_proto::{
     sidebar_page_contracts, sidebar_page_icon, sidebar_page_label, sidebar_page_semver, sidebar_page_template_id, ProjectId, SidebarPage, SidebarPageLayout, SidebarPageOrigin, SidebarPageOriginState,
-    SidebarPageUpsert, ViewContractFallback, ViewContractMode, ViewContractSlot, SIDEBAR_PAGE_BUNDLE_MOST, SIDEBAR_PAGE_DATASET_MOST,
+    SidebarPageUpsert, ViewContractFallback, ViewContractMode, ViewContractSlot, SIDEBAR_PAGE_BUNDLE_MOST, SIDEBAR_PAGE_DATASET_MOST, SIDEBAR_PAGE_KIT_LEAST, SIDEBAR_PAGE_KIT_VERSION,
 };
 
 /// The refusal to a stock View on a sidebar its template is not for.
 pub fn scope_refusal(spec: &StockViewSpec, home: bool) -> Option<String> {
     let fine = if home { spec.scope.home() } else { spec.scope.project() };
     (!fine).then(|| format!("the stock View `{}` sits only on {}", spec.template_id, if home { "a project's sidebar" } else { "Home's sidebar" }))
+}
+
+/// The refusal to a stock View made with a newer kit than the hub offers
+/// ([`SidebarPages::kit`]).
+pub fn kit_refusal(spec: &StockViewSpec, offered: u32) -> Option<String> {
+    (spec.kit > offered).then(|| format!("the stock View `{}` is made with kit {}, and this hub offers kit {offered}", spec.template_id, spec.kit))
 }
 
 use crate::pages::Pages;
@@ -89,6 +95,10 @@ pub struct StockViewSpec {
     pub template_id: &'static str,
     /// `major.minor.patch`.
     pub template_version: &'static str,
+    /// The kit it is made with, as its manifest says: linted under it, and
+    /// published or offered as an update only by a hub that offers it. What a
+    /// View of it is stamped with is read from its bundle, as any View's.
+    pub kit: u32,
     /// Its sidebar label.
     pub title: &'static str,
     /// One of the page icons.
@@ -169,10 +179,10 @@ impl StockViewSpec {
 /// The one way the hub publishes a stock View ([`StockViewSpec::upsert`],
 /// [`StockViewSpec::upgrade`]): checked and staged as any publish
 /// ([`crate::sidebar_pages::stage`]: this release's registry, its exact
-/// contracts, a sidebar its template is for, a new View's or an upgraded
-/// one's), taken by the record as the hub's, then its bundle written to
-/// disk, so the sweep keeps it while a version names it. The record
-/// refuses `Actor::Hub` nowhere here, unlike the way in
+/// contracts, a kit this hub offers, a sidebar its template is for, a new
+/// View's or an upgraded one's), taken by the record as the hub's, then its
+/// bundle written to disk, so the sweep keeps it while a version names it.
+/// The record refuses `Actor::Hub` nowhere here, unlike the way in
 /// (`way_in::apply_now_unboxed`), which takes no hub command.
 ///
 /// Taken, it runs the one hook every command does
@@ -297,8 +307,8 @@ pub fn find<'a>(specs: &'a [StockViewSpec], template_id: &str) -> Option<&'a Sto
 /// Each spec's id, version, label, icon and slots as the record holds a
 /// View's; its bundle at most 2 MiB and passed by the publish linter
 /// ([`SidebarPages::check_bundle_with_slots`], its `pill.contract` calls
-/// held to its own slots, under the kit every hub offers); its sample JSON;
-/// and each template once.
+/// held to its own slots, under the kit its manifest says), using nothing
+/// that is surely a newer kit's; its sample JSON; and each template once.
 pub fn validate_stock_views(specs: &[StockViewSpec]) -> Result<(), String> {
     let mut problems = Vec::new();
     let mut seen = HashMap::new();
@@ -324,9 +334,17 @@ pub fn validate_stock_views(specs: &[StockViewSpec]) -> Result<(), String> {
         if spec.html.len() > SIDEBAR_PAGE_BUNDLE_MOST {
             say(format!("its bundle is over {} MiB", SIDEBAR_PAGE_BUNDLE_MOST / (1024 * 1024)));
         }
+        let kits = SIDEBAR_PAGE_KIT_LEAST..=SIDEBAR_PAGE_KIT_VERSION;
+        if !kits.contains(&spec.kit) {
+            say(format!("its kit {} is not {} to {}", spec.kit, kits.start(), kits.end()));
+        }
+        let needs = crate::sidebar_page_lint::kit_needed(spec.html, spec.kit);
+        if needs > spec.kit {
+            say(format!("its manifest says kit {}, and its bundle needs kit {needs}", spec.kit));
+        }
         // Its `pill.contract` calls name only the slots it declares.
         let names: Vec<&str> = spec.contracts.iter().map(|slot| slot.slot).collect();
-        match SidebarPages::check_bundle_with_slots(spec.html, (!names.is_empty()).then_some(names.as_slice()), pill_proto::SIDEBAR_PAGE_KIT_LEAST) {
+        match SidebarPages::check_bundle_with_slots(spec.html, (!names.is_empty()).then_some(names.as_slice()), spec.kit) {
             Ok(blob) if blob != bundle_sha256(spec) => say("its bundle hashes otherwise than the hub keeps it".into()),
             Ok(_) => {}
             Err(lint) => say(format!("its bundle fails the publish linter:\n{lint}")),
@@ -360,21 +378,24 @@ pub struct StockUpgrade {
 
 /// The upgrade a stock View has, when the registry ships its template at
 /// a newer version than it was made of; none for a custom View, a
-/// template no longer shipped, or one as new or newer.
-pub fn upgrade_available(page: &SidebarPage, specs: &[StockViewSpec]) -> Option<StockUpgrade> {
+/// template no longer shipped, one as new or newer, or a version made with a
+/// newer kit than the hub offers (`kit`, [`SidebarPages::kit`]), which it
+/// would refuse to publish.
+pub fn upgrade_available(page: &SidebarPage, specs: &[StockViewSpec], kit: u32) -> Option<StockUpgrade> {
     let origin = page.origin.as_ref()?;
     let had = sidebar_page_semver(&origin.template_version).ok()?;
-    let latest = find(specs, &origin.template_id)?;
+    let latest = find(specs, &origin.template_id).filter(|latest| kit_refusal(latest, kit).is_none())?;
     let newest = sidebar_page_semver(latest.template_version).ok()?;
     (newest > had).then(|| StockUpgrade { latest_version: latest.template_version.to_owned(), latest_sha256: bundle_sha256(latest), is_forked: origin.state == SidebarPageOriginState::Forked })
 }
 
 /// The update a member may take on a stock View: its newer version, where
-/// the View is still built in and its template is still for the sidebar it
-/// sits on. A forked View has none: its edits are the member's to keep.
-pub fn update_of(page: &SidebarPage, specs: &[StockViewSpec]) -> Option<StockViewUpdate> {
+/// the View is still built in, its template is still for the sidebar it
+/// sits on and the hub offers the kit it is made with (`kit`). A forked View
+/// has none: its edits are the member's to keep.
+pub fn update_of(page: &SidebarPage, specs: &[StockViewSpec], kit: u32) -> Option<StockViewUpdate> {
     let origin = page.origin.as_ref().filter(|origin| origin.state == SidebarPageOriginState::BuiltIn)?;
-    let upgrade = upgrade_available(page, specs)?;
+    let upgrade = upgrade_available(page, specs, kit)?;
     if scope_refusal(find(specs, &origin.template_id)?, page.project.is_none()).is_some() {
         return None;
     }
@@ -384,7 +405,7 @@ pub fn update_of(page: &SidebarPage, specs: &[StockViewSpec]) -> Option<StockVie
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pill_proto::{Rank, Revision, SidebarPageStatus, SIDEBAR_PAGE_KIT_VERSION};
+    use pill_proto::{Rank, Revision, SidebarPageStatus};
 
     const BUDGET_HTML: &str = r#"<main class="u-page">
   <h2>Budget</h2>
@@ -413,6 +434,30 @@ mod tests {
   pill.ready();
 </script>"#;
 
+    /// Kit 3's tokens, classes, icons and helpers, each named outright.
+    const BUDGET_HTML_3: &str = r#"<style>.on-track { background: var(--u-tint-ok); }</style>
+<main class="u-page u-wb">
+  <h2>Budget</h2>
+  <p class="on-track"><pill-icon name="check" data-tone="ok" label="On track"></pill-icon> On track</p>
+  <div id="rows"></div>
+</main>
+<script>
+  pill.ui.groupedList(document.getElementById("rows"), { label: "Spending", groups: [] });
+  pill.ready();
+</script>"#;
+
+    /// Kit 3's by a helper reached through another name alone: a sign that
+    /// may be a page's own, so only the manifest surely says its kit.
+    const BUDGET_HTML_3_UNSURE: &str = r#"<main class="u-page">
+  <h2>Budget</h2>
+  <div id="rows"></div>
+</main>
+<script>
+  const ui = pill.ui;
+  ui.groupedList(document.getElementById("rows"), { label: "Spending", groups: [] });
+  pill.ready();
+</script>"#;
+
     const LEDGER: ViewContractSlotSpec =
         ViewContractSlotSpec { slot: "ledger", contract: "finance.transactions@1", mode: ViewContractMode::ReadOnly, optional: false, fallback: None };
     const LIMITS: ViewContractSlotSpec =
@@ -427,6 +472,7 @@ mod tests {
     const BUDGET: StockViewSpec = StockViewSpec {
         template_id: "finance.budget",
         template_version: "1.0.0",
+        kit: 2,
         title: "Budget",
         icon: "wallet",
         scope: StockViewScope::Project,
@@ -440,6 +486,7 @@ mod tests {
     const HABITS: StockViewSpec = StockViewSpec {
         template_id: "personal.habits",
         template_version: "0.3.1",
+        kit: 2,
         title: "Habits",
         icon: "check-square",
         scope: StockViewScope::Home,
@@ -452,6 +499,18 @@ mod tests {
 
     static REGISTRY: &[StockViewSpec] = &[BUDGET, HABITS];
     static UPGRADED: &[StockViewSpec] = &[StockViewSpec { template_version: "1.1.0", html: BUDGET_HTML_2, ..BUDGET }, HABITS];
+
+    /// The next release's, retrofitted to kit 3.
+    static RETROFITTED: &[StockViewSpec] = &[StockViewSpec { template_version: "2.0.0", kit: 3, html: BUDGET_HTML_3, ..BUDGET }, HABITS];
+    static RETROFITTED_UNSURE: &[StockViewSpec] = &[StockViewSpec { template_version: "2.0.0", kit: 3, html: BUDGET_HTML_3_UNSURE, ..BUDGET }];
+
+    /// The same Views on a hub that offers kit 3.
+    fn offering_kit_3(pages: SidebarPages) -> SidebarPages {
+        pages.with_kit(&[format!("{}{}", pill_proto::features::FEATURE_PREFIX, crate::sidebar_pages::VIEWS_KIT_3_FEATURE)])
+    }
+
+    /// The kit a hub offers in these tests, where it is not the question.
+    const KIT: u32 = SIDEBAR_PAGE_KIT_LEAST;
 
     fn stock_page(spec: &StockViewSpec, state: SidebarPageOriginState) -> SidebarPage {
         SidebarPage {
@@ -482,6 +541,8 @@ mod tests {
             origin: Some(SidebarPageOrigin { state, ..spec.origin() }),
             contracts: spec.contracts(),
             author: None,
+            custom: None,
+            custom_rev: 0,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }
@@ -508,6 +569,8 @@ mod tests {
         // read to be found; a wrong word of it does not pass.
         for spec in STOCK_VIEWS {
             assert_eq!(spec.bundle_sha256, Pages::blob_of(spec.html), "{}", spec.template_id);
+            // The kit its manifest says is the one its View is stamped with.
+            assert_eq!(spec.kit, crate::sidebar_page_lint::kit_needed(spec.html, SIDEBAR_PAGE_KIT_VERSION), "{}", spec.template_id);
         }
         let stale = StockViewSpec { html: BUDGET_HTML_2, bundle_sha256: STOCK_VIEWS[0].bundle_sha256, ..BUDGET };
         assert!(validate_stock_views(&[stale]).unwrap_err().contains("hashes otherwise"));
@@ -542,6 +605,8 @@ mod tests {
         for (view, package) in STOCK_VIEWS.iter().zip(STOCK_VIEW_PACKAGES) {
             let dir = root.join(package.niche).join(package.slug);
             assert_eq!(view.template_id, package.template_id);
+            let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+            assert_eq!(manifest["kit"], view.kit, "{}", view.template_id);
             for (file, carried) in [("index.html", view.html), ("sample.json", view.sample_json)] {
                 assert!(std::fs::read(dir.join(file)).unwrap() == carried.as_bytes(), "{}: {file}", view.template_id);
             }
@@ -623,6 +688,29 @@ mod tests {
         assert_eq!(err.lines().count(), 2, "{err}");
     }
 
+    /// A stock View is linted under the kit its manifest says: a kit 3 one may
+    /// use all of kit 3, a kit 2 one nothing that is surely its.
+    #[test]
+    fn a_stock_view_is_held_to_the_kit_its_manifest_says() {
+        assert_eq!(validate_stock_views(RETROFITTED), Ok(()));
+        assert_eq!(validate_stock_views(RETROFITTED_UNSURE), Ok(()));
+        assert_eq!(crate::sidebar_page_lint::kit3_sure_sign(BUDGET_HTML_3_UNSURE), None);
+        // Kit 3 refuses nothing a kit 2 View does.
+        assert_eq!(validate_stock_views(&[StockViewSpec { kit: 3, ..BUDGET }]), Ok(()));
+        let err = validate_stock_views(&[StockViewSpec { kit: 2, ..RETROFITTED[0] }]).unwrap_err();
+        assert!(err.contains("finance.budget@2.0.0: its manifest says kit 2, and its bundle needs kit 3") && err.contains("fails the publish linter"), "{err}");
+        // Each sure sign by itself.
+        for sign in ["<p class=\"u-wb\">x</p>", "<pill-icon name=\"check\" label=\"Done\"></pill-icon>", "<style>p { background: var(--u-tint-ok); }</style>", "<script>pill.ui.ago(0);</script>"] {
+            let html: &'static str = Box::leak(format!("<main class=\"u-page\"><h2>Budget</h2></main>{sign}<script>pill.ready();</script>").into_boxed_str());
+            assert_eq!(validate_stock_views(&[StockViewSpec { kit: 3, html, ..BUDGET }]), Ok(()), "{sign}");
+            assert!(validate_stock_views(&[StockViewSpec { html, ..BUDGET }]).unwrap_err().contains("needs kit 3"), "{sign}");
+        }
+        for kit in [0, SIDEBAR_PAGE_KIT_LEAST - 1, SIDEBAR_PAGE_KIT_VERSION + 1] {
+            let err = validate_stock_views(&[StockViewSpec { kit, ..BUDGET }]).unwrap_err();
+            assert!(err.contains(&format!("its kit {kit} is not 2 to 3")), "{err}");
+        }
+    }
+
     #[test]
     fn a_stock_views_publish_is_the_hubs_built_in_lineage_of_its_exact_bundle() {
         let up = BUDGET.upsert(Some("prj_01JD0000000000000000000001".parse().unwrap()), "budget").unwrap();
@@ -652,36 +740,51 @@ mod tests {
     fn upgrade_available_detects_a_newer_stock_version_alone() {
         let page = stock_page(&BUDGET, SidebarPageOriginState::BuiltIn);
         // The same version shipped: nothing.
-        assert_eq!(upgrade_available(&page, REGISTRY), None);
+        assert_eq!(upgrade_available(&page, REGISTRY, KIT), None);
         // A newer one: its version and bundle; built in, nothing to set aside.
-        let up = upgrade_available(&page, UPGRADED).unwrap();
+        let up = upgrade_available(&page, UPGRADED, KIT).unwrap();
         assert_eq!(up, StockUpgrade { latest_version: "1.1.0".into(), latest_sha256: SidebarPages::check_bundle(BUDGET_HTML_2).unwrap(), is_forked: false });
         assert_ne!(up.latest_sha256, page.bundle_sha256);
         // Forked: said, so the member's edits are never set aside unasked.
-        assert!(upgrade_available(&stock_page(&BUDGET, SidebarPageOriginState::Forked), UPGRADED).unwrap().is_forked);
+        assert!(upgrade_available(&stock_page(&BUDGET, SidebarPageOriginState::Forked), UPGRADED, KIT).unwrap().is_forked);
         // Compared as numbers, not text: 1.10.0 is newer than 1.9.0.
         let nine = stock_page(&StockViewSpec { template_version: "1.9.0", ..BUDGET }, SidebarPageOriginState::BuiltIn);
         let ten: &[StockViewSpec] = &[StockViewSpec { template_version: "1.10.0", ..BUDGET }];
-        assert_eq!(upgrade_available(&nine, ten).unwrap().latest_version, "1.10.0");
-        assert_eq!(upgrade_available(&stock_page(&StockViewSpec { template_version: "2.0.0", ..BUDGET }, SidebarPageOriginState::BuiltIn), UPGRADED), None, "the registry's is older");
+        assert_eq!(upgrade_available(&nine, ten, KIT).unwrap().latest_version, "1.10.0");
+        assert_eq!(upgrade_available(&stock_page(&StockViewSpec { template_version: "2.0.0", ..BUDGET }, SidebarPageOriginState::BuiltIn), UPGRADED, KIT), None, "the registry's is older");
         let patch = stock_page(&StockViewSpec { template_version: "1.0.9", ..BUDGET }, SidebarPageOriginState::BuiltIn);
-        assert!(upgrade_available(&patch, UPGRADED).is_some());
+        assert!(upgrade_available(&patch, UPGRADED, KIT).is_some());
         // A custom View, or a template no longer shipped: nothing.
-        assert_eq!(upgrade_available(&SidebarPage { origin: None, ..page.clone() }, UPGRADED), None);
-        assert_eq!(upgrade_available(&page, &[HABITS]), None);
-        assert_eq!(upgrade_available(&page, &[]), None);
+        assert_eq!(upgrade_available(&SidebarPage { origin: None, ..page.clone() }, UPGRADED, KIT), None);
+        assert_eq!(upgrade_available(&page, &[HABITS], KIT), None);
+        assert_eq!(upgrade_available(&page, &[], KIT), None);
     }
 
     #[test]
     fn an_update_is_only_for_an_unedited_view_on_a_sidebar_its_template_is_for() {
         let on_a_project = |state| SidebarPage { project: Some("prj_01JD0000000000000000000001".parse().unwrap()), ..stock_page(&BUDGET, state) };
         let page = on_a_project(SidebarPageOriginState::BuiltIn);
-        let update = update_of(&page, UPGRADED).unwrap();
+        let update = update_of(&page, UPGRADED, KIT).unwrap();
         let said = (update.page, update.version, update.from.as_str(), update.to.as_str());
         assert_eq!(said, (page.id.clone(), page.version, "1.0.0", UPGRADED[0].template_version));
-        assert_eq!(update_of(&page, REGISTRY), None, "as new as the release's");
-        assert_eq!(update_of(&on_a_project(SidebarPageOriginState::Forked), UPGRADED), None, "a fork keeps its edits");
-        assert_eq!(update_of(&SidebarPage { project: None, ..page }, UPGRADED), None, "not for Home's sidebar");
+        assert_eq!(update_of(&page, REGISTRY, KIT), None, "as new as the release's");
+        assert_eq!(update_of(&on_a_project(SidebarPageOriginState::Forked), UPGRADED, KIT), None, "a fork keeps its edits");
+        assert_eq!(update_of(&SidebarPage { project: None, ..page }, UPGRADED, KIT), None, "not for Home's sidebar");
+    }
+
+    /// A version made with a kit the hub does not offer is no update there: it
+    /// would refuse to publish it.
+    #[test]
+    fn a_kit_3_version_is_an_update_only_where_kit_3_is_offered() {
+        let page = SidebarPage { project: project(), ..stock_page(&BUDGET, SidebarPageOriginState::BuiltIn) };
+        for retrofitted in [RETROFITTED, RETROFITTED_UNSURE] {
+            assert_eq!((upgrade_available(&page, retrofitted, 2), update_of(&page, retrofitted, 2)), (None, None));
+            assert_eq!(upgrade_available(&page, retrofitted, 3).unwrap().latest_version, "2.0.0");
+            assert_eq!(update_of(&page, retrofitted, 3).unwrap().to, "2.0.0");
+        }
+        // A kit 2 one is an update on either.
+        assert_eq!(update_of(&page, UPGRADED, 3), update_of(&page, UPGRADED, 2));
+        assert!(update_of(&page, UPGRADED, 2).is_some());
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
@@ -876,6 +979,53 @@ mod tests {
         assert!(upgraded.events.iter().any(|event| event.kind == pill_proto::EventKind::SidebarPagePublished), "{:?}", upgraded.events);
         assert_eq!(contracts.lease_count(), 0, "the upgrade let lease {lease} go");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A kit 3 stock View, made new or as an update: stamped 3 where the hub
+    /// offers kit 3, and refused where it does not, with the View and the disk
+    /// as they were, even where its bundle shows no sure sign of kit 3.
+    #[tokio::test]
+    async fn a_kit_3_stock_view_is_published_only_where_kit_3_is_offered_and_is_stamped_3() {
+        for (name, retrofitted) in [("kit-3", RETROFITTED), ("kit-3-unsure", RETROFITTED_UNSURE)] {
+            let dir = temp(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (record, _owner, _transcripts) = workspace(&dir);
+            let contracts = crate::view_contracts::ViewContracts::open(&dir);
+            let pages_dir = dir.join("sidebar_pages");
+            let both: &'static [StockViewSpec] = Box::leak(vec![StockViewSpec { scope: StockViewScope::Home, ..BUDGET }, StockViewSpec { scope: StockViewScope::Home, ..retrofitted[0] }].into_boxed_slice());
+            let (old, new) = (&both[0], &both[1]);
+            let blob = bundle_sha256(new);
+            let two = SidebarPages::new(pages_dir.clone()).with_stock_views(both);
+            let three = offering_kit_3(two.clone());
+            assert_eq!((two.kit(), three.kit()), (2, 3));
+            let row = |slug: &'static str| {
+                let record = record.clone();
+                async move { record.read(|store| store.all::<SidebarPage>()).await.unwrap().into_iter().find(|page| page.slug == slug) }
+            };
+
+            // A kit 2 View on a hub that offers kit 3 is stamped 2 still.
+            publish(&record, &three, &contracts, None, old.upsert(None, "budget").unwrap()).await.unwrap();
+            let before = row("budget").await.unwrap();
+            assert_eq!((before.version, before.kit_version), (1, 2));
+
+            // Where kit 2 is offered: neither the update nor a new one.
+            for up in [new.upgrade(before.id.clone()), new.upsert(None, "another").unwrap()] {
+                let why = publish(&record, &two, &contracts, None, up).await.unwrap_err();
+                assert!(matches!(&why, pill_proto::Rejected::Invalid { reason } if reason.contains("the stock View `finance.budget` is made with kit 3, and this hub offers kit 2")), "{name}: {why:?}");
+            }
+            assert_eq!((row("budget").await.unwrap(), row("another").await), (before.clone(), None));
+            assert!(!on_disk(&pages_dir, &blob), "a refused publish writes nothing");
+
+            // Where kit 3 is: both, each stamped 3.
+            publish(&record, &three, &contracts, None, new.upgrade(before.id.clone())).await.unwrap();
+            publish(&record, &three, &contracts, None, new.upsert(None, "another").unwrap()).await.unwrap();
+            let after = row("budget").await.unwrap();
+            assert_eq!((after.version, after.kit_version, after.origin.clone()), (2, 3, Some(new.origin())));
+            assert_eq!(after.versions.iter().map(|version| version.kit_version).collect::<Vec<_>>(), [Some(2), Some(3)]);
+            assert_eq!(row("another").await.unwrap().kit_version, 3);
+            assert!(on_disk(&pages_dir, &blob));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// The regression F1-B dropped, again: a thread naming a stock bundle's

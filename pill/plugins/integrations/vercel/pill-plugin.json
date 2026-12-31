@@ -21,7 +21,7 @@
   "binary_name": "vercel",
   "install": {
     "strategy": "npm",
-    "version": "69.1.0",
+    "version": "69.11.1",
     "package_spec": "vercel",
     "allow_scripts": false,
     "no_auto_update": true
@@ -54,7 +54,10 @@
       ["skills"],
       ["agent", "init"],
       ["sandbox", "copy"],
-      ["sandbox", "cp"]
+      ["sandbox", "cp"],
+      ["daemons", "tui"],
+      ["daemon", "tui"],
+      ["drives", "mount"]
     ],
     "blocked_flags": [
       { "flag": "--global-config" },
@@ -263,10 +266,11 @@
       "vercel whoami --json"
     ],
     "safety_notes": [
-      "vercel deploy --prod, vercel promote, vercel rollback and vercel rolling-release change live production traffic: confirm with the member first.",
+      "vercel deploy --prod, vercel promote, vercel rollback and vercel rolling-release change live production traffic, and vercel dns enable moves a domain's DNS to Vercel: confirm with the member first.",
       "vercel remove, vercel project delete, vercel alias remove, vercel domains remove, vercel domains move, vercel dns remove and vercel certs delete delete resources for good.",
       "vercel env remove/update/set, vercel blob delete/empty-store/delete-store, vercel cache purge and cache dangerously-delete destroy data or configuration.",
       "vercel firewall publish and firewall discard apply or drop production firewall changes immediately.",
+      "vercel automations (alias automation) is missing from --help but runs: create makes an automation that is on unless --no-enable, run starts one, approve grants its standing permissions for later runs, plans approve starts the Plan once fully approved, and plans run starts a Plan already approved. Confirm with the member before each; pass --yes or --confirm-name only after their yes.",
       "vercel buy, domains buy/renew, project buy and integration add charge the account.",
       "vercel api with -X DELETE/POST/PATCH (and --dangerously-skip-permissions) calls any write endpoint directly.",
       "vercel tokens revoke and connect revoke-tokens cut off other tools' access.",

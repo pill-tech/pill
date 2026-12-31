@@ -12,8 +12,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { useModel } from "../model";
 import { useWaiting } from "../assistant/act";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
-import { type GoOpts, type Place, OTHER_OUTCOME, discussBrief, drawer, go as goTo, isOtherOutcome, openChat, openThread as openThreadAt, phone, place, settingsAt } from "../route";
-import { armedDragProps, clearOwnDrag, dropProps, onAction, pointerDragEndedAt, pointerDragging, pointerRefDrag, putRef, readRef, refDropTarget } from "../attach/drag";
+import { type GoOpts, type Place, OTHER_OUTCOME, discussBrief, drawer, go as goTo, hashOf, isOtherOutcome, openChat, openThread as openThreadAt, phone, place, settingsAt } from "../route";
+import { armedDragProps, clearOwnDrag, dragProps, dropProps, onAction, pointerDragEndedAt, pointerDragging, pointerRefDrag, putRef, readRef, refDropTarget } from "../attach/drag";
 import type { PointerReorder } from "../attach/drag";
 import type { PendingRef } from "../attach/format";
 import { rankAt } from "./rank";
@@ -66,6 +66,7 @@ import type { Mark } from "./grouping";
 import type { RowAt } from "./window";
 import { StopsDialog } from "./Stops";
 import { PriorityInfo } from "../outcome/Priority";
+import { overviewOffered } from "../project/overviewOffered";
 import { useWikiPages } from "../wiki/pages";
 import { freshness, wantsLook } from "../wiki/freshness";
 import "./sidebar-reorder.css";
@@ -2698,11 +2699,36 @@ function ProjectHead(props: { project: Row }): JSX.Element {
     if (value === "pause" || value === "stop") setStopping(value);
   };
   const [stopping, setStopping] = createSignal<"pause" | "stop" | null>(null);
+  const ref = () => ({ kind: "project" as const, id: id(), title: str(props.project.name) });
+  const home = (): Place => ({ project: id(), screen: { kind: "none" } });
+  const atHome = () => place().project === id() && (place().screen.kind === "none" || place().screen.kind === "overview");
   return (
     <div class="pj">
-      <h2 class="pjn" {...armedDragProps(() => ({ kind: "project", id: id(), title: str(props.project.name) }))}>
-        {str(props.project.name)}
-      </h2>
+      {/* Where the Overview holds the outcomes, the name is the way to it. A phone has a row for it, and the name is words. */}
+      <Show
+        when={overviewOffered() && !phone()}
+        fallback={
+          <h2 class="pjn" {...armedDragProps(ref)}>
+            {str(props.project.name)}
+          </h2>
+        }
+      >
+        <h2 class="pjn pjl" {...dragProps(ref)}>
+          <a
+            href={hashOf(home())}
+            draggable="false"
+            data-tip={atHome() ? undefined : t("common.overview")}
+            aria-current={atHome() ? "page" : undefined}
+            onClick={(e: MouseEvent) => {
+              if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+              e.preventDefault();
+              go(home());
+            }}
+          >
+            {str(props.project.name)}
+          </a>
+        </h2>
+      </Show>
       <Menu onAction={act}>
         <MenuTrigger class="ib" data-tip={t("common.more")} aria-label={t("shell.side.menuOf", { name: str(props.project.name) })}>
           <Ic i="i-more" />
@@ -2838,8 +2864,10 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
   // The drag under way, if any: ended (put back) when the column goes mid-drag, so no listener or capture outlives it.
   let activeEnd: ((put: boolean) => void) | null = null;
   onCleanup(() => activeEnd?.(false));
-  const halves = createMemo<Half[]>(() => preview() ?? halvesShown(layout.prefs().sidebarOrder, !!shownId()));
-  const both = () => !!shownId() && outcomesHere();
+  // Where a project's Overview lists its outcomes, Discussions stand alone: no other half to be put before, so no grip.
+  const listsOutcomes = () => !!shownId() && !overviewOffered();
+  const halves = createMemo<Half[]>(() => preview() ?? halvesShown(layout.prefs().sidebarOrder, listsOutcomes()));
+  const both = () => listsOutcomes() && outcomesHere();
   const moved = (h: Half, order: Half[]) => {
     const was = halvesShown(layout.prefs().sidebarOrder, true);
     if (order.join() === was.join()) return;

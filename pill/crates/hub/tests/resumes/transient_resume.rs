@@ -1877,7 +1877,7 @@ async fn an_mcp_server_cut_off_after_real_work_carries_on() {
     node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
     node.send(&NodeFrame::Entry(text_piece(&tid, 2, 2, false, "Let me read the logs."))).await;
     let action = pill_proto::wire::EntryFrame {
-        entry: Some(EntryBody::Action { label: "Read the logs".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Read the logs".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, 3, 3, false, "")
     };
     node.send(&NodeFrame::Entry(action)).await;
@@ -2009,7 +2009,7 @@ async fn an_entity_not_found_after_a_tool_call_carries_on() {
     node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
     node.send(&NodeFrame::Entry(text_piece(&tid, 2, 2, false, "Let me read the file."))).await;
     let action = pill_proto::wire::EntryFrame {
-        entry: Some(EntryBody::Action { label: "Read the file".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Read the file".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, 3, 3, false, "")
     };
     node.send(&NodeFrame::Entry(action)).await;

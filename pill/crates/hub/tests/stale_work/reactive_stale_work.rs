@@ -654,7 +654,7 @@ async fn a_woken_turns_helper_and_its_late_checks_react_no_further() {
     world.end(&p.page).await;
     world.as_thread(&p.page).done("wiki.check_watch_paths", json!({ "project": p.project, "paths": ["site/pricing/table.tsx"] }));
     let by_hub = format!("stale-watch:{}:test:1:by:{}:hub", p.project, p.page);
-    world.hub.record.hub(by_hub, pill_proto::Command::WikiCheckWatchPaths(pill_proto::WikiCheckWatchPaths { project: Some(p.project.parse().unwrap()), paths: vec!["site/pricing/faq.md".into()], commit: None })).await.unwrap();
+    world.hub.record.hub(by_hub, pill_proto::Command::WikiCheckWatchPaths(pill_proto::WikiCheckWatchPaths { project: Some(p.project.parse().unwrap()), paths: vec!["site/pricing/faq.md".into()], repo: None, commit: None })).await.unwrap();
     world.quiet().await;
     assert!(world.turns_of(&faq).is_empty(), "a late check of the woken turn's write woke the FAQ");
     assert_eq!(world.turns_of(&p.page).len(), 1, "the page woke once");

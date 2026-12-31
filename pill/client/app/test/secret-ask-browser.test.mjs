@@ -10,6 +10,9 @@
 // A saved one gone and back (Minor 4, backlog M3): picked, dropped on the hub meanwhile and refused as no longer saved
 // (no longer offered, the part back on a paste); saved again on the hub and listed again by a read the hub answers since
 // (a paste refused as `secret_exists`), so offered again under "From vault", picked and used.
+// On the phone, where the bar is not docked: what a refusal says is brought onto the screen, on
+// the ask's page and on its card in a thread; it goes as the member edits what was refused, never as the part empties
+// its own fields. A custom secret with nothing filled in is never sent.
 // Sample values are put together when the test runs, so no file here holds a string a scanner would match.
 
 import { test } from "node:test";
@@ -292,6 +295,181 @@ test("a saved one refused as no longer saved, listed again by the hub, and offer
     assert.equal(answer?.how_kept, "used_saved");
     assert.match(await app.run(`document.querySelector(${J(`${page} .um-secret-done`)}).textContent`), new RegExp(`Using saved ${NAME}`));
     assert.equal(await app.run(`document.documentElement.outerHTML.includes(${J(VALUE)}) || [...document.querySelectorAll('textarea, input')].some((el) => String(el.value).includes(${J(VALUE)}))`), false, "the pasted value left nowhere");
+  } finally {
+    await app.close();
+  }
+});
+
+// What the tests of a refusal share: `root`, the part as the page finds it (on the ask's page, or its card in a thread).
+const errIn = (root) => `${root}?.querySelector('.um-secret-bar .um-secret-err:not([hidden])')`;
+const priIn = (root) => `${root}?.querySelector('.um-secret-bar .u-btn.pri')`;
+const fieldIn = (root, key) => `${root}?.querySelector(${J(`.um-secret-typed [data-key="${key}"] .vf-in`)})`;
+const clickOn = (app, el) => app.run(`(() => { const b = ${el}; if (!b) throw new Error('no such button'); b.click(); return true; })()`);
+const phone = async (app) => {
+  await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+};
+/** A secret kept already under `name` (none: `kept` left out), then asked for in the seeded thread. */
+const askFor = (hub, { name, kind, kept, what, fields }) => {
+  const thread = rows(hub, "thread").find((t) => t.title === "Weekend plans" && !t.project)?.id;
+  assert.ok(thread, "the seeded thread");
+  if (kept) {
+    const saved = cmd(hub, "secret.save", { name, kind, value: J(kept) });
+    assert.ok(saved.ok !== false, J(saved).slice(0, 400));
+  }
+  const title = `Update ${name}`;
+  const out = cmd(hub, "ask.raise", { thread, title, context: "The monthly bills are due this week, and paying them needs this.", parts: [{ id: "s", kind: "secret", name, what, secret_kind: kind, ...(fields ? { fields } : {}) }] });
+  assert.ok(out.ok !== false, J(out).slice(0, 400));
+  const ask = rows(hub, "ask").find((a) => a.title === title && a.state === "open")?.id;
+  assert.ok(ask, "raised");
+  return { ask, thread, kept: !!kept, root: `document.querySelector(${J(`.main.akv[data-ask="${ask}"]`)})` };
+};
+/** Open to type in. One kept already has opened on From vault by then: heard later, its name would take the part back there. */
+const openAsk = async (app, { ask, root, kept }) => {
+  await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/inbox/${ask}` });
+  await app.until(`!!${root}?.querySelector('${kept ? ".um-secret-seg" : ".um-secret-typed"}')`, 30_000);
+};
+/** New value picked, where the part opened on From vault, and each field typed in. */
+const typeNew = async (app, root, typed) => {
+  await app.run(`([...(${root}?.querySelectorAll('.um-secret-seg [data-slot=segmented-control-item]') ?? [])].find((x) => x.textContent.trim() === 'New value')?.click(), true)`);
+  await app.until(`!!${root}?.querySelector('.um-secret-typed:not([hidden]) .vf-in')`, 10_000);
+  for (const [key, text] of Object.entries(typed)) {
+    await app.run(`(${fieldIn(root, key)}.focus(), true)`);
+    await app.send("Input.insertText", { text });
+  }
+};
+/** The button pressed and Replace said yes to. */
+const replace = async (app, root) => {
+  await clickOn(app, priIn(root));
+  await app.until(`!!document.querySelector('.um-secret-rs .u-btn.danger')`, 10_000);
+  await clickOn(app, `document.querySelector('.um-secret-rs .u-btn.danger')`);
+  await app.until(`!document.querySelector('.um-secret-rs')`, 10_000);
+};
+/** Where the words can be read down to, in a thread: the fade over the composer (28px, thread-reading.css) begins there. */
+const THREAD_FOOT = `(document.querySelector('#msg').closest('.th').querySelector(':scope > .desk').getBoundingClientRect().top - 28)`;
+/** Emptied as a person empties it: all of it selected and deleted. */
+const empty = (app, el) => app.run(`(() => { const f = ${el}; f.focus(); f.select(); return document.execCommand('delete') && f.value === ''; })()`);
+// A login with the most websites one holds: another one is refused, with a line of its own.
+const FULL_LOGIN = { kind: "password", what: "The supplier portal's login", kept: { username: "sam", password: ["kept", "before"].join("-"), urls: Array.from({ length: 32 }, (_, i) => `https://site${i + 1}.example.com`) } };
+const ONE_MORE = { password: ["new", "value"].join("-"), url: "https://portal.example.org" };
+
+test("on the phone what a refusal says is on the screen, not under its foot; done as it says, it goes, and Replace saves", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  try {
+    await phone(app);
+    const it = askFor(app.hub, { name: "browser-test-login", ...FULL_LOGIN });
+    const { root } = it;
+    await openAsk(app, it);
+    await typeNew(app, root, ONE_MORE);
+    // The button at the screen's foot, as a thumb leaves it: the bar grows past the foot as the words come.
+    await app.run(`(${priIn(root)}.scrollIntoView({ block: "end" }), true)`);
+    await replace(app, root);
+    await app.until(`!!${errIn(root)}?.textContent.trim()`, 20_000);
+    assert.equal(await app.run(`${errIn(root)}.textContent`), "browser-test-login already has 32 websites, the most a login can hold. Leave the website blank, or remove one in Settings, Vault.");
+    const at = `(() => { const r = ${errIn(root)}.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, foot: innerHeight }; })()`;
+    await app.until(`(() => { const r = ${at}; return r.top >= 0 && r.bottom <= r.foot; })()`, 3_000).catch(() => {});
+    const r = await app.run(at);
+    assert.ok(r.top >= 0 && r.bottom <= r.foot, `the words are on the screen: ${J(r)}`);
+
+    step("Website cleared: the refusal goes, and Replace saves the new password");
+    assert.equal(await empty(app, fieldIn(root, "url")), true);
+    await app.until(`!${errIn(root)}`, 3_000).catch(() => {});
+    assert.equal(await app.run(`!!${errIn(root)}`), false, "the refusal went with the edit");
+    assert.equal(await app.run(`${fieldIn(root, "password")}.value`), ONE_MORE.password, "the password is still there");
+    await replace(app, root);
+    await app.until(`!!${root}?.querySelector('.um-secret[data-mode=sealed]')`, 20_000);
+    assert.equal(rows(app.hub, "ask").find((a) => a.id === it.ask)?.parts[0].answer?.value?.how_kept, "replaced");
+  } finally {
+    await app.close();
+  }
+});
+
+test("past 16 fields: what the refusal says stays as the fields are emptied, until one is typed in", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    const kept = { fields: Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`field${i + 1}`, "kept"])) };
+    const it = askFor(app.hub, { name: "browser-test-bank", kind: "custom", what: "The bank's sign-in", kept, fields: [{ key: "user", label: "User number", input: "text" }, { key: "pin", label: "PIN", input: "secret" }] });
+    const { root } = it;
+    await openAsk(app, it);
+    await typeNew(app, root, { user: "1234567", pin: "0000" });
+    await replace(app, root);
+    await app.until(`!!${errIn(root)}?.textContent.trim()`, 20_000);
+    await new Promise((r) => setTimeout(r, 600));
+    assert.deepEqual(await app.run(`[${fieldIn(root, "user")}.value, ${fieldIn(root, "pin")}.value]`), ["", ""], "the fields are emptied");
+    assert.match(await app.run(`${errIn(root)}?.textContent ?? ''`), /^With what browser-test-bank already holds, this is over 16 fields\. .+ has to ask for another name\.$/);
+    await app.run(`(${fieldIn(root, "user")}.focus(), true)`);
+    await app.send("Input.insertText", { text: "1" });
+    await app.until(`!${errIn(root)}`, 3_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a custom secret whose fields are all optional: typed in, then cleared, it is not sent", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    const it = askFor(app.hub, { name: "browser-test-optional", kind: "custom", what: "The feed's keys, if it has any", fields: [{ key: "id", label: "ID", input: "text", required: false }, { key: "hash", label: "Hash", input: "secret", required: false }] });
+    const { root } = it;
+    await openAsk(app, it);
+    await typeNew(app, root, { id: "abc" });
+    const off = `${priIn(root)}?.getAttribute('aria-disabled')`;
+    await app.until(`${off} === null`, 5_000);
+    assert.equal(await empty(app, fieldIn(root, "id")), true);
+    await app.until(`${off} === 'true'`, 3_000).catch(() => {});
+    assert.equal(await app.run(off), "true", "blank again, there is nothing to save");
+    await clickOn(app, priIn(root));
+    await new Promise((r) => setTimeout(r, 1_000));
+    assert.equal(await app.run(`!!${errIn(root)}`), false, "nothing was sent, so nothing was refused");
+    assert.equal(rows(app.hub, "ask").find((a) => a.id === it.ask)?.state, "open");
+    await app.run(`(${fieldIn(root, "id")}.focus(), true)`);
+    await app.send("Input.insertText", { text: "abc" });
+    await app.until(`${off} === null`, 5_000);
+    await clickOn(app, priIn(root));
+    await app.until(`!!${root}?.querySelector('.um-secret[data-mode=sealed]')`, 20_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("on the phone a card in its thread: what a refusal says is clear of the composer, and stays there", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  try {
+    await phone(app);
+    const { thread } = askFor(app.hub, { name: "browser-test-card", ...FULL_LOGIN });
+    // Another card under it: at the thread's end, its hold on that end would bring the words up by itself.
+    askFor(app.hub, { name: "browser-test-next", kind: "password", what: "The next login" });
+    const root = `[...document.querySelectorAll('.um-secret-inl')].find((x) => x.textContent.includes('browser-test-card'))`;
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/t/${thread}` });
+    await app.until(`!!${root}?.querySelector('.um-secret-seg') && document.querySelectorAll('.um-secret-inl').length > 1`, 30_000);
+    await typeNew(app, root, ONE_MORE);
+    await app.run(`(document.activeElement?.blur(), true)`);
+    // Past the opening, when the thread holds itself at its end whatever is done.
+    await new Promise((r) => setTimeout(r, 2_500));
+    // Scrolled up by the reader's own hand until the button stands just above the composer.
+    const gap = `(document.querySelector('#msg').closest('.th').querySelector(':scope > .desk').getBoundingClientRect().top - ${priIn(root)}.getBoundingClientRect().bottom)`;
+    for (let i = 0; i < 12 && Math.abs((await app.run(gap)) - 6) > 4; i++) {
+      await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 195, y: 300, deltaX: 0, deltaY: Math.round(6 - (await app.run(gap))) });
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    const before = await app.run(gap);
+    assert.ok(before >= 0 && before < 24, `the button just above the composer: ${before}`);
+    await replace(app, root);
+    await app.until(`!!${errIn(root)}?.textContent.trim()`, 20_000);
+    const seen = `(() => {
+      const e = ${errIn(root)};
+      const r = e.getBoundingClientRect();
+      const on = (x, y) => e.contains(document.elementFromPoint(x, y));
+      return { top: r.top, bottom: r.bottom, foot: ${THREAD_FOOT}, uncovered: on(r.left + 8, r.top + 3) && on(r.left + 8, r.bottom - 3) };
+    })()`;
+    const clear = (r) => r.top >= 0 && r.bottom <= r.foot && r.uncovered;
+    await app.until(`(() => { const r = ${seen}; return r.top >= 0 && r.bottom <= r.foot && r.uncovered; })()`, 3_000).catch(() => {});
+    let r = await app.run(seen);
+    assert.ok(clear(r), `the words are clear of the composer: ${J(r)}`);
+    step(`the words clear of the composer: ${J(r)}`);
+    // The thread's own hold on its end never takes them back.
+    await new Promise((r) => setTimeout(r, 2_000));
+    r = await app.run(seen);
+    assert.ok(clear(r), `and stay there: ${J(r)}`);
   } finally {
     await app.close();
   }

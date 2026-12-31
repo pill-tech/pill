@@ -34,7 +34,7 @@ use sha2::{Digest, Sha256};
 
 use crate::deliverable::DeliverableSource;
 use crate::page_icon::{SidebarPageCustomIcon, SidebarPageCustomIconInput};
-use crate::ids::{DeliverableId, MemberId, Millis, NodeId, ProjectId, SidebarPageEntryId, SidebarPageId, ThreadId, WikiPageId};
+use crate::ids::{AttachmentId, DeliverableId, MemberId, Millis, NodeId, ProjectId, SidebarPageEntryId, SidebarPageId, ThreadId, WikiPageId};
 use crate::rank::Rank;
 use crate::rows::{Actor, Revision};
 
@@ -152,6 +152,11 @@ pub const SIDEBAR_PAGE_NOTE_MOST: usize = 200;
 pub const SIDEBAR_PAGE_BADGE_COUNT_MOST: u32 = 999_999;
 /// The longest label a page's badge carries, in characters.
 pub const SIDEBAR_PAGE_BADGE_LABEL_MOST: usize = 80;
+/// The most a page's saved settings hold ([`SidebarPageCustom::values`]), as
+/// JSON, in bytes.
+pub const SIDEBAR_PAGE_CUSTOM_MOST: usize = 8 * 1024;
+/// The longest id of a page's setting, in characters.
+pub const SIDEBAR_PAGE_CUSTOM_ID_MOST: usize = 32;
 /// The key a page's diagnostics are kept under.
 pub const SIDEBAR_PAGE_DIAGNOSTICS_KEY: &str = "diagnostics";
 
@@ -636,6 +641,25 @@ pub struct SidebarPageVersion {
     pub kit_version: Option<u32>,
 }
 
+/// What was chosen for a page's settings, by whoever may change the page:
+/// one setup for everyone who sees it. Apart from its bundle, so choosing
+/// makes no version and forks no stock View, and no publish, revert or
+/// upgrade lets go of a value. Which settings there are is the bundle's own
+/// to say (its `pill-customize` block), and the hub's to hold a value to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPageCustom {
+    /// Each setting's id and its value; one not here is at the page's own
+    /// default. May hold one the live version has no setting for.
+    pub values: BTreeMap<String, Value>,
+    /// Who changed it last.
+    pub by: Actor,
+    pub at: Millis,
+    /// Its own revision, one more with each change, a reset too: what
+    /// [`SidebarPageCustomize::expected_rev`] is compared with
+    /// ([`SidebarPage::customized_rev`]).
+    pub rev: u64,
+}
+
 /// A page: its manifest. Its bundle and datasets are the hub's, by hash.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SidebarPage {
@@ -719,6 +743,15 @@ pub struct SidebarPage {
     /// this was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<SidebarPageAuthor>,
+    /// What was chosen for its settings; none where nothing is, and on a pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<SidebarPageCustom>,
+    /// The revision of its settings' last change, kept when every setting is
+    /// put back and `custom` is none: it never starts again, so a change made
+    /// from what was read before a reset is still told apart
+    /// ([`SidebarPage::customized_rev`]). 0 where none was ever changed.
+    #[serde(default, skip_serializing_if = "never_customized")]
+    pub custom_rev: u64,
     pub rev: Revision,
     pub created_rev: Revision,
 }
@@ -729,7 +762,19 @@ fn ever_pinned_before() -> bool {
     true
 }
 
+/// Whether a page's settings were never changed: its row then says no
+/// revision of them, and reads as it did before there were any.
+fn never_customized(rev: &u64) -> bool {
+    *rev == 0
+}
+
 impl SidebarPage {
+    /// The revision its settings are at: their last change's, a reset's too;
+    /// 0 where none was ever changed.
+    pub fn customized_rev(&self) -> u64 {
+        self.custom_rev.max(self.custom.as_ref().map_or(0, |custom| custom.rev))
+    }
+
     /// Whether it pins a deliverable rather than publishing a bundle.
     pub fn is_deliverable(&self) -> bool {
         self.deliverable.is_some()
@@ -1271,6 +1316,22 @@ pub struct SidebarPageSetBadge {
     pub badge: Option<SidebarPageBadge>,
 }
 
+/// `sidebar_page.customize`: a View's settings changed, key by key. Never
+/// its bundle, its version or its history.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPageCustomize {
+    pub page: SidebarPageId,
+    /// Each setting's id and its value, as `customize.controls` allows; `null` puts it back to its default. Others stay.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set: BTreeMap<String, Value>,
+    /// Put every setting back first, then apply `set`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear: bool,
+    /// `customize.rev` as you read it (`0`: never changed); left out, last write wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_rev: Option<u64>,
+}
+
 /// `sidebar_page.dataset_put`: fill a page's named dataset, or say an attempt failed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SidebarPageDatasetPut {
@@ -1280,6 +1341,12 @@ pub struct SidebarPageDatasetPut {
     /// The dataset, any JSON of 1 MiB at most. Kept by the hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+    /// Or a JSON file in your folder, 1 MiB at most, read as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Or a kept JSON attachment (`att_…`), 1 MiB at most.
+    #[serde(default, deserialize_with = "crate::command::blank_as_none", skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<AttachmentId>,
     /// Where the hub keeps it. Filled by the hub.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub data_sha256: String,
@@ -1881,6 +1948,26 @@ pub fn sidebar_page_slot(text: &str) -> Result<String, String> {
         Ok(text.to_owned())
     } else {
         Err(format!("a contract slot's name is lowercase letters, digits and `_`, starting with a letter, 1 to {SIDEBAR_PAGE_SLOT_MOST} characters (`{text}`)"))
+    }
+}
+
+/// The id of a page's setting, checked: `^[a-z][a-z0-9_]{0,31}$`.
+pub fn sidebar_page_custom_id(text: &str) -> Result<(), String> {
+    if snake_word(text) && text.len() <= SIDEBAR_PAGE_CUSTOM_ID_MOST {
+        Ok(())
+    } else {
+        Err(format!("a setting's id is lowercase letters, digits and `_`, starting with a letter, 1 to {SIDEBAR_PAGE_CUSTOM_ID_MOST} characters (`{}`)", sidebar_page_cut(text, 80)))
+    }
+}
+
+/// Whether a value is one a page's setting may have, of whatever type: a
+/// yes or no, a number, text, or a list of texts. Whether it is one this
+/// setting takes is the hub's to say, which reads the bundle.
+pub fn sidebar_page_custom_value(value: &Value) -> bool {
+    match value {
+        Value::Bool(_) | Value::Number(_) | Value::String(_) => true,
+        Value::Array(items) => items.iter().all(Value::is_string),
+        Value::Null | Value::Object(_) => false,
     }
 }
 
@@ -3221,6 +3308,8 @@ mod tests {
             origin: None,
             contracts: Vec::new(),
             author: None,
+            custom: None,
+            custom_rev: 0,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         };
@@ -3475,6 +3564,8 @@ mod tests {
             origin: None,
             contracts: Vec::new(),
             author: None,
+            custom: None,
+            custom_rev: 0,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }
@@ -3524,6 +3615,49 @@ mod tests {
         let text = serde_json::to_value(&worn).unwrap();
         assert_eq!((&text["badge"], &text["icon_custom"], &text["icon"]), (&serde_json::json!({ "tone": "attention", "count": 4 }), &serde_json::json!({ "kind": "brand", "brand": "github" }), &serde_json::json!("kanban")));
         assert_eq!(serde_json::from_value::<SidebarPage>(text).unwrap(), worn);
+    }
+
+    /// Settings are left out of a row that has none, so a hub or an app from
+    /// before them reads the row it always did; a row from before reads as one
+    /// with none.
+    #[test]
+    fn a_page_with_no_settings_chosen_is_written_as_before() {
+        let plain = serde_json::to_value(view()).unwrap();
+        assert!(plain.get("custom").is_none() && plain.get("custom_rev").is_none(), "{plain}");
+        let chosen = SidebarPage {
+            custom: Some(SidebarPageCustom { values: BTreeMap::from([("start".to_owned(), Value::from("proof")), ("stale_days".to_owned(), Value::from(7))]), by: Actor::Hub, at: 5, rev: 3 }),
+            ..view()
+        };
+        let text = serde_json::to_value(&chosen).unwrap();
+        assert_eq!(text["custom"], serde_json::json!({ "values": { "stale_days": 7, "start": "proof" }, "by": { "kind": "hub" }, "at": 5, "rev": 3 }));
+        assert_eq!(serde_json::from_value::<SidebarPage>(text).unwrap(), chosen);
+        // Put back, the row says how far they got and no more.
+        let reset = SidebarPage { custom_rev: 4, ..view() };
+        let text = serde_json::to_value(&reset).unwrap();
+        assert!(text.get("custom").is_none() && text["custom_rev"] == 4, "{text}");
+        assert_eq!(serde_json::from_value::<SidebarPage>(text).unwrap(), reset);
+        assert_eq!([view(), chosen.clone(), reset].map(|page| page.customized_rev()), [0, 3, 4]);
+        // The command says only what it was given.
+        let sent: SidebarPageCustomize = serde_json::from_value(serde_json::json!({ "page": chosen.id, "set": { "start": null } })).unwrap();
+        assert_eq!((sent.set.get("start"), sent.clear, sent.expected_rev), (Some(&Value::Null), false, None));
+        assert_eq!(serde_json::to_value(&sent).unwrap(), serde_json::json!({ "page": chosen.id, "set": { "start": null } }));
+        assert_eq!(serde_json::to_value(SidebarPageCustomize { set: BTreeMap::new(), clear: true, ..sent }).unwrap(), serde_json::json!({ "page": chosen.id, "clear": true }));
+    }
+
+    #[test]
+    fn a_setting_has_a_plain_id_and_a_value_of_a_closed_type() {
+        for fine in ["a", "start", "stale_days", "x9", &"a".repeat(32)] {
+            assert_eq!(sidebar_page_custom_id(fine), Ok(()), "{fine}");
+        }
+        for bad in ["", "Start", "9x", "_a", "stale-days", "a b", "é", &"a".repeat(33)] {
+            assert!(sidebar_page_custom_id(bad).is_err(), "{bad}");
+        }
+        for fine in [serde_json::json!(true), serde_json::json!(1.5), serde_json::json!(""), serde_json::json!([]), serde_json::json!(["a", "b"])] {
+            assert!(sidebar_page_custom_value(&fine), "{fine}");
+        }
+        for bad in [serde_json::json!(null), serde_json::json!({}), serde_json::json!([1]), serde_json::json!([["a"]]), serde_json::json!(["a", null])] {
+            assert!(!sidebar_page_custom_value(&bad), "{bad}");
+        }
     }
 
     #[test]

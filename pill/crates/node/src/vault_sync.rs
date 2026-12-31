@@ -341,7 +341,7 @@ mod tests {
         };
         let pushed = push(push_order(&base, "new-one"), &registry).await;
         assert!(matches!(pushed.result, Some(PushResult::Applied { .. })), "{pushed:?}");
-        assert_eq!(adapter.vault.lock().unwrap().push_urls_given, [push_order(&base, "").urls_given.clone()], "told as the order says");
+        assert_eq!(adapter.vault.lock().unwrap().push_urls_given, [("vs_a".to_owned(), push_order(&base, "").urls_given.clone())], "told as the order says");
         let stale = push(push_order(&base, "another"), &registry).await;
         match stale.result {
             Some(PushResult::Conflict { upstream }) => assert_eq!(upstream.password, "new-one"),

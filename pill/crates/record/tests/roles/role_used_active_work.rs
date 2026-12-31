@@ -189,6 +189,7 @@ impl Scene {
             notify_on_end: Some(notify_on_end),
             node: None,
             folder: None,
+            if_allowed: false,
         });
         let job: JobId = made(&self.w.ok(World::agent(thread), start));
         assert!(!self.w.store.find::<Job>(job.as_str()).unwrap().unwrap().state.ended(), "the premise: live");
@@ -797,6 +798,7 @@ fn a_jobs_end_frees_one_roles_slot_while_it_wakes_anothers_worker() {
         notify_on_end: Some(true),
         node: None,
         folder: None,
+        if_allowed: false,
     });
     let ask = match s.w.ok(World::agent(&lead), start).output {
         Output::Raised { ask } => ask,

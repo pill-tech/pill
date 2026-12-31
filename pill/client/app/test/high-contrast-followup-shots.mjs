@@ -82,7 +82,25 @@ async function find(app, text) {
   await app.run(`(() => { const i = ${seen(".tf-in")}; i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${J(text)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await app.until(`/[1-9]/.test(${seen(".tf-n")}?.textContent ?? '')`, 20_000);
 }
+/** Find asks the hub again as a switch turns or an older page is read, and its answer can put it back on the first match. */
+const answered = (app) => app.until(`(() => { const n = ${seen(".tf-n")}; return !!n && n.getAttribute('aria-busy') !== 'true'; })()`, 20_000);
+/** `ms`, and then two frames drawn: Find marks its match in the frame after a step, however late a busy machine draws it. */
+const framed = (app, ms) => wait(ms).then(() => app.run(`Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 10_000))]).then(() => true)`));
 const enter = (app, shiftKey) => app.run(`(${seen(".tf-in")}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: ${shiftKey}, bubbles: true, cancelable: true })), true)`);
+/**
+ * Find walked back, `most` steps at most, each once the hub has answered the one before, until `there` holds and still
+ * does a second on, on the same match.
+ */
+async function stepTo(app, most, there) {
+  const on = async () => ((await there()) ? J(await app.run(CURRENT)) : null);
+  for (let i = 0; ; i++) {
+    await answered(app);
+    const was = await on();
+    if (was && (await wait(1000), (await on()) === was)) return true;
+    if (i >= most) return false;
+    if (!was) (await enter(app, true), await framed(app, 600));
+  }
+}
 /** Find opened as a person opens it: a finger's from the head, a mouse's by the platform's own key. */
 const openBar = (app, within) => app.run(`(() => { const b = ${seen(`${within} .tf-open`)}; if (b) b.click(); else { const mac = /Mac|iPhone|iPad/.test(navigator.userAgent); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true })); } return true; })()`);
 /** A switch of the Find bar in sight, by its words, turned on or off. */
@@ -91,6 +109,7 @@ export async function toggle(app, words, on) {
   await app.run(`(() => { const b = ${b}; if (b.getAttribute('aria-pressed') !== ${J(String(on))}) b.click(); return true; })()`);
   await app.until(`${b}?.getAttribute('aria-pressed') === ${J(String(on))}`, 5_000);
   await wait(500);
+  await answered(app);
 }
 /** The match stepped onto and one more in sight: Find walked back until both are. */
 const PAIR = `(() => { const now = [...(CSS.highlights.get('pill-find-current') ?? [])], other = (r) => !now.some((x) => x.startContainer === r.startContainer && x.startOffset === r.startOffset); const box = (n) => [...(CSS.highlights.get(n) ?? [])].filter((r) => n === 'pill-find-current' || other(r)).map((r) => r.getClientRects()[0]).filter((b) => { if (!b || b.width < 8 || b.top < 0 || b.bottom > innerHeight) return false; const e = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2); return !!e?.closest('.msgs'); }); return box('pill-find-current').length > 0 && box('pill-find').length > 0; })()`;
@@ -98,11 +117,11 @@ const PAIR = `(() => { const now = [...(CSS.highlights.get('pill-find-current') 
 /** The match stepped onto: the words it is in, their size, and whether each element it runs through, and no other, is marked. */
 export const CURRENT = `(() => { const r = [...(CSS.highlights.get('pill-find-current') ?? [])][0]; if (!r) return null; const c = r.commonAncestorContainer, on = []; const w = document.createTreeWalker(c.nodeType === 3 ? c.parentNode : c, NodeFilter.SHOW_TEXT); for (let n = w.nextNode(); n; n = w.nextNode()) if (r.intersectsNode(n) && !(n === r.endContainer && !r.endOffset) && !(n === r.startContainer && r.startOffset === n.length)) on.push(n.parentElement); const set = [...new Set(on)], got = [...document.querySelectorAll('[data-tf-current]')]; return { in: set.map((e) => e.closest('a') ? 'a' : e.closest('code, [data-markdown=inline-code]') ? 'code' : e.closest('th, [data-markdown=th]') ? 'th' : e.closest('td, [data-markdown=td]') ? 'td' : (e.dataset.markdown ?? e.tagName.toLowerCase())), size: Math.min(...set.map((e) => parseFloat(getComputedStyle(e).fontSize))), marked: got.length === set.length && set.every((e) => got.includes(e)), boxes: [...r.getClientRects()].filter((b) => b.width > 2).map((b) => [b.left, b.top, b.right, b.bottom]) }; })()`;
 /** A step of the doc's own Find. */
-export const wikiStep = async (app) => (await app.run(`(document.querySelector('.wk .wk-find-in').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })), true)`), await wait(450));
+export const wikiStep = async (app) => (await app.run(`(document.querySelector('.wk .wk-find-in').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })), true)`), await framed(app, 450));
 export async function wikiFind(app, text) {
   await app.run(`(() => { const i = document.querySelector('.wk .wk-find-in'); i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${J(text)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await app.until(`/^[1-9]/.test(document.querySelector('.wk .wk-find-n')?.textContent ?? '')`, 10_000);
-  await wait(500);
+  await framed(app, 500);
 }
 
 /** A finished reply with code in it: found once among the seeded discussions, then kept. */
@@ -236,9 +255,7 @@ export function followups(app) {
       act: async (a) => {
         await openFind(a);
         await toggle(a, "Tool output", true);
-        for (let i = 0; i < 12 && !(await a.run(PAIR)); i++) (await enter(a, true), await wait(600));
-        if (!(await a.run(PAIR))) throw new Error("no two matches in sight");
-        await wait(500);
+        if (!(await stepTo(a, 12, () => a.run(PAIR)))) throw new Error("no two matches in sight");
       },
     }),
     // The match stepped onto in small words (a changed file's name, code), with another in sight.
@@ -249,9 +266,7 @@ export function followups(app) {
         await openFind(a);
         await toggle(a, "Tool output", true);
         const there = async () => (await a.run(PAIR)) && (await a.run(CURRENT))?.size <= 13;
-        for (let i = 0; i < 16 && !(await there()); i++) (await enter(a, true), await wait(600));
-        if (!(await there())) throw new Error("no match in small words stepped onto");
-        await wait(500);
+        if (!(await stepTo(a, 16, there))) throw new Error("no match in small words stepped onto");
       },
     }),
     // A Wiki doc's Find, which paints as a thread's: on its first match.
@@ -416,10 +431,18 @@ export function beside(older) {
   }
   return { dist, swap };
 }
+/** The whole page painted again: on a swap of sheets Chrome may keep the old paint of a part whose `forced-color-adjust` changed (an author's bar), while its style says the new. Hidden and back before a frame is drawn, so the keyboard stays where it is. */
+export const repaint = (app) => app.run(`(() => { const h = document.documentElement, was = h.style.visibility; h.style.visibility = 'hidden'; for (const e of document.querySelectorAll('*')) getComputedStyle(e).visibility; h.style.visibility = was; getComputedStyle(h).visibility; return true; })()`);
 /**
  * The page drawn by the older sheets (`true`) or its own again. Both stand on the page side by side, one of the two in
  * force: a sheet taken away is put back by the loader of the next script that needs it (Vite's), and one that comes late
  * (chunks.ts) is held to the same. Throws unless every sheet that differs is as asked; answers how many do.
+ *
+ * `.pdfe-seg` stands `relative` under both. The older sheet has it `static`, and a swap that turned it in a strip that
+ * scrolls would set off a fault of Chrome's no one using the app can (the page blank, or an arrow's edge smoothed another
+ * way). It moves no box one can see: the older page's own picture is the same with it and without, but for how a few
+ * edges and letters are smoothed on a finger's size (16 of 48 such pictures, 245 pixels in one at most, `#92759`). So what
+ * these pairs say of High Contrast off is said of all the wave but that one rule.
  */
 export async function dress(app, swap, old) {
   const n = await app.run(`(async () => {
@@ -430,6 +453,7 @@ export async function dress(app, swap, old) {
       return new Promise((ok, no) => { was.onload = ok; was.onerror = () => no(new Error(swap[name(l)])); l.after(was); });
     };
     const wear = () => { for (const l of links()) if (l.hcOlder) { l.media = globalThis.hcOld ? 'not all' : 'all'; l.hcOlder.media = globalThis.hcOld ? 'all' : 'not all'; } };
+    globalThis.hcStill ??= document.head.appendChild(Object.assign(document.createElement('style'), { textContent: '.pdfe-seg{position:relative}' }));
     globalThis.hcOld = ${!!old};
     globalThis.hcSeen ??= new MutationObserver(() => { for (const l of links()) pair(l); wear(); });
     globalThis.hcSeen.observe(document.head, { childList: true });
@@ -441,6 +465,7 @@ export async function dress(app, swap, old) {
   await wait(500);
   const wrong = await app.run(`(() => { const swap = ${J(swap)}, now = Object.keys(swap), was = Object.values(swap); return [...document.styleSheets].filter((s) => s.href).map((s) => [s.href.split('/').pop(), s.media.mediaText !== 'not all']).filter(([n, on]) => (now.includes(n) && on === ${!!old}) || (was.includes(n) && on !== ${!!old})).map(([n]) => n); })()`);
   if (!n || wrong.length) throw new Error(`the ${old ? "older" : "newer"} sheets are not the ones in force: ${n} differ, wrong: ${J(wrong)}`);
+  await repaint(app);
   return n;
 }
 

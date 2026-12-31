@@ -1278,7 +1278,7 @@ fn named_sandbox_not_kept(fields: &mut Map<String, Value>) {
 /// `node` and `folder` are RC-1's remote command's (a machine of the
 /// workspace, and the folder there): `folder` at the top is that, never a
 /// misplaced `sandbox.folder`.
-const JOB_START_KEYS: &[&str] = &["command", "sandbox", "place", "node", "folder", "secrets", "secret_ask", "notify_on_end", "id", "thread", "wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
+const JOB_START_KEYS: &[&str] = &["command", "sandbox", "place", "node", "folder", "secrets", "secret_ask", "notify_on_end", "if_allowed", "id", "thread", "wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
 /// The keys of [`JOB_START_KEYS`] read but not offered, so never named in
 /// a refusal: `id` (the record mints a job's, [`crate::tools::CHOSEN_ID_COMMANDS`])
 /// and `idempotency_key` (not in `job_start`'s schema).
@@ -1288,7 +1288,7 @@ const JOB_START_UNOFFERED: &[&str] = &["id", crate::tools::IDEMPOTENCY_KEY];
 const JOB_START_HUB_KEYS: &[&str] = &["wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
 /// `sandbox`'s keys: [`pill_proto::sandbox_jobs::JobSandbox`]'s.
 const JOB_SANDBOX_KEYS: &[&str] = &[
-    "size", "timeout_s", "ttl_s", "folder", "upload", "keep", "snapshots", "pull", "provider", "sandbox", "image", "from", "os", "vcpu", "ram_gb", "gpu", "overflow", "reuse_verified", "force",
+    "size", "timeout_s", "ttl_s", "folder", "upload", "keep", "snapshots", "pull", "provider", "providers", "sandbox", "image", "from", "os", "vcpu", "ram_gb", "gpu", "overflow", "reuse_verified", "force",
 ];
 /// `sandbox.pull`'s keys: [`pill_proto::sandbox_jobs::JobPull`]'s.
 const JOB_PULL_KEYS: &[&str] = &["paths", "to"];
@@ -2942,7 +2942,6 @@ mod tests {
         ("collision.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
         ("custom_plugins.rs", "<StoredCustomPlugin>(raw.clone())", "the hub's own kept file"),
         ("dictation.rs", "serde_json::from_value).map_err", "an account the hub wrote out itself"),
-        ("dictation_worker.rs", "from_value(first)", "the hub's own line to its worker"),
         ("file_stream.rs", r#"read.get("deliverable")"#, "the record's own answer"),
         ("integrations/appdrop.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
         ("integrations/git_forge/tests.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
@@ -3409,6 +3408,7 @@ mod tests {
             ("image", json!("ubuntu")),
             ("upload", json!(false)),
             ("provider", json!("boat")),
+            ("providers", json!(["boat"])),
             ("force", json!(true)),
             ("reuse_verified", json!(false)),
             ("os", json!("macos")),
@@ -3449,7 +3449,7 @@ mod tests {
         let why = job_refused(json!({ "command": "make", "sandbox": {}, "ttl": 600 }));
         assert!(why.contains("`ttl` (for `sandbox.ttl_s`, in seconds, send `sandbox: { ttl_s: ... }`) is no argument"), "{why}");
         let why = job_refused(json!({ "command": "make", "cwd": null }));
-        assert!(why.ends_with("`cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`"), "{why}");
+        assert!(why.ends_with("`cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `if_allowed`, `thread`, `wait_ms`, `secret_leases`"), "{why}");
         assert!(!why.contains("did you mean"), "{why}");
 
         let why = job_refused(json!({ "command": "make", "sandbox": { "size": "xlarge", "timeout": 7200 } }));
@@ -3506,7 +3506,7 @@ mod tests {
     fn a_refusal_names_only_the_arguments_job_start_is_offered() {
         let why = job_refused(json!({ "command": "make", "cwd": "/w" }));
         let listed = why.split("its arguments are ").nth(1).expect("its arguments listed");
-        assert_eq!(listed, "`command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`", "{why}");
+        assert_eq!(listed, "`command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `if_allowed`, `thread`, `wait_ms`, `secret_leases`", "{why}");
         assert!(!why.contains("`id`") && !why.contains("idempotency_key"), "{why}");
         let mut args = json!({ "command": "make", "id": null, "idempotency_key": "retry-1" });
         normalized("job_start", &mut args).expect("the keys read are unchanged");
@@ -3521,7 +3521,7 @@ mod tests {
         assert_eq!(
             why,
             "the arguments of `job_start`: `timeout_s` belongs inside `sandbox` (`sandbox: { timeout_s: ... }`), not at the top level of `job_start`; \
-             `cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`"
+             `cwd` is no argument of `job_start`; its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `if_allowed`, `thread`, `wait_ms`, `secret_leases`"
         );
         let why = job_refused(json!({ "command": "make", "sandbox": { "ttl": 600, "timeout": 7200 } }));
         assert!(
@@ -3543,7 +3543,7 @@ mod tests {
             [
                 "`size` belongs inside `sandbox` (`sandbox: { size: ... }`), not at the top level of `job_start`",
                 "`cwd` is no argument of `job_start`",
-                "its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `thread`, `wait_ms`, `secret_leases`",
+                "its arguments are `command`, `sandbox`, `place`, `node`, `folder`, `secrets`, `secret_ask`, `notify_on_end`, `if_allowed`, `thread`, `wait_ms`, `secret_leases`",
                 "`wait_ms` belongs at the top level of `job_start`, beside `sandbox`, not inside it",
                 "`paths` belongs inside `sandbox.pull` (`sandbox: { pull: { paths: ... } }`), not directly inside `sandbox`",
                 "`sandbox` has no key `bogus`",
@@ -3602,6 +3602,8 @@ mod tests {
             json!({ "command": "make", "thread": thread, "sandbox": { "timeout_s": null, "pull": null } }),
             json!({ "command": "make", "thread": thread, "sandbox": { "keep": true, "ttl_s": 7200, "snapshots": false } }),
             json!({ "command": "make", "thread": thread, "sandbox": { "snapshots": null } }),
+            json!({ "command": "make", "thread": thread, "sandbox": { "providers": ["sbx_01JD0000000000000000000002", "sbx_01JD0000000000000000000001"], "overflow": false } }),
+            json!({ "command": "make", "thread": thread, "sandbox": { "providers": null } }),
             json!({ "command": "make", "thread": thread, "node": "nod_01JD0000000000000000000001", "folder": "~/work/app" }),
         ];
         for call in calls {
@@ -3613,6 +3615,26 @@ mod tests {
             from_args::<pill_proto::command::JobStart>(args).unwrap_or_else(|err| panic!("{call}: {err}"));
         }
     }
+
+    /// `if_allowed` is `job_start`'s own, a boolean: on, off or `null` (off),
+    /// beside `sandbox`, never in it; anything else is refused.
+    #[test]
+    fn a_job_start_takes_if_allowed_as_a_boolean_at_its_top() {
+        let read = |sent: Value| {
+            let mut args = json!({ "command": "make", "thread": "thr_01JD0000000000000000000009", "if_allowed": sent });
+            normalized("job_start", &mut args).unwrap_or_else(|why| panic!("{why}"));
+            from_args::<pill_proto::command::JobStart>(args).map(|start| start.if_allowed)
+        };
+        for (sent, reads) in [(json!(true), true), (json!(false), false), (Value::Null, false)] {
+            assert_eq!(read(sent.clone()).unwrap_or_else(|err| panic!("{sent}: {err}")), reads, "{sent}");
+        }
+        for odd in [json!("yes"), json!(1), json!([true]), json!({ "on": true })] {
+            assert!(read(odd.clone()).is_err(), "{odd} is no boolean");
+        }
+        let why = job_refused(json!({ "command": "make", "sandbox": { "if_allowed": true } }));
+        assert!(why.ends_with("`if_allowed` belongs at the top level of `job_start`, beside `sandbox`, not inside it"), "{why}");
+    }
+
     // ------------------------------------------------ Hill-Climb Wave 15C-1
 
     /// A page, an item, a job and a watch sent by another name are read as

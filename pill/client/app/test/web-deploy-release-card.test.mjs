@@ -19,6 +19,15 @@ const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr:
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 const fixture = (name) => JSON.parse(asEnglish(readFileSync(resolve(LAB, `${name}.json`), "utf8"), { tr: "" }));
+/**
+ * A top-level test module's opening lines: `#[cfg(test)]`, or an `all(…)` with `test` itself among its arguments (never
+ * `not(test)`, nor a feature named "test"), then any attributes, `//` comments and blank lines, then its `mod`.
+ */
+const TEST_MOD =
+  /^#\[cfg\((?:test|all\((?:(?:[^()\n]|\([^()\n]*\))*,\s*)?test\s*(?:,[^\n]*)?\))\)\][ \t]*(?:\/\/[^\r\n]*)?\r?\n(?:[ \t]*(?:(?:#\[|\/\/)[^\r\n]*)?\r?\n)*(?:pub(?:\([^)]*\))?\s+)?mod\s+/m;
+/** Rust up to its test module. Not up to its first `#[cfg(test)]`: that may be one import, with shipped code after it. */
+const shippedRustSource = (src) => src.split(TEST_MOD, 1)[0];
+const shippedRust = (path) => shippedRustSource(readFileSync(path, "utf8"));
 
 const R = await load("deliverables/release/releaseTypes");
 const P = await load("thread/deliverablePlacement");
@@ -303,12 +312,40 @@ describe("the wiring", () => {
     delete globalThis.__wdStatus;
   });
 
+  test("a Rust file is read up to its test module, however that is written, and past anything else kept for tests", () => {
+    const shipped = "fn shipped() {}\n";
+    for (const mod of [
+      "#[cfg(test)]\nmod tests {",
+      "#[cfg(test)]\r\nmod tests {",
+      "#[cfg(all(test, unix))]\r\n#[allow(dead_code)]\r\npub(crate) mod tests {",
+      "#[cfg(all(unix, test))]\n/// Its tests.\n\n// On a real disk.\npub mod tests {",
+      '#[cfg(all(not(windows), test, feature = "slow"))]\nmod tests {',
+      "#[cfg(all(test, not(windows)))]\nmod tests {",
+    ]) assert.equal(shippedRustSource(`${shipped}${mod}\n    "said only in a test"\n}\n`), shipped, mod);
+    for (const src of [
+      "#[cfg(not(test))]\nmod prod {}\n",
+      "#[cfg(all(unix, not(test)))]\nmod prod {}\n",
+      '#[cfg(all(unix, feature = "test"))]\nmod prod {}\n',
+      "#[cfg(test)]\nuse foo;\nfn shipped() {}\n",
+      "#[cfg(test)]\nuse foo;\nmod prod {}\n",
+      "#[cfg(test)]\n#[allow(dead_code)]\nfn helper() {}\nmod prod {}\n",
+    ]) assert.equal(shippedRustSource(src), src, src);
+    assert.equal(shippedRustSource(`#[cfg(test)]\nuse foo;\n${shipped}#[cfg(test)]\nmod tests {}\n`), `#[cfg(test)]\nuse foo;\n${shipped}`, "one import for tests, then shipped code, then the module");
+  });
+
   test("each of the hub's refusals is still written as the card reads it, and a provider's words never pass for one", () => {
     const HUB = resolve(HERE, "../../../crates/hub/src/integrations");
-    const rust = `${readFileSync(resolve(HUB, "web_deploy.rs"), "utf8")}\n${asEnglish(readFileSync(`${HUB}.rs`, "utf8"), { tr: "" })}`;
+    // Each refusal is looked for in the one file that says it to the card. Never in the two joined, nor in the whole
+    // folder: other modules say some of the same words, and would hide a rewording here.
+    const webDeploy = shippedRust(resolve(HUB, "web_deploy.rs"));
+    const ownerSetup = shippedRust(resolve(HUB, "owner_setup.rs"));
+    const OWNER_ONLY_REFUSAL = "an integration's setup is the owner's alone";
     assert.ok(A.HUB_FAULTS.length > 10);
+    assert.ok(A.HUB_FAULTS.some(({ hub }) => hub === OWNER_ONLY_REFUSAL), "the card still reads the owner's-alone refusal");
+    for (const command of ["WEB_DEPLOY_PROMOTE_ASK_COMMAND", "WEB_DEPLOY_ROLLBACK_COMMAND"]) assert.match(webDeploy, new RegExp(`^\\s*owner_only\\([^)\\n]*\\b${command}\\)`, "m"), `${command} is still refused by owner_setup.rs's owner_only`);
     for (const { hub, word } of A.HUB_FAULTS) {
-      assert.ok(rust.includes(`"${hub}`), `the hub no longer says: ${hub}`);
+      const [file, rust] = hub === OWNER_ONLY_REFUSAL ? ["owner_setup.rs", ownerSetup] : ["web_deploy.rs", webDeploy];
+      assert.ok(rust.includes(`"${hub}`), `${file} no longer says: ${hub}`);
       const said = hub.replace(/\{[^}]*\}/g, "studio-mac");
       const want = word("Vercel");
       // As it comes: on its own, as `Rejected::Failed` is sent, and as a rollback not run.
@@ -317,7 +354,7 @@ describe("the wiring", () => {
       for (const by of [`Vercel refused the rollback: ${said}`, `the store failed: Vercel refused the rollback: Error: ${said}`]) assert.equal(A.faultOf(by, "Vercel", "Rollback failed").word, "Rollback failed", by);
     }
     // The three wrappers the card strips or tells apart are the hub's own too.
-    for (const says of ['"the rollback did not go through: {why}"', '"{said} refused the rollback: {why}"']) assert.ok(rust.includes(says), says);
+    for (const says of ['"the rollback did not go through: {why}"', '"{said} refused the rollback: {why}"']) assert.ok(webDeploy.includes(says), says);
     const events = readFileSync(resolve(HUB, "../../../proto/src/event.rs"), "utf8");
     assert.match(events, /#\[error\("the store failed: \{error\}"\)\]\s*Failed \{/);
     assert.deepEqual(A.faultOf("", "Vercel", "Not raised"), { word: "No answer", reason: "" });

@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { docxOf, para, section, symbol, words as said } from "./docx-fixture.mjs";
 import { AT, DANIEL, MAYA, PLAIN, PRIYA, legalRedline, smallDocx } from "./docs-redline-fixture.mjs";
 import { loadMany } from "./ts.mjs";
 
@@ -285,6 +286,48 @@ describe("words of your own put right after they were saved", () => {
     const r = await retyped(b, AT.plain, `${PLAIN} worldds apart.`);
     assert.equal(r.kept, true);
     assert.deepEqual(by(cardsOf(r.bytes), ME.author), [["insert", " worldds apart."]]);
+  });
+
+  test("in a cell of one line that holds a symbol, typed on after a pause: kept, the symbol too, and rejected it reads as it did", async () => {
+    const { Engine } = await import("@p10node/office-engine/core");
+    const tick = symbol("Wingdings", "F0FC");
+    const cells = [said("Yes ") + tick + said(" No"), tick, tick + said(" Done")].map((inner) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${para(inner)}</w:tc>`).join("");
+    const plain = docxOf(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid><w:tr>${cells}</w:tr></w:tbl>${para(said("After"))}${section(11906, 16838)}`, Buffer.alloc(0));
+    const file = apply(plain, [{ op: "docx_set_track_revisions", enabled: true }]);
+    const drawnOf = async (bytes) => {
+      const drawn = [];
+      const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
+      try {
+        await engine.open(bytes.slice().buffer, { name: "cells.docx" });
+        await engine.call("docx.start");
+      } finally {
+        engine.dispose();
+      }
+      return drawn.find((b) => b.t === "tbl");
+    };
+    const cell = (b, c) => docOf(b).tables[0].cells[0][c];
+    const symbols = async (b) => (await D.documentXml(b)).split("<w:sym ").length - 1;
+    for (const [c, ...typed] of [
+      [0, "Maybee", "Maybe"],
+      [0, "Maybe", "Later"],
+      [0, "Yes!  No", ""],
+      [0, "Yes  No way", "Yes  No wya", "Yes  No way"],
+      [1, "Pased", "Passed"],
+      [2, " Done and dustd", " Done and dusted"],
+    ]) {
+      let b = file;
+      const was = cell(b, c);
+      for (const after of typed) {
+        const ops = D.cellEditOps({ block: 0, row: 0, col: c }, await drawnOf(b), 3, cell(b, c), after, docOf(b).tracked_changes.track_revisions_enabled);
+        const r = await step(b, ops);
+        assert.equal(r.kept, true, `${J(typed)}: ${J(after)}`);
+        b = r.bytes;
+        assert.equal(cell(b, c), after, J(typed));
+        assert.equal(await symbols(b), 3, `${J(typed)}: a symbol gone`);
+      }
+      const back = apply(b, [{ op: "docx_reject_revisions", author: ME.author }]);
+      assert.deepEqual([cell(back, c), await symbols(back)], [was, 3], `${J(typed)}, rejected`);
+    }
   });
 
   const run = (text, rpr = "") => `<w:r>${rpr && `<w:rPr>${rpr}</w:rPr>`}<w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -744,14 +787,17 @@ describe("only where the hub offers it", () => {
 
   test("words struck are never text of the page: no offset, copy, Find or note counts them", () => {
     const editor = code("deliverables/office/DocumentEditor.tsx");
-    assert.match(editor, /if \(r\.struck\) return <del [^\n]*data-words=\{r\.struck\.text\} \/>;/);
+    assert.match(editor, /if \(r\.struck\) return <del [^\n]*data-words=\{r\.struck\.parts \? undefined : r\.struck\.text\}>/);
     assert.match(read("deliverables/office/css/redline.css"), /\.dlv-rl-del::before\{content:attr\(data-words\);white-space:pre-wrap\}/);
   });
 
   test("flat and round: no line, no ring, no small corner on a control, and no shadow: a drawer and a sheet are a tone's step from the paper", () => {
     const css = read("deliverables/office/css/redline.css").replace(/\/\*[\s\S]*?\*\//g, "");
     assert.doesNotMatch(css, /inset 0 0 0|\bborder(?:-(?!radius)[\w-]+)?:(?!0)\d/);
-    for (const [, r] of css.matchAll(/border-radius:([^;}]+)/g)) assert.match(r, /--u-r-pill|--u-r-panel|--u-r-window|--u-r-hover|--_sheet-r/, r);
+    // A finger's thumb says its corner twice, across and down: half its face, past a clear edge thicker over it than beside it.
+    const THUMB = "calc(22px - var(--_in))/22px";
+    assert.equal(css.split(`border-radius:${THUMB}`).length, 2, "said once, for High Contrast and without it");
+    for (const [, r] of css.matchAll(/border-radius:([^;}]+)/g)) if (r !== THUMB) assert.match(r, /--u-r-pill|--u-r-panel|--u-r-window|--u-r-hover|--_sheet-r/, r);
     for (const [, s] of css.matchAll(/box-shadow:([^;}]+)/g)) assert.equal(s, "none");
     for (const [, words] of Object.entries(R.REDLINE_WORDS)) assert.doesNotMatch(words, /w:|block|para_id|\bid\b/i);
   });

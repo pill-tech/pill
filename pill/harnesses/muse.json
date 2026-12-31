@@ -1,5 +1,6 @@
 {
   "harness": "muse",
+  "model_in_run": true,
   "env": {
     "DO_NOT_TRACK": "1",
     "META_API_KEY": "{token}",

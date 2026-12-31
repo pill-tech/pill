@@ -777,7 +777,7 @@ async fn unless_cleared<F: Future>(cleared: &mut watch::Receiver<u64>, work: F) 
 }
 
 /// A new ticket: 256 random bits, in hex.
-fn new_ticket() -> Result<String, String> {
+pub(crate) fn new_ticket() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|err| format!("no random bytes for a ticket: {err}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

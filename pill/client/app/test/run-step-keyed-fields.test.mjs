@@ -67,9 +67,13 @@ const keptNow = (fields) => `(() => {
   };
 })()`;
 
-test("a field of what an action was given keeps its node and the selection as it is read again: RunStep and ActionBody", async (t) => {
+// As the lines open to now, and to a native drawer (thread/actionUi) where the hub offers one.
+for (const native of [false, true]) test(`a field of what an action was given keeps its node and the selection as it is read again: RunStep and ActionBody${native ? ", drawn natively" : ""}`, async (t) => {
   const { openApp } = await import("./browser.mjs");
-  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  const { withHubEnv } = await import("./integrations-live-node.mjs");
+  const app = await withHubEnv({ PILL_HUB_FEATURES: native ? "native_action_ui" : "-native_action_ui" }, () => openApp({ width: 1440, height: 900, signal: t.signal }));
+  /** Where a field's value is drawn, what an answer is, and how many fields the search has: a native one leaves its glob to Raw. */
+  const [FIELD, ANSWER, LEAST] = native ? [".na-fact .na-v", ".na-lines", 1] : [".ald-in dd", ".ald-o", 2];
   try {
     await app.listen();
     await app.run(STAND_INS);
@@ -99,7 +103,7 @@ test("a field of what an action was given keeps its node and the selection as it
     if (!(await app.run(`!!(${line})`))) await app.run(`document.querySelector('[data-work] .fold.wk').click()`);
     await app.until(`!!(${line})`, 10_000);
     await app.run(`(${line}).querySelector(':scope > .alh').click()`);
-    const aFields = `[data-work] .al[data-open] .ald-in dd`;
+    const aFields = `[data-work] .al[data-open] ${FIELD}`;
     await app.until(`[...document.querySelectorAll(${J(aFields)})].some((dd) => dd.textContent === 'crates/gateway')`, 10_000);
     assert.equal(await app.run(`window.__reads[930002]`), 1);
     const aSel = `[...document.querySelectorAll(${J(aFields)})].find((dd) => dd.textContent === 'crates/gateway')`;
@@ -108,10 +112,10 @@ test("a field of what an action was given keeps its node and the selection as it
     // It ends: said again, done, and its detail read again (with what it returned), by the newest piece's seq.
     await app.run(`(window.__detail[930004] = ${J({ tool: "Grep", input: SEARCH, output: "crates/gateway/src/lib.rs:12: network_tag" })}, true)`);
     await app.run(`(window.__inject[${J(A)}].push(${J({ seq: 930004, at: at + 3000, block: 930002, entry: { ...SEARCHED, state: "done" } })}), window.__poke(${J(A)}))`);
-    await app.until(`window.__reads[930004] >= 1 && !!document.querySelector('[data-work] .al[data-open][data-state="done"] .ald-o')`, 10_000);
+    await app.until(`window.__reads[930004] >= 1 && !!document.querySelector('[data-work] .al[data-open][data-state="done"] ${ANSWER}')`, 10_000);
     await new Promise((r) => setTimeout(r, 300));
     const a = await app.run(keptNow(aFields));
-    assert.ok(a.kept >= 2, J(a));
+    assert.ok(a.kept >= LEAST, J(a));
     assert.deepEqual([a.same, a.connected], [true, true], `the same field nodes, read again: ${J(a)}`);
     assert.deepEqual([a.selected, a.inField], ["crates/gateway", true], `the selection kept: ${J(a)}`);
 
@@ -128,7 +132,7 @@ test("a field of what an action was given keeps its node and the selection as it
     if (!(await app.run(`!!document.querySelector('#run-steps')`))) await app.run(`[...document.querySelectorAll('button.fold.wk')].find((b) => !b.closest('[data-work]'))?.click()`);
     await app.until(`!!(${step})`, 10_000);
     await app.run(`(${step}).querySelector(':scope > .alh').click()`);
-    const rFields = `#run-steps .al[data-open] .ald-in dd`;
+    const rFields = `#run-steps .al[data-open] ${FIELD}`;
     await app.until(`[...document.querySelectorAll(${J(rFields)})].some((dd) => dd.textContent === 'crates/gateway')`, 10_000);
     const rSel = `[...document.querySelectorAll(${J(rFields)})].find((dd) => dd.textContent === 'crates/gateway')`;
     await app.run(`(window.__sel = ${rSel}, window.__sel.dataset.sel = '1', true)`);
@@ -141,7 +145,7 @@ test("a field of what an action was given keeps its node and the selection as it
     // Several refresh ticks, the run still running throughout.
     await app.until(`window.__reads[931002] >= ${before + 4} && document.querySelectorAll('#run-steps > .al').length >= 2`, 15_000);
     const r = await app.run(keptNow(rFields));
-    assert.ok(r.kept >= 2, J(r));
+    assert.ok(r.kept >= LEAST, J(r));
     assert.deepEqual([r.same, r.connected], [true, true], `the same field nodes across RunView's reads: ${J(r)}`);
     assert.deepEqual([r.selected, r.inField], ["crates/gateway", true], `the selection kept across RunView's reads: ${J(r)}`);
     assert.equal(await app.run(`!!document.querySelector('#run-steps .al[data-state="running"]')`), true, "still running");

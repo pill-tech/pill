@@ -371,23 +371,29 @@ export function Code(props: { name: string; text: string; label?: string; overfl
 const line = (t: string) => (!t || t.endsWith("\n") ? t : `${t}\n`);
 
 /** A before and after, stacked (or `split`, side by side): what was taken out, what was put in, the changed words
- * marked. Lines wrap, so a change asked for approval is read whole, its marked words included. With a one-file
- * `patch`, its hunks are drawn as it has them, each line by the file's own number; `before` and `after` are what shows
- * when it cannot be (several files in it). */
-export function Diff(props: { name: string; before: string; after: string; patch?: string; label?: string; class?: string; diffStyle?: "unified" | "split" }): JSX.Element {
+ * marked. Lines wrap, so a change asked for approval is read whole, its marked words included; `overflow="scroll"`, for
+ * a change that is only looked back on, keeps each line whole as a code file does, unless the member has long lines wrap.
+ * With a one-file `patch`, its hunks are drawn as it has them, each line by the file's own number; `before` and `after`
+ * are what shows when it cannot be (several files in it). `numbered` false: a change whose place in its file nobody said,
+ * so no line has a number. `read`: lines of a file only looked at, so none left out before them is said to be unmodified. */
+export function Diff(props: { name: string; before: string; after: string; patch?: string; label?: string; class?: string; diffStyle?: "unified" | "split"; numbered?: boolean; overflow?: "wrap" | "scroll"; read?: boolean }): JSX.Element {
   const style = () => props.diffStyle ?? "unified";
+  const wraps = createMemo(() => props.overflow !== "scroll" || prefsInForce().code_wrap === true);
+  const reach = reachScroller(() => props.label ?? props.name, () => !wraps());
   const { ref, drawn } = useDrawn(
     (d, posted) =>
       new d.FileDiff({
         ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: true,
-        overflow: "wrap",
+        disableLineNumbers: props.numbered === false,
+        overflow: wraps() ? "wrap" : "scroll",
         diffStyle: style(),
         diffIndicators: "bars",
         lineDiffType: "word-alt",
-        hunkSeparators: "line-info",
-        onPostRender: (node, _view, phase) => {
+        hunkSeparators: props.read ? "simple" : "line-info",
+        onPostRender: (node, view, phase) => {
+          reach(node, view, phase);
           if (phase === "unmount") return;
           noShadowRing(node);
           posted();
@@ -406,10 +412,12 @@ export function Diff(props: { name: string; before: string; after: string; patch
       f.render({ oldFile: { name: props.name, contents: line(props.before) }, newFile: { name: props.name, contents: line(props.after) }, containerWrapper: host });
     },
     () => [props.name, props.before, props.after, props.patch],
-    () => `${style()} ${paletteKey()}`,
+    () => `${style()} ${wraps()} ${paletteKey()}`,
   );
+  // Drawn to scroll, its own scroller carries the name (`reachScroller`): said once, not on the box round it too.
+  const named = () => wraps() || !drawn();
   return (
-    <div class={`pz-d${props.class ? ` ${props.class}` : ""}`} ref={ref} role="group" aria-label={props.label ?? props.name}>
+    <div class={`pz-d${props.class ? ` ${props.class}` : ""}`} ref={ref} role={named() ? "group" : undefined} aria-label={named() ? (props.label ?? props.name) : undefined} data-scroll-x={wraps() ? undefined : ""}>
       <Show when={!diffs.get() || !drawn()}>
         <pre class="out">{props.after}</pre>
       </Show>
