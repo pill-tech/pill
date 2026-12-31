@@ -4305,6 +4305,82 @@ async fn lost_vaults_a_scope_names_are_settled_one_by_one() {
     assert_eq!((well.halted, well.last_error_code, well.lost_vaults, well.item_count), (false, None, vec![], 2));
 }
 
+/// What the owner let go of is deleted once its grace is over, with its policy,
+/// though its source is halted for another vault, paused, or synced only when
+/// asked: with no pull of it, and nothing else of it touched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_past_its_grace_goes_though_its_source_is_not_pulled() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let proton = adapters().proton.clone();
+    let pulls = || proton.vault.lock().unwrap().pulls;
+    for how in ["halted", "paused", "manual"] {
+        let h = Hub::start(&format!("past-grace-{how}")).await;
+        let keys = &h.hub.way.keys;
+        let vault = |one: &str| format!("Grace{how}{one}");
+        let vid = |one: &str| format!("v{}", vault(one));
+        let at = |one: &str, id: &str, label: &str| in_vault(&vault(one), &format!("{}:{id}", vid(one)), label, "one");
+        let (a, b, c) = (vid("A"), vid("B"), vid("C"));
+        let id = proton_of_every_vault(&h, "mirror", &[&a, &b, &c], vec![at("A", "1", "Mail"), at("A", "2", "Wiki"), at("B", "1", "Bank"), at("C", "1", "Club")]).await;
+        for name in ["pp/bank", "pp/club"] {
+            granted(&h, name).await;
+        }
+        // One vault is let go of; the other halts it, but where that is not
+        // what is looked at.
+        let lists: &[&str] = if how == "halted" { &[&a] } else { &[&a, &c] };
+        proton_lists(Some(lists));
+        let ran = serde_json::to_value(h.owner("vault.source_sync", json!({ "id": id, "gone_vaults": [b] })).await.unwrap().output).unwrap();
+        assert_eq!(ran["tombstoned"].as_u64(), Some(1), "{how}: {ran}");
+        match how {
+            "paused" => drop(h.owner("vault.source_update", json!({ "id": id, "paused": true })).await.unwrap()),
+            "manual" => drop(h.owner("vault.source_update", json!({ "id": id, "schedule": { "every": "manual" } })).await.unwrap()),
+            _ => {}
+        }
+        // Deleted here, and owed as long: a pull alone tells it is gone there.
+        keys.set_provenance("pp/wiki", &Provenance { sync_state: SyncState::Failed, tombstoned_at: Some(h.hub.way.clock.now()), ..keys.provenance("pp/wiki").unwrap() }).unwrap();
+        let (was, before) = (status(&h, &id).await, pulls());
+        assert_eq!(was.halted, how == "halted", "{how}: the premise");
+
+        h.clock.advance(v::VAULT_TOMBSTONE_GRACE_MS - 1);
+        h.hub.way.vault_sync_tick().await;
+        assert!(keys.provenance("pp/bank").unwrap().tombstoned() && has_policy(&h, "pp/bank").await, "{how}: kept for its grace");
+        h.clock.advance(1);
+        // Never beside a run of its source.
+        let held = Running::take(&id).expect("none under way");
+        h.hub.way.vault_sync_tick().await;
+        assert!(keys.secret_kept("pp/bank"), "{how}: left to the next");
+        drop(held);
+        h.hub.way.vault_sync_tick().await;
+        assert!(!keys.secret_kept("pp/bank") && !has_policy(&h, "pp/bank").await, "{how}: gone, and its policy");
+        for name in ["pp/mail", "pp/wiki", "pp/club"] {
+            assert!(keys.secret_kept(name), "{how}: {name}");
+        }
+        assert!(has_policy(&h, "pp/club").await, "{how}");
+        assert_eq!((status(&h, &id).await, pulls()), (was, before), "{how}: neither pulled nor said to be mended");
+    }
+}
+
+/// With no pull of its source, nothing past its grace goes while an item of a
+/// manager that gives new ids is not read: a pull may know it for one of its
+/// own. Read again, it goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_past_its_grace_waits_for_an_item_not_read() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let h = Hub::start("past-grace-unread").await;
+    let keys = &h.hub.way.keys;
+    let id = proton_of_every_vault(&h, "mirror", &["vGraceUnreadA", "vGraceUnreadB"], vec![in_vault("GraceUnreadA", "vGraceUnreadA:1", "Mail", "one"), in_vault("GraceUnreadB", "vGraceUnreadB:1", "Bank", "one")]).await;
+    h.owner("vault.source_update", json!({ "id": id, "paused": true })).await.unwrap();
+    keys.set_provenance("pp/bank", &Provenance { sync_state: SyncState::Tombstoned, tombstoned_at: Some(h.hub.way.clock.now()), ..keys.provenance("pp/bank").unwrap() }).unwrap();
+    h.clock.advance(v::VAULT_TOMBSTONE_GRACE_MS);
+    provenance_reads(&h, "pp/mail", false);
+    h.hub.way.vault_sync_tick().await;
+    assert!(keys.secret_kept("pp/bank"));
+    provenance_reads(&h, "pp/mail", true);
+    h.hub.way.vault_sync_tick().await;
+    assert!(!keys.secret_kept("pp/bank") && keys.secret_kept("pp/mail"));
+}
+
 /// A write-back refused while a vault is still told as lost is backed off from
 /// as any is, though what is told stays the lost vault: never tried again at
 /// each tick until it is given up on.

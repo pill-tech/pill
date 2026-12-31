@@ -25,7 +25,8 @@
 //! read here is left as it is, and told (`store_failed`), and nothing that
 //! may be it is kept as new; one gone upstream (from a complete listing) is
 //! tombstoned at once, unusable, and let go with its policy after
-//! [`v::VAULT_TOMBSTONE_GRACE_MS`]. One in a vault the source's credential
+//! [`v::VAULT_TOMBSTONE_GRACE_MS`], whether or not its source is pulled again
+//! ([`WayIn::tombstones_let_go`]). One in a vault the source's credential
 //! opens no more is not gone: it is left as it is and the source halts
 //! ([`SHARE_NOT_FOUND`]), until the vault is back or the owner's own sync says
 //! its items may go (`allow_mass`).
@@ -1365,16 +1366,43 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
         // Not one whose delete here is owed still, and not known to be gone
         // there: what it owes goes with it, and the next pull would add it
         // again.
-        let owes = !gone && matches!(prov.sync_state, SyncState::Pending | SyncState::Failed | SyncState::Conflict);
-        if let Some(at) = prov.tombstoned_at.filter(|_| !owes) {
-            if now.saturating_sub(at) >= v::VAULT_TOMBSTONE_GRACE_MS && keys.drop_secret(&name)? {
-                done.pruned.push(name);
-            }
+        let owes = !gone && owes_upstream(&prov);
+        if !owes && past_grace(&prov, now) && keys.drop_secret(&name)? {
+            done.pruned.push(name);
         }
     }
     unread.extend(owed_unread(keys, &source.id));
     done.unread = unread.len() as u32;
     Ok(done)
+}
+
+/// Whether an item kept as `prov` has something its manager is owed still, or
+/// its owner is to settle.
+fn owes_upstream(prov: &Provenance) -> bool {
+    matches!(prov.sync_state, SyncState::Pending | SyncState::Failed | SyncState::Conflict)
+}
+
+/// Whether an item kept as `prov` was tombstoned longer ago than it is kept.
+fn past_grace(prov: &Provenance, now: Millis) -> bool {
+    prov.tombstoned_at.is_some_and(|at| now.saturating_sub(at) >= v::VAULT_TOMBSTONE_GRACE_MS)
+}
+
+/// Lets go of `source`'s items past their grace, with no pull of it: those
+/// [`reconcile`] would, but for one still owed, which only a pull tells is
+/// gone. While an item of a manager that [`gives_new_ids`] is not read, none
+/// goes: which of them a pull would hold back ([`Unplaced`]) is not known.
+/// The names let go, added to `pruned` as each goes.
+fn past_grace_let_go(keys: &Keys, source: &VaultSource, now: Millis, pruned: &mut Vec<String>) -> Result<(), String> {
+    let kept = kept_of(keys, source)?;
+    if gives_new_ids(source) && !kept.unread.is_empty() {
+        return Ok(());
+    }
+    for (name, prov) in kept.items {
+        if past_grace(&prov, now) && !owes_upstream(&prov) && keys.drop_secret(&name)? {
+            pruned.push(name);
+        }
+    }
+    Ok(())
 }
 
 /// Those of source `id`'s items `names` deleted already: here, which its
@@ -3509,8 +3537,46 @@ impl WayIn {
     /// The scheduler's tick: each source due (its pull's time come, owed
     /// since its machines were away and one is back, or write-backs owed)
     /// runs once; one due whose machines are all away waits, counted. A
-    /// halted source waits for the owner; a failing one for its backoff.
+    /// halted source waits for the owner; a failing one for its backoff. Then
+    /// what is past its grace goes, of those too.
     pub async fn vault_sync_tick(&self) {
+        self.due_sources_run().await;
+        self.tombstones_let_go().await;
+    }
+
+    /// Lets go of every source's items past their grace, with their policies,
+    /// whether or not it is ever pulled again: one halted, paused, synced only
+    /// when asked, or whose machines are away is not, and the owner was told
+    /// they are deleted by then. After the runs due, so one a pull finds again
+    /// is kept. A source running now is left to the next tick.
+    async fn tombstones_let_go(&self) {
+        let now = self.clock.now();
+        let due: BTreeSet<String> = match self.keys.try_provenances() {
+            Ok(kept) => kept.items.into_values().filter(|prov| past_grace(prov, now) && !owes_upstream(prov)).map(|prov| prov.source_id).collect(),
+            Err(why) => return eprintln!("pill-hub: which synced items are past their grace was not read: {why}"),
+        };
+        for id in due {
+            let Some(_held) = Running::take(&id) else { continue };
+            // As it is under its run: one disconnected since is no more the
+            // record's, and what becomes of its items the owner said then.
+            let Ok(source) = self.vault_source(&id).await else { continue };
+            // Until the policies of what goes are gone too.
+            let _names = names_held(&self.keys, [source.provider].into()).await;
+            let mut pruned = Vec::new();
+            let done = {
+                // A hub being moved, or that has, lets go of nothing.
+                let Ok(_writing) = self.vault_writing().await else { return };
+                past_grace_let_go(&self.keys, &source, now, &mut pruned)
+            };
+            if let Err(why) = done {
+                eprintln!("pill-hub: source `{id}`'s items past their grace were not all let go: {why}");
+            }
+            self.clear_policies_as_owner(&pruned).await;
+        }
+    }
+
+    /// Runs each source due, once ([`Self::vault_sync_tick`]).
+    async fn due_sources_run(&self) {
         let Ok(sources) = self.vault_sources().await else { return };
         let now = self.clock.now();
         for source in sources {
