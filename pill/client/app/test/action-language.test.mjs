@@ -198,6 +198,13 @@ test("a send in a model's own words is counted as sent; a look or a draft in the
     "Email Dana with the invoice", "Email dana@example.com with the invoice", "Email Dana and Sam the invoice", "Email Dana and Sam Reyes about lunch", "Email Dana and ask about lunch", "Email Dana to confirm lunch",
     // Mail itself, sent on to someone.
     "Forwarded emails to Dana", "Forwarded emails from accounting to Dana", "Emailed search results to Dana", "Emailed drafts to Dana", "Forwarded the emails from accounting",
+    "Forwarding text messages to Dana", "Forwarded email threads to Dana", "Forwarded emails from the landlord to Dana", "Forwarded emails from Dana Reyes to accounting",
+    "Forwarded messages about the lease to Dana", "Emailed drafts for review to Dana", "Emailed drafts for review to the team", "Forwarded messages from Dana about the lease to sam@example.com",
+    // A second one it is for, or what else is done with it.
+    "Email Dana and the team about the delay", "Remind Dana and the kids about dinner", "Email Dana and the client about the delay", "Email Dana and our design team the invoice",
+    "Email Dana and attach the invoice", "Text Dana and say dinner is at 8", "Email Dana and send the invoice", "Email Dana and share the notes", "Email Dana and cc Sam", "Email Dana and follow up on Monday",
+    // An address, whatever its domain ends in.
+    "Email dana@gates.foundation the invoice", "Email dana@clear.vision about lunch", "Email dana@school.education with the invoice",
     "Replied to Dana", "Replied when Dana asked", "Messaged Dana", "Messaged thread 12 about the fix", "Told Dana when lunch is", "Notified the team when the build ended", "Notified support",
   ]) {
     assert.equal(line(text), "Sent a message", text);
@@ -212,6 +219,11 @@ test("a send in a model's own words is counted as sent; a look or a draft in the
     "Email address lookup", "Email dana@example.com inbox check", "Text mom search", "Email support folders",
     // One in the past, and a question looked into.
     "Forwarded emails from accounting", "Emailed search", "Emailed Search and Filter", "Emailed search for flights to Paris", "Texted messages about the lease", "Replied emails from Dana", "Replied draft to Dana", "Messaged text search",
+    "Forwarded text messages", "Forwarded email threads from Dana", "Forwarded emails from the landlord", "Forwarded messages about how to pay", "Forwarded messages about changes to the lease", "Forwarded messages about flights to Paris",
+    "Emailed email search for flights to Paris", "Emailed drafts search for flights to Paris",
+    // Mail's own nouns, with whom it was.
+    "Email Correspondence with the landlord", "Email Exchange with the landlord", "Text Exchange with my landlord", "Email Chain with the vendor", "Email Replies about the lease",
+    "Email Address and the account about the lease", "Email Accounts and send limits", "Email Contacts with the new filters", "Email Client with the new theme", "Email Dana and the inbox about the lease",
     "Told whether Dana replied", "Told if Dana replied", "Notified when Dana replies", "Notifying when Dana replies", "Reminded when rent is due",
   ]) assert.equal(line(text), "Ran a step", text);
   // The words alone make no message of another kind of step.

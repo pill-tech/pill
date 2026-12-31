@@ -247,16 +247,9 @@ const MAIL_NOUNS =
  */
 const SENT =
   /^(?:Sent|Resent|Emailed|Texted|Forwarded|Responded|Reacted|Notified|Reminded|Told|Messaged|Replied|Edited a (?:sent )?message|Answered an assistant message|Requested someone's location)\b/;
-/**
- * What opens as `SENT` does and sent nothing: a title ("Forwarded emails from accounting", unless it goes on to say to
- * whom), or a question looked into ("Told whether Dana replied").
- */
+/** What opens as `SENT` does and sent nothing: a draft or a look, or a question looked into ("Told whether Dana replied"). */
 const SENT_NOTHING: readonly RegExp[] = [
   /^(?:Messaged|Replied)\s+(?:drafts?|search|history|check)\b/i,
-  new RegExp(
-    `^(?:Emailed|Texted|Forwarded|Responded|Notified|Reminded|Told|Messaged|Replied)\\s+(?:(?:${MAIL_NOUNS})\\b(?!(?:\\s+(?:results|${MAIL_NOUNS}))*(?:\\s+from\\s+\\S+)?\\s+to\\b)|(?:email|message|text)\\s+(?:${MAIL_NOUNS})\\b)`,
-    "i",
-  ),
   /^(?:Told|Notified|Reminded)\s+(?:whether|if|when)\b/i,
 ];
 /** A name as it is written: "Dana", "José", "O'Brien", "Anne-Marie", or one in a script with no capitals. */
@@ -265,26 +258,49 @@ const NAME = String.raw`(?:(?:\p{Lu}['\u2019])?\p{Lu}\p{M}*\p{Ll}[\p{L}\p{M}]*(?
 const WHOM = String.raw`(?:${NAME}(?:\s${NAME})?|[^\s@]+@[^\s@]+\.[\p{L}\p{N}-]+|(?:mom|mum|mama|dad|papa|grandma|grandpa)\b)`;
 /** What opens the thing sent: "the invoice", "my notes". */
 const THE = "(?:the|an?|this|that|these|those|my|our|your|his|her|their)";
+/** A title in the past, by the mail it opens with ("Forwarded emails from accounting"): a send only if `rest` says to whom. */
+const MAIL_TITLE = new RegExp(
+  `^(?:Emailed|Texted|Forwarded|Responded|Notified|Reminded|Told|Messaged|Replied)\\s+(?:(?:email|message|text)\\s+)?(?<mail>(?:${MAIL_NOUNS})(?:\\s+(?:results|${MAIL_NOUNS}))*)\\b(?<rest>.*)$`,
+  "is",
+);
+/** To whom, right after the mail or whom it came from: "to Dana", "from the landlord to accounting". */
+const TO_NEXT = /^(?:\s+from\s+\S+(?:\s+(?!(?:to|about|for|on|in|with|regarding)\s)\S+){0,4})?\s+to\b/i;
+/** Mail that is itself sent on, so more may be said of it before to whom. A search or a folder is not. */
+const MAIL_SENT_ON = /^(?:(?:drafts?|emails|messages|texts|threads|chats|conversations)(?:\s+|$))+$/i;
+/**
+ * To whom, after more words: "about the lease to Dana", "for review to the team". It must be someone, not what is to be
+ * done ("about how to pay"), and the "to" not the topic's own ("about changes to the lease", "about flights to Paris").
+ */
+const TO_LATER = new RegExp(
+  String.raw`^(?:\s+\S+){1,12}?(?<!\s(?:access|changes?|updates?|edits?|answers?|repl(?:y|ies)|responses?|links?|flights?|trains?|trips?|visits?|moves?|\S+[ts]ion))\s+to\s+(?:${WHOM}|(?:${THE}|him|them|me|us|everyone|all)\b)`,
+  "u",
+);
 /**
  * The same in a model's own words for a command, where the node knows no such verb and leaves it as written ("Email the
  * invoice to Dana", "Text Dana the address"). These words are nouns too ("Email folders", "Text search"), so one counts
  * only before what a verb takes: an article or the like, or whom it is for (`who`), who goes on to be told something. A
- * second one named ("Dana and Sam") is held to the same.
+ * second one ("Dana and Sam", "Dana and the team") is held to the same.
  */
 const SEND_ASKED = new RegExp(
-  String.raw`^(?:Email|Text|Forward|Remind)\s+(?:(?:${THE}|its|him|them|me|us|everyone|all)\b|(?<who>${WHOM}(?:\s+and\s+${WHOM})?)(?:['\u2019]s\b|\s+(?:${THE}|about|back|to|with\s+${THE}|and\s+(?:ask|tell|let|remind|invite|thank|request|confirm))\b))`,
+  String.raw`^(?:Email|Text|Forward|Remind)\s+(?:(?:${THE}|its|him|them|me|us|everyone|all)\b|(?<who>${WHOM}(?:\s+and\s+${WHOM})?)(?:\s+and\s+${THE}(?:\s+(?!(?:${MAIL_NOUNS})\b)[\p{L}\p{M}-]+){1,2}?)?(?:['\u2019]s\b|\s+(?:${THE}|about|back|to|with\s+${THE}|and\s+(?:ask|tell|let|remind|invite|thank|request|confirm|attach|send|share|say|cc|CC|follow\s+up))\b))`,
   "u",
 );
 /** A capitalised word that names no one: a title's ("Email Search and the filters", "Text Extraction with the API"). */
 const NO_NAME = new RegExp(
-  `^(?:${MAIL_NOUNS}|emails?|messages?|texts?|threads?|chats?|conversations?|mail|unread|recent|latest|sent|received|starred|archived|summary|digest|report|list|status|sync|settings|templates?|signatures?|attachments?|notifications?|parsing|processing|forwarding|formatting|cleanup|.+[ts]ion)$`,
+  `^(?:${MAIL_NOUNS}|emails?|messages?|texts?|threads?|chats?|conversations?|mail|unread|recent|latest|sent|received|starred|archived|summary|digest|report|list|status|sync|settings|templates?|signatures?|attachments?|notifications?|parsing|processing|forwarding|formatting|cleanup|correspondence|exchanges?|chains?|address(?:es)?|accounts?|contacts?|clients?|repl(?:y|ies)|.+[ts]ion)$`,
   "i",
 );
 /** Whether a settled line says a message went out, in the node's words or a model's. */
 function saysSent(text: string): boolean {
-  if (SENT.test(text)) return !SENT_NOTHING.some((said) => said.test(text));
+  if (SENT.test(text)) {
+    if (SENT_NOTHING.some((said) => said.test(text))) return false;
+    const title = MAIL_TITLE.exec(text)?.groups;
+    if (!title) return true;
+    const { mail = "", rest = "" } = title;
+    return TO_NEXT.test(rest) || (MAIL_SENT_ON.test(mail) && TO_LATER.test(rest));
+  }
   const asked = SEND_ASKED.exec(text);
-  return !!asked && !asked.groups?.who?.split(/\s+/).some((word) => NO_NAME.test(word));
+  return !!asked && !asked.groups?.who?.split(/\s+/).some((word) => !word.includes("@") && NO_NAME.test(word));
 }
 /** The tools that write to someone, for a line in words of its own. */
 const SENDS = /^(?:channel_(?:send|react|edit|location_request)|assistant_a2a_(?:send|reply)|assistant_request_reply_once|send_?message)\b/i;
