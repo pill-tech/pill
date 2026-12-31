@@ -238,7 +238,7 @@ fn refused_batch(run: &IntegrationRunSpec, argv: &[String], stdin: Option<&[u8]>
     let opts = EscapeOptions::of_run_on(run, cfg!(windows));
     commands.iter().find_map(|words| {
         let blocked = blocked_batch_command(run, words).or_else(|| refused(words));
-        blocked.or_else(|| proxied_escaping_word_with(words, opts, &run.non_path_flags, &run.non_path_positionals).map(|word| escape_reason(word)))
+        blocked.or_else(|| proxied_escaping_word_with(words, opts, &run.non_path_flags, &run.non_path_positionals).map(|word| escape_reason(word, opts)))
     })
 }
 

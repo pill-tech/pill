@@ -476,12 +476,14 @@ keeps the defaults.
   spelled with percent-escapes (`%2Fetc%2Fpasswd`, `--css=%2E%2E/x`,
   `file%3A%2Fx`, `%252Fx`), for a program that decodes a file's name
   before it opens it (Pandoc); `a%2Fb`, `report%201.md`, `%Y/%m/%d` and
-  `frame_%04d.png` pass. A `..` or a `concat:` split by quotes or
-  backslashes is read whole (`.\./x`, `movie='.'./x`,
-  `concat\:a.ts|/etc/passwd`), for a program that takes them out before it
-  opens a file (FFmpeg's filtergraph), and a `..` ends at the `,`, `;` or
-  `[` that ends a filter's value too (`fontsdir=..,null`). Checked like
-  `block_bare_env_vars`; `12:30:00`, `chr1:100-200`, `-c:a:0` and
+  `frame_%04d.png` pass. A folder named by the frame number `%0d` or `%1d`,
+  each also an escaped control character, is refused at a path's start
+  (`%1d/x.png`): write `./%1d/x.png` or `%d/x.png`. A `..` or
+  a `concat:` split by quotes or backslashes is read whole (`.\./x`,
+  `movie='.'./x`, `concat\:a.ts|/etc/passwd`), for a program that takes
+  them out before it opens a file (FFmpeg's filtergraph), and a `..` ends at
+  the `,`, `;` or `[` that ends a filter's value too (`fontsdir=..,null`).
+  Checked like `block_bare_env_vars`; `12:30:00`, `chr1:100-200`, `-c:a:0` and
   `concat:a.ts|b.ts` still pass. Left off, a search's `path:/src` passes.
   Never on `remote_mcp`, and never with `triggers`: a manifest that sets it
   and declares a trigger is refused (a trigger runs its program unattended

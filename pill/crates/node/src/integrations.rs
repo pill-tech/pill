@@ -3553,7 +3553,7 @@ impl Runner {
         // may be given any (`file:///dev/stdin`; never on Windows).
         let opts = EscapeOptions::of_run_on(run, cfg!(windows));
         if proxied && let Some(word) = proxied_escaping_word_with(argv, opts, &run.non_path_flags, &run.non_path_positionals) {
-            return Err(escape_reason(word));
+            return Err(escape_reason(word, opts));
         }
         // One kept from its profile's folder is pointed at nothing in it, nor
         // is anything written there for it, a held browser's call included.
@@ -11910,12 +11910,12 @@ esac
         const HINT: &str = "pass a flag's value as its own word (`-R owner/repo`)";
         for clustered in ["-Rowner/repo", "-rf/etc/passwd", "-o/etc/passwd", "-jl../x", "-rfFILEB:x", "-f$HOME/x"] {
             assert!(escapes(clustered), "{clustered}");
-            let said = escape_reason(clustered);
+            let said = escape_reason(clustered, EscapeOptions::default());
             assert!(said.contains("outside this run's own folder") && said.contains(HINT), "{clustered}: {said}");
         }
         for plain in ["../secret", "/etc/passwd", "--config=../secrets.json", "--repo=/x", "~/.ssh/id_ed25519", "@/Users/x", "file:///etc/hosts", "fileb:///etc/hosts", "fileb://~root/x", "--cli-input-json=fileb:///etc/hosts", "$HOME/.aws/config", "custom:///etc/hosts"] {
             assert!(escapes(plain), "{plain}");
-            let said = escape_reason(plain);
+            let said = escape_reason(plain, EscapeOptions::default());
             assert!(said.contains("outside this run's own folder") && !said.contains(HINT), "{plain}: {said}");
         }
         // Through the node's refusal of a proxied call, which comes before
@@ -12195,7 +12195,7 @@ esac
         let mut run = spec("ex-tool", &[]);
         run.proxied = true;
         let always = ["..:/host", "${UNSET:-/etc/passwd}", "./..${HOME}", "custom://..%USERPROFILE%\\x", "${TMPDIR}x", "%USERPROFILE%\\x", "C:\\Windows"];
-        let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:/a|/b", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd", "%2Fetc%2Fpasswd", "%2e%2e%2fx", "--template=%2E%2E/x", "-H%2Fetc%2Fpasswd", "%252Fetc%252Fpasswd"];
+        let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:/a|/b", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd", "%2Fetc%2Fpasswd", "%2e%2e%2fx", "--template=%2E%2E/x", "-H%2Fetc%2Fpasswd", "%252Fetc%252Fpasswd", "%25CD%25/x", "%2E%2E%00"];
         let bare = ["$HOME", "--in=$AWS_CONFIG_FILE", "--dir=$HOME", "-d$HOME", "$HOME.bak", "$TMPDIR"];
         for (bare_on, coder_on) in [(false, false), (true, false), (false, true), (true, true)] {
             for word in always.iter().chain(&coder).chain(&bare) {
@@ -12208,6 +12208,7 @@ esac
                 if expected {
                     let said = refusal(&runner, tried.clone()).await;
                     assert!(said.contains(&format!("`{word}` names a path outside this run's own folder")), "{word}: {said}");
+                    assert_eq!(said.contains("is also read with those decoded"), coder.contains(word) && word.contains('%'), "{word}: {said}");
                 }
                 // The host's own run names its own paths, both switches on.
                 if bare_on && coder_on {

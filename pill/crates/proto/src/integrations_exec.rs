@@ -9835,7 +9835,7 @@ pub fn escapes(arg: &str) -> bool {
 /// word is read without the whitespace it ends with too, as a CLI that trims
 /// its words hands it on: `".. "` and `"-chdir=.. "` are `..` (`.. | .name`
 /// and `wait... ` are not). Under `block_coder_paths` each of those is read
-/// percent-decoded too ([`percent_decoded`]: `%2Fetc%2Fpasswd`, `%2E%2E/x`,
+/// percent-decoded too ([`any_opened_spelling`]: `%2Fetc%2Fpasswd`, `%2E%2E/x`,
 /// `--in=%2Fx`, `file%3A%2Fx`), and a `..` split by quotes or backslashes is
 /// one ([`dot_dot`]: `.\./x`, `movie='.'./x`). Linear in the word's length.
 ///
@@ -9861,37 +9861,62 @@ fn any_spelling(word: &str, escapes: impl Fn(&str) -> bool) -> bool {
 /// [`any_spelling`], and under `block_coder_paths` any way of the word
 /// percent-decoded too ([`percent_decoded`]): a program that opens its own
 /// schemes may decode a file's name before it opens it (Pandoc reads
-/// `%2Fetc%2Fpasswd` and `%2E%2E/x`).
+/// `%2Fetc%2Fpasswd` and `%2E%2E/x`). Decoded once, as a program does it, and
+/// until no escape is left: the second alone would read the variable in
+/// `%25CD%25\x` (`%CD%\x` decoded once) as an escape of its own.
 fn any_opened_spelling(word: &str, opts: EscapeOptions, escapes: impl Fn(&str) -> bool) -> bool {
-    any_spelling(word, |word| escapes(word) || (opts.block_coder_paths && percent_decoded(word).is_some_and(|decoded| any_spelling(&decoded, &escapes))))
+    let decoded = |word: &str, decoding: Decoding| percent_decoded(word, decoding).is_some_and(|decoded| any_spelling(&decoded, &escapes));
+    any_spelling(word, |word| escapes(word) || (opts.block_coder_paths && (decoded(word, Decoding::Once) || decoded(word, Decoding::Fully))))
 }
 
-/// `word` with its percent-escapes (`%2F`, either case) decoded until none is
-/// left, so `%252F` and `%2%46` are `/` too; `None` where it holds none. A `%`
-/// before anything but two hex digits stays as it is (`%Y/%m/%d`, `100%`,
-/// `50%/x`), and bytes that are no UTF-8 become U+FFFD.
+/// How far [`percent_decoded`] goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Decoding {
+    /// The escapes the word is written with: `%252F` is `%2F`.
+    Once,
+    /// What decoding leaves too, until no escape is left: `%252F` is `/`.
+    Fully,
+}
+
+/// `word` with its percent-escapes (`%2F`, either case) decoded, once or until
+/// none is left ([`Decoding`]: `%252F` and `%2%46` are then `/` too); `None`
+/// where it holds none. A `%` before anything but two hex digits stays as it is
+/// (`%Y/%m/%d`, `100%`, `50%/x`), and bytes that are no UTF-8 become U+FFFD.
 ///
 /// An escaped `-`, `=` or `@` is left encoded: a program splits its flags from
 /// their values before it decodes one, so none of them starts a flag or a
 /// value, and none is part of what makes a path the host's. FFmpeg's and
 /// ImageMagick's frame numbers are spelled the same (`%2d/x.png` is no `-/x.png`,
-/// `f%3d/x.png` no `f=/x.png`).
+/// `f%3d/x.png` no `f=/x.png`). `%0d` and `%1d` are control characters, which
+/// are decoded and passed over ([`without_leading_blanks`]), so the frame
+/// folders `%0d/x.png` and `%1d/x.png` read as `/x.png` and are refused: a cost
+/// taken, since `%d/x.png` and `./%1d/x.png` name the same files and pass.
 ///
-/// One pass: each decoded escape shortens what is kept by two bytes. Decoding
-/// on past the once a program does it (Pandoc) loses no separator, dot, `~` or
-/// `:` it would have read: only a `%` and hex digits are ever consumed.
-fn percent_decoded(word: &str) -> Option<String> {
+/// One pass over the word either way: each decoded escape shortens what is kept
+/// by two bytes. Decoding on past the once a program does it (Pandoc) loses no
+/// separator, dot, `~` or `:` it would have read, but may consume the `%` and
+/// hex digits of a variable's name (`%CD%`), so both are read
+/// ([`any_opened_spelling`]).
+fn percent_decoded(word: &str, decoding: Decoding) -> Option<String> {
+    if !word.as_bytes().contains(&b'%') {
+        return None;
+    }
     let hex = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
     let mut kept: Vec<u8> = Vec::with_capacity(word.len());
     let mut decoded = false;
+    // Where an escape may start: past what was decoded, when decoding once.
+    let mut from = 0;
     for &byte in word.as_bytes() {
         kept.push(byte);
-        // A decoded `%` or digit may end an escape of its own.
-        while let [.., b'%', high, low] = kept[..] {
+        // A decoded `%` or digit may be part of an escape of its own.
+        while let [.., b'%', high, low] = kept[from..] {
             let Some(byte) = hex(high).zip(hex(low)).map(|(high, low)| high << 4 | low).filter(|byte| !matches!(byte, b'-' | b'=' | b'@')) else { break };
             kept.truncate(kept.len() - 3);
             kept.push(byte);
             decoded = true;
+            if decoding == Decoding::Once {
+                from = kept.len();
+            }
         }
     }
     decoded.then(|| String::from_utf8_lossy(&kept).into_owned())
@@ -10004,7 +10029,7 @@ pub fn escapes_non_path_value(val: &str, opts: EscapeOptions) -> bool {
 /// either names such a path (`@fi\tle:/x`, `/\t/host/x`), and without the
 /// whitespace it ends with (`".. "`); a filter or a template over several
 /// lines names none either way. Under `block_coder_paths` it is read
-/// percent-decoded too ([`percent_decoded`]). Linear in its length.
+/// percent-decoded too ([`any_opened_spelling`]). Linear in its length.
 pub fn escapes_non_path_value_with(val: &str, opts: EscapeOptions, reading: NonPathReading) -> bool {
     if opts.allow_dev_stdin && val == DEV_STDIN {
         return false;
@@ -10332,8 +10357,9 @@ fn defaulted_expansions(arg: &str) -> Option<DefaultedExpansions> {
 
 /// Whether `bytes` start with `..` naming the parent: alone, before a
 /// separator or a `:` (`..:x`), or before a variable a program expands
-/// into a path (`..$HOME/x`, `..${HOME}`, `..%USERPROFILE%\x`). Never
-/// `...`, `..x` or `a..b`.
+/// into a path (`..$HOME/x`, `..${HOME}`, `..%USERPROFILE%\x`). A NUL ends it
+/// as the word's end does: no argument holds one, but a decoded `%2E%2E%00`
+/// does, and a C string stops there. Never `...`, `..x` or `a..b`.
 ///
 /// Under `block_coder_paths` the quotes and backslashes a program takes out of
 /// a value before it opens it are read past, between the dots and after them
@@ -10346,7 +10372,7 @@ fn defaulted_expansions(arg: &str) -> Option<DefaultedExpansions> {
 /// [`ends_a_filter_value`]). Reads its own two runs of them alone, so a word's
 /// places are read in linear time.
 fn dot_dot(bytes: &[u8], opts: EscapeOptions) -> bool {
-    let ends = |rest: &[u8]| matches!(rest.first(), None | Some(b'/' | b'\\' | b':')) || expands_to_path(rest, opts);
+    let ends = |rest: &[u8]| matches!(rest.first(), None | Some(b'/' | b'\\' | b':' | b'\0')) || expands_to_path(rest, opts);
     if let Some(rest) = bytes.strip_prefix(b"..") {
         if ends(rest) {
             return true;
@@ -10370,12 +10396,13 @@ fn past_quotes(bytes: &[u8]) -> &[u8] {
 }
 
 /// Whether a filter's value ends where `rest` starts, once the blanks and the
-/// quoting before its end are taken out: at the end of the word, or at the
-/// `:`, `,`, `;` or `[` FFmpeg's filtergraph ends an option, a filter, a chain
-/// or its options at. It unquotes twice and drops the blanks a value ends with
-/// each time, so `.. '` and `.. \ ,null` are `..`.
+/// quoting before its end are taken out: at the end of the word, at a decoded
+/// NUL, which ends it the same ([`dot_dot`]), or at the `:`, `,`, `;` or `[`
+/// FFmpeg's filtergraph ends an option, a filter, a chain or its options at.
+/// It unquotes twice and drops the blanks a value ends with each time, so
+/// `.. '` and `.. \ ,null` are `..`.
 fn ends_a_filter_value(rest: &[u8]) -> bool {
-    matches!(rest.iter().find(|byte| !(quoting(**byte) || byte.is_ascii_whitespace())), None | Some(b':' | b',' | b';' | b'['))
+    matches!(rest.iter().find(|byte| !(quoting(**byte) || byte.is_ascii_whitespace())), None | Some(b':' | b',' | b';' | b'[' | b'\0'))
 }
 
 /// Whether a program that unquotes a value itself (FFmpeg's `av_get_token`)
@@ -10553,8 +10580,10 @@ fn expands_to_path(bytes: &[u8], opts: EscapeOptions) -> bool {
 /// Review 2 N1). Plain paths (`../secret`, `--out=/etc/x`) get no such hint.
 /// A word over several lines is told it is read joined too, so text such as
 /// `Logfile:` with `/var/log/syslog` on the next line (`file:/var`) has its
-/// way through: a space after the `:`.
-pub fn escape_reason(word: &str) -> String {
+/// way through: a space after the `:`. One refused only for what it is
+/// percent-decoded (`opts` are the switches it was refused under) is told so,
+/// with its own: `./` before a name in the run's folder.
+pub fn escape_reason(word: &str, opts: EscapeOptions) -> String {
     let mut reason = format!("`{word}` names a path outside this run's own folder: a call from another machine or a sandbox never reaches the host's files");
     let flag = from_flag(word);
     if flag.starts_with('-') && !flag.starts_with("--") {
@@ -10562,6 +10591,9 @@ pub fn escape_reason(word: &str) -> String {
     }
     if word.contains(tab_or_break) {
         reason.push_str(". It holds a tab or a line break, and is also read with those dropped: a line ending in `file:` before one starting with `/` reads as `file:/`. A space after the `:` keeps them apart");
+    }
+    if opts.block_coder_paths && percent_decoded(word, Decoding::Once).is_some() && !any_spelling(word, |word| word_escapes(word, opts)) {
+        reason.push_str(". It holds a percent-escape, and is also read with those decoded (`%2F` is `/`). Put `./` before a name in this run's own folder (`./%1d/x.png`)");
     }
     reason
 }
@@ -14817,10 +14849,10 @@ mod tests {
     fn a_padded_short_flag_keeps_its_attached_value_hint() {
         const HINT: &str = "pass a flag's value as its own word";
         for word in std::iter::once("-Rowner/repo".to_owned()).chain(padded("-Rowner/repo")) {
-            assert!(escapes(&word) && escape_reason(&word).contains(HINT), "{word:?}");
+            assert!(escapes(&word) && escape_reason(&word, EscapeOptions::default()).contains(HINT), "{word:?}");
         }
         for word in ["../secret", " /etc/passwd", "--out=/etc/x", " --out=/etc/x", " - see a/../x"] {
-            assert!(escapes(word) && !escape_reason(word).contains(HINT), "{word:?}");
+            assert!(escapes(word) && !escape_reason(word, EscapeOptions::default()).contains(HINT), "{word:?}");
         }
     }
 
@@ -16164,10 +16196,10 @@ mod tests {
         const HINT: &str = "is also read with those dropped";
         for (refused, passes) in [("Logfile:\n/var/log/syslog", "Logfile: \n/var/log/syslog"), ("profile:\r\n/app/settings", "profile: \r\n/app/settings"), ("Makefile:\t/x", "Makefile: \t/x")] {
             assert!(escapes(refused) && !escapes(passes), "{refused:?}");
-            assert!(escape_reason(refused).contains(HINT), "{refused:?}");
+            assert!(escape_reason(refused, EscapeOptions::default()).contains(HINT), "{refused:?}");
         }
         for plain in ["../secret", "/etc/passwd", "-Rowner/repo", " /x", "\u{1}/x"] {
-            assert!(!escape_reason(plain).contains(HINT), "{plain:?}");
+            assert!(!escape_reason(plain, EscapeOptions::default()).contains(HINT), "{plain:?}");
         }
     }
 
@@ -16516,6 +16548,26 @@ mod tests {
             "\t%2Fetc",
             "%FF/%2E%2E/x",
             "caf%C3%A9/%2E%2E/%2E%2E/x",
+            // A variable that only decoding once leaves whole: `%CD`, `%DA`
+            // and `%CA` are escapes too.
+            "%25CD%25\\x",
+            "%25CD%25/x",
+            "%25DATE%25/x",
+            "..%25CAFE%25/x",
+            "--in=%25CD%25/x",
+            // A NUL ends a C string.
+            "%2E%2E%00",
+            "sub/%2E%2E%00",
+            "%2E%2E%00.md",
+            "--in=%2E%2E%00",
+            // Past the quoting and the blanks a filtergraph drops, too.
+            "..%20%00",
+            ".\\.%00",
+            "'..'%00",
+            // The cost: a frame number that is also a control character.
+            "%0d/x.png",
+            "%1d/x.png",
+            "--out=%1d/x.png",
         ] {
             for o in every_option() {
                 assert_eq!(escapes_with(word, o), o.block_coder_paths, "{word:?}: {o:?}");
@@ -16527,9 +16579,17 @@ mod tests {
                 }
             }
         }
+        // After a word's `=`, which a `non_path_flags` value is never split at.
+        for o in every_option() {
+            assert_eq!(escapes_with("fontsdir=.'.'%00", o), o.block_coder_paths, "{o:?}");
+        }
         // Drive-relative as written, so a Windows host's whatever else is on.
         for o in every_option() {
             assert_eq!(escapes_with("C:%5CWindows", o), o.block_coder_paths || o.block_drive_relative, "{o:?}");
+        }
+        // A bare variable once decoded, so a Windows host's under the switch.
+        for o in every_option() {
+            assert_eq!(escapes_with("%25CD%25", o), o.block_coder_paths && o.block_drive_relative, "{o:?}");
         }
         // Was refused already, and still is under every switch.
         for word in ["file:%2Fetc%2Fpasswd", "%USERPROFILE%/%41", "/etc%2Fpasswd", "-A%2E%2E/sec.txt"] {
@@ -16591,6 +16651,15 @@ mod tests {
             "frame_%04d.png",
             "frame%2d/x.png",
             "frame%3d/x.png",
+            // `%0d` and `%1d` are control characters, refused at a path's start
+            // alone.
+            "%0d.png",
+            "%1d.png",
+            "./%0d/x.png",
+            "./%1d/x.png",
+            "--out=./%1d/x.png",
+            "frame%1d/x.png",
+            "out/%1d/x.png",
             "out/%3d/x.png",
             "--out=f%3d/x.png",
             // ImageMagick, MediaInfo, hledger.
@@ -16622,6 +16691,10 @@ mod tests {
             "%2D/b",
             "%FF%FE",
             "%C0%AFetc",
+            "%25CD%25x/y",
+            "a%00b",
+            "%2E%2E%2E%00",
+            "SELECT account WHERE narration ~ '..'%00",
         ] {
             for o in every_option() {
                 assert!(!escapes_with(ok, o), "{ok:?}: {o:?}");
@@ -16631,26 +16704,52 @@ mod tests {
     }
 
     #[test]
-    fn percent_escapes_are_decoded_until_none_is_left() {
-        for (word, decoded) in [
-            ("%2Fetc", Some("/etc")),
-            ("%2fetc", Some("/etc")),
-            ("%252Fetc", Some("/etc")),
-            ("%2%46etc", Some("/etc")),
-            ("%%32Fetc", Some("/etc")),
-            ("é%C3%A9", Some("éé")),
-            ("a%FFb", Some("a\u{FFFD}b")),
-            ("%2D%3D%40%2F", Some("%2D%3D%40/")),
-            ("%252D", Some("%2D")),
-            ("%2D%3D%40", None),
-            ("%Y/%m/%d", None),
-            ("%é2F", None),
-            ("%2", None),
-            ("%", None),
-            ("", None),
+    fn percent_escapes_are_decoded_once_and_until_none_is_left() {
+        for (word, once, fully) in [
+            ("%2Fetc", Some("/etc"), Some("/etc")),
+            ("%2fetc", Some("/etc"), Some("/etc")),
+            ("%252Fetc", Some("%2Fetc"), Some("/etc")),
+            ("%25252Fetc", Some("%252Fetc"), Some("/etc")),
+            ("%2%46etc", Some("%2Fetc"), Some("/etc")),
+            ("%%32Fetc", Some("%2Fetc"), Some("/etc")),
+            ("%25%32Fetc", Some("%2Fetc"), Some("/etc")),
+            ("%25CD%25/x", Some("%CD%/x"), Some("\u{FFFD}%/x")),
+            ("é%C3%A9", Some("éé"), Some("éé")),
+            ("a%FFb", Some("a\u{FFFD}b"), Some("a\u{FFFD}b")),
+            ("%2D%3D%40%2F", Some("%2D%3D%40/"), Some("%2D%3D%40/")),
+            ("%252D", Some("%2D"), Some("%2D")),
+            ("%2D%3D%40", None, None),
+            ("%Y/%m/%d", None, None),
+            ("%é2F", None, None),
+            ("%2", None, None),
+            ("%", None, None),
+            ("/etc/passwd", None, None),
+            ("", None, None),
         ] {
-            assert_eq!(percent_decoded(word).as_deref(), decoded, "{word:?}");
+            assert_eq!(percent_decoded(word, Decoding::Once).as_deref(), once, "{word:?}");
+            assert_eq!(percent_decoded(word, Decoding::Fully).as_deref(), fully, "{word:?}");
         }
+    }
+
+    /// `itm_01MB6DB3QA8EBVNFX3RNSP30G4`: a word refused only for what it is
+    /// percent-decoded is told so, and the way through it is told of works; one
+    /// refused as it is written is not, whatever escapes it holds.
+    #[test]
+    fn a_refusal_for_what_a_word_decodes_to_says_it_is_read_decoded() {
+        const HINT: &str = "is also read with those decoded";
+        let coder = opts(false, true, false);
+        for (refused, passes) in [("%1d/x.png", "./%1d/x.png"), ("%0d/x.png", "./%0d/x.png"), ("--out=%1d/x.png", "--out=./%1d/x.png"), ("%2Fnotes.md", "./%2Fnotes.md")] {
+            assert!(escapes_with(refused, coder) && !escapes_with(passes, coder), "{refused:?}");
+            assert!(escape_reason(refused, coder).contains(HINT), "{refused:?}");
+        }
+        for refused in ["%2E%2E/x", "--css=%2E%2E/x", "file%3A%2Fx", "%252Fetc", "%25CD%25/x"] {
+            assert!(escapes_with(refused, coder) && escape_reason(refused, coder).contains(HINT), "{refused:?}");
+        }
+        for written in ["../secret", "/etc/passwd", "/etc/a%20b", "--out=/etc/a%2Fb", "text:/etc/a%20b", "../%2E%2E/x", "%USERPROFILE%/%41"] {
+            assert!(escapes_with(written, coder) && !escape_reason(written, coder).contains(HINT), "{written:?}");
+        }
+        // Read decoded only where the manifest blocks coder paths.
+        assert!(!escape_reason("$HOME%2Fx", opts(true, false, true)).contains(HINT));
     }
 
     /// A word full of percent-escapes, nested ones too, is decoded and read

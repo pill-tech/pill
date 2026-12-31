@@ -186,8 +186,8 @@ pub(crate) fn proxied_path_check_for_os(run: &IntegrationRunSpec, host_os: Optio
     match proxied_escaping_word_with(&run.argv, opts, &run.non_path_flags, &run.non_path_positionals) {
         // A build is read where it is by AppDrop's own tools, never named
         // to a run held in its own folder.
-        Some(word) if run.integration_id == appdrop::INTEGRATION => Err(format!("{} AppDrop builds are published with `{}` (it reads the build where this thread runs, cloud sandboxes too, and keeps the link's key), and crash reports read with `{}`", escape_reason(word), appdrop::PUBLISH_TOOL, appdrop::CRASHES_TOOL)),
-        Some(word) => Err(escape_reason(word)),
+        Some(word) if run.integration_id == appdrop::INTEGRATION => Err(format!("{} AppDrop builds are published with `{}` (it reads the build where this thread runs, cloud sandboxes too, and keeps the link's key), and crash reports read with `{}`", escape_reason(word, opts), appdrop::PUBLISH_TOOL, appdrop::CRASHES_TOOL)),
+        Some(word) => Err(escape_reason(word, opts)),
         // Where the program expands its arguments, a word naming a
         // variable the run sets empty (`#44663`: `.$FOO_PAGER./etc/passwd`
         // is `../etc/passwd` once expanded), as far as the plan says; the

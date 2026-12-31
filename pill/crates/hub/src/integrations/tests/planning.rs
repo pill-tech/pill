@@ -2112,12 +2112,13 @@ fn a_proxied_coder_path_drive_relative_path_or_bare_variable_is_refused_before_t
     let refused = |run: &IntegrationRunSpec, word: &str| match proxied_path_check(run) {
         Err(said) => {
             assert!(said.contains(&format!("`{word}` names a path outside this run's own folder")), "{word}: {said}");
+            assert_eq!(said.contains("is also read with those decoded"), run.block_coder_paths && word.contains("%2"), "{word}: {said}");
             true
         }
         Ok(()) => false,
     };
     let always = ["..:/host", "--in=..:x", "${TMPDIR}x", "${HOME}.bak", "${UNSET:-/etc/passwd}", "%USERPROFILE%\\x", "%HOMEDRIVE%\\x", "..$HOME/x", "./..${HOME}", "custom://..%USERPROFILE%\\x", "C:\\Windows"];
-    let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "ephemeral:text:/etc/passwd", "%2Fetc%2Fpasswd", "%2e%2e%2fx", "--template=%2E%2E/x", "-H%2Fetc%2Fpasswd", "%252Fetc%252Fpasswd"];
+    let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "ephemeral:text:/etc/passwd", "%2Fetc%2Fpasswd", "%2e%2e%2fx", "--template=%2E%2E/x", "-H%2Fetc%2Fpasswd", "%252Fetc%252Fpasswd", "%25CD%25/x", "%2E%2E%00"];
     let searches = ["path:/src", "resource_name:/api/users", "transaction:/api/0/projects/"];
     let posix = ["C:x", "X:100-200", "--region=X:100-200", "--a=b:c", "-c:V:0", "R:out.raw", "-oc:.env"];
     let bare = ["$HOME", "--in=$AWS_CONFIG_FILE", "--dir=$HOME", "-d$HOME", "$HOME.bak", "$TMPDIR"];
