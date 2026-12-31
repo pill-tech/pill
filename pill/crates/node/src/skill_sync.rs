@@ -143,8 +143,9 @@ pub const PACKED_SPARED: u64 = 32 * 1024;
 /// [`SKILL_BLOB_PIECE_MOST`]: nothing says that a piece is on its way before
 /// all of it is here, so on a line slowed by others a large one looks lost.
 pub const PACKED_PIECE: u64 = 256 * 1024;
-/// How many pieces of one archive are asked for at once.
-const PACKED_PIECES_AT_ONCE: usize = 4;
+/// How many pieces of one archive are asked for at once: 2 MiB, so that a
+/// large one takes few round trips to a hub far away.
+const PACKED_PIECES_AT_ONCE: usize = 8;
 /// The most bytes [`BLOBS`] keeps: past them, the files used longest ago
 /// go first.
 pub const BLOBS_MAX_BYTES: u64 = 512 * 1024 * 1024;
