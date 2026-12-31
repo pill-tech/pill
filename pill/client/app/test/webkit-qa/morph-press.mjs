@@ -1,7 +1,7 @@
 // A real press while a file is carried between the Side Panel, Expanded and Compare (shell/morph.ts, shell/morphPress.ts)
 // in Safari's engine, which draws the desktop app (WKWebView under Tauri) and the iPhone and iPad apps (Capacitor):
-// Desktop with a mouse, an iPad on its side and upright and a phone with a finger's tap. The Chrome suite
-// (n9e-polish-browser.test.mjs) says more of it; this says the same presses are not lost here.
+// Desktop with a mouse; a large iPad on its side, an iPad on its side and upright and a phone with a finger's tap. The
+// Chrome suite (n9e-polish-browser.test.mjs) says more of it; this says the same presses are not lost here.
 //
 //   CHROME=… PLAYWRIGHT_DIR=<folder with node_modules/playwright> node test/webkit-qa/morph-press.mjs [--engine webkit|chromium]
 //
@@ -46,16 +46,18 @@ const pw = createRequire(join(resolve(process.env.PLAYWRIGHT_DIR || "/tmp/pw-web
 const browser = await pw[ENGINE].launch(ENGINE === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME, args: ["--no-sandbox"] } : {});
 console.log(`NOTE engine ${ENGINE} ${browser.version()}`);
 
-/** What each press of the browser's own came down on, heard before the app hears it. */
-const HEARD = `window.__came = []; window.addEventListener('pointerdown', (e) => e.isTrusted && window.__came.push({ held: e.target === document.documentElement, during: document.documentElement.dataset.morph ?? null }), true);`;
+/** `__pill`, which a shipped build leaves out, with motion, which a test is otherwise without; and what each press of the browser's own came down on, heard before the app hears it. */
+const HEARD = `globalThis.__PILL_TEST__ = true; globalThis.__PILL_MOTION__ = true; window.__came = []; window.addEventListener('pointerdown', (e) => e.isTrusted && window.__came.push({ held: e.target === document.documentElement, during: document.documentElement.dataset.morph ?? null }), true);`;
 /** Long enough that a machine with no GPU still presses during it. */
 const SLOW = `(() => { const s = document.createElement('style'); s.textContent = 'html[data-morph]::view-transition-group(*),html[data-morph]::view-transition-old(*),html[data-morph]::view-transition-new(*){animation-duration:6s !important}'; document.head.append(s); return true; })()`;
 const POSTER = `[...document.querySelectorAll('[data-deliverable]')].find((c) => c.querySelector('img'))`;
 const CLOSE = `document.querySelector('section.dlv .dlv-bar .dlv-close')`;
-const VIEW = `document.querySelector('section.dlv .dlv-canvas[data-side=main] .dla-viewport')`;
+// Never the small one in the thread's own card.
+const VIEW = `document.querySelector('section.dlv:not([data-placement=inline]) .dlv-canvas[data-side=main] .dla-viewport')`;
 const button = (re) => `[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? b.title ?? ''))`;
 const placed = (p) => `!!document.querySelector('section.dlv[data-placement=${p}] .dla-stage:not([data-wait])')`;
-const VIEWS = [["desktop", 1440, 900, false, "panel"], ["iPad on its side", 1194, 834, true, "panel"], ["iPad upright", 834, 1194, true, "fullpage"], ["phone", 390, 844, true, "mobile"]];
+// Where a file first opens: beside the thread where it has 900px, which of the iPads the largest on its side has.
+const VIEWS = [["desktop", 1440, 900, false, "panel"], ["large iPad on its side", 1366, 1024, true, "panel"], ["iPad on its side", 1194, 834, true, "fullpage"], ["iPad upright", 834, 1194, true, "fullpage"], ["phone", 390, 844, true, "mobile"]];
 
 try {
   for (const [name, width, height, touch, first] of VIEWS) {

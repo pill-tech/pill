@@ -251,15 +251,17 @@ const HEARD = `window.__came = []; window.addEventListener('pointerdown', (e) =>
 /** Long enough that a slow machine's press is still during it: only how long it is differs from a person's. */
 const SLOW = `(() => { const s = document.createElement('style'); s.textContent = 'html[data-morph]::view-transition-group(*),html[data-morph]::view-transition-old(*),html[data-morph]::view-transition-new(*){animation-duration:6s !important}'; document.head.append(s); return true; })()`;
 
-test("a real press while a file is carried ends the move and is what was pressed", { timeout: 300_000 }, async (t) => {
-  for (const [how, width, height, finger] of [["a mouse", 1440, 900, false], ["a finger on an iPad on its side", 1194, 834, true]]) {
+test("a real press while a file is carried ends the move and is what was pressed", { timeout: 480_000 }, async (t) => {
+  // Beside the thread where it has 900px, which of the iPads the largest on its side has; on the others a file opens Expanded.
+  for (const [how, width, height, finger, beside] of [["a mouse", 1440, 900, false, true], ["a finger on a large iPad on its side", 1366, 1024, true, true], ["a finger on an iPad on its side", 1194, 834, true, false], ["a finger on an iPad upright", 834, 1194, true, false]]) {
     await t.test(how, async (t) => {
       const app = await opened(t, { width, height, finger, also: HEARD });
       try {
         await thread(app);
         await app.run(SLOW);
         const CLOSE = `document.querySelector('section.dlv .dlv-bar .dlv-close')`;
-        const VIEW = `document.querySelector('section.dlv .dlv-canvas[data-side=main] .dla-viewport')`;
+        // Never the small one in the thread's own card.
+        const VIEW = `document.querySelector('section.dlv:not([data-placement=inline]) .dlv-canvas[data-side=main] .dla-viewport')`;
         const button = (re) => `[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? b.title ?? ''))`;
         const placed = (p) => `!!document.querySelector('section.dlv[data-placement=${p}] .dla-stage:not([data-wait])')`;
         const middle = (sel) => app.run(`(() => { const r = ${sel}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
@@ -286,6 +288,24 @@ test("a real press while a file is carried ends the move and is what was pressed
           await sleep(500);
         };
         const gone = `!document.querySelector('section.dlv[data-placement=fullpage]')`;
+
+        if (!beside) {
+          // To Compare and back, and away, each pressed before the last has landed.
+          await app.run(`${POSTER}.querySelector('img').click()`);
+          await app.until(placed("fullpage"), 20_000);
+          await over();
+          await sleep(500);
+          await pressed(button(/^Compare/));
+          await during("fullpage-compare");
+          await pressed(button(/^Compare/));
+          await app.until(placed("fullpage"), 3000);
+          assert.deepEqual(await came(), { held: true, during: "fullpage-compare" });
+          await during("compare-fullpage");
+          await pressed(CLOSE);
+          await app.until(gone, 3000);
+          assert.deepEqual(await came(), { held: true, during: "compare-fullpage" });
+          return await over();
+        }
 
         // Expanded, and Back at once: three times over, as it was lost three times of three.
         for (let i = 0; i < 3; i++) {
