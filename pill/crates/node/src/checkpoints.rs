@@ -576,8 +576,10 @@ impl Repo {
         if !gone.is_empty() {
             self.run(&["update-index", "--force-remove", "-z", "--stdin"], &env, Some(&gone), deadline).await?;
         }
-        // Every tracked file as it is now, deletions too.
-        self.run(&["add", "-u", "--", "."], &env, None, deadline).await?;
+        // Every tracked file as it is now, deletions too. No path is named
+        // (all of them, then): newer gits fail on one that matches nothing
+        // tracked, `.` too, where no file is or each was left out above.
+        self.run(&["add", "-u"], &env, None, deadline).await?;
         // Every untracked file `.gitignore` lets in, the large left out.
         let others = self.run_bytes(&["ls-files", "-z", "--others", "--exclude-standard", "--", "."], &env, None, deadline).await?;
         let by_filter = self.filtered(&others, &env, deadline).await?;
@@ -2979,6 +2981,33 @@ mod tests {
         assert_eq!(refused, RestoreError::Unsafe(vec!["art.psd".to_owned()]));
         assert_eq!(read(&dir.0, "art.psd").as_deref(), Some("the art, changed\n"));
         assert_eq!(read(&dir.0, "a.txt").as_deref(), Some("changed\n"), "nothing is put back");
+    }
+
+    /// A checkout with nothing tracked (just made, or its last file no
+    /// longer tracked) has checkpoints too, and is put back from them.
+    #[tokio::test]
+    async fn a_checkout_with_nothing_tracked_is_kept_and_put_back() {
+        if !has_git() {
+            return;
+        }
+        for committed in [false, true] {
+            let dir = Dir::new("untracked");
+            git_in(&dir.0, &["init", "-q", "-b", "work"]);
+            write(&dir.0, "a.txt", "one\n");
+            if committed {
+                git_in(&dir.0, &["add", "a.txt"]);
+                git_in(&dir.0, &["commit", "-q", "-m", "first"]);
+                git_in(&dir.0, &["rm", "-q", "--cached", "a.txt"]);
+            }
+            assert_eq!(git_in(&dir.0, &["ls-files"]), "", "the premise: nothing is tracked");
+            done(take(&dir.0, "thr_bare", 1, Phase::Pre, None).await);
+            write(&dir.0, "a.txt", "changed\n");
+            done(take(&dir.0, "thr_bare", 1, Phase::Post, Some(5)).await);
+            let restored = restore(&dir.0, "thr_bare", 1, false).await.unwrap();
+            assert_eq!(restored.restored, ["a.txt"], "committed: {committed}");
+            assert_eq!(read(&dir.0, "a.txt").as_deref(), Some("one\n"));
+            assert_eq!(git_in(&dir.0, &["ls-files"]), "", "still nothing is tracked");
+        }
     }
 
     /// [`repo`], its own config naming a filter that turns text into other
