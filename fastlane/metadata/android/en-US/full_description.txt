@@ -4,7 +4,7 @@ There is no AI model in this app, and Pill does not sell one. You bring the CLI 
 
 What you can do:
 
-* Read and steer your agents' parallel threads, open the multi-pane Terminal, and start new threads
+* Read and steer your agents' parallel threads, open the Terminal, and start new threads
 * Approve, decline or reply to Asks and read Notices in one Inbox
 * Open Deliverables (documents, spreadsheets, slides, PDFs, images and code) and project Wiki docs
 * Share text, links, photos, PDFs and audio into a project draft from other apps

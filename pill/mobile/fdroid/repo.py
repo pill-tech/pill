@@ -97,7 +97,8 @@ def store_text(path):
 
 
 def locales(fastlane):
-    """Every language's folder. As fdroidserver passes over one whose name it does not know, that is refused here."""
+    """Every language's folder. `fdroid update` takes any name that starts with two small letters, and would publish zh_CN
+    as that. So one not named as `fdroid lint` knows a language is refused here."""
     found = sorted(p for p in fastlane.iterdir() if p.is_dir() and not p.name.startswith("."))
     if DEFAULT_LOCALE not in [p.name for p in found]:
         raise Refused(f"--fastlane-dir must be the folder that holds {DEFAULT_LOCALE} and the other languages: {fastlane}")

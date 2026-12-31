@@ -1892,21 +1892,32 @@ test("the check script says why apt gave no JDK, and takes only the exact Corret
 /** The store texts and pictures, a folder for each language, from pill/mobile. */
 const STORE_TEXTS = "../../fastlane/metadata/android";
 
+/** Every language's folder in `dir`, as `locales` in repo.py finds them: no file (a Mac's .DS_Store), nothing hidden. */
+const storeLocales = (dir) => readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort();
+
+/** A store text as it is in its file. Bytes that are not UTF-8 throw. */
+const storeText = (file) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
+
+/**
+ * A store text without its last line break, refused if it is over `limit`: in characters as Python counts them, and
+ * without that line break, as fdroidserver cuts what is past the limit and so keeps a text of just that many whole.
+ */
+const storeTextWithin = (file, limit) => {
+  const all = storeText(file);
+  const length = [...all.replace(/\n$/, "")].length;
+  assert.ok(all.trim() && length <= limit, `${file}: ${length} characters, of ${limit}`);
+  assert.doesNotMatch(all, /^\s|[^\S\n]$|\n\n$|\uFEFF|\uFFFD/, `${file}: a space around it, or a character lost`);
+  return all.trim();
+};
+
 test("F-Droid's texts are where it reads them, in every language, within its limits, under the plain name Pill", () => {
   // `fdroid update` looks under fastlane/ at the repository's root, never in pill/mobile.
-  const locales = readdirSync(join(MOBILE, STORE_TEXTS));
+  const locales = storeLocales(join(MOBILE, STORE_TEXTS));
   for (const locale of ["en-US", "zh-CN", "zh-TW"]) assert.ok(locales.includes(locale), locale);
   for (const locale of locales) {
-    assert.match(locale, /^[a-z]{2,3}(-([A-Z][A-Za-z]+|\d+|[a-z]+))*$/, "named as fdroidserver knows a language");
-    // The whole file, line break and all, in characters as Python counts them. Bytes that are not UTF-8 throw.
-    const text = (name) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(join(MOBILE, STORE_TEXTS, locale, name)));
-    const within = (name, limit) => {
-      const all = text(name);
-      assert.ok(all.trim() && [...all].length <= limit, `${locale}/${name}: ${[...all].length} characters, of ${limit}`);
-      assert.doesNotMatch(all, /^\s|[^\S\n]$|\n\n$|\uFEFF|\uFFFD/, `${locale}/${name}: a space around it, or a character lost`);
-      return all.trim();
-    };
-    assert.equal(text("title.txt"), "Pill\n", locale);
+    assert.match(locale, /^[a-z]{2,3}(-([A-Z][A-Za-z]+|\d+|[a-z]+))*$/, "named as `fdroid lint` knows a language");
+    const within = (name, limit) => storeTextWithin(join(MOBILE, STORE_TEXTS, locale, name), limit);
+    assert.equal(storeText(join(MOBILE, STORE_TEXTS, locale, "title.txt")), "Pill\n", locale);
     const short = within("short_description.txt", 80);
     assert.doesNotMatch(short, /\n|[.!?]$|[a-z0-9][.!?] |open source|free software|android/i, `${locale}: what \`fdroid lint\` refuses`);
     const full = within("full_description.txt", 4000);
@@ -1918,6 +1929,33 @@ test("F-Droid's texts are where it reads them, in every language, within its lim
       within(`changelogs/${f}`, 500);
     }
   }
+});
+
+test("a store text may have as many characters as its limit, and only folders are taken for languages", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pill-store-texts-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "text.txt");
+  const within = (text, limit) => {
+    writeFileSync(file, text);
+    return storeTextWithin(file, limit);
+  };
+  for (const limit of [80, 500, 4000]) {
+    // One character each, of one, three and four bytes.
+    for (const c of ["a", "智", "🤖"]) {
+      const full = c.repeat(limit);
+      assert.equal(within(`${full}\n`, limit), full);
+      assert.equal(within(full, limit), full);
+      assert.throws(() => within(`${full}${c}\n`, limit), new RegExp(`${limit + 1} characters, of ${limit}`));
+      assert.throws(() => within(`${full}${c}`, limit), new RegExp(`${limit + 1} characters, of ${limit}`));
+    }
+    // The last line break alone is left out of the count.
+    assert.throws(() => within(`${"a".repeat(limit)}\n\n`, limit), new RegExp(`${limit + 1} characters, of ${limit}`));
+  }
+  assert.throws(() => within("\n", 80), /0 characters, of 80/);
+
+  for (const dir of ["zh-CN", "en-US", ".cache"]) mkdirSync(join(root, "store", dir), { recursive: true });
+  for (const name of [".DS_Store", "README.md"]) writeFileSync(join(root, "store", name), "");
+  assert.deepEqual(storeLocales(join(root, "store")), ["en-US", "zh-CN"]);
 });
 
 test("the draft F-Droid recipe builds the foss flavor, at the version its tag stands for", () => {
@@ -2180,7 +2218,7 @@ test("the F-Droid repository is built whole by a dry run, which uploads nothing"
   const metadata = JSON.parse(readFileSync(join(b.out, "repo/index-v2.json"), "utf8")).packages["dev.pill.app"].metadata;
   assert.match(metadata.icon["en-US"].name, /^\/dev\.pill\.app\/en-US\/icon_/, "the app is listed with its icon");
   delete metadata.icon;
-  const locales = readdirSync(join(MOBILE, STORE_TEXTS));
+  const locales = storeLocales(join(MOBILE, STORE_TEXTS));
   for (const [field, file] of [["name", "title.txt"], ["summary", "short_description.txt"], ["description", "full_description.txt"]]) {
     assert.deepEqual(metadata[field], Object.fromEntries(locales.map((l) => [l, read(`${STORE_TEXTS}/${l}/${file}`)])), `the ${field} in every language`);
     delete metadata[field];
@@ -2296,7 +2334,7 @@ test("every language's store texts are laid out for F-Droid, with the icon and t
     return { status: r.status, said: r.stdout + r.stderr, app, laid: laid.sort() };
   };
 
-  const plain = prepare({ "README.md": "no language", ".cache/x": "" });
+  const plain = prepare({ "README.md": "no language", ".DS_Store": "", ".cache/x": "" });
   assert.deepEqual([plain.status, plain.said], [0, ""]);
   // The others get no icon or changelog of their own: F-Droid falls back on en-US.
   assert.deepEqual(plain.laid, [...Object.keys(store), "en-US/images/icon.png"].sort());
