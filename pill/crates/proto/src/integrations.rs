@@ -1389,6 +1389,17 @@ pub struct IntegrationProfileSecretSet {
     /// The name of a secret the hub keeps; left out, the member is asked.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "String::is_empty")]
     pub secret_ref: String,
+    /// The machine the profile was kept on when a thread asked (set by the
+    /// hub, [`crate::hub_filled`], never by a caller): a profile moved off
+    /// that machine since is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    /// True when a thread asked for a hosted server's API-key profile, kept
+    /// at the hub (set by the hub, [`crate::hub_filled`], never by a caller):
+    /// it never falls through to a machine if the profile's way in changed
+    /// since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hub_keyed: bool,
 }
 
 /// `integration.profile_secret_clear`, as a thread asks for it: a
@@ -1401,6 +1412,17 @@ pub struct IntegrationProfileSecretClear {
     /// The secrets' names in the manifest; none: every one.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
+    /// The machine the profile was kept on when a thread asked (set by the
+    /// hub, [`crate::hub_filled`], never by a caller): a profile moved off
+    /// that machine since is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    /// True when a thread asked for a hosted server's API-key profile, kept
+    /// at the hub (set by the hub, [`crate::hub_filled`], never by a caller):
+    /// it never falls through to a machine if the profile's way in changed
+    /// since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hub_keyed: bool,
 }
 
 /// `integration.plugin_add`, as a thread asks for it: one of the owner's

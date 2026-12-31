@@ -2119,7 +2119,7 @@ fn a_threads_secret_for_a_profile_is_asked_of_the_member_never_given() {
     let mut w = World::new();
     connect(&mut w, "github", None);
     let home = w.thread(None, "Set GitHub up");
-    let set = Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: "work".into(), field: "GITHUB_TOKEN".into(), secret_ref: String::new() });
+    let set = Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: "work".into(), field: "GITHUB_TOKEN".into(), secret_ref: String::new(), node_id: None, hub_keyed: false });
     let applied = w.ok(Actor::Thread { thread: home.clone() }, set);
     let Output::Raised { ask } = &applied.output else { panic!("asked, not applied: {:?}", applied.output) };
     let ask: Ask = get(&w, ask.id.as_str()).unwrap();
@@ -2137,6 +2137,142 @@ fn a_threads_secret_for_a_profile_is_asked_of_the_member_never_given() {
     match change {
         Some(Command::IntegrationProfileSecretSet(asked)) => assert_eq!(asked.secret_ref, named, "staged under the part's own name"),
         other => panic!("{other:?}"),
+    }
+}
+
+/// `itm_01MB5DMP6QKEBAWEADZ7Q3FWJ0`: a step the hub pinned to a profile by its
+/// id is asked by the name its owner knows it by, never by an id or the
+/// hub's own mark of where its key is, and kept in the ask as pinned.
+#[test]
+fn a_pinned_profiles_step_is_asked_by_its_name() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    connect(&mut w, "github", Some(&studio));
+    let work = profile(&mut w, "github", "Work", None, CapabilityTier::Standard);
+    let home = w.thread(None, "Set GitHub up");
+    let set = |node_id: Option<NodeId>, hub_keyed| Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: work.to_string(), field: "GITHUB_TOKEN".into(), secret_ref: String::new(), node_id, hub_keyed });
+    let steps = [
+        set(Some(studio.clone()), false),
+        set(None, true),
+        Command::IntegrationProfileSecretClear(IntegrationProfileSecretClear { integration_id: "github".into(), profile_id: work.to_string(), keys: vec!["GITHUB_TOKEN".into()], node_id: Some(studio.clone()), hub_keyed: false }),
+        Command::IntegrationProfileSecretClear(IntegrationProfileSecretClear { integration_id: "github".into(), profile_id: work.to_string(), keys: Vec::new(), node_id: None, hub_keyed: true }),
+        Command::IntegrationInstall(IntegrationInstall { integration_id: "github".into(), node_id: studio.clone(), profile_id: Some(work.to_string()) }),
+    ];
+    for step in steps {
+        let applied = w.ok(World::agent(&home), step.clone());
+        let Output::Raised { ask } = &applied.output else { panic!("{step:?}: asked, not applied: {:?}", applied.output) };
+        let ask: Ask = get(&w, ask.id.as_str()).unwrap();
+        for part in &ask.parts {
+            match &part.spec {
+                PartSpec::Secret { what, .. } => assert_eq!(what, "GITHUB_TOKEN for the github profile work"),
+                PartSpec::Change { of: Some(ChangeOf::Setting { command }), after, .. } => {
+                    let shown = format!("{after} {}", serde_json::to_string(&part.blocks).unwrap());
+                    assert!(after.contains("Profile id: work"), "{step:?}: {after}");
+                    assert!(!shown.contains(work.as_str()) && !shown.to_lowercase().contains("hub keyed"), "{step:?}: {shown}");
+                    // The machine it is pinned to by its name, where it is to one.
+                    let on = match &step {
+                        Command::IntegrationProfileSecretSet(a) => a.node_id.is_some(),
+                        Command::IntegrationProfileSecretClear(a) => a.node_id.is_some(),
+                        _ => true,
+                    };
+                    assert_eq!(after.contains("Machine: Studio"), on, "{step:?}: {after}");
+                    assert!(!shown.to_lowercase().contains("node id") && !shown.contains(studio.as_str()), "{step:?}: {shown}");
+                    let kept = match (command.as_ref(), &step) {
+                        (Command::IntegrationProfileSecretSet(kept), Command::IntegrationProfileSecretSet(sent)) => (&kept.profile_id, &kept.node_id, kept.hub_keyed) == (&sent.profile_id, &sent.node_id, sent.hub_keyed),
+                        (kept, sent) => kept == sent,
+                    };
+                    assert!(kept, "kept as pinned: {command:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
+
+/// The machine a profile's secrets step was pinned to, sealed from the
+/// thread that asked: refused as one that is not there, neither done nor
+/// asked, and so on the member's yes to one asked before it was.
+#[test]
+fn a_pinned_secrets_step_is_held_to_a_machine_its_thread_is_told_of() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    connect(&mut w, "github", Some(&studio));
+    let work = profile(&mut w, "github", "Work", None, CapabilityTier::Standard);
+    let home = w.thread(None, "Set GitHub up");
+    let steps = || {
+        [
+            Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: work.to_string(), field: "GITHUB_TOKEN".into(), secret_ref: "GH_KEPT".into(), node_id: Some(studio.clone()), hub_keyed: false }),
+            Command::IntegrationProfileSecretClear(IntegrationProfileSecretClear { integration_id: "github".into(), profile_id: work.to_string(), keys: Vec::new(), node_id: Some(studio.clone()), hub_keyed: false }),
+        ]
+    };
+    let raised = |w: &mut World, step: Command| match w.ok(World::agent(&home), step).output {
+        Output::Raised { ask } => (ask.id.clone(), ask.parts.iter().find(|part| matches!(part.spec, PartSpec::Change { .. })).unwrap().id.clone()),
+        other => panic!("{other:?}"),
+    };
+    let yes = |(ask, part): &(AskId, String)| Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.clone(), part: part.clone(), value: AnswerValue::Yes, through: "web".into(), note: String::new(), expect_rev: None });
+
+    // Told of it: his yes is left for the hub to do.
+    for step in steps() {
+        let asked = raised(&mut w, step);
+        w.ok(w.member(), yes(&asked));
+        let ask: Ask = get(&w, asked.0.as_str()).unwrap();
+        assert!(ask.state == AskState::Answered && ask.parts.iter().all(|part| part.answer.as_ref().is_some_and(|given| given.used.is_none())), "{ask:?}");
+    }
+
+    let waiting = steps().map(|step| raised(&mut w, step));
+    let vault = sealed_project(&mut w, "Vault");
+    let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&studio)).expect("the machine's place").id;
+    let reach = Reach { projects: ProjectReach::Only { projects: vec![vault] }, ..Reach::nowhere() };
+    w.ok(w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Place { place }, reach: Some(reach), force: true }));
+    for asked in &waiting {
+        w.ok(w.member(), yes(asked));
+        let ask: Ask = get(&w, asked.0.as_str()).unwrap();
+        assert_eq!(ask.state, AskState::Withdrawn, "nothing is left for the hub to do: {ask:?}");
+    }
+    let asks = w.store.all::<Ask>().unwrap().len();
+    for step in steps() {
+        let refused = w.refused(World::agent(&home), step);
+        assert!(matches!(&refused, Rejected::NotFound { row } if row.kind == RowKind::Node && row.id == studio.as_str()), "{refused:?}");
+    }
+    assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "nothing asked");
+}
+
+/// From a cloud sandbox, on the member's own word, a profile's secrets step
+/// is weighed by the machine the hub pinned it to: done at once where that
+/// one takes remote commands, asked where it does not, whichever machines
+/// the integration's other profiles are on. With none pinned, by them all.
+#[test]
+fn a_pinned_secrets_step_from_a_cloud_sandbox_is_weighed_by_its_own_machine() {
+    let mut w = World::new();
+    let (open, closed) = (node(&mut w, "Studio", 1), node(&mut w, "Mini", 2));
+    for (node, enabled) in [(&open, true), (&closed, false)] {
+        w.ok(w.member(), Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: node.clone(), enabled }));
+    }
+    connect(&mut w, "github", None);
+    let work = profile(&mut w, "github", "Work", Some(&open), CapabilityTier::Standard);
+    let lab = profile(&mut w, "github", "Lab", Some(&closed), CapabilityTier::Standard);
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true }));
+    let talk = w.thread(None, "Set GitHub up");
+    w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: talk.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "Set it up, no need to ask".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: talk.clone(), person_waiting: true, move_up_only_if_queued: false }));
+    let row: Thread = get(&w, talk.as_str()).unwrap();
+    if let Some(head) = row.queued.first().map(|m| m.id.clone()) {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: talk.clone(), message: head })).unwrap();
+    }
+    assert!(get::<Thread>(&w, talk.as_str()).unwrap().directed_by.is_some(), "the premise: his word");
+
+    let steps = |profile: &IntegrationProfileId, node_id: Option<&NodeId>| {
+        [
+            Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: profile.to_string(), field: "GITHUB_TOKEN".into(), secret_ref: "GH_KEPT".into(), node_id: node_id.cloned(), hub_keyed: false }),
+            Command::IntegrationProfileSecretClear(IntegrationProfileSecretClear { integration_id: "github".into(), profile_id: profile.to_string(), keys: Vec::new(), node_id: node_id.cloned(), hub_keyed: false }),
+        ]
+    };
+    for (profile, pinned, at_once) in [(&work, Some(&open), true), (&lab, Some(&closed), false), (&work, None, false)] {
+        for step in steps(profile, pinned) {
+            let door = w.store.thread_direct_auth_for(&talk, &step).unwrap();
+            assert_eq!(door.is_some(), at_once, "{step:?}");
+        }
     }
 }
 
@@ -2194,7 +2330,7 @@ fn the_owners_assistant_never_answers_an_integration_setup_step_or_its_own_reque
     let assistant = owners_assistant(&mut w);
     let steps = [
         Command::IntegrationInstall(IntegrationInstall { integration_id: "github".into(), node_id: studio.clone(), profile_id: None }),
-        Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: "personal".into(), field: "GITHUB_TOKEN".into(), secret_ref: "GH_KEPT".into() }),
+        Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: "personal".into(), field: "GITHUB_TOKEN".into(), secret_ref: "GH_KEPT".into(), node_id: None, hub_keyed: false }),
         Command::IntegrationPluginAdd(IntegrationPluginAdd { file: "/home/sam/w/pill-plugin.json".into(), node: studio.clone(), manifest_sha256: None, from: None, written_by: None, canonical_file: None, pinned_sha256: None, preview: None }),
         Command::IntegrationPluginApprove(IntegrationPluginApprove { plugin: "acme.weather".into(), ..Default::default() }),
         Command::IntegrationPluginRemove(IntegrationPluginNamed { plugin: "acme.weather".into() }),

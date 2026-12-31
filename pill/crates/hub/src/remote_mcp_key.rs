@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use pill_plugin::integration::{AuthFlow, RemoteMcpApiKey, RuntimeMode};
 use pill_proto::integrations_exec::{http_probe_check, http_probe_said, HttpProbe, HTTP_PROBE_BODY_MOST};
-use pill_proto::{Actor, CapabilityTier, IntegrationProfileRow, Output, Rejected};
+use pill_proto::{Actor, CapabilityTier, IntegrationProfileId, IntegrationProfileRow, Output, Rejected};
 use serde_json::{json, Value};
 
 use crate::integrations::{Entry, SECRET_CLEAR_COMMAND, SECRET_SET_COMMAND, TEST_COMMAND};
@@ -106,6 +106,23 @@ pub fn kept_key(key: &str, url: &str) -> Result<RemoteMcpTokens, String> {
     })
 }
 
+/// The owner's refusal of a step on a profile named by its id, as a thread's
+/// ask is pinned to it, that is there no more. "no profile" is what the app
+/// reads as nothing left to forget (`NOTHING_KEPT` in its integrations'
+/// `api.ts`, those already installed too): keep those words in it.
+pub(crate) const PROFILE_REMOVED: &str = "that profile was removed, so there is no profile to use: ask again";
+
+/// What an owner's setup step on a profile that is not there is told: `named`
+/// not found, or, for a thread (`by`), not seen by it either, told alike. Named
+/// by its id it was there once, so the owner is told it was removed: an id is
+/// never said to him, and without it the rest says there is none at all.
+pub(crate) fn no_profile(integration: &str, named: &str, by: Option<&pill_proto::ThreadId>) -> Rejected {
+    if by.is_none() && named.parse::<IntegrationProfileId>().is_ok() {
+        return Rejected::invalid(PROFILE_REMOVED);
+    }
+    Rejected::invalid(format!("{integration} has no profile {named:?}"))
+}
+
 /// The profile `args` names (`integration_id`, `profile_id`), where its
 /// integration is a hosted server and its way in an API key: `None` for any
 /// other, left to the machine that keeps it. Asked for a thread (`by`), a
@@ -135,7 +152,7 @@ pub async fn key_target(way: &WayIn, args: &Value, by: Option<&pill_proto::Threa
         })
         .await
         .map_err(|err| Rejected::Failed { error: err.to_string() })?
-        .ok_or_else(|| Rejected::invalid(format!("{} has no profile {:?}", entry.name(), crate::integrations::opt_text(args, "profile_id").ok().flatten().unwrap_or_default())))?;
+        .ok_or_else(|| no_profile(entry.name(), &crate::integrations::opt_text(args, "profile_id").ok().flatten().unwrap_or_default(), by))?;
     let way_in = entry.manifest.way(row.provider.as_deref()).map_err(Rejected::invalid)?;
     if way_in.flow != AuthFlow::ApiKeyGuided {
         return Ok(None);

@@ -1084,13 +1084,15 @@ pub fn setup_letting_go(name: &str, args: &Value) -> Option<Command> {
                 Some(Value::Array(keys)) => keys.iter().map(|key| key.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()?,
                 Some(_) => return None,
             };
-            Some(Command::IntegrationProfileSecretClear(pill_proto::IntegrationProfileSecretClear { integration_id: text("integration_id")?, profile_id: text("profile_id")?, keys }))
+            Some(Command::IntegrationProfileSecretClear(pill_proto::IntegrationProfileSecretClear { integration_id: text("integration_id")?, profile_id: text("profile_id")?, keys, node_id: None, hub_keyed: false }))
         }
         _ if name == UNRECORDED_PLUGIN_COMMANDS[3] => Some(Command::IntegrationPluginRemove(pill_proto::IntegrationPluginNamed { plugin: text("plugin")? })),
         _ if name == OWNER_STEP_COMMAND && text("step").as_deref() == Some("logout") => Some(Command::IntegrationProfileSecretClear(pill_proto::IntegrationProfileSecretClear {
             integration_id: text("integration_id")?,
             profile_id: text("profile_id").unwrap_or_else(|| DEFAULT_PROFILE.to_owned()),
             keys: Vec::new(),
+            node_id: None,
+            hub_keyed: false,
         })),
         _ => None,
     }
