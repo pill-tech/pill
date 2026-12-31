@@ -17,7 +17,7 @@
 //   8. A file from the Side Panel to Expanded, to Compare and back: the same mount all the way, nothing named or marked
 //      after; so too where the browser has no view transitions.
 //   9. A real press, a mouse's or a finger's, that comes while the file is still being carried there is not lost: it ends
-//      the move, and is what was pressed.
+//      the move, and is what was pressed. In the composer too: a mouse's puts the caret there, opens a chip, takes one off.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -363,6 +363,50 @@ test("a real press while a file is carried ends the move and is what was pressed
           await sleep(500);
           assert.deepEqual(await came(), { held: true, during: "panel-fullpage" });
           assert.equal(await app.run(placed("fullpage")), true, "still Expanded");
+          await over();
+
+          // The composer, there again beside the file: the caret goes where it is pressed, and what is typed goes there.
+          const FIELD = `document.querySelector('.th #msg')`;
+          const CHIP = `${FIELD}.querySelector('.ich[data-type=quote]')`;
+          /** Beside the thread again from Expanded, and part way there, with the composer drawn. */
+          const landing = async () => {
+            if (!(await app.run(placed("fullpage")))) {
+              await pressed(button(/^Expand/));
+              await app.until(placed("fullpage"), 10_000);
+              await over();
+            }
+            await sleep(500);
+            await pressed(button(/^Show beside/));
+            await during("fullpage-panel");
+            await app.until(`!!${CHIP}?.getClientRects().length && ${FIELD}.value.includes('one')`, 4000);
+          };
+          await pressed(button(/^Show beside/));
+          await panel();
+          await app.run(`(${FIELD}.__api.insertQuote('Carried by the wind'), ${FIELD}.__api.insertText('one two'), true)`);
+          await landing();
+          const gap = await app.run(`(() => { const n = [...${FIELD}.childNodes].find((n) => n.nodeType === 3 && n.data.includes('one two')); const at = n.data.indexOf(' two'); const r = document.createRange(); r.setStart(n, at); r.setEnd(n, at + 1); const b = r.getBoundingClientRect(); return { x: b.left + 1, y: b.top + b.height / 2 }; })()`);
+          for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await mouse(type, gap);
+          assert.deepEqual(await came(), { held: true, during: "fullpage-panel" });
+          assert.equal(await app.run(`document.activeElement === ${FIELD}`), true, "the composer has the keys");
+          const key = { key: "s", code: "KeyS", windowsVirtualKeyCode: 83 };
+          await app.send("Input.dispatchKeyEvent", { type: "keyDown", text: "s", ...key });
+          await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+          await app.until(`${FIELD}.value.includes('ones two')`, 3000);
+          await over();
+
+          // A chip in it, which cancels `pointerdown` to leave the caret be: a press opens it, and one on its × takes it off.
+          await landing();
+          await pressed(`${CHIP}.querySelector('.icht')`);
+          await app.until(`document.querySelector('.icq-pop .nec .ctq')?.textContent === 'Carried by the wind'`, 3000);
+          assert.deepEqual(await came(), { held: true, during: "fullpage-panel" });
+          await app.run(`([...document.querySelectorAll('.icq-pop .nec button')].find((b) => b.textContent.trim() === 'Cancel').click(), true)`);
+          await app.until(`!document.querySelector('.icq-pop')`, 3000);
+          await over();
+          await landing();
+          await pressed(`${CHIP}.querySelector('.icx')`);
+          await app.until(`!${CHIP}`, 3000);
+          assert.deepEqual(await came(), { held: true, during: "fullpage-panel" });
+          assert.equal(await app.run(`${FIELD}.value.trim()`), "ones two", "the words stay");
         }
         await over();
       } finally {

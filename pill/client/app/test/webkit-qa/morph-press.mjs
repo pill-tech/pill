@@ -54,6 +54,8 @@ const POSTER = `[...document.querySelectorAll('[data-deliverable]')].find((c) =>
 const CLOSE = `document.querySelector('section.dlv .dlv-bar .dlv-close')`;
 // Never the small one in the thread's own card.
 const VIEW = `document.querySelector('section.dlv:not([data-placement=inline]) .dlv-canvas[data-side=main] .dla-viewport')`;
+const FIELD = `document.querySelector('.th #msg')`;
+const CHIP = `${FIELD}.querySelector('.ich[data-type=quote]')`;
 const button = (re) => `[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? b.title ?? ''))`;
 const placed = (p) => `!!document.querySelector('section.dlv[data-placement=${p}] .dla-stage:not([data-wait])')`;
 // Where a file first opens: beside the thread where it has 900px, which of the iPads the largest on its side has.
@@ -119,6 +121,36 @@ try {
         await pressDuring("fullpage-compare", button(/^Compare/), "Compare again", placed("fullpage"));
         await pressDuring("compare-fullpage", button(/^Show beside/), "Show beside", placed("panel"));
         await pressDuring("fullpage-panel", VIEW, "the picture", placed("fullpage"));
+        if (!touch) {
+          // The composer beside it: the caret where it is pressed; its chip, which cancels `pointerdown`, opened and taken off.
+          const landing = async () => {
+            if (!(await run(placed("fullpage")))) {
+              await press(button(/^Expand/));
+              await must(placed("fullpage"));
+            }
+            await must(`!document.documentElement.hasAttribute('data-morph')`);
+            await sleep(500);
+            await press(button(/^Show beside/));
+            await during("fullpage-panel");
+            await must(`!!${CHIP}?.getClientRects().length && ${FIELD}.value.includes('one')`, 4000);
+          };
+          await must(`!document.documentElement.hasAttribute('data-morph')`);
+          await press(button(/^Show beside/));
+          await opened();
+          await run(`(${FIELD}.__api.insertQuote('Carried by the wind'), ${FIELD}.__api.insertText('one two'), true)`);
+          await landing();
+          const gap = await run(`(() => { const n = [...${FIELD}.childNodes].find((n) => n.nodeType === 3 && n.data.includes('one two')); const at = n.data.indexOf(' two'); const r = document.createRange(); r.setStart(n, at); r.setEnd(n, at + 1); const b = r.getBoundingClientRect(); return { x: b.left + 1, y: b.top + b.height / 2 }; })()`);
+          await page.mouse.click(gap.x, gap.y);
+          const came = await run(`window.__came.at(-1)`);
+          await page.keyboard.press("s");
+          check(`${name}: typed where the composer was pressed during fullpage-panel`, (await until(`${FIELD}.value.includes('ones two')`, 3000)) && came?.held === true && came.during === "fullpage-panel", { came, value: await run(`${FIELD}.value`), on: await run(`document.activeElement?.outerHTML.slice(0, 120)`) });
+          await landing();
+          await pressDuring("fullpage-panel", `${CHIP}.querySelector('.icht')`, "a chip", `!!document.querySelector('.icq-pop .nec')`);
+          await run(`([...document.querySelectorAll('.icq-pop .nec button')].find((b) => b.textContent.trim() === 'Cancel').click(), true)`);
+          await must(`!document.querySelector('.icq-pop')`, 3000);
+          await landing();
+          await pressDuring("fullpage-panel", `${CHIP}.querySelector('.icx')`, "a chip's ×", `!${CHIP}`);
+        }
       } else if (first === "fullpage") {
         await press(button(/^Compare/));
         await pressDuring("fullpage-compare", button(/^Compare/), "Compare again", placed("fullpage"));
