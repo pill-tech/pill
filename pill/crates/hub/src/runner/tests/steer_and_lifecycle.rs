@@ -629,6 +629,48 @@ fn a_queue_gathers_for_what_is_left_of_the_window_since_its_head_was_queued() {
     assert_eq!(remaining_gather_wait(&[at("wake:wak_1:01ARZ", Actor::Hub, now)], now, gather_ms), Duration::ZERO);
 }
 
+/// A cancelled wait read back as the hub starts (B44 P2-1): at rest until
+/// something new was queued for the thread, or it was put back in the
+/// queue, by the order of the record's own events; by their times once the
+/// cancel's event is let go of. One the hub put back itself is nothing
+/// new; a stop that kept a notice is not a cancel.
+#[test]
+fn a_cancelled_wait_is_at_rest_until_something_new_is_queued() {
+    use crate::runner::lifecycle::rests_since_cancel;
+    let at: Millis = 1_000;
+    let event = |seq: u64, at: Millis, kind: &str, cause: &str, detail: serde_json::Value| -> Event {
+        serde_json::from_value(serde_json::json!({
+            "seq": seq, "rev": seq, "at": at, "actor": { "kind": "hub" }, "cause": { "kind": "command", "id": cause },
+            "kind": kind, "row": { "kind": "thread", "id": "thr" }, "detail": detail,
+        }))
+        .unwrap()
+    };
+    let none = || serde_json::json!({});
+    let cancels = [event(5, at, "queue.cancelled", "cmd-cancel", none())];
+    let queued = |seq, at| event(seq, at, "thread.message_queued", "cmd-send", none());
+
+    assert!(rests_since_cancel(at, &cancels, &[]));
+    assert!(rests_since_cancel(at, &cancels, &[queued(4, at)]), "queued before it, in the same millisecond");
+    assert!(!rests_since_cancel(at, &cancels, &[queued(6, at)]), "queued after it, in the same millisecond");
+    assert!(!rests_since_cancel(at, &cancels, &[queued(4, 900), queued(9, 2_000)]), "something new");
+    assert!(!rests_since_cancel(at, &cancels, &[event(9, 2_000, "thread.queued", "cmd-want", none())]), "back in the queue");
+    let put_back = event(9, 2_000, "thread.message_queued", &format!("{REQUEUE_FAILED}thr:m1"), none());
+    assert!(rests_since_cancel(at, &cancels, &[put_back]), "the hub's own put back");
+    let ended = event(6, at, "thread.turn_ended", "cmd-cancel", none());
+    assert!(rests_since_cancel(at, &cancels, &[ended]), "the end of a turn let in already, cancelled as it waited");
+
+    // Its event let go of with its place in the queue: by their times.
+    assert!(rests_since_cancel(at, &[], &[queued(4, at)]));
+    assert!(!rests_since_cancel(at, &[], &[queued(9, at + 1)]));
+    // Its place taken by the record itself is no one's cancel: by times too.
+    let by_record = event(8, at, "queue.cancelled", "cmd-stop", serde_json::json!({ "why": "its project stopped" }));
+    assert!(!rests_since_cancel(at, &[by_record], &[queued(7, at + 1)]));
+
+    // A stop that kept the hub's notice: its hold on disk keeps that one.
+    let kept = event(6, at, "thread.turn_ended", "cmd-stop", serde_json::json!({ "kept_notice": "told:1" }));
+    assert!(!rests_since_cancel(at, &[], &[kept]));
+}
+
 /// The stale sweep's choice for an idle thread with messages queued
 /// (R2-P1, P1-1, P2-1, P2-2): never a row written after the newest
 /// revision whose events the runner took in (a `queue.cancel`, a restore or

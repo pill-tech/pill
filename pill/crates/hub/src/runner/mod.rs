@@ -1198,7 +1198,9 @@ pub(crate) struct Runner {
     /// whose turn, let in already, was taken out as it waited for room at
     /// another machine: that turn ends with its wait, and asks for no other
     /// ([`Runner::after_turn`]). False for any other, such as a running
-    /// turn's wait for a resource, which goes on without it.
+    /// turn's wait for a resource, which goes on without it. A hub that
+    /// starts again reads the cancelled waits back from the record
+    /// ([`Runner::rebuild_rests`]).
     pub sweep_rested: HashMap<ThreadId, bool>,
     /// The head message the stale sweep last asked a turn for, by thread:
     /// each head is asked for once, so one that cannot be let in (waiting
@@ -1918,6 +1920,9 @@ impl Runner {
         // taken up: never sent off ahead of its carry-on.
         step.switch("startup:wake_sandboxes");
         Box::pin(self.wake_sandboxes_at_start()).await;
+        // And what was left at rest as its wait was cancelled rests on.
+        step.switch("startup:rebuild_rests");
+        Box::pin(self.rebuild_rests()).await;
         step.switch("startup:reconcile");
         self.reconcile_on_heap(None).await;
         step.switch("startup:asks_at_start");

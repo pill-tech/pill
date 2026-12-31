@@ -1,7 +1,7 @@
 //! A turn's marks and life: ends, requeues, resumes, stale and quiet turns, reconcile.
 
 use super::*;
-use pill_proto::TurnId;
+use pill_proto::{RowRef, TurnId};
 use crate::transcripts::{AdoptedTurn, HandoffLook, HandoffLooked, PendingRecovery};
 
 /// How a turn ended, as the record says it.
@@ -4795,6 +4795,35 @@ impl Runner {
 
     // -------------------------------------------------------------- reconcile
 
+    /// Puts back to rest (`sweep_rested`) each thread whose wait for a turn
+    /// was cancelled before the hub stopped, with nothing new for it since
+    /// ([`rests_since_cancel`]): as the hub starts, before anything is
+    /// reconciled, so neither that nor its node's return starts what
+    /// someone took out of the queue. Where the record does not answer,
+    /// none is: each is looked at as any other.
+    pub(super) async fn rebuild_rests(&mut self) {
+        let read = self
+            .record
+            .read(|store| {
+                let mut resting = Vec::new();
+                for row in store.threads_with_queued()? {
+                    let Some(cancelled_at) = row.wait_cancelled_at else { continue };
+                    let entry = RowRef::new(RowKind::QueueEntry, pill_proto::Runner::Thread { thread: row.id.clone() }.key());
+                    let cancels = store.events_of_kinds(&entry, &[EventKind::QueueCancelled])?;
+                    let since = store.events_of_kinds(&RowRef::new(RowKind::Thread, row.id.as_str()), &[EventKind::ThreadMessageQueued, EventKind::ThreadQueued, EventKind::TurnEnded])?;
+                    if rests_since_cancel(cancelled_at, &cancels, &since) {
+                        resting.push(row.id);
+                    }
+                }
+                Ok(resting)
+            })
+            .await;
+        match read {
+            Ok(resting) => self.sweep_rested.extend(resting.into_iter().map(|thread| (thread, false))),
+            Err(why) => eprintln!("pill-hub: the threads whose wait was cancelled were not read as the hub started: {why}"),
+        }
+    }
+
     /// Looks at every thread, or at one node's, and puts right whatever the
     /// record and the nodes disagree on: an end the record was never told
     /// of, a turn the record started that was never sent, a message that
@@ -6767,6 +6796,38 @@ pub(super) fn handed_to(node: &NodeId, handed: Option<(&NodeId, Option<&str>)>, 
     let head = row.queued.first().is_some_and(|first| first.id == message);
     let this_turn = sent_turn.is_some() && sent_turn == row.turn.as_ref().map(|turn| turn.as_str());
     head || this_turn
+}
+
+/// Whether a thread whose wait was cancelled at `cancelled_at`
+/// (`Thread::wait_cancelled_at`) is at rest still: nothing new was queued
+/// for it since, and it was not put back in the queue, as the runner lets
+/// go of a rest while it runs (a turn that ran takes `cancelled_at` itself
+/// away). Told by the record's events, `cancels` of its place in the queue
+/// and `since` of the thread, never by its messages' own times: a channel's
+/// are its provider's, which may be behind the hub's clock or ahead of it.
+/// By the order of the events where the cancel's is kept, for one queued in
+/// the same millisecond; by their times once it was let go of (its row is
+/// gone from the record, so its history goes in time).
+///
+/// Not for a stop that kept a notice of the hub's own, which says
+/// `wait_cancelled_at` too: a hold on disk keeps that one, and lets it go
+/// ([`Runner::stop_keeps_notice`]).
+pub(super) fn rests_since_cancel(cancelled_at: Millis, cancels: &[Event], since: &[Event]) -> bool {
+    if since.iter().any(|event| event.kind == EventKind::TurnEnded && event.at == cancelled_at && event.detail.get("kept_notice").is_some()) {
+        return false;
+    }
+    let cancel = cancels.iter().rev().find(|event| event.at == cancelled_at && event.detail.get("why").is_none());
+    !since.iter().any(|event| {
+        let later = cancel.map_or(event.at > cancelled_at, |cancel| event.seq > cancel.seq);
+        later
+            && match event.kind {
+                EventKind::ThreadQueued => true,
+                // One the hub put back itself after its turn failed is
+                // nothing new.
+                EventKind::ThreadMessageQueued => !matches!(&event.cause, Cause::Command { id } if id.starts_with(REQUEUE_FAILED)),
+                _ => false,
+            }
+    })
 }
 
 /// What holds an idle queued thread back from the stale sweep, as the

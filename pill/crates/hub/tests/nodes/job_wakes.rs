@@ -425,6 +425,48 @@ async fn a_thread_at_rest_stays_at_rest_as_its_node_comes_back() {
     turn_of(&mut node, &restored_id).await;
 }
 
+/// B44 P2-1: a thread taken out of the queue stays at rest across a hub
+/// restart, which starts with nothing in memory: neither its first
+/// reconcile, nor its node coming back, nor its sweeps ask for what someone
+/// took out. Something new queued for it ends the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_taken_out_of_the_queue_stays_at_rest_through_a_hub_restart() {
+    let scratch = Scratch::new("job-wakes-rest-restart");
+    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GHOST_TURN_MS", "2000")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    client.done("place.add", json!({ "name": "the laptop", "where": "away", "at_once": 1, "when_full": { "then": "queue" } }));
+    let (node_id, node_key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &node_key).await;
+    let holder = client.created("thread.create", json!({ "title": "Hold the room", "harness": "a-harness" }));
+    let holder_id: ThreadId = holder.parse().unwrap();
+    client.done("thread.send", json!({ "thread": holder, "text": "Hold the room" }));
+    let first = turn_of(&mut node, &holder_id).await;
+    node.applied(&first.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&holder_id, 1, started()))).await;
+    node.until("the start, acknowledged", |frame| acked(frame, &holder_id, 1)).await;
+
+    let (cancelled, cancelled_id) = waiting_for_room(&mut client, "Plan the week", json!({}));
+    client.done("queue.cancel", json!({ "who": { "kind": "thread", "thread": cancelled } }));
+    at_rest(&mut client, &cancelled, "asleep", 1);
+    free_the_room(&mut client, &mut node, &holder_id).await;
+
+    // The hub stops and starts again on the same folder, its node back.
+    drop(node);
+    hub.stop();
+    hub.start_again();
+    let mut client = hub.client();
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &node_key).await;
+    // Six sweeps or so.
+    no_turn_for(&mut node, &[&cancelled_id], Duration::from_secs(3)).await;
+    at_rest(&mut client, &cancelled, "asleep", 1);
+    assert_eq!(rescued(&hub.log_text(), &cancelled), 0, "{}", hub.log_tail());
+
+    // Something new for it ends the rest: it runs.
+    client.done("thread.send", json!({ "thread": cancelled, "text": "Go on now" }));
+    turn_of(&mut node, &cancelled_id).await;
+}
+
 /// P2-1: a thread parked as its project stops, with its message still
 /// queued, stays parked across the sweeps, and starting the project again
 /// neither queues nor starts it.

@@ -3,9 +3,10 @@
 // member's own come back. One a draft cannot hold all of (a view's choices, one that came through a channel, one with
 // files) stays queued: it shows in the composer's Queued strip, where it can be removed. The hub's, a routine's, a
 // view's and another thread's stay queued as well, drawn inline in the thread rather than in the strip
-// (`pending.ts::isInlineQueued`). Whatever stays goes with the thread's next turn, which a hub restart or a reconnect
-// may start by itself. The pure part (`takeBackOf`) is what each message becomes; the signal hands it to the composer
-// of that thread, which puts it after whatever it holds.
+// (`pending.ts::isInlineQueued`). Whatever stays goes with the thread's next turn, which neither a hub restart nor a
+// reconnect starts by itself: something new queued for it does, or the thread being run. The pure part (`takeBackOf`)
+// is what each message becomes; the signal hands it to the composer of that thread, which puts it after whatever it
+// holds.
 
 import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
