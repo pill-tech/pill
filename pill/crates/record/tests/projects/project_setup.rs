@@ -306,6 +306,53 @@ fn a_sealed_side_asks_for_a_project_and_hands_it_no_metadata() {
     assert_eq!(w.store.all::<Project>().unwrap().len(), before);
 }
 
+/// A project asked for in the open, its asker's work sealed since: what it
+/// hands over no longer crosses. The yes makes nothing and is spent, and the
+/// thread is told why. So for a thread in the sealed project and for its
+/// helper outside projects. One asked with nothing to hand over is still
+/// made, its opening naming nothing of the sealed side.
+#[test]
+fn a_project_asked_in_the_open_hands_nothing_over_once_its_asker_is_sealed() {
+    let mut w = World::new();
+    let member = w.member();
+    let launch = w.project("Spring launch");
+    let hive = w.hive(&launch);
+    let worker = w.thread(Some(&launch), "Print run");
+    let mut helper = new_thread(None, "The numbers");
+    helper.parent = Some(ThreadParent { thread: worker, parent_as: ParentAs::Helper });
+    let helper: ThreadId = made(&w.ok(member.clone(), Command::ThreadCreate(helper)));
+    let mut asked = |by: &ThreadId, name: &str, extra: Value| match w.ok(World::agent(by), create(name, extra)).output {
+        Output::Raised { ask } => *ask,
+        other => panic!("not asked of the member: {other:?}"),
+    };
+    let leaks = [("Side work", &hive), ("Side numbers", &helper)].map(|(name, by)| (name, by, asked(by, name, json!({ "metadata": "What the launch learned" }))));
+    let plain = [("Plain work", json!({})), ("Empty work", json!({ "metadata": {} }))].map(|(name, extra)| (name, asked(&hive, name, extra)));
+
+    let sealed: CompartmentId = made(&w.ok(member.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Client".into(), sealed: true })));
+    w.ok(member, Command::ProjectSetCompartment(ProjectSetCompartment { project: launch, compartment: Some(sealed) }));
+
+    for (name, by, ask) in &leaks {
+        assert_eq!(w.ask(&ask.id).state, AskState::Open, "{name}: the premise: still to answer");
+        let threads = w.store.all::<Thread>().unwrap().len();
+        yes(&mut w, ask);
+        assert!(!w.store.all::<Project>().unwrap().iter().any(|p| p.name == *name), "{name}: no project");
+        assert_eq!(w.store.all::<Thread>().unwrap().len(), threads, "{name}: no setup discussion");
+        let after = w.ask(&ask.id);
+        assert_eq!(after.state, AskState::Withdrawn, "{name}: closed");
+        assert!(after.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "{name}: the yes is spent");
+        let told: Vec<String> = thread(&w, by).queued.into_iter().map(|m| m.text).collect();
+        assert!(told.iter().any(|t| t.contains("`project.create`") && t.contains("takes no metadata")), "{name}: told why: {told:?}");
+    }
+    let handed = "What the launch learned";
+    assert!(!w.store.all::<Thread>().unwrap().iter().any(|t| t.queued.iter().any(|m| m.text.contains(handed))), "handed to no thread");
+
+    for (name, ask) in &plain {
+        yes(&mut w, ask);
+        let text = opening(&setup_of(&w, &named(&w, name).id));
+        assert!(!text.contains("Handed over") && !text.contains("Spring launch"), "{name}: {text}");
+    }
+}
+
 /// A proposed project's setup discussion opens once its team is as the
 /// member said yes to: its Hive's first turn is on the model he agreed.
 #[test]
