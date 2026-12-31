@@ -5627,6 +5627,12 @@ impl Runner {
     /// the hub last sent it a turn ([`Runner::sent_to_vm_of`]): told so, or a thread set
     /// to run on the machine meanwhile would be taken to run outside the VM.
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
+        self.note_turn_on_link(thread, None).await
+    }
+
+    /// [`Self::note_begun_on_link`], only while the thread runs `of` (None:
+    /// whichever it runs).
+    pub(super) async fn note_turn_on_link(&self, thread: &ThreadId, of: Option<&pill_proto::TurnId>) -> Result<(), String> {
         let Some(view) = self.transcripts.view(thread) else { return Ok(()) };
         // What is noted as the thread's link is a sandbox's, let go of since or
         // not (`SandboxLinks::forget_expired` leaves its thread on it): its id is
@@ -5639,7 +5645,7 @@ impl Runner {
             (None, Some(link)) => (link, true),
             (None, None) => return Ok(()),
         };
-        if self.note_begun_on(thread, &on, on_sandbox).await? {
+        if self.note_begun_on(thread, &on, on_sandbox, of).await? {
             self.note_ran_over(thread, &on);
         }
         Ok(())
@@ -5658,10 +5664,11 @@ impl Runner {
 
     /// [`Self::note_begun_on_link`], on `link`, a sandbox's or not (`on_sandbox`)
     /// as its caller knows it: one let go of since is never told as a machine.
+    /// Only while the thread runs `of` (None: whichever it runs).
     /// Whether there was anything to tell of it: where it last ran is then its
     /// caller's to note ([`Self::note_ran_over`]).
-    pub(super) async fn note_begun_on(&self, thread: &ThreadId, link: &NodeId, on_sandbox: bool) -> Result<bool, String> {
-        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(false) };
+    pub(super) async fn note_begun_on(&self, thread: &ThreadId, link: &NodeId, on_sandbox: bool, of: Option<&pill_proto::TurnId>) -> Result<bool, String> {
+        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running && (of.is_none() || row.turn.as_ref() == of)) else { return Ok(false) };
         let in_vm = self.sent_to_vm_of(thread, link);
         if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm)) {
             return Ok(false);

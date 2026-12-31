@@ -535,6 +535,11 @@ pub enum Msg {
     #[cfg(test)]
     #[doc(hidden)]
     PrepProbe(oneshot::Sender<(u64, Vec<ThreadId>)>),
+    /// For tests alone: the turn `thread`'s node was last noted to have
+    /// begun, and the piece that began it ([`Runner::started_turn`]).
+    #[cfg(test)]
+    #[doc(hidden)]
+    StartedProbe { thread: ThreadId, answer: oneshot::Sender<Option<(pill_proto::TurnId, u64)>> },
     /// For tests alone: how many times `thread`'s turn was held rather than
     /// started ([`Runner::hold_start`]), 0 when it is not held.
     #[cfg(test)]
@@ -642,6 +647,8 @@ impl Msg {
             Msg::PutBackBeforeDispatch { .. } => "msg:put_back_before_dispatch",
             #[cfg(test)]
             Msg::PrepProbe(_) => "msg:prep_probe",
+            #[cfg(test)]
+            Msg::StartedProbe { .. } => "msg:started_probe",
             #[cfg(test)]
             Msg::HeldProbe { .. } => "msg:held_probe",
             #[cfg(test)]
@@ -2578,6 +2585,10 @@ impl Runner {
                 #[cfg(test)]
                 Msg::PrepProbe(answer) => {
                     let _ = answer.send(self.chunked.preps.probe());
+                }
+                #[cfg(test)]
+                Msg::StartedProbe { thread, answer } => {
+                    let _ = answer.send(self.started_turn.get(&thread).map(|(turn, seq, _)| (turn.clone(), *seq)));
                 }
                 #[cfg(test)]
                 Msg::HeldProbe { thread, answer } => {

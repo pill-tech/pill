@@ -6589,6 +6589,78 @@ async fn a_turn_ended_before_its_start_was_written_is_open_only_once_let_in_agai
     stopped(hub, dir).await;
 }
 
+/// The turn `thread`'s node was last noted to have begun, and the piece.
+async fn noted_begun(hub: &crate::Hub, thread: &ThreadId) -> Option<(pill_proto::TurnId, u64)> {
+    let (answer, probe) = oneshot::channel();
+    tell(hub, Msg::StartedProbe { thread: thread.clone(), answer });
+    tokio::time::timeout(SOON, probe).await.expect("the loop takes messages").expect("answered")
+}
+
+/// A turn the hub ended before its start was written stays closed where the
+/// record moves on as that start is looked at: another turn begins in its
+/// thread before it is read again or let in, or it is let in and over by the
+/// time that is noted (archived, ended, another begun since). What the thread
+/// runs then is never noted as begun by that start, and runs as it would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_the_record_moved_on_from_opens_no_turn_again() {
+    use super::super::lifecycle::begun_gate::{self, At};
+    let (hub, owner, dir) = hub_that_runs("moved-on-start").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for (at, moves) in [(At::Read, "another"), (At::Asked, "another"), (At::LetIn, "archived"), (At::LetIn, "ended"), (At::LetIn, "ended, another")] {
+        let title = format!("{at:?}: {moves}");
+        let (thread, _, handed) = taken_second(&hub, &owner, &node, &title).await;
+        let piece = wire::EntryFrame { thread: thread.clone(), seq: 1, at: hub.record.now(), block: 1, open: false, entry: None, detail: None, turn: Some(begun_of(&handed)), ask: None, retract: false };
+        assert!(matches!(hub.transcripts.take(&node.node, &piece), crate::transcripts::Taken::Next));
+        hub.transcripts.set_durable(&thread, crate::transcripts::Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("for the test".into()) }).await;
+        end_turn(&hub, &thread, HowEnded::Interrupted).await;
+        node.caught_up(&hub).await;
+        assert!(row_of(&hub, &thread).await.turn.is_none(), "the premise: {title}");
+
+        let gate = begun_gate::hold(&thread, at);
+        hub.transcripts.write(&node.node, piece).await;
+        gate.reached().await;
+        let was = row_of(&hub, &thread).await.turn;
+        assert_eq!(was.is_some(), at == At::LetIn, "the premise: {title}");
+        assert_ne!(was.as_ref(), Some(&handed), "the premise: {title}");
+        if moves == "archived" {
+            owner_does(&hub, &owner, "thread.archive", serde_json::json!({ "thread": thread })).await;
+        }
+        if moves.starts_with("ended") {
+            end_turn(&hub, &thread, HowEnded::Interrupted).await;
+        }
+        let mut next = None;
+        if moves.ends_with("another") {
+            say(&hub, &owner, &thread, "Third").await;
+            next = Some(within("another turn begins", || async { row_of(&hub, &thread).await.turn.filter(|turn| Some(turn) != was.as_ref()) }).await);
+        }
+        assert_eq!(row_of(&hub, &thread).await.state == ThreadState::Running, next.is_some(), "the premise: {title}");
+        gate.let_by();
+        node.caught_up(&hub).await;
+        hub.transcripts.flush().await;
+
+        let view = hub.transcripts.view(&thread).unwrap();
+        assert!(!view.turn_open && view.started_seq == 1, "{title}: {view:?}");
+        let on_disk = rusqlite::Connection::open(hub.config.transcripts_path()).unwrap();
+        let open: i64 = on_disk.query_row("SELECT turn_open FROM thread WHERE thread = ?1", [thread.as_str()], |row| row.get(0)).unwrap();
+        assert_eq!(open, 0, "{title}: on disk");
+        assert_eq!(noted_begun(&hub, &thread).await, None, "{title}");
+        let Some(next) = next else {
+            if moves == "ended" {
+                node.stop_of(&thread).await;
+            }
+            continue;
+        };
+        within("it is handed", || async { (node.last_start(&thread).unwrap().turn_id().as_ref() == Some(&next)).then_some(()) }).await;
+        marks(&hub, &node, &thread, 2, begun_of(&next)).await;
+        within("it is noted as begun", || async { noted_begun(&hub, &thread).await.filter(|begun| *begun == (next.clone(), 2)) }).await;
+        assert!(hub.transcripts.view(&thread).unwrap().turn_open, "{title}");
+        marks(&hub, &node, &thread, 3, ended_of(Some(&next), None)).await;
+        let last = within("its end ends it", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn == next) }).await;
+        assert_eq!(last.how, HowEnded::Completed, "{title}");
+    }
+    stopped(hub, dir).await;
+}
+
 /// The same marks where the thread runs nothing: no turn is begun for them,
 /// told as they come or found open by a reconcile. A turn asked for while
 /// one of them shows open is held back, and handed as that one's end comes.

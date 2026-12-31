@@ -567,7 +567,7 @@ impl Runner {
         if let Some(links) = &self.sandbox_links {
             links.bind_helper(thread, link);
         }
-        let placed = self.note_begun_on(thread, link, true).await;
+        let placed = self.note_begun_on(thread, link, true, None).await;
         #[cfg(test)]
         self.outbox.paused("leave:placed").await;
         let runs = self.link_runs(link, parent);

@@ -660,6 +660,36 @@ async fn a_turn_its_node_began_lets_go_as_its_thread_is_held_before_its_start_is
     store.execute_batch("COMMIT").unwrap();
 }
 
+/// The member's stop of a turn's computer use is for all of that turn, one
+/// its node began by itself too: its thread held and let go of again, all
+/// before its start is written, lifts none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_outlasts_its_thread_being_held_before_its_start_is_written() {
+    let mut s = stops("remote-cua-held-stopped").await;
+    let project = s.client.created("project.create", json!({ "name": "Paused for a moment" }));
+    let (thread, t) = running(&mut s.client, &mut s.studio, &s.studio_id, "Stopped, then held", json!({ "project": project })).await;
+    marks(&mut s.studio, &t, 2, ended(TurnOutcome::Completed)).await;
+    wait("its turn ended", QUICK, || s.client.thread(&thread).0["turn"].is_null().then_some(()));
+
+    let store = s.store();
+    let since = held_up(&store);
+    s.studio.send(&NodeFrame::Entry(mark_piece(&t, 3, started()))).await;
+    s.studio.send(&call("r1", &t, None)).await;
+    let req = asked(&mut s.mac).await;
+    s.client.done("thread.cua_stop", json!({ "thread": thread }));
+    assert!(reply(&mut s.studio, "r1").await.error.as_deref().unwrap().contains("stopped"));
+    cut_and_stopped(&mut s.mac, &req.req_id, &t).await;
+    s.client.done("project.pause", json!({ "project": project, "reason": "Holiday" }));
+    let_go(&mut s.mac, &t).await;
+    s.client.done("project.resume", json!({ "project": project }));
+    s.studio.send(&call("r2", &t, None)).await;
+    let r = reply(&mut s.studio, "r2").await;
+    assert!(r.error.as_deref().unwrap().contains("stopped this thread's computer use"), "{r:?}");
+    assert_eq!(written(&store, &t), 2, "the premise: its start is not written");
+    assert!(since.elapsed() < Duration::from_secs(4), "the premise: the store was held up all the while");
+    store.execute_batch("COMMIT").unwrap();
+}
+
 /// A turn whose call went ahead of its start, and that is stopped before it
 /// ever begins, has no piece to say it is over: the record does. The call
 /// under way ends, the machine lets go, and no call goes after it.

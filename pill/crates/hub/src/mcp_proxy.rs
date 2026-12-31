@@ -23478,7 +23478,10 @@ mod tests {
             at.ask_alone("c-runs", "resources/read");
             assert_eq!(went(until_asked(&mut at_host, 1).await).as_deref(), Some("c-runs"), "{what}: the record runs it");
             let mut held = at.hub.turn_held(&at.hub.transcripts.turn_view(&at.thread).unwrap(), &at.caller, &at.thread).expect("held there");
-            // Unnamed, and forgotten or not, only what the hub sent tells.
+            // Unnamed, only what the hub sent tells which turn it is. That
+            // forgotten too (not tried here), none is known: it is taken for
+            // one its node began by itself (`Ahead::Own`), held only with
+            // its thread.
             assert_eq!((held.started(), held.ahead()), (Some(1), Some(Ahead::Turn(turn.clone()))), "{what}");
 
             at.record.hub("ended", pill_proto::Command::HubTurnEnded(pill_proto::command::OnThread { thread: at.thread.clone() })).await.unwrap();

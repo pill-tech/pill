@@ -5888,8 +5888,6 @@ impl Inner {
         }
         match frame {
             NodeFrame::Entry(mut piece) => {
-                // A turn that ended lets go of the machines it drove.
-                let closed = matches!(piece.turn, Some(pill_proto::wire::TurnMark::Ended { .. })).then(|| piece.thread.clone());
                 // A turn's end that says the leased grant it ran on: this
                 // node says it of every turn it can vouch for, so a failure
                 // it says none for is never blamed on what the thread was
@@ -5923,10 +5921,6 @@ impl Inner {
                     }
                     self.transcripts.take_claiming(node, &piece, by_link, may_claim)
                 };
-                // As the end is taken: its write may wait for long.
-                if let Some(thread) = closed {
-                    self.remote_cua_turn_closed(&thread);
-                }
                 match taken {
                     Taken::Next => {
                         // Before it is written, so whoever reads it knows.
@@ -5940,6 +5934,11 @@ impl Inner {
                             if let Some(lines) = self.lines.get() {
                                 lines.verification_over(&piece.thread, self.clock.now());
                             }
+                        }
+                        // A turn that ended lets go of the machines it drove,
+                        // before its write: that may wait for long.
+                        if matches!(piece.turn, Some(pill_proto::wire::TurnMark::Ended { .. })) {
+                            self.remote_cua_turn_closed(&piece.thread);
                         }
                         self.transcripts.write(node, piece).await
                     }

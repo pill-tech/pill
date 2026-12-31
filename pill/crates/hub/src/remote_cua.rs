@@ -908,7 +908,11 @@ impl Inner {
                     to_target.push((p.target.clone(), CuaRpcCancel { req_id: id, thread: p.thread.clone() }));
                 }
             }
-            state.stopped.retain(|thread, mark| runs(thread, *mark));
+            // Kept as well while the turn it was for still shows open, though
+            // let go of above: held before its start was written, it may go
+            // on under the same mark once its thread is held no more.
+            let open = |thread: &ThreadId, mark: i64| self.transcripts.turn_view(thread).is_some_and(|view| view.turn_open && view.started_seq as i64 == mark);
+            state.stopped.retain(|thread, mark| runs(thread, *mark) || open(thread, *mark));
             state.hosted.retain(|_, hosted| hosted.mark.is_some() || hosted.ended_at.is_none_or(|at| at.elapsed() < DRAIN));
         }
         for (caller, reply) in to_caller {

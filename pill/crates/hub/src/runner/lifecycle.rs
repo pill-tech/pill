@@ -383,6 +383,73 @@ enum MarkStands {
     Unread,
 }
 
+/// What a turn a thread's node began is to the record ([`Runner::begun_as`]).
+#[derive(Debug)]
+enum Begun {
+    /// The one it runs, noted as begun. None: the thread could not be read,
+    /// so it stands as the record last answered, and nothing is noted.
+    Runs(Option<TurnId>),
+    /// Not the one it runs: another's.
+    Another,
+    /// The record runs none in the thread.
+    Over,
+    /// Refused where it runs: ended and stopped.
+    Refused,
+}
+
+/// Tests only: holds the runner as it takes a thread's start of a turn, at a
+/// step of [`Runner::take_mark`], while the record moves on.
+#[cfg(test)]
+pub(super) mod begun_gate {
+    use super::ThreadId;
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+    use tokio::sync::Notify;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub(in crate::runner) enum At {
+        /// Whose the start is was read; the thread is read again next.
+        Read,
+        /// The thread was read; the record is asked to let the turn in next.
+        Asked,
+        /// The record has answered.
+        LetIn,
+    }
+
+    #[derive(Default)]
+    pub(in crate::runner) struct Gate {
+        reached: Notify,
+        open: Notify,
+    }
+
+    static GATES: LazyLock<Mutex<HashMap<(ThreadId, At), Arc<Gate>>>> = LazyLock::new(Default::default);
+
+    /// The next start of `thread` waits at `at` until it is let by.
+    pub(in crate::runner) fn hold(thread: &ThreadId, at: At) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        GATES.lock().unwrap_or_else(PoisonError::into_inner).insert((thread.clone(), at), gate.clone());
+        gate
+    }
+
+    impl Gate {
+        pub(in crate::runner) async fn reached(&self) {
+            tokio::time::timeout(std::time::Duration::from_secs(20), self.reached.notified()).await.expect("the start is taken so far");
+        }
+
+        pub(in crate::runner) fn let_by(&self) {
+            self.open.notify_one();
+        }
+    }
+
+    pub(super) async fn pass(thread: &ThreadId, at: At) {
+        let held = GATES.lock().unwrap_or_else(PoisonError::into_inner).remove(&(thread.clone(), at));
+        if let Some(gate) = held {
+            gate.reached.notify_one();
+            gate.open.notified().await;
+        }
+    }
+}
+
 /// Tests only: how the next mark of a thread that names its turn is read,
 /// once, in place of its row ([`Runner::mark_stands`]).
 #[cfg(test)]
@@ -1144,6 +1211,49 @@ impl Runner {
         }
     }
 
+    /// The turn `thread`'s node began at `seq` is the one the record runs, if
+    /// `row`, read just now, runs `of` (None: a start that names no turn may
+    /// be of any, [`mark_matches_turn`]). Where it runs is told where the
+    /// record does not know: its node began it on a sandbox's link before the
+    /// hub placed the turn it wanted (or on the machine the thread was moved
+    /// to, the record still showing the sandbox it left). Never for one the
+    /// hub sent: that is placed before it is. Refused there, the record's turn
+    /// ends failed with why, and it is stopped on the link.
+    ///
+    /// Only then is it noted as begun, so it never ends as a message its node
+    /// never began (#26999), and open again if the hub ended it before its
+    /// start was written ([`crate::transcripts::Transcripts::let_in`]): never
+    /// by the start of a turn that is over, whatever else the thread runs.
+    async fn begun_as(&mut self, thread: &ThreadId, seq: u64, row: Option<Thread>, of: Option<&TurnId>) -> Begun {
+        let runs = |row: Option<Thread>| match row {
+            None => Err(Begun::Runs(None)),
+            Some(row) if row.state != ThreadState::Running => Err(Begun::Over),
+            Some(row) if !mark_matches_turn(of, row.turn.as_ref()) => Err(Begun::Another),
+            Some(row) => Ok(row),
+        };
+        let mut row = match runs(row) {
+            Ok(row) => row,
+            Err(not) => return not,
+        };
+        if turn_unplaced(&row) {
+            if let Err(why) = self.note_turn_on_link(thread, row.turn.as_ref()).await {
+                self.refused_on_link(thread, seq, why).await;
+                return Begun::Refused;
+            }
+            // The record may have moved on while it was told.
+            row = match runs(self.thread(thread).await) {
+                Ok(row) => row,
+                Err(not) => return not,
+            };
+        }
+        self.transcripts.let_in(thread, seq);
+        if let Some(turn) = row.turn.clone() {
+            let sent = self.transcripts.view(thread).map(|view| view.sent).unwrap_or_default();
+            self.started_turn.insert(thread.clone(), (turn, seq, sent));
+        }
+        Begun::Runs(row.turn)
+    }
+
     async fn take_mark(&mut self, thread: ThreadId, seq: u64, mark: TurnMark) {
         // The record's turn it is of, and whether that is the one it runs: one
         // of another, sent again after a rollback, say, says nothing of it.
@@ -1241,41 +1351,31 @@ impl Runner {
                 let Some(node) = self.transcripts.view(&thread).and_then(|view| view.runner()) else {
                     return Box::pin(self.begun_nowhere(&thread)).await;
                 };
+                #[cfg(test)]
+                begun_gate::pass(&thread, begun_gate::At::Read).await;
+                let row = self.thread(&thread).await;
+                // Another turn was let in since this start was read as the
+                // last one's: astray now, it says nothing of that turn.
+                if row.as_ref().is_some_and(|row| row.state == ThreadState::Running && !mark_matches_turn(of.as_ref(), row.turn.as_ref())) {
+                    return;
+                }
                 self.busy.insert(thread.clone(), node);
-                let Some(row) = self.thread(&thread).await else { return };
+                let Some(row) = row else { return };
                 // The message handed for it goes with the turn that began.
                 if let Some(flight) = self.in_flight.get_mut(&thread).filter(|flight| flight.turn.is_none()) {
                     flight.turn = row.turn.clone();
                     self.keep_in_flight(&thread);
                 }
-                // The record runs its turn, but not where: its node began
-                // one on a sandbox's link before the hub placed the turn it
-                // wanted (or on the machine the thread was moved to, the
-                // record still showing the sandbox it left). Told now, as
-                // for one the record did not start (below), before anything
-                // of the turn asks where it runs. Never for one the hub
-                // sent: that is placed before it is.
-                if row.state == ThreadState::Running && turn_unplaced(&row) {
-                    if let Err(why) = self.note_begun_on_link(&thread).await {
-                        self.refused_on_link(&thread, seq, why).await;
-                        return;
-                    }
-                }
-                // The record's running turn began on its node: it never
-                // ends as a message its node never began (#26999).
+                // The record's running turn began on its node.
                 if row.state == ThreadState::Running {
-                    // Ended by the hub before its start was written, and
-                    // running again since: open, as the record has it.
-                    self.transcripts.let_in(&thread, seq);
-                    if let Some(turn) = row.turn.clone() {
-                        let sent = self.transcripts.view(&thread).map(|view| view.sent).unwrap_or_default();
-                        self.started_turn.insert(thread.clone(), (turn, seq, sent));
+                    if let Begun::Runs(Some(_)) = Box::pin(self.begun_as(&thread, seq, Some(row), of.as_ref())).await {
                         // Background work done as its node began this turn
                         // is told now: before its end, however close behind.
                         self.flush_holds_work_clear(&thread, seq).await;
                     }
+                    return;
                 }
-                if row.state == ThreadState::Running || row.state == ThreadState::Archived {
+                if row.state == ThreadState::Archived {
                     return;
                 }
                 // The node began a turn the record did not start: after a
@@ -1315,13 +1415,19 @@ impl Runner {
                 // Isolated VM if that one was.
                 let in_vm = node.as_ref().is_some_and(|node| self.sent_to_vm_of(&thread, node));
                 let begun = Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting, node, sandbox_provider, sandbox_workspace, in_vm });
-                let mut let_in = false;
-                let running = match self.record.hub(id, begun).await {
+                #[cfg(test)]
+                begun_gate::pass(&thread, begun_gate::At::Asked).await;
+                // The turn it was let in as.
+                let mut let_in = None;
+                let asked = match self.record.hub(id, begun).await {
                     Ok(applied) if !applied.replayed => {
-                        let_in = matches!(applied.output, Output::Started);
-                        let_in || matches!(applied.output, Output::Skipped { .. })
+                        if matches!(applied.output, Output::Started) {
+                            let started = applied.events.iter().find(|event| event.kind == EventKind::TurnStarted && event.row.id == thread.as_str());
+                            let_in = started.and_then(|event| TurnId::parse(event.detail["turn"].as_str()?).ok());
+                        }
+                        matches!(applied.output, Output::Started | Output::Skipped { .. })
                     }
-                    Ok(_) | Err(Rejected::IdReused { .. }) => self.thread(&thread).await.is_some_and(|row| row.state == ThreadState::Running),
+                    Ok(_) | Err(Rejected::IdReused { .. }) => true,
                     // An ask of its own blocks it, or it may take no turn,
                     // or none in that sandbox.
                     Err(why) => {
@@ -1331,43 +1437,38 @@ impl Runner {
                         false
                     }
                 };
-                if running {
-                    // Let in with where it runs (above). One the record had
-                    // running already, or let in by a hub that did not say,
-                    // is told now, as for a turn the hub sends (`#19755`
-                    // P2-1). Refused there, the record's turn ends failed
-                    // with why, and it is stopped on the link as one not
-                    // let in is (below).
-                    let placed = match self.thread(&thread).await {
-                        Some(row) if !turn_unplaced(&row) => Ok(()),
-                        _ => self.note_begun_on_link(&thread).await,
-                    };
-                    match placed {
-                        Ok(()) => {
-                            self.transcripts.let_in(&thread, seq);
-                            // Let in, it is the record's turn now, and its
-                            // requests name it: noted by its id. This start
-                            // is the record's running turn's (#26999).
-                            let turn = self.thread(&thread).await.and_then(|row| row.turn);
-                            // Its marks go on naming the turn it was handed as.
-                            if let (true, Some(turn), Some(named)) = (let_in, turn.clone(), named) {
-                                self.transcripts.set(&thread, Meta::Adopted(AdoptedTurn { turn, named }));
-                            }
-                            if let Some(turn) = turn.clone() {
-                                let sent = self.transcripts.view(&thread).map(|view| view.sent).unwrap_or_default();
-                                self.started_turn.insert(thread.clone(), (turn, seq, sent));
-                                self.flush_holds_work_clear(&thread, seq).await;
-                            }
-                            self.note_node_begun_wake(&thread, turn.map(|turn| turn.to_string()), started_at, woke);
-                            self.tokens.clear_refused_running(&thread);
-                            self.refused_begun.remove(&thread);
-                            return;
-                        }
-                        Err(why) => {
-                            self.refused_on_link(&thread, seq, why).await;
-                            return;
-                        }
+                // Its marks go on naming the turn it was handed as.
+                if let (Some(turn), Some(named)) = (let_in.clone(), named) {
+                    self.transcripts.set(&thread, Meta::Adopted(AdoptedTurn { turn, named }));
+                }
+                #[cfg(test)]
+                begun_gate::pass(&thread, begun_gate::At::LetIn).await;
+                // Let in, or running already, as the record answered: which
+                // turn it runs by now, if any, only its row says. One the
+                // record had running already, or let in by a hub that did
+                // not say where, is told so now (`#19755` P2-1).
+                let begun = match asked {
+                    true => {
+                        let row = self.thread(&thread).await;
+                        Box::pin(self.begun_as(&thread, seq, row, let_in.as_ref().or(of.as_ref()))).await
                     }
+                    false => Begun::Over,
+                };
+                match begun {
+                    Begun::Runs(turn) => {
+                        // Let in, it is the record's turn now, and its
+                        // requests name it: noted by its id.
+                        if turn.is_some() {
+                            self.flush_holds_work_clear(&thread, seq).await;
+                        }
+                        self.note_node_begun_wake(&thread, turn.map(|turn| turn.to_string()), started_at, woke);
+                        self.tokens.clear_refused_running(&thread);
+                        self.refused_begun.remove(&thread);
+                        return;
+                    }
+                    Begun::Another | Begun::Refused => return,
+                    // Kept out, or over since (stopped, archived).
+                    Begun::Over => {}
                 }
                 self.stop_unadmitted(&thread, seq).await;
             }

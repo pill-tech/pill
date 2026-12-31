@@ -4092,9 +4092,14 @@ impl Transcripts {
         if piece.seq == mem.taken + 1 {
             mem.taken = piece.seq;
             mem.gaps = 0;
-            // In place of the same piece, kept from a write that failed.
+            // In place of the same piece, kept from a write that failed. A
+            // start is of a turn after any kept with it: what was numbered
+            // past it is another run's, which may never be sent again (a
+            // fresh sandbox numbers on from what is written).
             let at = mem.unwritten.partition_point(|mark| mark.seq < piece.seq);
-            if mem.unwritten.get(at).is_some_and(|mark| mark.seq == piece.seq) {
+            if matches!(piece.turn, Some(TurnMark::Started { .. })) {
+                mem.unwritten.truncate(at);
+            } else if mem.unwritten.get(at).is_some_and(|mark| mark.seq == piece.seq) {
                 mem.unwritten.remove(at);
             }
             if let Some(TurnMark::Started { turn_id, .. } | TurnMark::Ended { turn_id, .. }) = &piece.turn {
@@ -7498,8 +7503,14 @@ impl Writer {
                     match &piece.turn {
                         Some(TurnMark::Started { .. }) => {
                             // One the hub ended before it is written opens
-                            // nothing, on disk either.
-                            derived.turn_open = piece.seq > self.shared.threads().get(&piece.thread).map_or(0, |mem| mem.over_through);
+                            // nothing, on disk either, and stays as the hub
+                            // said it ended: the end written since is of the
+                            // turn before it.
+                            let said = self.shared.threads().get(&piece.thread).filter(|mem| piece.seq <= mem.over_through).map(|mem| (mem.view.outcome, mem.view.error.clone()));
+                            derived.turn_open = said.is_none();
+                            if let Some((outcome, error)) = said {
+                                (derived.outcome, derived.error) = (outcome, error);
+                            }
                             derived.started_seq = piece.seq;
                             // The node went on to another turn: the cut one
                             // has no end still to come.
@@ -8881,8 +8892,8 @@ impl Writer {
                         // of it while the write was under way stands, and a
                         // turn it ended then is not opened by its start.
                         let ended = derived.ended_seq != view.ended_seq;
+                        let over = derived.started_seq > derived.ended_seq && derived.started_seq <= mem.over_through;
                         if ended || derived.started_seq != view.started_seq {
-                            let over = derived.started_seq > derived.ended_seq && derived.started_seq <= mem.over_through;
                             view.turn_open = derived.turn_open && !over;
                             view.shut_seq = if over { derived.started_seq } else { 0 };
                         }
@@ -8893,7 +8904,11 @@ impl Writer {
                         view.starts = derived.starts;
                         view.ends = derived.ends;
                         view.ended_started_seq = derived.ended_started_seq;
-                        if ended {
+                        // How the hub said that turn ended stands too, where
+                        // this write holds the end of the turn before it: its
+                        // own start is in it, or still to be written.
+                        let over_since = over || mem.unwritten.iter().any(|mark| mark.starts && mark.seq <= mem.over_through);
+                        if ended && !over_since {
                             view.outcome = derived.outcome;
                             view.error = derived.error.clone();
                         }
@@ -15057,6 +15072,52 @@ mod tests {
         }
     }
 
+    /// How the hub said a turn ended stands over the end of the turn before
+    /// it, whichever is written first and in however many writes, in memory
+    /// and on disk.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn how_the_hub_ended_a_turn_stands_over_the_end_of_the_one_before() {
+        for (when, apart) in [("before", false), ("before", true), ("between", true), ("after", false), ("after", true)] {
+            let what = format!("said {when}, written apart: {apart}");
+            let dir = scratch("turn-over-outcome");
+            let mut ids = IdGen::new();
+            let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+            let (mut store, _out, _marks) = store(&dir, &node);
+            hand(&store, &node, vec![mark(&thread, 1, started())]).await;
+            store.flush().await;
+            let (end, start) = (mark(&thread, 2, ended()), mark(&thread, 3, started()));
+            assert_eq!((store.take(&node, &end), store.take(&node, &start)), (Taken::Next, Taken::Next));
+            let said = |at: &str| {
+                if at == when {
+                    store.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("it was stopped".into()) });
+                }
+            };
+            said("before");
+            store.write(&node, end).await;
+            if apart {
+                store.flush().await;
+            }
+            said("between");
+            store.write(&node, start).await;
+            if apart {
+                store.flush().await;
+            }
+            said("after");
+            store.flush().await;
+            for kept in ["in memory", "on disk"] {
+                if kept == "on disk" {
+                    drop(store);
+                    store = self::store(&dir, &node).0;
+                }
+                let view = store.view(&thread).unwrap();
+                assert_eq!((view.turn_open, view.started_seq, view.ended_seq), (false, 3, 2), "{what}, {kept}");
+                assert_eq!((view.outcome, view.error.as_deref()), (Some(TurnOutcome::Interrupted), Some("it was stopped")), "{what}, {kept}");
+            }
+            drop(store);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// A start whose write failed is let go of with it: its node sends it
     /// again, and it counts again as it is taken. A turn whose end was in the
     /// write is over all the same, all through what its node then sends again.
@@ -15105,6 +15166,26 @@ mod tests {
         assert_eq!((store.turn_view(&thread).unwrap().ends, store.view(&thread).unwrap().ends), (2, 2), "counted once");
         hand(&store, &node, vec![mark(&thread, 6, started())]).await;
         assert!(store.turn_view(&thread).unwrap().turn_open, "the next");
+        store.flush().await;
+
+        // Its end never sent again: a fresh sandbox numbers on from what is
+        // written, and the turns it begins there are open.
+        raw.execute_batch("CREATE TRIGGER refused BEFORE INSERT ON piece BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
+        for piece in [text(&thread, 7, 1, false, "done"), mark(&thread, 8, ended())] {
+            assert_eq!(store.take(&node, &piece), Taken::Next);
+            store.write(&node, piece).await;
+        }
+        store.flush().await;
+        assert!(!store.turn_view(&thread).unwrap().turn_open && store.view(&thread).unwrap().last_seq == 6, "the premise: its end is kept");
+        raw.execute_batch("DROP TRIGGER refused;").unwrap();
+        for what in ["taken", "written"] {
+            if what == "taken" {
+                hand(&store, &node, vec![mark(&thread, 7, started())]).await;
+            }
+            let view = store.turn_view(&thread).unwrap();
+            assert_eq!((view.turn_open, view.started_seq, view.ended_seq), (true, 7, 5), "another's start, {what}");
+            store.flush().await;
+        }
         drop((store, raw));
         let _ = std::fs::remove_dir_all(&dir);
     }
