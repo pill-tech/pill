@@ -5390,6 +5390,8 @@ impl Files {
         if !self.has_integration_secret_env_helper(node) {
             op.lower_secret_env_helper();
         }
+        #[cfg(test)]
+        self.outbox.paused(GATES_READ).await;
         if let Err(why) = self.integration_gates(node, &op) {
             // Gone while its gates were read: its absence, not a machine from before.
             if !self.outbox.connected(node) {
@@ -7573,6 +7575,11 @@ fn unread(of: &[(ProfileOnNode, Planned)], err: &str) -> String {
 /// ([`Outbox::pause_at`]).
 #[cfg(test)]
 pub(crate) const LET_GO: &str = "integration-let-go";
+
+/// Tests only: where an order whose machine was found there stops, that
+/// machine's gates ([`Files::integration_gates`]) not read yet.
+#[cfg(test)]
+const GATES_READ: &str = "integration-gates-read";
 
 /// Whether a node that holds a call from elsewhere in a Windows AppContainer
 /// may be sent `op`, or, truthfully, why not (`#54761` n2): one run to its
@@ -11804,7 +11811,7 @@ mod download_pieces_tests {
 /// ([`Files::node_restarted`]), and what one that restarts refuses.
 #[cfg(test)]
 mod node_restarted_tests {
-    use super::{Files, IntegrationCallError, MACHINE_WENT_AWAY};
+    use super::{Files, IntegrationCallError, GATES_READ, MACHINE_WENT_AWAY};
     use crate::keys::{Kek, Keys};
     use crate::outbox::{Out, Outbox};
     use pill_proto::integrations_exec::{restarting_reason, stopping_reason, IntegrationAnswer, IntegrationOp, IntegrationResult, INTEGRATION_EXEC_FEATURE};
@@ -11942,6 +11949,26 @@ mod node_restarted_tests {
         assert!(older.not_sent() && !older.is_transport(), "{older:?}");
         assert!(older.into_message().contains("update this machine's pill.dev"));
         assert!(sent.try_recv().is_err(), "neither was queued");
+    }
+
+    /// One whose machine goes as its gates are read is for want of its
+    /// machine too, never told its machine is from before.
+    #[tokio::test]
+    async fn an_integrations_call_whose_machine_goes_as_its_gates_are_read_never_ran() {
+        let rig = Rig::new("gates-unqueued");
+        rig.files.note_features(&rig.node, &[INTEGRATION_EXEC_FEATURE.to_owned()], false);
+        let mut sent = rig.dials(1);
+        let (reached, on) = rig.outbox.pause_at(GATES_READ);
+        let call = tokio::spawn({
+            let (files, node) = (rig.files.clone(), rig.node.clone());
+            async move { files.integration_checked(&node, IntegrationOp::HostCheck { host_proof: None }, Duration::from_secs(60)).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), reached.notified()).await.expect("found there");
+        assert!(rig.outbox.take(&rig.node, 1));
+        on.notify_one();
+        let gone = tokio::time::timeout(Duration::from_secs(2), call).await.expect("heard at once").unwrap().unwrap_err();
+        assert_eq!(gone, IntegrationCallError::NotSent { why: super::away(&rig.files.name_of(&rig.node)), transport: true });
+        assert!(sent.try_recv().is_err() && rig.files.waiting().is_empty(), "never queued");
     }
 
     /// An integration's call cut by its machine's restart hears so at once,
