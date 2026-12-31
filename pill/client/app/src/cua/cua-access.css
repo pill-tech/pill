@@ -27,10 +27,10 @@
 /* The shared rows sit on the title's edge: no inset of their own, the rule between them to the panel's end, and, where
    the list is narrow, no panel of their own inside this one. */
 .cua-ap .u-perm-list{padding-inline:0}
-.cua-ap .u-perm+.u-perm::before{right:0}
+.cua-ap .u-perm+.u-perm::before{inset-inline-end:0}
 @container u-perms (max-width:519.98px){
   .cua-ap .u-perm-list,.cua-ap .u-perm-list:not(:has(.u-perm-a)){--u-surf:inherit;--u-step:inherit;--u-hover:inherit;padding-inline:0;border-radius:0;background:none}
-  .cua-ap .u-perm+.u-perm::before{right:0}
+  .cua-ap .u-perm+.u-perm::before{inset-inline-end:0}
 }
 
 /* A finger: every control 44px tall, the foot's link and the card's own way out too, over the app's own heights for a

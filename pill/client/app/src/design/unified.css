@@ -3711,8 +3711,7 @@ html:not([data-u-at="phone"]) .u-confirm .u-sheet-b > .us-none + .u-note.fault {
   content: "";
   position: absolute;
   top: 0;
-  left: calc(var(--u-ic) + 12px);
-  right: 0;
+  inset-inline: calc(var(--u-ic) + 12px) 0;
   height: 1px;
   background: var(--u-rule);
 }
@@ -3800,7 +3799,7 @@ html:not([data-u-at="phone"]) .u-confirm .u-sheet-b > .us-none + .u-note.fault {
     padding-block: 12px;
   }
   .u-perm + .u-perm::before {
-    right: -16px;
+    inset-inline-end: -16px;
   }
   .u-perm > .u-state {
     grid-column: 3;

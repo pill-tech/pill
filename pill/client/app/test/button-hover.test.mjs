@@ -113,6 +113,8 @@ test("nothing with words fades under the pointer", () => {
 test("the wash is over every fill a sheet gives, and never where the pointer cannot hover", () => {
   assert.match(hover, /background-image: linear-gradient\(var\(--u-wash\), var\(--u-wash\)\) !important/);
   assert.match(hover, /@media \(hover: hover\) and \(forced-colors: none\), \(any-hover: hover\) and \(any-pointer: fine\) and \(forced-colors: none\)/);
+  // A button that waits (`aria-disabled`, K21) stays as dim as it was at rest: no step, as one that is off.
+  assert.match(hover, /:where\(:hover\):where\(:not\(:disabled, \[aria-disabled="true"\]\)\) \{/);
   // A picture on one of these at rest would go under the pointer.
   for (const file of sheets) {
     for (const [, sel, body] of bare(readFileSync(file, "utf8")).matchAll(/([^{};]*)\{([^{}]*)\}/g)) {

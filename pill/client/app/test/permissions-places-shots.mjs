@@ -7,7 +7,8 @@
 //   CHROME=… node test/permissions-places-shots.mjs <folder> <label> [<built app>]
 //
 // `label` begins each picture's name. `--node-before`: the machine says what one says from before macOS 27.3 was known
-// to it (no `asked`, no version, and one app allowed on 27.3 read as granted).
+// to it (no `asked`, no version, and one app allowed on 27.3 read as granted). `--rtl`: the page reads right to left.
+// Either way, the rule between two rows starts under the name and ends with the list (or its panel), or the run fails.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -17,6 +18,7 @@ import { macRow, reload, standIn } from "./mac-layer.mjs";
 
 const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const OLD = process.argv.includes("--node-before");
+const RTL = process.argv.includes("--rtl");
 const out = resolve(args[0] ?? "shots/permissions-places");
 const label = args[1] ?? "after";
 const dist = args[2] ? resolve(args[2]) : "";
@@ -49,7 +51,22 @@ const DRIVES = [
 ];
 const VIEWS = [["desktop", 1440, 900, false], ["tablet", 834, 1194, true], ["phone", 390, 844, true], ["narrow", 700, 900, false]];
 const failures = [];
-let count = 0;
+let count = 0, rulesRead = 0;
+/** Each rule between two rows, against the name under it and the list it ends with: the distance off, from the start and
+ *  the end of the page's own direction. A list that is a panel of its own (stacked) has its rule run to the panel's edge. */
+const RULES = `(() => {
+  const rtl = getComputedStyle(document.documentElement).direction === 'rtl', bad = [];
+  let read = 0;
+  for (const row of document.querySelectorAll('.u-perm + .u-perm')) {
+    if (!row.checkVisibility()) continue;
+    read++;
+    const r = row.getBoundingClientRect(), s = getComputedStyle(row, '::before'), rule = { left: r.left + parseFloat(s.left), right: r.right - parseFloat(s.right) };
+    const name = row.querySelector('.u-perm-t').getBoundingClientRect(), list = row.parentElement.getBoundingClientRect();
+    const start = rtl ? name.right - rule.right : rule.left - name.left, end = rtl ? rule.left - list.left : list.right - rule.right;
+    if (Math.abs(start) > 0.6 || Math.abs(end) > 0.6) bad.push('the rule over ' + row.querySelector('.u-perm-n').textContent.trim() + ': ' + start.toFixed(1) + 'px off the name, ' + end.toFixed(1) + 'px off the end');
+  }
+  return { read, bad };
+})()`;
 for (const [view, width, height, finger] of VIEWS) {
   const app = await openApp({ width, height, hover: !finger, quiet: true, dist });
   try {
@@ -74,6 +91,7 @@ for (const [view, width, height, finger] of VIEWS) {
       else pictures.push(["27-3-first", STATES[2][1], "places-folded", ...PLACES.slice(1)]);
       pictures.push(["drive-needs-access", STATES[0][1], ...drives]);
       for (const [state, row, name, screen, there, el] of pictures) {
+        if (RTL) await app.run(`(document.documentElement.dir = "rtl", true)`);
         await app.run(`window.__mac.set({ row: ${J(row)} })`);
         // away first: what was opened on it is folded again
         await app.run(`(__pill.go({ project: null, screen: { kind: "none" } }), true)`);
@@ -86,9 +104,12 @@ for (const [view, width, height, finger] of VIEWS) {
         await wait(700);
         await app.run(`(document.querySelector(${J(el)})?.scrollIntoView({ block: 'center' }), true)`);
         await wait(200);
+        const rule = await app.run(RULES);
+        rulesRead += rule.read;
         const past = await app.run(`(() => { const r = document.querySelector(${J(el)})?.getBoundingClientRect(); return !r ? 'not drawn' : r.left < 0 || r.right > innerWidth + 1 ? 'past the side' : ''; })()`);
-        const file = `14-${label}-${name}-${state}-${view}-${theme}`;
+        const file = `14-${label}${RTL ? "-rtl" : ""}-${name}-${state}-${view}-${theme}`;
         if (past) failures.push(`${file}: ${past}`);
+        for (const off of rule.bad) failures.push(`${file}: ${off}`);
         writeFileSync(join(out, `${file}.png`), Buffer.from((await app.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
         count++;
       }
@@ -101,6 +122,7 @@ for (const [view, width, height, finger] of VIEWS) {
     await app.close();
   }
 }
-console.log(`${count} pictures, ${failures.length} with something wrong`);
+if (!rulesRead) failures.push("no rule between two rows was read");
+console.log(`${count} pictures, ${rulesRead} rules read, ${failures.length} with something wrong`);
 for (const f of failures) console.error(`FAIL ${f}`);
 process.exit(failures.length ? 1 : 0);

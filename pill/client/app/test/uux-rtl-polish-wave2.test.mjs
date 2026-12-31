@@ -102,3 +102,13 @@ test("a date or time field follows Pill's theme, never the device's scheme", () 
   assert.match(flat("design/app.css"), /html,body\{[^}]*color-scheme:dark\}/);
   assert.match(flat("design/app.css"), /html\[data-mode=paper\] body\{[^}]*color-scheme:light\}/);
 });
+
+test("the rule between two permission rows starts under the name and ends with the list, whichever way the page reads (itm_01MASXMPZFF36A184NPGMARWX5)", () => {
+  const RULE = /\.u-perm ?\+ ?\.u-perm::before$/;
+  const kit = rules("design/unified.css", RULE), panel = rules("cua/cua-access.css", RULE);
+  assert.equal(kit.length, 2, "wide, and stacked");
+  assert.match(kit[0][1], /inset-inline: calc\(var\(--u-ic\) \+ 12px\) 0;/);
+  assert.match(kit[1][1], /inset-inline-end: -16px;/, "stacked, to the panel's own edge");
+  assert.deepEqual(panel.map(([, b]) => b), ["inset-inline-end:0", "inset-inline-end:0"], "in the computer use panel, never past it");
+  for (const [s, b] of [...kit, ...panel]) assert.doesNotMatch(b, PHYSICAL, s);
+});
