@@ -244,7 +244,7 @@ const swipePage = (userAgent) => {
 const T = await load("shell/touchMoves");
 const SB = await load("shell/swipeBack");
 
-test("which engines take a listener added as the finger comes down: Chromium alone, never a browser on iOS", () => {
+test("which engines may take a listener added as the finger comes down: Chromium alone, never a browser on iOS", () => {
   assert.equal(T.refusesLate(CHROME), true);
   assert.equal(T.refusesLate(HEADLESS), true, "the browser the browser tests run, so they draw what Android does");
   assert.equal(T.refusesLate(IPHONE), false);
@@ -369,39 +369,27 @@ test("a sweep down the list: nothing listened for at rest, held or under a mouse
   assert.match(src("design/settle-touch.css"), /\.bd \.ra \.stl\{touch-action:none\}/);
 });
 
-test("a file pulled away: its moves are listened for while a finger may be pulling on Chromium, always on iOS", async () => {
+test("a file pulled away: its moves are listened for from the start on every engine, on the file alone, until it closes", async () => {
   const P = await load("kit/pullAway");
   class El {}
   const root = Object.assign(new El(), target(), { scrollTop: 0, matches: () => false });
   root.contains = (n) => n === root;
-  const ev = (type, y, fingers = 1) => ({ type, target: root, cancelable: true, timeStamp: 0, preventDefault() {}, composedPath: () => [root], touches: y === undefined ? [] : Array.from({ length: fingers }, (_, k) => ({ identifier: 1 + k, clientX: 100, clientY: y })) });
-  const globals = (userAgent) => ({ Element: El, document: {}, getSelection: () => null, navigator: { userAgent }, window: { matchMedia: () => ({ matches: false }), innerHeight: 800, innerWidth: 390 } });
-  await withGlobals(globals(CHROME), () => {
-    const stop = P.pullAway(root, { held: () => null, leave: () => true });
-    assert.equal(root.refusing(), 0, "at rest");
-    root.fire("touchstart", ev("touchstart", 100));
-    assert.equal(root.refusing(), 1, "a finger down");
-    root.fire("touchend", ev("touchend"));
-    assert.equal(root.refusing(), 0, "lifted");
-    root.fire("touchstart", ev("touchstart", 100));
-    root.fire("touchmove", ev("touchmove", 60));
-    assert.equal(root.refusing(), 0, "upward: the page's, for the rest of the touch");
-    root.fire("touchstart", ev("touchstart", 100));
-    root.fire("touchstart", ev("touchstart", 100, 2));
-    assert.equal(root.refusing(), 0, "two fingers");
-    root.fire("touchstart", ev("touchstart", 100));
-    stop();
-    assert.deepEqual(root.on, []);
-  });
-  await withGlobals(globals(IPHONE), () => {
-    const stop = P.pullAway(root, { held: () => null, leave: () => true });
-    assert.equal(root.refusing(), 1);
-    root.fire("touchstart", ev("touchstart", 100));
-    root.fire("touchend", ev("touchend"));
-    assert.equal(root.refusing(), 1);
-    stop();
-    assert.deepEqual(root.on, []);
-  });
+  const page = target();
+  const ev = (type, y) => ({ type, target: root, cancelable: true, timeStamp: 0, preventDefault() {}, composedPath: () => [root], touches: y === undefined ? [] : [{ identifier: 1, clientX: 100, clientY: y }] });
+  for (const userAgent of [CHROME, HEADLESS, IPHONE]) {
+    await withGlobals({ Element: El, document: page, getSelection: () => null, navigator: { userAgent }, window: { matchMedia: () => ({ matches: false }), innerHeight: 800, innerWidth: 390 } }, () => {
+      const stop = P.pullAway(root, { held: () => null, leave: () => true });
+      // One added as the finger lands comes too late on a busy page, and a pull begins only on a move it can refuse.
+      assert.equal(root.refusing(), 1, "before any finger");
+      root.fire("touchstart", ev("touchstart", 100));
+      root.fire("touchmove", ev("touchmove", 60));
+      root.fire("touchend", ev("touchend"));
+      assert.equal(root.refusing(), 1, "the one, kept");
+      assert.equal(page.refusing(), 0, "the page has none");
+      stop();
+      assert.deepEqual(root.on, [], "closed, it listens to nothing");
+    });
+  }
 });
 
 // ------------------------------------------------------------------ 3. the frame's observers

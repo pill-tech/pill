@@ -3,11 +3,15 @@
 // scroll in Chromium began in 0.59 s with one on the document and 0.15 s with none. So it is there only while its gesture
 // may want it, where the engine lets one added as the finger comes down refuse that same finger's moves.
 //
-// Chromium does (every move of a touch, from the first). WebKit takes the first moves after it as already allowed
-// (https://bugs.webkit.org/show_bug.cgi?id=185656), so on iOS a swipe could begin to scroll the page under it; Gecko has
-// not been tried. There, as ever, it is listened for from the start.
+// Chromium does while the page keeps up: every move of the touch, from the first. With the page busy for 20 ms or more as
+// the finger lands, the browser may let the first moves go before it knows of the listener, and those are past refusing.
+// So this is for a gesture that goes on without refusing them: the swipe back follows its finger all the same, and at worst
+// a steep one scrolls the page under it. A pull (`kit/pullAway.ts`) begins only on a move it can refuse: it listens always.
+//
+// WebKit takes the first moves after it as already allowed (https://bugs.webkit.org/show_bug.cgi?id=185656), so on iOS a
+// swipe could begin to scroll the page under it; Gecko has not been tried. There, as ever, it is listened for from the start.
 
-/** Whether a `touchmove` listener added in a finger's `touchstart` can refuse all of that finger's moves (`HeadlessChrome/` too). */
+/** Whether a `touchmove` listener added in a finger's `touchstart` can refuse its moves, the page not being busy. */
 export const refusesLate = (ua: string | undefined): boolean => /Chrom(e|ium)\//.test(ua ?? "");
 
 export interface TouchMoves {

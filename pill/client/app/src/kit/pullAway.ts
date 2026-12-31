@@ -13,7 +13,6 @@
 
 import { hapticDetent } from "../platform/haptics";
 import { EASE_ARRIVE, EASE_NAV, reducedMotion, springEase } from "../shell/spatialTransition";
-import { refusesLate, touchMoves } from "../shell/touchMoves";
 import { plays } from "./pieces";
 
 export const PULL_ID = "n9e";
@@ -475,23 +474,18 @@ export function pullAway(root: HTMLElement, o: Pulled): Puller {
     void away(p, 0, true);
     return true;
   };
-  // Its moves are listened for only while a finger may be pulling, where that is soon enough (`touchMoves.ts`): the file's
-  // own scrolling never waits for it otherwise.
-  const heard = <E extends Event>(fn: (e: E) => void) => (e: E) => {
-    fn(e);
-    moves.want(!stopped && touch !== null);
-  };
-  const [onDown, onUp] = [heard(down), heard(up)];
-  const moves = touchMoves(root, heard(move), { late: refusesLate(globalThis.navigator?.userAgent) });
-  root.addEventListener("touchstart", onDown, { passive: true });
-  root.addEventListener("touchend", onUp, { passive: true });
-  root.addEventListener("touchcancel", onUp, { passive: true });
+  root.addEventListener("touchstart", down, { passive: true });
+  // From the start, never only once a finger is down (`shell/touchMoves.ts`): a pull begins only on a move it can refuse,
+  // and with the page busy as the finger lands, the first ones after a listener added then are past refusing.
+  root.addEventListener("touchmove", move, { passive: false });
+  root.addEventListener("touchend", up, { passive: true });
+  root.addEventListener("touchcancel", up, { passive: true });
   const stop = () => {
     stopped = true;
-    root.removeEventListener("touchstart", onDown);
-    moves.stop();
-    root.removeEventListener("touchend", onUp);
-    root.removeEventListener("touchcancel", onUp);
+    root.removeEventListener("touchstart", down);
+    root.removeEventListener("touchmove", move);
+    root.removeEventListener("touchend", up);
+    root.removeEventListener("touchcancel", up);
     if (pull) clean(pull);
   };
   return Object.assign(stop, { land });
