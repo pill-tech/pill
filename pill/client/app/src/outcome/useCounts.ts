@@ -5,22 +5,27 @@
 //
 // What the device never held can still come, go or move without a word reaching it. So a list is read again a moment after a
 // row of it came or went here (which may be the half of it seen here), and all of them on a return to the window and once a
-// minute while it is on screen.
+// minute while it is on screen. Each read is a page asked of the hub, so the minute's are at most so many, the longest
+// unread first, and on a slow line (`lowBandwidth.ts`) no list is read again this way until minutes after its last read.
 
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { PageResult } from "@pill/sync";
+import { lowBandwidth } from "../lowBandwidth";
 import { lineReady, link, workingSetActive } from "../sync";
-import { changed, counted, follow, readInOrder } from "./figures";
+import { changed, counted, due, follow, readInOrder } from "./figures";
 import type { Count, Held } from "./figures";
 
 /** How long a change here waits for more of them before its list is read again. */
 const AGAIN_MS = 800;
 /** How long after a page a row of its is still taken for the page's doing. */
 const BROUGHT_MS = 3 * AGAIN_MS;
-/** How often every list is read again while the page is on screen, and the least time between two such reads. */
+/** How often the lists are read again while the page is on screen, and how many of them at most each time. */
 const ALL_MS = 60_000;
-const ALL_LEAST_MS = 30_000;
+const ALL_MOST = 60;
+/** How long after it was last asked for a list is read again so, or on a return to the window; and on a slow line. */
+const LEAST_MS = 30_000;
+const LEAST_SLOW_MS = 5 * 60_000;
 
 /** `lists`: in the order they are read. `held`: what the device holds of each. `page`: a page of one, as short as may be. */
 export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Held>, page: (list: string) => Promise<PageResult>): Accessor<ReadonlyMap<string, Count>> {
@@ -28,6 +33,8 @@ export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Hel
   let here = true;
   /** The line each list was asked on: once a line, the last numbers standing until the new ones are in. */
   const asked = new Map<string, number>();
+  /** When each list was last asked for, its page come or not. */
+  const askedAt = new Map<string, number>();
   /** The rows a page brought just now, and when: no news of its list. One that comes back long after is. */
   const brought = new Map<string, number>();
   const byPage = (row: string) => performance.now() - (brought.get(row) ?? -Infinity) < BROUGHT_MS;
@@ -52,6 +59,7 @@ export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Hel
         [...new Set(left)].filter((list) => asked.get(list) !== line),
         async (list) => {
           asked.set(list, line);
+          askedAt.set(list, performance.now());
           try {
             const got = await page(list);
             for (const r of got.rows) brought.set(String(r.row.id ?? ""), performance.now());
@@ -100,21 +108,24 @@ export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Hel
     }, AGAIN_MS);
   });
 
-  let lastAll = performance.now();
-  const all = () => {
-    if (document.visibilityState === "hidden" || performance.now() - lastAll < ALL_LEAST_MS) return;
-    lastAll = performance.now();
-    again(untrack(lists));
+  const all = (most?: number) => {
+    if (document.visibilityState === "hidden") return;
+    // One with no number yet is not made to wait on a slow line: nothing is drawn of it until it has one.
+    const slow = untrack(lowBandwidth);
+    const known = untrack(counts);
+    const want = due(untrack(lists), askedAt, performance.now(), (list) => (slow && known.has(list) ? LEAST_SLOW_MS : LEAST_MS), most);
+    if (want.length) again(want);
   };
-  window.addEventListener("focus", all);
-  document.addEventListener("visibilitychange", all);
-  const every = setInterval(all, ALL_MS);
+  const back = () => all();
+  window.addEventListener("focus", back);
+  document.addEventListener("visibilitychange", back);
+  const every = setInterval(() => all(ALL_MOST), ALL_MS);
   onCleanup(() => {
     here = false;
     clearTimeout(soon);
     clearInterval(every);
-    window.removeEventListener("focus", all);
-    document.removeEventListener("visibilitychange", all);
+    window.removeEventListener("focus", back);
+    document.removeEventListener("visibilitychange", back);
   });
   return counts;
 }

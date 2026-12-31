@@ -1,0 +1,133 @@
+// When the counts of a project's Overview are read again (outcome/useCounts.ts) by the clock and on a return to the window:
+// how many pages a minute asks of the hub in a project of many outcomes, and how much less a slow line is asked. The hook
+// itself, over a hub, a clock and a window stood in for; on the real app: project-overview-v2-counts.test.mjs.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { loadMany } from "./ts.mjs";
+
+// solid-js's browser build: Node's own runs no effects.
+const require = createRequire(import.meta.url);
+const solidUrl = pathToFileURL(join(dirname(require.resolve("solid-js/package.json")), "dist/solid.js")).href;
+const { createRoot, createSignal, flush } = await import(solidUrl);
+
+const clock = (globalThis.__clock = { now: 1_000, every: new Set() });
+globalThis.__line = { link: () => 1, lineReady: () => true, workingSetActive: () => true };
+const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+globalThis.window = new EventTarget();
+globalThis.document = page;
+const [{ useCounts }, { due }, L] = await loadMany(
+  ["outcome/useCounts", "outcome/figures", "lowBandwidth"],
+  {
+    "../sync": "const { link, lineReady, workingSetActive } = globalThis.__line;",
+    "solid-js": `import { createEffect, createSignal, onCleanup, untrack } from "${solidUrl}";`,
+  },
+  "const performance = { now: () => globalThis.__clock.now }, setInterval = (f) => (globalThis.__clock.every.add(f), f), clearInterval = (f) => void globalThis.__clock.every.delete(f);",
+);
+
+const settle = async () => {
+  for (let i = 0; i < 3; i++) {
+    flush();
+    await new Promise((r) => setTimeout(r));
+  }
+};
+const names = (n) => Array.from({ length: n }, (_, i) => `o${i}`);
+/** The hook on `n` lists, its first reading done. `asks`: the lists asked for since last looked. */
+async function counting(n, { fails = () => false } = {}) {
+  let asks = [], rev = 0;
+  const [lists] = createSignal(names(n));
+  const [held] = createSignal(new Map());
+  let counts;
+  const dispose = createRoot((d) => {
+    counts = useCounts(lists, held, async (list) => {
+      asks.push(list);
+      if (fails(list)) throw new Error("busy");
+      return { rows: [], total: 5, rev: ++rev, hasMore: false };
+    });
+    return d;
+  });
+  await settle();
+  const taken = () => asks.splice(0);
+  return {
+    first: taken(),
+    counts: () => counts(),
+    /** `ms` later, with the clock's own reading if `tick`, or a look back at the window. */
+    async after(ms, how = "tick") {
+      clock.now += ms;
+      if (how === "tick") for (const f of [...clock.every]) f();
+      else window.dispatchEvent(new Event("focus"));
+      await settle();
+      return taken();
+    },
+    dispose,
+  };
+}
+
+test("which lists are due: the longest unread first, those never read before them, in their order, and no more than asked", () => {
+  const at = new Map([["a", 90], ["b", 10], ["c", 40]]);
+  const all = () => 50;
+  assert.deepEqual(due(["a", "b", "c", "d", "e", "d"], at, 100, all), ["d", "e", "b", "c"]);
+  assert.deepEqual(due(["a", "b", "c", "d", "e"], at, 100, all, 3), ["d", "e", "b"]);
+  assert.deepEqual(due(["a", "b", "c"], at, 100, (l) => (l === "b" ? 91 : 10)), ["c", "a"], "each by its own time");
+  assert.deepEqual(due([], at, 100, all), []);
+});
+
+test("a project of a few outcomes is read whole once a minute, and on a look back at the window half a minute on", async () => {
+  const c = await counting(5);
+  assert.deepEqual(c.first, names(5));
+  assert.deepEqual(await c.after(60_000), names(5));
+  assert.deepEqual(await c.after(10_000, "focus"), [], "read just now");
+  assert.deepEqual(await c.after(20_000, "focus"), names(5));
+  page.visibilityState = "hidden";
+  assert.deepEqual(await c.after(60_000), [], "not while it is off screen");
+  page.visibilityState = "visible";
+  c.dispose();
+  assert.equal(clock.every.size, 0);
+});
+
+test("a project of many is read a share a minute, every list in its turn, and whole on a look back", async () => {
+  const c = await counting(150);
+  assert.equal(c.first.length, 150, "each once at first, so every number is known");
+  const [one, two, three] = [await c.after(60_000), await c.after(60_000), await c.after(60_000)];
+  assert.deepEqual([one.length, two.length, three.length], [60, 60, 60]);
+  assert.equal(new Set([...one, ...two, ...three]).size, 150, "none is left out");
+  assert.equal((await c.after(30_000, "focus")).length, 150);
+  c.dispose();
+});
+
+test("on a slow line no list is read again before five minutes, by the clock or on a look back; off it, within the minute", async () => {
+  L.showLowBandwidth({ mode: "on" });
+  try {
+    const c = await counting(5);
+    assert.deepEqual(c.first, names(5), "the numbers are read all the same");
+    for (let i = 0; i < 4; i++) assert.deepEqual(await c.after(60_000), [], `minute ${i + 1}`);
+    assert.deepEqual(await c.after(30_000, "focus"), []);
+    assert.deepEqual(await c.after(30_000), names(5), "the fifth");
+    assert.deepEqual(await c.after(60_000), []);
+    L.showLowBandwidth({ mode: "off" });
+    assert.deepEqual(await c.after(60_000), names(5), "the line is well again");
+    c.dispose();
+  } finally {
+    L.showLowBandwidth(null);
+  }
+});
+
+test("a list whose page never came is tried again within the minute, on a slow line too, and not on every look back", async () => {
+  L.showLowBandwidth({ mode: "on" });
+  try {
+    let busy = true;
+    const c = await counting(3, { fails: (l) => busy && l === "o1" });
+    assert.equal(c.first.filter((l) => l === "o1").length, 3, "three tries");
+    assert.equal(c.counts().has("o1"), false);
+    assert.deepEqual(await c.after(1_000, "focus"), []);
+    busy = false;
+    assert.deepEqual(await c.after(59_000), ["o1"]);
+    assert.equal(c.counts().get("o1").total, 5);
+    c.dispose();
+  } finally {
+    L.showLowBandwidth(null);
+  }
+});

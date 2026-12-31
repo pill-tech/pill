@@ -153,6 +153,16 @@ export function figureOf(held: Tally | undefined, lists: readonly string[], coun
   return { ...t, open: said.includes(undefined) ? null : Math.max(t.open, said.reduce<number>((a, b) => a + b!, 0)) };
 }
 
+/**
+ * Which of `lists` to read again: those last asked for (`askedAt`) at least its `least` ms before `now`, or never, the longest
+ * ago first and else in their order; at most `most` of them, so the ones left out come first the next time.
+ */
+export function due(lists: readonly string[], askedAt: ReadonlyMap<string, number>, now: number, least: (list: string) => number, most = Infinity): string[] {
+  const at = (list: string) => askedAt.get(list) ?? -Infinity;
+  const old = [...new Set(lists)].filter((list) => now - at(list) >= least(list));
+  return old.sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b))).slice(0, most);
+}
+
 /** Lists read at once: enough to be quick, few enough that what else the screen asks is not kept waiting. */
 export const READS = 4;
 
