@@ -1525,8 +1525,8 @@ impl SandboxProvider {
             let named_default = res.size("default");
             let mut base = (res.default_vcpu.or(named_default.map(|d| d.vcpu)), res.default_ram_gb.or(named_default.map(|d| d.ram_gb)));
             if let Some(cap) = self.sizing.max_size.as_deref().and_then(|n| res.size(n)) {
-                // Neither said: it is not known, so held to the cap too.
-                if base == (None, None) || base.0.is_some_and(|v| v > cap.vcpu) || base.1.is_some_and(|r| r > cap.ram_gb) {
+                // One it does not say is not known, so held to the cap too.
+                if base.0.is_none_or(|v| v > cap.vcpu) || base.1.is_none_or(|r| r > cap.ram_gb) {
                     shape.size = Some(cap.name.clone());
                     base = (Some(cap.vcpu), Some(cap.ram_gb));
                 }
@@ -4371,6 +4371,30 @@ mod tests {
         lab.resources.sizes.retain(|s| s.name != "default");
         lab.sizing.max_size = Some("small".into());
         assert_eq!(lab.check_job_request(&job(None, None)).unwrap(), JobShape { size: Some("small".into()), ..JobShape::default() });
+    }
+
+    /// A Max job size set by name holds an unsized job on a provider that
+    /// says half of its default: the half it does not say may be past it.
+    #[test]
+    fn a_max_size_by_name_holds_an_unsized_job_whose_default_is_half_said() {
+        let sizes = vec![SandboxSizeSpec::new("small", 2, 4), SandboxSizeSpec::new("big", 8, 16)];
+        let capped = |default_vcpu: Option<u32>, default_ram_gb: Option<u32>, max_vcpu: Option<u32>| {
+            let mut lab = custom(SandboxResources { sizes: sizes.clone(), default_vcpu, default_ram_gb: default_ram_gb.map(RamGb::gib), max_vcpu: Some(32), max_ram_gb: Some(64), ..Default::default() });
+            lab.sizing = SandboxJobSizing { max_size: Some("big".into()), max_vcpu, ..Default::default() };
+            lab.check_job_request(&job(None, None))
+        };
+        // The half it says is within `big`, at it, or past it: made at `big` alike.
+        for vcpu in [4, 8, 16] {
+            assert_eq!(capped(Some(vcpu), None, None), as_size("big"), "{vcpu} vCPUs");
+        }
+        for ram_gb in [8, 16, 32] {
+            assert_eq!(capped(None, Some(ram_gb), None), as_size("big"), "{ram_gb} GiB");
+        }
+        // Both said and within: left to its default. Neither said: held.
+        assert_eq!(capped(Some(8), Some(16), None), Ok(JobShape::default()));
+        assert_eq!(capped(None, None, None), as_size("big"));
+        // A Max vCPU under that size too: its numbers, the lower of each.
+        assert_eq!(capped(Some(4), None, Some(6)), Ok(JobShape { vcpu: Some(6), ram_gb: Some(16), ..JobShape::default() }));
     }
 
     /// A ceiling set by number alone holds an unsized job on a provider

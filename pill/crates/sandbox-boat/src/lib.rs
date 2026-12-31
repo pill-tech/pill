@@ -583,10 +583,15 @@ pub struct CreateOpts<'a> {
     pub endpoint_port: Option<u16>,
 }
 
+/// The size `create` is asked for: `--size`, else an `--image` that names
+/// one of [`SIZES`]. pill's `--image default` is the base every sandbox
+/// names when it names none, so it asks for no size.
+fn asked_size<'a>(image: &'a str, opts: &CreateOpts<'a>) -> Option<&'a str> {
+    opts.size.or(Some(image).filter(|i| *i != DEFAULT_SIZE)).filter(|size| resources(size).is_some())
+}
+
 /// The body `create` sends boat.dev.
 pub fn create_body(image: &str, thread: &str, opts: &CreateOpts) -> Value {
-    // `--size` is the size asked: it takes the place of `--image`'s.
-    let image = opts.size.unwrap_or(image);
     let mut labels = Map::new();
     labels.insert("pill.thread".into(), json!(thread));
     if let Some(project) = opts.project.filter(|p| !p.is_empty()) {
@@ -599,13 +604,11 @@ pub fn create_body(image: &str, thread: &str, opts: &CreateOpts) -> Value {
     }
     let name: String = format!("pill-{thread}").chars().filter(|c| !c.is_control()).take(120).collect();
     let mut body = json!({ "ttlSeconds": opts.ttl_s.unwrap_or(THREAD_TTL_S), "name": name, "labels": labels });
-    let sized = resources(image).is_some();
-    match opts.from {
-        None => body["type"] = json!(if sized { image } else { "default" }),
-        Some(_) if sized && (opts.size.is_some() || image != "default") => body["type"] = json!(image),
-        // From a warm base with no size asked (no `--size`, and pill's
-        // `--image default` is none): the size it was saved from.
-        Some(_) => {}
+    match (asked_size(image, opts), opts.from) {
+        (Some(size), _) => body["type"] = json!(size),
+        (None, None) => body["type"] = json!(DEFAULT_SIZE),
+        // From a warm base with no size asked: the size it was saved from.
+        (None, Some(_)) => {}
     }
     if let Some(from) = opts.from {
         body["from"] = json!(from);
@@ -727,6 +730,21 @@ fn map_busy_503(err: ApiError) -> Fail {
     Fail::from(err)
 }
 
+/// boat.dev's codes for a size it will not give: one the account's plan does
+/// not have (a `403`), and one whose disk is too small for what the warm base
+/// holds.
+const SIZE_REFUSALS: [&str; 2] = ["machine_class_plan_required", "type_too_small"];
+
+/// A size refused ([`SIZE_REFUSALS`]), where one was asked for (`sized`), as
+/// `size_refused`: the hub tries the next provider and counts nothing against
+/// this one. Any other error as [`map_busy_503`] says it.
+fn map_create_refusal(err: ApiError, sized: bool) -> Fail {
+    if sized && SIZE_REFUSALS.iter().any(|c| c.eq_ignore_ascii_case(err.code().trim())) {
+        return Fail::new(1, pill_sandbox_sdk::codes::SIZE_REFUSED, err.to_string());
+    }
+    map_busy_503(err)
+}
+
 /// Why `POST /sandboxes` gave no sandbox, and whether one may have been
 /// made all the same: an answer was lost, or boat.dev said it was making it.
 struct NotMade {
@@ -734,14 +752,16 @@ struct NotMade {
     unsure: bool,
 }
 
-impl From<NotMade> for Fail {
-    /// The last answer as it is, but for one in a code that says nothing was
+impl NotMade {
+    /// The last answer as [`map_create_refusal`] says it (`sized`: a size was
+    /// asked for), but for one in a code that says nothing was
     /// made ([`REFUSALS`]) once a sandbox may have been: it is about the last
     /// ask alone, so `create_failed`, and the hub looks for the sandbox. Any
     /// other code already has the hub look, and is kept for what else it says
     /// (`capacity_exhausted`: a job may wait for room).
-    fn from(NotMade { err, unsure }: NotMade) -> Fail {
-        let said = map_busy_503(err);
+    fn fail(self, sized: bool) -> Fail {
+        let NotMade { err, unsure } = self;
+        let said = map_create_refusal(err, sized);
         if !unsure || !REFUSALS.iter().any(|c| c.eq_ignore_ascii_case(said.code.trim())) {
             return said;
         }
@@ -813,6 +833,7 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
     // What makes a sandbox, or deletes one, is asked to its end.
     let sure = &api.detached();
     let mut body = create_body(image, thread, opts);
+    let sized = asked_size(image, opts).is_some();
     // The size it actually started at (spec's optional `image`), so a job
     // can say when it is not the one asked for (`pill-rust` on boat.dev is
     // a default sandbox). Started from a warm base (`--from`), it started
@@ -865,13 +886,13 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
             // provider.
             Err(NotMade { err, unsure }) if opts.ttl_s.is_none() && err.code() == TRIAL_REFUSAL && !ticket.is_cancelled() => {
                 body["ttlSeconds"] = json!(TRIAL_MOST_S);
-                post_sandbox(sure, env, &body, false, started).map_err(|again| NotMade { unsure: unsure || again.unsure, ..again })?
+                post_sandbox(sure, env, &body, false, started).map_err(|again| NotMade { unsure: unsure || again.unsure, ..again }.fail(sized))?
             }
             // Refused (the key, the account, the ask, boat.dev's capacity):
             // passed on at once, never asked again. A sandbox an earlier
             // attempt made is deleted by now, so it still says nothing is
             // there, unless this one's own answer was lost first.
-            got => got?,
+            got => got.map_err(|not| not.fail(sized))?,
         };
         let made = sandbox_of(&made);
         let id = made.get("id").and_then(Value::as_str).ok_or_else(|| Fail::new(1, "bad_answer", "boat.dev made a sandbox and gave no id"))?.to_owned();
@@ -2087,6 +2108,39 @@ mod tests {
             assert_eq!((fail.exit, fail.code, fail.message), (plain.exit, plain.code, plain.message), "{status} {code}");
         }
         assert_eq!(map_busy_503(ApiError::Network { provider: &api::BOAT, why: "reset".into() }).code, "network");
+    }
+
+    #[test]
+    fn a_size_boat_dev_refuses_is_the_next_provider_s_to_try() {
+        for (status, code) in [(403, "machine_class_plan_required"), (400, "type_too_small"), (409, "type_too_small"), (403, " Machine_Class_Plan_Required ")] {
+            let err = refusal(status, code, "no");
+            let fail = map_create_refusal(err.clone(), true);
+            assert_eq!((fail.exit, fail.code.as_str(), fail.message), (1, "size_refused", err.to_string()), "{status} {code}");
+            // No size asked for: the account's or the base's own fault.
+            assert_eq!(map_create_refusal(err.clone(), false).code, Fail::from(err.clone()).code, "{status} {code}");
+            // Nothing was made, unless an earlier answer was lost.
+            assert_eq!(NotMade { err: err.clone(), unsure: false }.fail(true).code, "size_refused", "{status} {code}");
+            assert_eq!(NotMade { err, unsure: true }.fail(true).code, "create_failed", "{status} {code}");
+        }
+        // Any other refusal of a sized `create` keeps what it says.
+        for (status, code, said) in [(403, "plan_required", "unauthorized"), (403, "api_key_action_forbidden", "api_key_action_forbidden"), (429, "rate_limited", "rate_limited"), (422, "capacity_exhausted", "capacity_exhausted"), (503, "service_unavailable", "overloaded")] {
+            assert_eq!(map_create_refusal(refusal(status, code, "no"), true).code, said, "{status} {code}");
+        }
+    }
+
+    #[test]
+    fn a_size_is_asked_by_size_or_by_an_image_that_names_one() {
+        let sized = |size| CreateOpts { size, ..CreateOpts::default() };
+        for (image, size, asked) in [
+            ("default", None, None),
+            ("ubuntu", None, None),
+            ("large", None, Some("large")),
+            ("default", Some("default"), Some("default")),
+            ("ubuntu", Some("small"), Some("small")),
+            ("large", Some("small"), Some("small")),
+        ] {
+            assert_eq!(asked_size(image, &sized(size)), asked, "{image} {size:?}");
+        }
     }
 
     #[test]
