@@ -560,6 +560,7 @@ pub fn run(args: &[String], env: &Env, stdin: &mut dyn FnMut() -> Result<Option<
                 return Err(Fail::invalid_input("name a `--size`, or `--vcpu` and `--ram-gb`, not both"));
             }
             opts.check_os()?;
+            opts.check_gpu(image)?;
             create(&env.api()?, env, image, thread, &opts).map(Done::Json)
         }
         "status" | "stop" | "kill" | "destroy" | "resume" => {
@@ -865,6 +866,17 @@ impl CreateOpts<'_> {
         }
     }
 
+    /// Whether a GPU sandbox is asked no size, by `--size`, by numbers or by
+    /// an `--image` that names one: it comes in its GPU type's own, and
+    /// instabox.sh takes no other beside the GPU.
+    fn check_gpu(&self, image: &str) -> Result<(), Fail> {
+        let by_image = image_size(image.trim()).is_some_and(|size| size != DEFAULT_SIZE);
+        if self.gpu.is_some() && (by_image || self.size.is_some() || self.vcpu.is_some() || self.ram_gb.is_some()) {
+            return Err(Fail::invalid_input("instabox.sh's GPU sandboxes come in their GPU type's own size: with `--gpu`, leave out `--size`, `--vcpu`, `--ram-gb` and an `--image` that names a size"));
+        }
+        Ok(())
+    }
+
     /// The vCPUs and GiB asked, and the size they are when they are one.
     fn sized(&self, image: &str) -> (Option<(u32, u32)>, Option<&'static str>) {
         match (self.vcpu, self.ram_gb) {
@@ -977,7 +989,8 @@ fn create_body(image: &str, template: Option<&str>, thread: &str, opts: &CreateO
         // A whole Mac, its 24-hour lease accepted (else `400
         // minimum_lease_required`); its size is the Mac's, never asked.
         body["acceptMinimumLease"] = json!(true);
-    } else if let (Some((vcpu, ram_gb)), _) = opts.sized(image) {
+    } else if let Some((vcpu, ram_gb)) = opts.sized(image).0.filter(|_| opts.gpu.is_none()) {
+        // Never beside a GPU, whose type is its size.
         body["vcpus"] = json!(vcpu);
         body["memMiB"] = json!(ram_gb * 1024);
     }
@@ -1989,8 +2002,8 @@ mod tests {
         assert_eq!((large["vcpus"].clone(), large["memMiB"].clone()), (json!(8), json!(16384)));
         // `--size` wins over the image; `default` asks no size at all.
         assert!(create_body("large", "t", &CreateOpts { size: Some("default"), ..Default::default() }, "x").get("vcpus").is_none());
-        let asked = create_body("default", "t", &CreateOpts { vcpu: Some(2), ttl_s: Some(30), isolated: true, gpu: Some("l4"), ..Default::default() }, "x");
-        assert_eq!((asked["vcpus"].clone(), asked["memMiB"].clone(), asked["gpu"].clone(), asked["archiveSeconds"].clone()), (json!(2), json!(4096), json!("l4"), json!(600)));
+        let asked = create_body("default", "t", &CreateOpts { vcpu: Some(2), ttl_s: Some(30), isolated: true, ..Default::default() }, "x");
+        assert_eq!((asked["vcpus"].clone(), asked["memMiB"].clone(), asked["archiveSeconds"].clone()), (json!(2), json!(4096), json!(600)));
         assert_eq!((asked["secrets"].clone(), asked["envSecrets"].clone(), asked["vault"].clone()), (json!([]), json!([]), json!(false)));
         let ram = CreateOpts { ram_gb: Some(16), ..Default::default() };
         assert_eq!(ram.sized("default"), (Some((8, 16)), Some("large")));
@@ -2084,6 +2097,25 @@ mod tests {
         assert_eq!(chosen_template("MacOS", None, &mac).unwrap(), None);
         assert!(chosen_template("macos", None, &gpu).is_err());
         assert!(create_body("default", None, "t", &gpu, "x").get("templateId").is_none());
+    }
+
+    /// A GPU type is its sandbox's size: one asked beside it is refused, and
+    /// none is ever sent, whatever the options hold.
+    #[test]
+    fn a_gpu_sandbox_is_never_sized() {
+        let gpu = || CreateOpts { gpu: Some("l4"), ..Default::default() };
+        for image in ["default", " Default ", ""] {
+            assert!(gpu().check_gpu(image).is_ok(), "{image:?} names no size");
+        }
+        let sized = [CreateOpts { size: Some("large"), ..gpu() }, CreateOpts { size: Some("default"), ..gpu() }, CreateOpts { vcpu: Some(2), ..gpu() }, CreateOpts { ram_gb: Some(4), ..gpu() }];
+        for (opts, image) in sized.iter().map(|opts| (opts, "default")).chain([(&gpu(), "large"), (&gpu(), " XLarge ")]) {
+            let refused = opts.check_gpu(image).unwrap_err();
+            assert_eq!(refused.code, "invalid_input", "{opts:?} {image}");
+            assert!(refused.message.contains("GPU type's own size"), "{}", refused.message);
+            let body = create_body(image.trim(), None, "t", opts, "x");
+            assert_eq!(body, json!({ "name": "pill-t-x", "metadata": { "pill": "1", "pill.thread": "t" }, "gpu": "l4" }), "{opts:?} {image}");
+        }
+        assert!(CreateOpts { vcpu: Some(2), ..Default::default() }.check_gpu("large").is_ok(), "no GPU: sized as ever");
     }
 
     #[test]

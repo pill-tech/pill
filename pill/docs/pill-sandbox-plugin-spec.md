@@ -692,7 +692,10 @@ them stays readable by an older hub, and an older plugin by a newer hub.
   whose member turned on Allow GPUs (up to its Max GPU, in the order the
   provider lists them, cheapest first): a heavy-job provider so set takes
   GPU heavy jobs. A Max GPU the provider no longer lists closes GPU jobs
-  there until it is set again. A size or GPU a plugin refuses passes the job
+  there until it is set again. Where a GPU type sets its sandbox's size
+  (instabox.sh), `--gpu` goes alone: a job that asks a size or numbers with
+  it is refused there, and the Max job size does not hold one that asks
+  none. A size or GPU a plugin refuses passes the job
   to the next provider (`size_refused`), never counted against the one
   that refused it.
 - **`endpoint.headers`**: a private address may be guarded by headers

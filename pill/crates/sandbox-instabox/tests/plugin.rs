@@ -539,8 +539,13 @@ fn create_asks_the_size_gpu_and_isolation_it_was_given() {
     let (body, out) = made(&["--gpu", "L4", "--ttl", "7200", "--isolated"]);
     assert_eq!((body["gpu"].clone(), body["archiveSeconds"].clone(), body["vault"].clone(), body["secrets"].clone()), (json!("l4"), json!(7200), json!(false), json!([])));
     assert!(out.get("image").is_none(), "{out}");
+    assert!(body.get("vcpus").is_none() && body.get("memMiB").is_none(), "the GPU type is its size: {body}");
     mock.forget();
     for (args, code) in [
+        (vec!["--gpu", "L4", "--size", "large"], "invalid_input"),
+        (vec!["--gpu", "L4", "--size", "default"], "invalid_input"),
+        (vec!["--gpu", "L4", "--vcpu", "2"], "invalid_input"),
+        (vec!["--gpu", "L4", "--ram-gb", "4"], "invalid_input"),
         (vec!["--size", "medium"], "invalid_input"),
         (vec!["--gpu", "a10g"], "invalid_input"),
         (vec!["--vcpu", "0"], "invalid_input"),
@@ -691,6 +696,7 @@ fn a_create_starts_from_the_template_it_names() {
         &["--image", "gpu-l4@v1"],
         &["--image", "ubuntu:24.04"],
         &["--image", "t3os", "--gpu", "L4"],
+        &["--image", "large", "--gpu", "L4"],
         &["--image", "t3os", "--os", "macos"],
     ] {
         let out = create(&plugin, args);
