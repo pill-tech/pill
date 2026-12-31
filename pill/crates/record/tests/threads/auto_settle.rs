@@ -1736,6 +1736,81 @@ fn a_new_task_brings_back_a_helper_settled_with_its_parent() {
     assert!(r.settled(&helper));
 }
 
+/// A thread the hub settled under one that is live comes back with no word of
+/// the member's: one handed on by an agent's message, a helper by a new task.
+/// So a thread that moves the one over it, which lets go of its pin, is held to
+/// where it runs then as while it was not settled, and it comes back on that
+/// one's word.
+#[test]
+fn a_move_is_held_to_where_a_settled_thread_under_it_would_come_back() {
+    for helps in [false, true] {
+        let mut r = Rec::on(if helps { "moved-over-helper" } else { "moved-over-handed-on" }, HOUR);
+        let member = r.w.member();
+        let pair = |r: &mut Rec, name: &str, n: u8| -> (NodeId, PlaceId) {
+            let node: NodeId = made(&r.w.ok(member.clone(), Command::NodePair(NodePair { id: None, name: name.into(), public_key: format!("sha256:{}", format!("{n:02x}").repeat(32)) })));
+            let place = r.w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&node)).expect("its place").id;
+            (node, place)
+        };
+        let (mac, _) = pair(&mut r, "MacBook", 1);
+        let (_, theirs) = pair(&mut r, "Studio", 2);
+        // The Studio takes no project's work.
+        let reach = Reach { projects: ProjectReach::None, threads: ThreadReach::AllOutside, ..Reach::nowhere() };
+        r.w.ok(member.clone(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Place { place: theirs.clone() }, reach: Some(reach), force: true }));
+        let office = r.w.project("Office");
+        let reader = r.w.role("Reader", |role| role.reads_only = true);
+        let writing = r.home("Writing");
+        let mut over = new_thread(None, "Parent");
+        over.role = Some(r.w.role("Working", |_| ()));
+        let parent: ThreadId = made(&r.w.ok(World::agent(&writing), Command::ThreadCreate(over)));
+        let mut reads = new_thread(None, "Reading");
+        reads.role = Some(reader);
+        let reading: ThreadId = made(&r.w.ok(World::agent(&writing), Command::ThreadCreate(reads)));
+        let mut under = new_thread(None, "Under it");
+        under.parent = Some(ThreadParent { thread: parent.clone(), parent_as: if helps { ParentAs::Helper } else { ParentAs::Handoff } });
+        let under: ThreadId = made(&r.w.ok(World::agent(&parent), Command::ThreadCreate(under)));
+        r.w.ok(member.clone(), Command::ThreadPinPlace(ThreadPinPlace { thread: under.clone(), place: Some(theirs.clone()) }));
+        for kept in [&writing, &reading].into_iter().chain((!helps).then_some(&parent)) {
+            r.w.ok(member.clone(), Command::ThreadSetAutoSettle(ThreadSetAutoSettle { thread: kept.clone(), auto_settle: false }));
+        }
+        r.tick_at(START + 2 * HOUR);
+        if helps {
+            // Back with its helper left settled, as one in a project archived
+            // meanwhile is.
+            r.set_state(&parent, "asleep");
+        }
+        assert!(r.settled(&under) && !r.settled(&parent), "helps {helps}: the premise");
+        let before = [r.row(&parent), r.row(&under)];
+        let moves = Command::ThreadMove(ThreadMove { thread: parent.clone(), project: Some(office.clone()) });
+
+        let refused = r.w.refused(World::agent(&reading), moves.clone());
+        assert!(refused.to_string().contains("only reads"), "helps {helps}: {refused}");
+        let remote = |enabled| Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: mac.clone(), enabled });
+        r.w.ok(member.clone(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Everything }));
+        let applied = r.w.ok(World::agent(&writing), moves.clone());
+        let Output::Raised { ask } = &applied.output else { panic!("helps {helps}: not asked: {:?}", applied.output) };
+        assert!(serde_json::to_string(ask).unwrap().contains("Under it"), "helps {helps}: {ask:?}");
+        r.w.ok(member.clone(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Nothing }));
+        r.w.ok(member.clone(), remote(false));
+        let refused = r.w.refused(World::agent(&writing), moves.clone());
+        assert!(refused.to_string().contains("Remote commands are off"), "helps {helps}: {refused}");
+        assert_eq!([r.row(&parent), r.row(&under)], before, "helps {helps}: nothing changed");
+
+        r.w.ok(member.clone(), remote(true));
+        r.w.ok(World::agent(&writing), moves);
+        let moved = r.row(&under);
+        assert_eq!((moved.state, moved.pinned_place, moved.placed_by), (ThreadState::Archived, None, Some(World::agent(&writing))), "helps {helps}: settled still, on its mover's word");
+        if helps {
+            r.set_state(&parent, "running");
+            let wanted = HelperWanted { id: Some(under.clone()), parent: parent.clone(), title: String::new(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None };
+            r.w.hub(Command::HubHelperWanted(wanted)).expect("a later task for it");
+        } else {
+            r.w.ok(member.clone(), a2a_to(&under, "Here is the answer"));
+        }
+        assert_ne!(r.row(&under).state, ThreadState::Archived, "helps {helps}: back");
+        assert_eq!(r.row(&under).placed_by, Some(World::agent(&writing)), "helps {helps}: on its mover's word yet");
+    }
+}
+
 /// Marks a project archived in the record's file, its threads left as they
 /// are (`project.archive` would settle those it holds itself).
 fn archive_project(r: &Rec, project: &ProjectId) {

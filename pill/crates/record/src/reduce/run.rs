@@ -10054,6 +10054,16 @@ fn settled_with_parent(conn: &rusqlite::Connection, thread: &ThreadId) -> R<bool
     Ok(settle_reason(conn, thread)?.as_deref() == Some(AUTO_SETTLED_WITH_PARENT))
 }
 
+/// Whether an archived thread was last settled by the hub alone, for
+/// inactivity or with such a parent, so that something meant for it may bring
+/// it back with no word of the member's ([`revive_auto_settled`],
+/// [`helper_again`]). Whether it could come back now is [`revivable`]'s to say:
+/// what keeps it settled (its project archived, an ancestor settled by hand)
+/// may be over by the time it does.
+pub(crate) fn settled_by_hub(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+    Ok(matches!(settle_reason(ctx.conn, thread)?.as_deref(), Some(AUTO_SETTLED | AUTO_SETTLED_WITH_PARENT)))
+}
+
 /// The reason its history's latest `thread.archived` or `thread.unarchived`
 /// gives, if any: one archived or brought back by hand gives none.
 fn settle_reason(conn: &rusqlite::Connection, thread: &ThreadId) -> R<Option<String>> {

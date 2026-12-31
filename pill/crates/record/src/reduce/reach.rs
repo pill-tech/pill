@@ -686,15 +686,23 @@ pub(crate) fn parents_of_all(ctx: &Ctx) -> R<HashMap<ThreadId, (Option<ThreadId>
 }
 
 /// The threads not archived bound to something whose reach no longer
-/// covers them, as the record stands now. With `check_no_place`, a running
+/// covers them, as the record stands now. Of those under one that moved,
+/// one the hub settled by itself too (`run::settled_by_hub`): it may come
+/// back with no word of the member's, and its next turn passes over a place
+/// that does not reach it, so it lets go of that now, while who moved it is
+/// known (`remote::Helpers`). With `check_no_place`, a running
 /// thread at no place too, once its work is sealed: on the hub's own
 /// machine, or in a cloud sandbox across a wall. A change of a resource's
 /// reach alone (`reach.set`) moves no thread's work across a wall, so it
 /// leaves those out; a seal or a move does not.
 fn strands(ctx: &Ctx, which: Among, check_no_place: bool) -> R<Vec<Strand>> {
     let mut out = Vec::new();
-    for thread in ctx.list::<Thread>("state != 'archived'", &[])? {
+    let of = if matches!(which, Among::Under(_)) { "1" } else { "state != 'archived'" };
+    for thread in ctx.list::<Thread>(of, &[])? {
         if !among(ctx, &thread, which)? {
+            continue;
+        }
+        if thread.state == ThreadState::Archived && !super::run::settled_by_hub(ctx, &thread.id)? {
             continue;
         }
         let reaching = reaching(ctx, &thread)?;

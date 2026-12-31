@@ -377,6 +377,99 @@ fn a_move_not_made_yet_is_taken_back_without_a_wall() {
     }
 }
 
+/// A turn let in for the machine its thread is set to, not placed yet, is that
+/// machine's, though the row still names the one it last ran on: set back
+/// before the hub says where the turn is, the thread comes from elsewhere. So
+/// does a helper set to run elsewhere whose parent's harness runs its task. Once
+/// the hub said the turn is on the machine, only its next one was moved, and it
+/// is set back unasked.
+#[test]
+fn a_turn_let_in_for_another_machine_is_not_on_the_one_its_row_names() {
+    for wall in Wall::BOTH {
+        for by_its_parent in [false, true] {
+            for n in 0..3 {
+                let mut b = Beside::new();
+                let (here, helper, mac, studio) = (b.here.clone(), b.helper.clone(), b.mac.clone(), b.studio.clone());
+                b.w.ok(b.w.member(), set_target(&helper, Some(on(&studio))));
+                if by_its_parent {
+                    ran_on(&mut b.w, &here, &mac, false, false);
+                    b.w.hub(Command::HubHelperWanted(HelperWanted { id: Some(helper.clone()), parent: here, title: String::new(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None, caller_in_vm: None, caller_node: None })).unwrap();
+                } else {
+                    wanted(&mut b.w, &helper);
+                }
+                let stood = row(&b.w, &helper);
+                assert_eq!((stood.state, stood.turn_unsaid, stood.node.as_ref()), (ThreadState::Running, true, Some(&mac)), "the premise");
+                let (way, command) = b.onto_the_mac(&helper)[n].clone();
+                walled(&mut b, wall, command, &format!("{wall:?}, by its parent {by_its_parent}, {way}"));
+            }
+        }
+        for n in 0..3 {
+            let mut b = Beside::new();
+            let (helper, mac, studio) = (b.helper.clone(), b.mac.clone(), b.studio.clone());
+            ran_on(&mut b.w, &helper, &mac, false, false);
+            b.w.ok(b.w.member(), set_target(&helper, Some(on(&studio))));
+            wall.stands(&mut b.w, &mac);
+            let before = asks(&b.w);
+            let (way, command) = b.onto_the_mac(&helper)[n].clone();
+            let done = b.w.ok(World::agent(&b.here), command);
+            assert!(matches!(done.output, Output::Done), "{wall:?}, {way}: {:?}", done.output);
+            assert_eq!(asks(&b.w), before, "{wall:?}, {way}: nothing asked");
+        }
+    }
+}
+
+/// A thread started while no machine reaches it comes from nowhere: one that
+/// only reads starts it, and approvals that ask everything ask nothing. It
+/// waits on its starter's word.
+#[test]
+fn a_thread_started_where_no_machine_reaches_it_waits_unweighed() {
+    for wall in [None, Some(AsksFirst::Everything)] {
+        let mut u = Under::new(Brings::Reached);
+        let place = u.c.place.clone();
+        reaches(&mut u.c.w, &place, ProjectReach::None, false);
+        if let Some(everything) = wall {
+            asks_first(&mut u.c.w, everything);
+        }
+        let by = if wall.is_some() { u.c.cloud.clone() } else { u.reading.clone() };
+        let before = asks(&u.c.w);
+        let waits: ThreadId = made(&u.c.w.ok(World::agent(&by), create("Waits", None)));
+        assert_eq!(asks(&u.c.w), before, "{wall:?}: nothing asked");
+        assert!(matches!(row(&u.c.w, &waits).origin, ThreadOrigin::Thread { thread } if thread == by), "{wall:?}: on its starter's word");
+    }
+}
+
+/// A thread taken out of its cloud sandbox while no machine reaches it is let
+/// go to wait for one: one that only reads lets go of none so, and approvals
+/// that ask everything ask first. No machine being off to it, any other does,
+/// with every machine's remote commands off too.
+#[test]
+fn a_thread_let_go_to_wait_for_a_machine_is_weighed_and_waits() {
+    let mut c = cloud(None);
+    let place = c.place.clone();
+    reaches(&mut c.w, &place, ProjectReach::None, false);
+    let reader = c.w.role("Reader", |r| r.reads_only = true);
+    let mut reads = new_thread(None, "Reading");
+    reads.role = Some(reader);
+    reads.target = Some(ExecTarget::SandboxAuto);
+    let reading: ThreadId = made(&c.w.ok(World::agent(&c.cloud), Command::ThreadCreate(reads)));
+    let (by, stood) = (World::agent(&c.cloud), row(&c.w, &c.child));
+    let clears = set_target(&c.child, None);
+
+    let refused = c.w.refused(World::agent(&reading), set_target(&reading, None));
+    assert!(refused.to_string().contains("only reads"), "{refused}");
+    asks_first(&mut c.w, AsksFirst::Everything);
+    raised(&c.w.ok(by.clone(), clears.clone()));
+    assert_eq!(row(&c.w, &c.child), stood, "nothing changed");
+
+    asks_first(&mut c.w, AsksFirst::Nothing);
+    let mac = c.mac.clone();
+    turned(&mut c.w, &mac, false);
+    let done = c.w.ok(by.clone(), clears);
+    assert!(matches!(done.output, Output::Done), "{:?}", done.output);
+    let waits = row(&c.w, &c.child);
+    assert_eq!((waits.target, waits.node, waits.placed_by), (None, None, Some(by)), "it waits on its mover's word");
+}
+
 /// `command`, which brings the helper onto the machine, held as `wall` says.
 fn walled(b: &mut Beside, wall: Wall, command: Command, what: &str) {
     wall.stands(&mut b.w, &b.mac);
@@ -1501,7 +1594,7 @@ fn everything_a_move_says_each_helper_it_brings_a_machine() {
 
 /// What a move brings no helper is held to nothing: the member's own move,
 /// one whose helpers go on where they were, and one whose only helper is
-/// archived. None of those helpers is on another's word for it.
+/// archived by hand. None of those helpers is on another's word for it.
 #[test]
 fn a_move_that_brings_its_helpers_no_machine_is_as_before() {
     for brings in BRINGS {
