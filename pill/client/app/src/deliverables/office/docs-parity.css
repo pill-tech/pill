@@ -312,7 +312,9 @@ html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(
 /* Windows' High Contrast draws no shadow and leaves a see-through ground see-through: what floats over a page has a solid
    one and a frame. A finger's bar has them on its face (`::before`, above). Alt text at the surface's foot is no float. */
 @media (forced-colors:active){
-  .dlv-doc-picdims,.dlv-docalt:not(.is-foot){background:Canvas;outline:1px solid CanvasText;outline-offset:-1px}
+  .dlv-doc-picdims,.dlv-docalt:not(.is-foot){background:Canvas;outline:var(--_fw,1px) solid var(--_fl,CanvasText);outline-offset:calc(-1*var(--_fw,1px))}
+  .dlv-docalt.is-foot{outline:var(--_fw,1px) solid var(--_fl,ButtonBorder);outline-offset:calc(-1*var(--_fw,1px))}
+  .dlv-docalt:has(.dlv-docalt-input:focus-visible){--_fw:2px;--_fl:Highlight}
   @media not (pointer:coarse){.dlv-doc-picbar{background:Canvas;outline:1px solid CanvasText;outline-offset:-1px}}
   @media (pointer:coarse){.dlv-doc-picbar::before{background:Canvas;outline:1px solid CanvasText;outline-offset:-1px}}
   /* Find floats but where the page is narrow: there it is a row (document.css). */

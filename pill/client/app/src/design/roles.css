@@ -273,10 +273,10 @@
    (the fill is a colour alone, so the box's clear edge stays clear), and More's the same 36 round. */
 @media (pointer:coarse){
   .rlp .rla>.btn.rl-edit.rl-edit{min-width:56px}
-  .rlp .rla>.ib{box-sizing:border-box;border:4px solid transparent;background-clip:padding-box}
+  .rlp .rla>.ib{--u-clear:4px;box-sizing:border-box;border:4px solid transparent;background-clip:padding-box}
 }
 :is(.phn,.phw) .rlp .rla>.btn.rl-edit.rl-edit{min-width:56px}
-:is(.phn,.phw) .rlp .rla>.ib{box-sizing:border-box;height:44px;border:4px solid transparent;background-clip:padding-box}
+:is(.phn,.phw) .rlp .rla>.ib{--u-clear:4px;box-sizing:border-box;height:44px;border:4px solid transparent;background-clip:padding-box}
 
 /* ---------- the sheet: Add a role, Edit a role (kit/Sheet; a portal, outside the page) ---------- */
 .rl-sh .rl-shf{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;padding-block:4px}

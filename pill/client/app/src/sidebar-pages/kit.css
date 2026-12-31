@@ -992,4 +992,9 @@ html[data-frame="phone"] .u-wb .u-acts .u-split-btn > .u-btn:first-child { flex:
   html[data-kit="3"] .u-chip[data-tint], .u-group-t, .u-agent, .u-file { border: 1px solid CanvasText; }
   html[data-kit="3"] :is(.u-ln, .u-hunk, .u-file-p) [data-unseen] { padding-inline: 2px; border: 1px solid CanvasText; }
   :is(.u-group-h, .u-wrow, .u-lrow, .u-file-h, .u-ib):focus-visible { outline: 2px solid CanvasText !important; outline-offset: -2px !important; }
+  .u-ib { --u-step: ButtonFace; --u-text: ButtonText; --u-text-2: ButtonText; forced-color-adjust: none; }
+  .u-ib:is(:hover, :active, [aria-expanded="true"]):not([aria-pressed="true"], :disabled) { outline: 1px solid ButtonBorder; outline-offset: -1px; }
+  .u-ib[aria-pressed="true"] { --u-step: Highlight; --u-text: HighlightText; }
+  .u-ib:disabled { --u-text-2: GrayText; opacity: 1; }
+  html[data-kit="3"] .u-filterbar-tab:not([aria-selected="true"]) { border-bottom-color: Canvas; } /* a clear line is painted there: every tab looked chosen */
 }

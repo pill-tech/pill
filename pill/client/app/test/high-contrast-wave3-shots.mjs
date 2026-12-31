@@ -349,9 +349,9 @@ const recorder = (r, phase) => ({ ...HOME, name: `done-${r.key}-${phase === "rec
  * its border as the browser paints it, or a line of its shadow, its own or a layer's of its own. `tops`: the middle of
  * each clear edge over a control nothing covers, where a ring would be on the screen; `n`: how many controls were read.
  */
-export const THICK = (not = []) => `(() => {
+export const THICK = (not = [], within = MAIN) => `(() => {
   const S = ['Top', 'Right', 'Bottom', 'Left'], none = (c) => c === 'transparent' || /^rgba.*, *0\\)$|[/] *0\\)$/.test(c), px = (v) => parseFloat(v) || 0, thick = [], tops = [];
-  const file = document.querySelector(${J(MAIN)}), roots = [file, ...document.querySelectorAll('.upop, [role=menu], .dlv-filter-pop, .vhv')].filter((e) => e?.getClientRects().length);
+  const file = document.querySelector(${J(within)}), roots = [file, ...document.querySelectorAll('.upop, [role=menu], .dlv-filter-pop, .vhv')].filter((e) => e?.getClientRects().length);
   const all = [...new Set(roots.flatMap((r) => [...r.querySelectorAll('button, select, textarea, summary, input:not([type=checkbox], [type=radio], [type=file], [type=hidden]), [role=button], [role=tab], [role=radio], .dlv-find-well, .dlv-mfind-field, .dlv-mfind-by, .dlv-pill-plate, .dlv-sig-face, .seg, .dla-seg, .dla-stepper, .dlv-office-viewswitch')]))].filter((e) => e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && e.getBoundingClientRect().width > 4 && !${J(not)}.some((s) => e.closest(s)));
   for (const e of all) {
     const is = e.tagName.toLowerCase() + '.' + [...e.classList].join('.'), name = (e.getAttribute('aria-label') ?? e.textContent.trim()).slice(0, 30), b = e.getBoundingClientRect();
@@ -513,7 +513,9 @@ export async function take(out, older, { wave = 3, open = openWave, of = picture
             const name = `${p.name}-${v.view}-${forced ? "hc" : "normal"}-${mode === "ink" ? "dark" : "light"}`;
             try {
               await stand(app, { ...v, mode, forced }, p);
-              await mouse(app, "mouseMoved", v.width - 2, v.height - 2);
+              // In the corner, over nothing, or on what is pictured under a mouse.
+              const [x, y] = p.over && !v.finger ? await app.run(`(() => { const b = document.querySelector(${J(p.over)}).getBoundingClientRect(); return [(b.left + b.right) / 2, (b.top + b.bottom) / 2]; })()`) : [v.width - 2, v.height - 2];
+              await mouse(app, "mouseMoved", x, y);
               await app.run(`(document.activeElement?.blur(), true)`);
               const keyboard = async () => {
                 await app.run(`(document.querySelector('[data-hc-key]')?.removeAttribute('data-hc-key'), (${p.focus}).setAttribute('data-hc-key', ''), true)`);

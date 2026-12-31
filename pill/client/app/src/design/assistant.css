@@ -735,26 +735,6 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
     background-color: Highlight !important;
     color: HighlightText !important;
   }
-  .asx .amh > .ib,
-  .rlp .rla > .ib {
-    --step: ButtonFace;
-    --control: ButtonFace;
-    --control-g: ButtonFace;
-    --u-step: ButtonFace;
-    --rl-tint: ButtonFace;
-    --rl-tint-2: ButtonFace;
-    --text: ButtonText;
-    --text-2: ButtonText;
-    --u-text: ButtonText;
-    --u-text-2: ButtonText;
-    forced-color-adjust: none;
-    color: ButtonText !important;
-  }
-  @media (hover: hover) {
-    :is(.asx .amh, .rlp .rla) > .ib:hover {
-      box-shadow: inset 0 0 0 1px ButtonBorder;
-    }
-  }
   /* How it writes: a button that opens a list, drawn as the older buttons are (forms.css). */
   .asx .chip.styc {
     --step: ButtonFace;

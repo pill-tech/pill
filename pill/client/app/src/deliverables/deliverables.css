@@ -1635,8 +1635,13 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 @media (forced-colors:active){
   .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose){outline:var(--_fw,1px) solid var(--_fl,ButtonBorder);outline-offset:calc(-1*var(--_fw,1px))}
   .dlv-notes-list :is(.dlv-compose-box,.dlv-reply-compose,.dlv-edit-compose):has(textarea:focus-visible){--_fw:2px;--_fl:Highlight}
-  :is(.pdfe-thumb,.pdfe-rail-item)[data-current]{outline:2px solid Highlight;outline-offset:2px}
-  .pdfe-rail-item[data-current]{border-radius:4px}
+  .pdfe-thumb[data-current]{outline:2px solid Highlight;outline-offset:2px}
+  /* The rail's page in view says it on its picture, which never takes the focus, as a deck's strip does: with the keyboard on
+     it, the ring takes the outside and the mark the picture's edge. */
+  .pdfe-rail-item[data-current] canvas{outline:2px solid Highlight;outline-offset:2px}
+  .pdfe-rail-item[data-current] .pdfe-rail-page:focus-visible canvas{outline-offset:0}
+  /* Notes, where it is a sheet over the file. */
+  @container dlv (max-width:719px){.dlv-notes{outline:1px solid CanvasText;outline-offset:-1px}}
 }
 /* All's face ends 14px from the edge, where Present's under it and Send's at the foot do. */
 .dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:4px 8px}

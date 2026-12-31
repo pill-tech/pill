@@ -213,6 +213,7 @@
     --ground: HighlightText;
   }
   .btn:is(.ghost, .bad, .rl-edit, .slw-nx),
+  .slb .btn,
   .dlc[data-pr="true"] > .dlc-head > .dlc-act:not(.pri, [aria-pressed="true"]),
   .me-up-act .btn {
     --_edge: transparent;
@@ -220,6 +221,7 @@
   }
   @media (hover: hover) {
     .btn:is(.ghost, .bad, .rl-edit, .slw-nx):hover:not(:disabled, [aria-disabled="true"]),
+    .slb .btn:hover:not(:disabled),
     .dlc[data-pr="true"] > .dlc-head > .dlc-act:not(.pri, [aria-pressed="true"]):hover,
     .me-up-act .btn:hover:not(:disabled) {
       --_edge: ButtonBorder;
@@ -369,5 +371,167 @@
     width: 44px;
     height: 44px;
     transform: translate(-50%, -50%);
+  }
+}
+
+/* And what else is pressed there: the older icon button and chip, whose own rules are the boards' (board9a, board9c, ask,
+   screens: pulled, never edited), the kit's icon button, and each button a screen draws for itself. As the file viewer's are
+   (deliverables.css): opted out once, where a clear border a finger's 44 has stays clear, and its states said by `--_face`,
+   `--_ink` and `--_line` alone. One with a fill has an edge inside it; a quiet one while pointed at, pressed or open; what is
+   on is the system's selection. Not here: what has rules of its own, and what stands on a row that is the selection, whose
+   ink it takes. */
+@media (forced-colors: active) {
+  :is(.ib, .u-ib):not(:where(.vcb-done, .desk-dn, .u-wrap, .u-copy, .sendc > *, .us-step > *, .vhv *, li[data-sw] *, .fx-g-hit[aria-selected="true"] *, [aria-current]:not([aria-current="false"]) *, .row[aria-current] ~ *, .row[aria-current] ~ * *)),
+  :is(.chip, .ikc, .adv-t, .ap-chip, .us-add, .um-int-why-t, .um-int-setup-guide-l, .um-int-session, .um-int-tab, .vt-tool, .vfd-kb, .u-stream-b, .limg-err-b, .spj-b, .psub, .skd-k, .sn-s, .tm-pill, .tm-sess, .tm-tool, .tm-key, .ab-btn, .ab-ib, .ab-tab, .ab-mini, .ab-chip, .ab-lbl, .wk-btn, .wk-ib, .wk-sg, .um-int-chip, .u-mp-view, .u-toast-a, .oo-pill, .np-tile, .ask-att-c, .fx-find-pill, .akb-cm, .ab-newp, .pdfe-mark-words),
+  :is(.am-filters, .iac-q-tabs) button {
+    --_bare: ButtonFace;
+    --_face: var(--_bare);
+    --_ink: ButtonText;
+    --_off: GrayText;
+    --_line: ButtonBorder;
+    --step: ButtonFace;
+    --control: ButtonFace;
+    --control-g: ButtonFace;
+    --u-step: ButtonFace;
+    --u-control: ButtonFace;
+    --u-control-g: ButtonFace;
+    --panel: ButtonFace;
+    --u-panel: ButtonFace;
+    --surf: ButtonFace;
+    --u-surf: ButtonFace;
+    --ctl: ButtonFace;
+    --u-hover: ButtonFace;
+    --rl-tint: ButtonFace;
+    --button: Highlight;
+    --u-button: Highlight;
+    --on-button: HighlightText;
+    --text: var(--_ink);
+    --text-2: var(--_ink);
+    --u-text: var(--_ink);
+    --u-text-2: var(--_ink);
+    --fault: var(--_ink);
+    --u-fault: var(--_ink);
+    --u-on-button: HighlightText;
+    forced-color-adjust: none;
+    background-color: var(--_face) !important;
+    color: var(--_ink) !important;
+    box-shadow: inset 0 0 0 1px var(--_line) !important;
+    &:where(.ib:not(.tn, .fil), .u-ib, .ikc, .um-int-tab, .vfd-kb, .skd-k, .tm-tool, .tm-key-g > *, .ab-ib, .ab-tab, .wk-ib, .wk-sg, .u-mp-view, .u-toast-a[data-quiet], .iac-q-tabs *) {
+      --_bare: transparent;
+      --_off: transparent;
+      --_line: transparent;
+    }
+    &:where(:active, [aria-expanded="true"], [data-state="open"], [data-down]) {
+      --_line: ButtonBorder;
+    }
+    /* A pointer that hovers beside a finger too: a tablet with a trackpad. */
+    @media (any-hover: hover) {
+      &:where(:hover) {
+        --_line: ButtonBorder;
+      }
+    }
+    &:where([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"], .on, .vt-on, .vb.on > :last-of-type, [data-mod="next"], [data-mod="locked"], .swept > .apr, .ab-lbl[data-on], .wk-btn.pri, .u-toast-a[data-primary], .fil, .nc-go, .ab-btn.inv, .ab-newp, .tm-pill[data-pri], .tm-strip > *) {
+      --_face: Highlight;
+      --_ink: HighlightText;
+      --_line: transparent;
+    }
+    &:where(:disabled, [aria-disabled]:not([aria-disabled="false"])) {
+      --_face: var(--_bare);
+      --_ink: GrayText;
+      --_line: var(--_off);
+      opacity: 1 !important;
+    }
+  }
+  /* A face on a layer of its own, less than its button's box: the edge is that layer's. */
+  :is(.ag-tl, .me-tl, :is(.mh.omh > .mw.omb, .tkd > .ih > .mw)) > .ib.ib,
+  :is(.phn, .phw) .pri-i.pri-i {
+    --_line: transparent;
+  }
+  :is(.ag-tl, .me-tl) > .ib::before,
+  :is(.mh.omh > .mw.omb, .tkd > .ih > .mw) > .ib::after {
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .mbi-tick.mbi-tick {
+    --_face: transparent;
+    --_line: transparent;
+  }
+  .mbi-tick::before {
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .swept > .mbi-tick.mbi-tick {
+    --_ink: HighlightText;
+  }
+  .swept > .mbi-tick::before {
+    box-shadow: none;
+  }
+  /* The picker's cell that is on: its own 1.5px line would eat its fill. */
+  .ikc.ikc {
+    border-color: transparent !important;
+  }
+  /* A view's button in the model picker while a search is on: none is chosen. */
+  .u-mp-aside .u-mp-view.u-mp-view {
+    --_face: transparent;
+    --_ink: ButtonText;
+  }
+  /* What stands in one beside its name is in its ink. */
+  :is(.um-int-tab-n, .um-int-chip-s) {
+    color: inherit !important;
+  }
+  /* A send's disc under a finger, pointed at or not, is the one its clear border leaves. */
+  .nc-go.nc-go {
+    background-clip: padding-box !important;
+  }
+  /* Tracks: one edge round each, and none in it. */
+  .wk-sg.wk-sg {
+    --_line: transparent;
+  }
+  .wk-seg {
+    forced-color-adjust: none;
+    background: ButtonFace !important;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  /* How hard a model thinks: its track, and where on it. */
+  .u-mp-track {
+    forced-color-adjust: none;
+    background: Canvas;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+  .u-mp-fill {
+    background: none;
+  }
+  .u-mp-dot {
+    background: CanvasText;
+  }
+  .u-mp-thumb {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  /* The tab that is on, by its line; and the answer an ask's tick sends, in the ink of its row. */
+  :is(.ih-tab, .mbi-tab)[aria-selected="true"]::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .akr-a1 > .rt,
+  .akr-ch-p {
+    outline: 1px solid currentcolor;
+    outline-offset: -1px;
+  }
+  /* So is a swiped row's: its tray's pills, and the one that is its main action the selection. */
+  li[data-sw] > :is(.ra, .sw-lead) .ib.ib {
+    --_ink: ButtonText;
+    --control: ButtonFace;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    forced-color-adjust: none;
+    color: var(--_ink) !important;
+  }
+  li[data-sw] > :is(.ra, .sw-lead) .ib.ib::before {
+    box-shadow: inset 0 0 0 1px var(--_line, ButtonBorder);
+  }
+  li[data-sw] > :is(.ra, .sw-lead) .ib.ib:is(.stl, .rst, .apr, .swl-pin) {
+    --_ink: HighlightText;
+    --_line: transparent;
+    --text: Highlight;
+    --text-2: HighlightText;
   }
 }

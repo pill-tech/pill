@@ -256,9 +256,9 @@ test("High Contrast alone shows the keyboard's place: `:focus-visible` only, in 
     const drawn = all.filter((d) => d.prop !== "outline-offset" && !zero(d.value));
     assert.deepEqual(drawn.filter((d) => !inHC(d)).map((d) => `${d.sels[0]} { ${d.prop}: ${d.value} }`), [], `${sheet}: no ring outside High Contrast`);
     // A View's field has no ring: its border and this line inside it are its 2px of the selection's colour (the kit draws no shadow).
-    // So have a message box and the Vault password's field, whose line drawn as a shadow would opt all in it out of the forced colours.
+    // So have a message box, the Vault password's field and the note an ask is dismissed with, whose line drawn as a shadow would opt all in it out of the forced colours.
     const line = drawn.filter((d) => inHC(d) && /^[12]px solid Highlight !important$/.test(d.value));
-    assert.deepEqual(line.flatMap((d) => d.sels), sheet === OFF ? [`${BOX}:has(:is(textarea,input:not([type="file"]),.rte):focus-visible)`, ".vpf-box:has(>.vpf-in:focus-visible)"] : [":is(.u-input, .u-select):focus-visible"], sheet);
+    assert.deepEqual(line.flatMap((d) => d.sels), sheet === OFF ? [`${BOX}:has(:is(textarea,input:not([type="file"]),.rte):focus-visible)`, ".vpf-box:has(>.vpf-in:focus-visible)", ".akd-r:not([data-drag]):has(.akd-n:focus-visible)"] : [":is(.u-input, .u-select):focus-visible"], sheet);
     const rings = drawn.filter((d) => inHC(d) && !line.includes(d));
     assert.ok(rings.length >= 2, `${sheet}: its rings are read (${rings.length})`);
     for (const d of rings) {
@@ -272,11 +272,13 @@ test("High Contrast alone shows the keyboard's place: `:focus-visible` only, in 
       }
     }
     // Every declaration there is a keyboard's: a focus that shows, or the item a list's keyboard is on.
-    for (const d of declarations(source(sheet)).filter((x) => inHC(x) && x.sels.some((s) => FOCUS.test(s) && !STATE.test(s)))) for (const s of d.sels) assert.match(s, /:focus-visible|data-kbd|data-modality="keyboard"|\.u-mp-kb|^\.ainp\.atime:focus-within$|^(?:\.ntp-o\.on|\.sp-opt\[aria-selected="true"\]|\.fx-g-hit\[aria-selected="true"\]|\.mnp \.mni\[data-highlighted\])$/, `${sheet}: ${s}`);
+    for (const d of declarations(source(sheet)).filter((x) => inHC(x) && x.sels.some((s) => FOCUS.test(s) && !STATE.test(s)))) for (const s of d.sels) assert.match(s, /:focus-visible|data-kbd|data-modality="keyboard"|\.u-mp-kb|^\.ainp\.atime:focus-within$|^(?:\.ntp-o\.on|\.sp-opt\[aria-selected="true"\]|\.fx-g-hit\[aria-selected="true"\]|\.srw \.rr\[aria-selected="true"\]|\.mnp \.mni\[data-highlighted\])$/, `${sheet}: ${s}`);
   }
   // A message box has a field's edge at rest too, heavier than each rule that takes a composer's ring off.
   const box = declarations(source(OFF)).filter((d) => inHC(d) && d.sels.join() === BOX);
   assert.deepEqual(box.map((d) => [d.prop, d.value]), [["outline", "1px solid ButtonBorder !important"], ["outline-offset", "-1px !important"]]);
+  // And the note an ask is dismissed with, but while a file is dragged over it.
+  assert.deepEqual(declarations(source(OFF)).filter((d) => inHC(d) && d.sels.join() === ".akd-r:not([data-drag])").map((d) => [d.prop, d.value]), [["outline", "1px solid ButtonBorder !important"], ["outline-offset", "-1px !important"]]);
   // A field shows it by its own line, 2px of the selection's colour inside its fill: nothing moves, and no ring.
   const lines = declarations(source(OFF)).filter((d) => inHC(d) && d.prop === "box-shadow" && !zero(d.value));
   assert.deepEqual([...new Set(lines.map((d) => d.value))], ["inset 0 0 0 2px Highlight !important"]);

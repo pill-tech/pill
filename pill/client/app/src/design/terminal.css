@@ -1436,3 +1436,32 @@ html[data-u-tm-pane] .u-toast-stack {
 .u-menu .tm-new .u-ic {
   pointer-events: none;
 }
+
+/* Windows' High Contrast: its buttons are every screen's (forms.css). A track of keys has one edge round it, where it is
+   painted; the size's clear border is room, never a line. */
+@media (forced-colors: active) {
+  .tm-key-g,
+  .tm-keys .tm-key-g::before,
+  .tm-seg,
+  .tm-size > .tm-seg {
+    forced-color-adjust: none;
+    background-color: ButtonFace;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .tm-keys .tm-key-g {
+    background: none;
+    box-shadow: none;
+  }
+  /* A track with every key of it off: its grey says so. */
+  .tm-key-g[data-dim] {
+    opacity: 1;
+  }
+  .tm-seg-b {
+    --u-text: ButtonText;
+    --u-text-2: ButtonText;
+    color: ButtonText !important;
+  }
+  .tm-size {
+    border-color: Canvas;
+  }
+}

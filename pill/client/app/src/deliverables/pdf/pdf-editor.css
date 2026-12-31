@@ -558,4 +558,12 @@ html[data-mode="paper"] .pdfe-thumb[data-chosen]{--dlv-on:color-mix(in srgb,var(
 @media (forced-colors:active){
   .pdfe-dialog{outline:1px solid CanvasText;outline-offset:-1px}
   :is(.pdfe-thumb-page,.pdfe-rail-page) canvas{outline:1px solid CanvasText}
+  .pdfe-menu,.pdfe-fsheet{outline:1px solid CanvasText;outline-offset:-1px}
+  @container pdfe (max-width:720px){.pdfe-organizer{outline:1px solid CanvasText;outline-offset:-1px}}
+}
+@media (forced-colors:active){
+  /* A mark on a page stands on paper, which keeps its white there: so its frame keeps its own blue, when chosen and with the
+     keyboard on it: a ring in the page's ink may be white on that white. */
+  .pdfe-mark{forced-color-adjust:none}
+  .pdfe-mark:focus-visible{border-color:var(--pdfe-focus)}
 }

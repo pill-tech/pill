@@ -117,6 +117,18 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
     .bd .app.r27:not(.phn) .s10m .ab-bar [data-slot="segmented-control-item"]:focus-visible::after{inset:0}
     .bd .app.r27:not(.phn) .s10m .ab-bar [data-slot="segmented-control-item"][aria-checked="true"]:focus-visible::after{outline-color:HighlightText !important;outline-offset:-4px}
   }
+  /* A button a screen draws for itself (forms.css): under a finger its clear border is 4 to 8 above and below and none at its
+     ends, so its ring is on such a layer too, 2px clear of the pill all round, whatever that border is. */
+  :is(.chip,.adv-t,.ap-chip,.um-int-why-t,.um-int-setup-guide-l,.vt-tool,.vfd-kb,.u-stream-b,.limg-err-b,.spj-b,.psub,.skd-k,.nc-go,.sn-s,.tm-pill,.tm-sess,.tm-tool,:is(.am-filters,.iac-q-tabs) button):focus-visible:focus-visible{position:relative;outline:none !important}
+  :is(.chip,.adv-t,.ap-chip,.um-int-why-t,.um-int-setup-guide-l,.vt-tool,.vfd-kb,.u-stream-b,.limg-err-b,.spj-b,.psub,.skd-k,.nc-go,.sn-s,.tm-pill,.tm-sess,.tm-tool,:is(.am-filters,.iac-q-tabs) button):focus-visible:focus-visible::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  /* An icon button's is even, and says how wide it is; a code block's and a web page's keep their own. A tab of a strip that scrolls has its ring inside. */
+  :is(.ib,.u-ib):not(:where(.vcb-done,.desk-dn,.u-wrap,.u-copy,.jos *,.vhv *)):focus-visible:focus-visible{outline-offset:calc(2px - var(--u-clear,0px))}
+  .um-int-tab.um-int-tab:focus-visible{position:relative;outline:none !important}
+  .um-int-tab.um-int-tab:focus-visible::after{content:"";position:absolute;inset:0;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  .um-int-tab.um-int-tab[aria-selected="true"]:focus-visible::after{outline-color:HighlightText !important;outline-offset:-4px}
+  :is(.tm-key,.wk-sg,.ab-tab,.u-mp-view):focus-visible{position:relative;outline:none !important}
+  :is(.tm-key,.wk-sg,.ab-tab,.u-mp-view):focus-visible::before{content:"";position:absolute;inset:0;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  :is(.tm-key,.wk-sg,.ab-tab,.u-mp-view):is([aria-pressed="true"],[aria-checked="true"],[aria-selected="true"],[data-mod]):focus-visible::before{outline-color:HighlightText !important;outline-offset:-4px}
   /* The message box's Send, Stop, Queue and Steer, and a recording's Done, keep that clear border in a narrow window under a
      mouse too, and Queue's and Steer's have no sides: theirs is on such a layer wherever they are, so it never meets the
      box's own line. */
@@ -178,12 +190,13 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   :is(.atabs,.rbk-tabs) [data-slot="tabs-tab"]:focus-visible,
   :is(.us-step,.u-search,.fld,.srch,.um-secret-box,.iac-field) button:focus-visible,
   :is(.sh,.col,.thh,.pob,.u-bar-tools,.tf-bar,.tf-jump) :is(button,a):focus-visible,
-  :is(.pgh,.amh)>.ib:focus-visible,
   .bd .app.r27>.rail>button:focus-visible,
   /* A choice in a track, and the older kind's face: outside, it ran over the track's own line and into the next. */
   .u-seg>button:focus-visible,
   [data-slot="segmented-control-item"]:focus-visible,
   .seg input:focus-visible+span{outline-offset:-2px !important}
+  /* So has a page's head, clear of the face where a finger's has a clear border. */
+  :is(.pgh,.amh)>.ib:focus-visible{outline-offset:min(-2px,calc(2px - var(--u-clear,0px))) !important}
   /* On the system's selection, its ink, and 2px in from the fill's edge: that ink is the page's own colour, so at the edge
      it was lost in the page. */
   :is(.col .row,.u-row,.us-side-row,.wk-row,.ait,.ia-card)[aria-current]:not([aria-current="false"]):focus-visible,
@@ -228,6 +241,9 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   /* So has the Vault password's field, which takes the forced colours whole and has its edge at rest as an outline too
      (vault-password.css): while it is out with the hub its caret is dim and does not blink, too little to find it by. */
   .vpf-box:has(>.vpf-in:focus-visible){outline:2px solid Highlight !important;outline-offset:-2px !important}
+  /* So has the note an ask is dismissed with (a file dragged over it has its own dashes). */
+  .akd-r:not([data-drag]){outline:1px solid ButtonBorder !important;outline-offset:-1px !important}
+  .akd-r:not([data-drag]):has(.akd-n:focus-visible){outline:2px solid Highlight !important;outline-offset:-2px !important}
   /* A phone's box holds its chips 4px in: its line grows outward, clear of them. */
   .bd .app.r27.phn>.th>.cmp>.comp{outline-offset:0 !important}
   /* A label over the page (a tooltip, a help's) is told from the words it covers by its edge. */
@@ -243,6 +259,7 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   .spk-p[data-modality="keyboard"] .spk-o[data-highlighted],
   .ntp-o.on,
   .sp-opt[aria-selected="true"],
+  .srw .rr[aria-selected="true"],
   .fx-g-hit[aria-selected="true"],
   .mnp .mni[data-highlighted],
   .u-mp-row.u-mp-kb{--step:Highlight !important;--surf:Highlight !important;--panel:Highlight !important;--control:Highlight !important;--control-g:Highlight !important;--ground:Highlight !important;--u-step:Highlight !important;--u-control:Highlight !important;--u-hover:Highlight !important;--text:HighlightText !important;--text-2:HighlightText !important;--u-text:HighlightText !important;--u-text-2:HighlightText !important;--fault:HighlightText !important;--u-fault:HighlightText !important;--yours:HighlightText !important;--on-yours:Highlight !important;forced-color-adjust:none;outline:none !important;background:Highlight !important;color:HighlightText !important}

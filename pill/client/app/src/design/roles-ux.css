@@ -282,8 +282,8 @@ html[data-u-at="phone"] .rx-sh{--rl-band:44px;--rl-clear:4px}
 .rlp .rxc>.rx-why{grid-column:1/-1;min-width:0;margin:8px 0 0;color:var(--u-fault);font:var(--u-t-small);text-align:start;overflow-wrap:anywhere}
 @container rlpl (width >= 601px){.rlp .rxc>.rx-why{grid-column:2/-1}}
 /* A finger's More: its box a finger's, its paint 36 round when pressed or in focus. */
-@media (pointer:coarse){.rlp .rxc>.rxa>.ib{box-sizing:border-box;border:4px solid transparent;background-clip:padding-box}}
-:is(.phn,.phw) .rlp .rxc>.rxa>.ib{box-sizing:border-box;height:44px;border:4px solid transparent;background-clip:padding-box}
+@media (pointer:coarse){.rlp .rxc>.rxa>.ib{--u-clear:4px;box-sizing:border-box;border:4px solid transparent;background-clip:padding-box}}
+:is(.phn,.phw) .rlp .rxc>.rxa>.ib{--u-clear:4px;box-sizing:border-box;height:44px;border:4px solid transparent;background-clip:padding-box}
 
 /* ---------- the sheet: Add a role (kit/Sheet; a portal, outside the page) ---------- */
 /* On its panel a pill's fill is the fields' own step, not the page's thinned ink. */
@@ -490,8 +490,6 @@ html[data-capsule] .rlp .rxc>.rx-why{grid-column:1/-1}
   /* Its Remove stands at the pill's end: the ring is inside what is painted, or it would cross the pill's own line. */
   :is(.rlp,.rx-sh) .rp-fb>ol>li>.u-ib:focus-visible{outline-offset:calc(-2px - var(--rl-clear))}
   .rlp .rlp-acts>.btn.btn.rx-act{forced-color-adjust:none;background-color:ButtonFace;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
-  /* More keeps no edge, as every quiet icon button here: a finger's clear 4px is a border, painted a ring if it is forced. */
-  .rlp .rxc>.rxa>.ib{--rl-tint:ButtonFace;--u-text:ButtonText;--u-text-2:ButtonText;forced-color-adjust:none}
   /* How full a role is: an outlined bar, filled as far as it is. */
   .rlp .rx-tr:not(.rx-open){box-sizing:border-box;height:6px;border:1px solid CanvasText;background:Canvas}
   .rlp .rx-tr>.rx-in,.rlp :is(.rx-load,.rp-now)[data-full] .rx-tr>.rx-in{border-radius:0;background:CanvasText}
