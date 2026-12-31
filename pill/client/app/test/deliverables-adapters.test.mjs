@@ -1013,6 +1013,8 @@ test("a module's imports are read from its code, never from its comments, string
     'let n = i-- / 2; const s = "/"; import("x")',
     'let n = of/2; const s = "/"; import("x")',
     'let n = o.default / 2; const s = "/"; import("x")',
+    // Nor is a private field's name a keyword.
+    ...["default", "in", "do"].map((name) => `let n = this.#${name} / 2; const s = "/"; import("x")`),
     // Every line end JavaScript has ends a comment, starts a statement, and closes a literal left open.
     ...["\r", "\u2028", "\u2029"].flatMap((end) => [
       `go() // it's${end}import("x")`,
@@ -1023,7 +1025,8 @@ test("a module's imports are read from its code, never from its comments, string
     ]),
     "x = 'a\rimport('x')",
     'const s = "a\u2028b\u2029c"; import("x")',
-    // A regular expression after `)`, `}` or a loop's `of` is read as a division: with no quote in it, nothing is lost.
+    // A regular expression after `)`, `}` or a loop's `of` is read as a division: with no quote in it, nor a sign before its
+    // closing `/`, nothing is lost.
     'if (a) /b/.test(c); import("x")',
     'if (a) {}\n/b/.test(c); import("x")',
     'for (const m of /b/.exec(c)) go(m); import("x")',
@@ -1042,10 +1045,16 @@ test("a module's imports are read from its code, never from its comments, string
     'const t = `\nimport a from "x"\n`',
     '// import("x")\u2028go()\r// import("x")\u2029go()',
     'const s = "a\u2028import(\'x\')"',
-    // Known limits, not wanted: the same, with a backtick in it, hides the import after it (`codeOf`).
+    // A private method of that name is not the import.
+    'this.#import("x")',
+    // Known limits, not wanted: the same, with a backtick in it, or a sign, a keyword or an escaped `/` before its closing
+    // `/`, hides the import after it (`codeOf`).
     'if (a) /`/.test(c); import("x")',
     'if (a) {}\n/`/.test(c); import("x")',
     'for (const m of /`/.exec(c)) go(m); import("x")',
+    'if (a) /\\d+/.test(c); import("x")',
+    'if (a) /do/.test(c); import("x")',
+    'if (a) /\\//.test(c); import("x")',
   ])
     assert.equal(SAFE.linksScripts(module(js)), false, js);
   // Past 4 MiB, as read once the reader asks: answered, never thrown out of the engine's stack, and in no more than 15s of CPU.
