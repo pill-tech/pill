@@ -2769,6 +2769,35 @@ test("the Assistant's Channels: channels, a channel added in a wizard drawn from
   }
 });
 
+test("Attach a plugin beside the channels: the checks lie flat on the pane, on the labels' edge; on the phone, where the pane is the page, they are a panel", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    const FORM = `document.querySelector('.lnattach form.apf')`;
+    const FOLDER = `[...(${FORM}?.querySelectorAll('.stfr') ?? [])].find((r) => r.querySelector('.kl')?.textContent.trim() === 'Folder')?.querySelector('.fld input')`;
+    const VALIDATE = `[...(${FORM}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Validate')`;
+    const LIST = `(() => { const l = ${FORM}.querySelector('.apc'); const c = getComputedStyle(l); const row = l.querySelector('li').getBoundingClientRect(); const form = ${FORM}.querySelector('.stfr').getBoundingClientRect(); return { start: Math.round(row.left - form.left), end: Math.round(form.right - row.right), flat: c.backgroundColor === 'rgba(0, 0, 0, 0)', radius: c.borderTopLeftRadius }; })()`;
+    for (const [width, height, touch, want] of [
+      [1440, 900, false, { start: 0, end: 0, flat: true, radius: "0px" }],
+      [834, 1194, true, { start: 0, end: 0, flat: true, radius: "0px" }],
+      [390, 844, true, { start: 16, end: 16, flat: false, radius: "16px" }],
+    ]) {
+      step(`${width}x${height}`);
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: touch });
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: touch, maxTouchPoints: touch ? 5 : 1 });
+      await app.send("Page.navigate", { url: "about:blank" });
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/assistant/lines/plugins/attach` });
+      await app.until(`typeof __pill !== 'undefined' && !!${FOLDER}`, 30_000);
+      await app.run(`(() => { const i = ${FOLDER}; i.value = 'relative/path'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await app.until(`${VALIDATE}?.disabled === false`, 10_000);
+      await app.run(`${VALIDATE}.click()`);
+      await app.until(`!!${FORM}.querySelector('.apc li.bad')`, 30_000);
+      assert.deepEqual(await app.run(LIST), want);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test("Add a channel's Attach a plugin: the form in the wizard's place, Back and Cancel to its row, a plugin that passes at Connect, then Remove plugin; a late attach listed at once; a plugin's last channel removed to its page", async (t) => {
   // Fixtures the hub checks as a member's own: one that fails its checks, one that passes them (copied, so the hub
   // never runs anything inside the repository).

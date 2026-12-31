@@ -85,9 +85,10 @@ html[data-u-at="phone"] .mmqd>.fld{width:100%;min-width:0}
 
 /* ---------- Attach a plugin: the form, then each check as passed or failed ---------- */
 .apf{display:grid;gap:14px;min-width:0;max-width:none}
-/* The checks are one panel on the page, the same in Settings and in the Assistant: a panel's tone (a control's is for what
-   is pressed or typed in), code on it a step past it. Named by its parent, so the page's list reset (.u-page ul,
-   unified.css) never takes its inset. On the phone, 16 in and a window's corner, as Settings' other panels there. */
+/* The checks are one panel on the page, the same in Settings and in the channel wizard (the Assistant's pane is a panel
+   already: assistant.css): a panel's tone (a control's is for what is pressed or typed in), code on it a step past it.
+   Named by its parent, so the page's list reset (.u-page ul, unified.css) never takes its inset. On the phone, 16 in and
+   a window's corner, as Settings' other panels there. */
 .apv>.apc{display:grid;gap:0;margin:0;padding:4px 12px;border-radius:var(--u-r-panel);background:var(--u-panel);list-style:none}
 .apv>.apc code{background:var(--u-control)}
 html[data-u-at="phone"] .apv>.apc{padding-inline:16px;border-radius:var(--u-r-window)}

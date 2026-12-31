@@ -648,6 +648,9 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
 .lnacc .u-list .u-row:has(.u-row-s){min-height:var(--u-row-2,48px)}
 .lnacc .u-row .u-row-e{max-width:60%}
 .lnattach .stf{padding:0}
+/* The pane is a panel already, so a plugin's checks lie flat on it, their marks on the labels' edge: a panel of the pane's
+   own tone would not show, only push the rows in. On the phone the pane is the page, and they are its panel (r5b-ops.css). */
+.asx:not(.aphn) .lnattach .apc{padding:0;border-radius:0;background:none}
 @media (pointer:coarse){
   .asx .lnr{min-height:44px}
   .asx :is(.lna,.lnrm,.lnfault,.lnact)>.u-btn{min-height:44px}
