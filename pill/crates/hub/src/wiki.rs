@@ -1008,28 +1008,13 @@ mod tests {
         said.sort_unstable();
         assert_eq!(got, said);
     }
-    /// #52771: with every shared reader held by a long read and more
-    /// waiting behind them, `wiki.read` is answered at once, on the short
-    /// readers, for the member and a project's thread alike: a page, an
-    /// earlier version of it, and a missing one with its folder's hint;
-    /// `wiki.index` and `wiki.search` still wait their turn.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn wiki_read_is_answered_while_every_shared_reader_is_held() {
-        use pill_proto::command::Command;
+
+    /// Every shared reader of `record` held by a long read, and as many
+    /// reads again waiting behind them: let go by storing `false`.
+    async fn hold_every_shared_reader(record: &Record) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, Vec<tokio::task::JoinHandle<Result<(), crate::record::RecordError>>>) {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
         use std::time::{Duration, Instant};
-
-        let (record, me, project, now, _transcripts) = a_wiki("fast-read", "# Guide\nIntro.\n").await;
-        let write = pill_proto::WikiWrite { project: Some(project.clone()), slug: "ops/runbook".into(), title: Some("Runbook".into()), summary: Some("What to run".into()), body: "Run it.".into(), ..Default::default() };
-        record.apply(pill_proto::Envelope::new("ops", me.clone(), Command::WikiWrite(write))).await.unwrap();
-        let made = record.apply(pill_proto::Envelope::new("t", me.clone(), Command::ThreadCreate(serde_json::from_value(json!({ "project": project, "title": "Reads" })).unwrap()))).await.unwrap();
-        let thread = match made.output {
-            pill_proto::Output::Created { row } => pill_proto::ThreadId::parse(&row.id).unwrap(),
-            other => panic!("{other:?}"),
-        };
-        let agent = Actor::Thread { thread };
-
         let held = Arc::new(AtomicBool::new(true));
         let inside = Arc::new(AtomicUsize::new(0));
         let long: Vec<_> = (0..record.readers() * 2)
@@ -1056,6 +1041,31 @@ mod tests {
         }
         assert_eq!(inside.load(Ordering::SeqCst), record.readers(), "every shared reader held");
         assert!(record.read_queue_depth() >= record.readers(), "and more waiting behind them");
+        (held, long)
+    }
+
+    /// #52771: with every shared reader held by a long read and more
+    /// waiting behind them, `wiki.read` is answered at once, on the short
+    /// readers, for the member and a project's thread alike: a page, an
+    /// earlier version of it, and a missing one with its folder's hint;
+    /// `wiki.index` and `wiki.search` still wait their turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wiki_read_is_answered_while_every_shared_reader_is_held() {
+        use pill_proto::command::Command;
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        let (record, me, project, now, _transcripts) = a_wiki("fast-read", "# Guide\nIntro.\n").await;
+        let write = pill_proto::WikiWrite { project: Some(project.clone()), slug: "ops/runbook".into(), title: Some("Runbook".into()), summary: Some("What to run".into()), body: "Run it.".into(), ..Default::default() };
+        record.apply(pill_proto::Envelope::new("ops", me.clone(), Command::WikiWrite(write))).await.unwrap();
+        let made = record.apply(pill_proto::Envelope::new("t", me.clone(), Command::ThreadCreate(serde_json::from_value(json!({ "project": project, "title": "Reads" })).unwrap()))).await.unwrap();
+        let thread = match made.output {
+            pill_proto::Output::Created { row } => pill_proto::ThreadId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let agent = Actor::Thread { thread };
+
+        let (held, long) = hold_every_shared_reader(&record).await;
 
         for who in [&me, &agent] {
             let named = |slug: &str| if matches!(who, Actor::Thread { .. }) { json!({ "slug": slug }) } else { json!({ "project": project, "slug": slug }) };
@@ -1092,6 +1102,150 @@ mod tests {
         }
 
         held.store(false, Ordering::SeqCst);
+        for read in long {
+            read.await.unwrap().unwrap();
+        }
+    }
+
+    /// #54267: a group's conversation, whose people are resolved from every
+    /// contact, is answered by `wiki.read` through the shared readers when
+    /// the short ones defer it: the page or the refusal `wiki_read` gives,
+    /// at the record's revision, and only once a shared reader is free. A
+    /// person's conversation on the same line is answered at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_groups_wiki_read_falls_back_to_the_shared_readers() {
+        use pill_proto::command::{ChannelAdd, ChannelReceived, Command, PlaceAdd, PluginInstall};
+        use pill_proto::{AccessChoice, AssistantRequest, ChannelAddress, Contact, ContactApprove, ContactId, Conversation, Output, PlaceId, PluginOffers, RequestId, RunsAt, Thread, Tier};
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        const OWNER: &str = "+15550100";
+        const RORY: &str = "+15550122";
+        const TARA: &str = "+15550111";
+        let phone = |address: &str| ChannelAddress { kind: "phone".into(), address: address.into() };
+
+        let (record, me, _project, now, _transcripts) = a_wiki("group-fallback", "# Guide\nIntro.\n").await;
+        let sent = std::sync::atomic::AtomicUsize::new(0);
+        let send = |actor: Actor, command: Command| record.apply(pill_proto::Envelope::new(format!("group-{}", sent.fetch_add(1, Ordering::SeqCst)), actor, command));
+
+        // The owner's line, which answers groups too, and a place for guests.
+        let plugin = PluginInstall {
+            id: "dev.pill.sendblue".into(),
+            name: "iMessage".into(),
+            version: "1.0.0".into(),
+            kind: "channel".into(),
+            manifest_hash: "sha256:1".into(),
+            source: pill_proto::PluginSource::BuiltIn,
+            package: "/hub/plugins/dev.pill.sendblue".into(),
+            permissions: Default::default(),
+            offers: PluginOffers { audience: pill_proto::Audience::Groups, addresses: vec!["phone".into(), "group_id".into()], ..PluginOffers::default() },
+        };
+        send(Actor::Hub, Command::HubPluginBuiltIn(plugin)).await.unwrap();
+        let line = ChannelAdd { name: "imessage".into(), plugin: Some("dev.pill.sendblue".into()), assistant: true, member_address: Some(phone(OWNER)), ..ChannelAdd::default() };
+        send(me.clone(), Command::ChannelAdd(line)).await.unwrap();
+        let place = PlaceAdd {
+            region: None,
+            reach: None,
+            kind: pill_proto::PlaceKind::Node,
+            id: None,
+            keeps_idle: None,
+            updates: None,
+            provider: String::new(),
+            name: "Guests".into(),
+            location: pill_proto::Where::Here,
+            at_once: 4,
+            when_full: pill_proto::WhenFull::Queue,
+        };
+        let place: PlaceId = match send(me.clone(), Command::PlaceAdd(place)).await.unwrap().output {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+
+        // Rory (read only) and Tara (trusted), each in a conversation of
+        // their own, then a read-only group of both and the owner.
+        let approve = |request: RequestId, tier: Tier, name: &str| {
+            let command = Command::AssistantContactApprove(ContactApprove {
+                request,
+                access: AccessChoice::preset(tier),
+                runs_at: Some(RunsAt::Place(place.clone())),
+                name: Some(name.to_owned()),
+                contact: None,
+                confirm_preapproval: false,
+                preapproval: None,
+                messages: Vec::new(),
+                change_access: false,
+            });
+            let approved = send(me.clone(), command);
+            async move {
+                match approved.await.unwrap().output {
+                    Output::Created { row } | Output::Audited { row: Some(row), .. } => row.id.parse::<ContactId>().unwrap(),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let request_of = |group: Option<&'static str>, address: &'static str| {
+            let record = record.clone();
+            async move {
+                let all = record.read(|store| store.all::<AssistantRequest>()).await.unwrap();
+                all.into_iter().find(|asked| asked.group_key() == group && (group.is_some() || asked.from.address == address)).expect("their request").id
+            }
+        };
+        send(Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", phone(RORY), "hi", 1))).await.unwrap();
+        let rory = approve(request_of(None, RORY).await, Tier::ReadOnly, "Rory").await;
+        send(Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", phone(TARA), "hi", 1))).await.unwrap();
+        let tara = approve(request_of(None, TARA).await, Tier::Trusted, "Tara").await;
+        let mut said = ChannelReceived::text("imessage", phone(RORY), "hello", 1);
+        said.conversation = Conversation::Group { key: "grp".into(), name: Some("grp".into()), participants: vec![phone(RORY), phone(OWNER), phone(TARA)] };
+        send(Actor::Hub, Command::HubChannelReceived(said)).await.unwrap();
+        let group = approve(request_of(Some("grp"), RORY).await, Tier::ReadOnly, "grp").await;
+        assert!(record.read({ let group = group.clone(); move |store| store.find::<Contact>(group.as_str()) }).await.unwrap().unwrap().is_group());
+        for (contact, body) in [(&rory, "Rory likes jazz."), (&tara, "Tara plays chess.")] {
+            let write = pill_proto::WikiWrite { contact: Some(contact.clone()), slug: "notes".into(), title: Some("Notes".into()), summary: Some("What to know".into()), body: body.into(), ..Default::default() };
+            send(me.clone(), Command::WikiWrite(write)).await.unwrap();
+        }
+        let threads = record.read(|store| store.all::<Thread>()).await.unwrap();
+        let conversation = |contact: &ContactId| Actor::Thread { thread: threads.iter().find(|row| row.assistant.as_ref().is_some_and(|tag| tag.contact_id == *contact)).expect("their conversation").id.clone() };
+        let (in_group, in_rorys) = (conversation(&group), conversation(&rory));
+
+        // The premise: the short readers defer the group's every read, and
+        // answer Rory's own.
+        let asked = |contact: &ContactId, slug: &str| WikiReadArgs { contact: Some(contact.clone()), slug: slug.into(), ..Default::default() };
+        let deferred = |who: &Actor, asked: WikiReadArgs| {
+            let who = who.clone();
+            record.read(move |store| Ok(matches!(store.wiki_read_if_fast(&who, &asked, now), Ok(None))))
+        };
+        assert!(deferred(&in_group, asked(&rory, "notes")).await.unwrap() && deferred(&in_group, asked(&tara, "notes")).await.unwrap());
+        assert!(!deferred(&in_rorys, asked(&rory, "notes")).await.unwrap());
+
+        // Joined at the hub: what `wiki_read` answers, page or refusal.
+        let page = read(&record, &in_group, "wiki.read", json!({ "contact": rory, "slug": "notes" }), now).await.unwrap();
+        assert_eq!(page["page"]["body"], json!("Rory likes jazz."), "{page}");
+        assert!(page["rev"].as_u64().is_some(), "{page}");
+        assert!(page["page"].get("updated_by").is_none(), "a conversation is never told who wrote it: {page}");
+        for (contact, slug) in [(&tara, "notes"), (&rory, "nope")] {
+            let whole = {
+                let (who, asked) = (in_group.clone(), asked(contact, slug));
+                record.read(move |store| Ok(store.wiki_read(&who, &asked, now).map_err(|err| err.to_string()))).await.unwrap().unwrap_err()
+            };
+            let refused = read(&record, &in_group, "wiki.read", json!({ "contact": contact, "slug": slug }), now).await.unwrap_err();
+            assert_eq!(refused, whole, "{slug}");
+        }
+
+        // On the shared readers: it waits while they are held, as Rory's
+        // own conversation does not, and is answered once they are free.
+        let (held, long) = hold_every_shared_reader(&record).await;
+        let own = tokio::time::timeout(Duration::from_millis(1_000), read(&record, &in_rorys, "wiki.read", json!({ "contact": rory, "slug": "notes" }), now)).await.expect("a person's conversation is answered at once").unwrap();
+        assert_eq!(own["page"]["body"], json!("Rory likes jazz."), "{own}");
+        let waiting = tokio::spawn({
+            let (record, in_group, rory) = (record.clone(), in_group.clone(), rory.clone());
+            async move { read(&record, &in_group, "wiki.read", json!({ "contact": rory, "slug": "notes" }), now).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!waiting.is_finished(), "a group's read waits on the shared readers");
+        assert_eq!(record.fast_read_queue_depth(), 0, "and holds no short reader meanwhile");
+        held.store(false, Ordering::SeqCst);
+        let answered = tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("answered once they are free").unwrap().unwrap();
+        assert_eq!(answered["page"]["body"], json!("Rory likes jazz."), "{answered}");
         for read in long {
             read.await.unwrap().unwrap();
         }

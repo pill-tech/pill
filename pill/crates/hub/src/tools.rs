@@ -4237,16 +4237,12 @@ fn held_from_reader(name: &str) -> bool {
 }
 
 /// Everything a thread's tool list is made from beyond the hub's own
-/// tools ([`list_facts`]), read in one go.
+/// tools ([`list_facts`]), read in one go: who it is, and what that
+/// caller's list is held to, the same [`HeldFacts`] its calls are.
 #[derive(Clone, Debug, PartialEq)]
 struct ListFacts {
     caller: AssistantCaller,
-    flags: ThreadFlags,
-    actions: ChannelActions,
-    reads_only: bool,
-    /// It runs in an Isolated VM (`file_write::runs_in_vm`).
-    in_vm: bool,
-    kept_from_skills: bool,
+    held: HeldFacts,
     /// It may run a command-line integration ([`has_usable_cli`]).
     has_usable_cli: bool,
 }
@@ -4255,31 +4251,30 @@ impl ListFacts {
     /// Nothing read: the narrowest list, never the widest (a contact's
     /// caller, no channel action, read-only, in a VM and kept from skills).
     fn unread() -> ListFacts {
-        ListFacts { caller: AssistantCaller::Contact(ContactCaller::default()), flags: ThreadFlags::default(), actions: ChannelActions::default(), reads_only: true, in_vm: true, kept_from_skills: true, has_usable_cli: false }
+        ListFacts { caller: AssistantCaller::Contact(ContactCaller::default()), held: HeldFacts::unread(ThreadFlags::default()), has_usable_cli: false }
     }
 }
 
-/// A thread's [`ListFacts`] from one read: who it is to the Assistant
-/// ([`caller_in`]), its flags ([`thread_flags`]), what its channels do
-/// ([`channel_actions`]; never read for a workspace routine's run), whether
-/// it only reads (`runner::reads_only_of`), whether it runs in an Isolated
-/// VM (`file_write::runs_in_vm`), whether it is kept from the skills
-/// ([`kept_from_skills`]) and whether it may run one of `plugins`'
-/// command-line integrations ([`has_usable_cli`]). Each read by key, up its
-/// bounded lineage, or from the small channel, plugin and integration
-/// tables: fit for the record's short readers. Each part unread falls back
-/// as its own read alone did: the narrowest list, never the widest.
+/// A thread's [`ListFacts`] from one read of its row: who it is to the
+/// Assistant ([`caller_for_row`]; [`caller_in`] for a thread the record
+/// does not have), what its list is held to ([`held_facts_of`], as a call
+/// of its is, so what it is listed and what it may call never differ) and
+/// whether it may run one of `plugins`' command-line integrations
+/// ([`has_usable_cli`]). Each read by key, up its bounded lineage, or from
+/// the small channel, plugin and integration tables: fit for the record's
+/// short readers. Each part unread falls back alone, its row unread
+/// altogether: the narrowest list, never the widest.
 fn list_facts(store: &pill_record::SqliteStore, thread: &ThreadId, plugins: &dyn crate::integrations::ToldOf, now: pill_proto::Millis) -> ListFacts {
     let unread = ListFacts::unread();
-    let caller = caller_in(store, thread).unwrap_or(unread.caller);
-    let flags = thread_flags(store, thread).unwrap_or_default();
-    let actions = if flags.routine { ChannelActions::default() } else { channel_actions(store, thread, &caller).unwrap_or_default() };
-    let row = store.find::<pill_proto::Thread>(thread.as_str()).ok().flatten();
-    let reads_only = row.as_ref().is_none_or(|row| crate::runner::reads_only_of(store, row).unwrap_or(true));
-    let in_vm = row.as_ref().is_none_or(|row| crate::file_write::runs_in_vm(store, row).unwrap_or(true));
-    let kept_from_skills = row.as_ref().is_none_or(|row| kept_from_skills(store, row).unwrap_or(true));
-    let has_usable_cli = has_usable_cli(store, row.as_ref(), &caller, flags, plugins, now);
-    ListFacts { caller, flags, actions, reads_only, in_vm, kept_from_skills, has_usable_cli }
+    let Ok(row) = store.find::<pill_proto::Thread>(thread.as_str()) else { return unread };
+    let caller = match &row {
+        Some(row) => caller_for_row(store, row),
+        None => caller_in(store, thread),
+    }
+    .unwrap_or(unread.caller);
+    let held = held_facts_of(store, row.as_ref(), &caller, None);
+    let has_usable_cli = has_usable_cli(store, row.as_ref(), &caller, held.flags, plugins, now);
+    ListFacts { caller, held, has_usable_cli }
 }
 
 /// Whether a thread is listed [`CLI_INTEGRATIONS_LISTED`]: it may run a
@@ -4294,8 +4289,9 @@ fn has_usable_cli(store: &pill_record::SqliteStore, row: Option<&pill_proto::Thr
     row.is_some_and(|row| crate::integrations::has_usable_cli(store, row, plugins, now).unwrap_or(false))
 }
 
-/// What a thread's list is held to beyond its caller ([`Tools::held_for`]),
-/// read from its row in one go ([`held_facts_of`]).
+/// What a thread's list is held to beyond its caller, for what it is listed
+/// ([`list_facts`]) and what it may call ([`Tools::held_for`]) alike: read
+/// from its row in one go ([`held_facts_of`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct HeldFacts {
     flags: ThreadFlags,
@@ -8244,17 +8240,8 @@ impl Tools {
         let (id, plugins, now) = (thread.clone(), self.agents_catalog(), self.way.clock.now());
         let facts = self.way.record.read_fast(move |store| Ok(list_facts(store, &id, &plugins, now))).await.unwrap_or_else(|_| ListFacts::unread());
         let facts = ListFacts { caller: facts.caller.on_hub(self.way.cards_enabled()), ..facts };
-        let mut held = self.held_to_caller(&facts.caller, facts.flags, facts.actions);
-        if facts.reads_only {
-            held.retain(|tool| !held_from_reader(&tool.name));
-        }
-        if facts.in_vm {
-            held = held_to_vm(held);
-        }
-        if facts.kept_from_skills {
-            held.retain(|tool| !SKILLS_TOOLS.contains(&tool.name.as_str()));
-        }
-        let list = listed_for_as(held, &facts.caller, self.surface_of(&facts.caller), &self.listing_for(thread, &facts.caller, facts.flags, facts.has_usable_cli));
+        let held = self.held_with(&facts.caller, facts.held);
+        let list = listed_for_as(held, &facts.caller, self.surface_of(&facts.caller), &self.listing_for(thread, &facts.caller, facts.held.flags, facts.has_usable_cli));
         (digest_of(&list), list)
     }
 
@@ -8340,7 +8327,8 @@ impl Tools {
         self.held_with(caller, facts)
     }
 
-    /// [`Tools::held_for`], from its facts as read.
+    /// [`Tools::held_for`], from its facts as read: the one place they are
+    /// applied, for a thread's list too ([`Tools::raw_list_for`]).
     fn held_with(&self, caller: &AssistantCaller, facts: HeldFacts) -> Vec<ToolSpec> {
         let mut list = self.held_to_caller(caller, facts.flags, facts.actions);
         // A thread that only reads is never offered what writes a
@@ -19648,5 +19636,68 @@ pub(crate) mod tests {
             let words = field["description"].as_str().unwrap_or_default();
             assert!(words.contains("`sbx_") && words.contains("name"), "{tool}: {words}");
         }
+    }
+
+    /// #54267: what a thread is listed and what it may call are read and
+    /// held by the same rules ([`held_facts_of`], [`Tools::held_with`]):
+    /// for a project's Hive, a thread that only reads, a Hive Review of the
+    /// wiki and a thread the record does not have, nothing is listed that it
+    /// may not call, and one that only reads is kept from the same tools in
+    /// both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_threads_list_is_held_as_its_calls_are() {
+        use pill_proto::{Command, Envelope, Output, Thread};
+        let (hub, dir, hive, _roots) = a_hub_with_a_wiki_and_a_board("listed-held").await;
+        let tools = &hub.tools;
+        let row = hub.record.read({ let hive = hive.clone(); move |store| store.find::<Thread>(hive.as_str()) }).await.unwrap().unwrap();
+        let project = row.project.clone().unwrap();
+        let owner = Actor::Member { member: hub.record.read(|store| store.all::<pill_proto::Member>()).await.unwrap().remove(0).id };
+        let made = |id: &str, actor: Actor, name: &str, args: Value| {
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let applied = hub.record.apply(Envelope::new(id.to_owned(), actor, command));
+            async move {
+                match applied.await.unwrap().output {
+                    Output::Created { row } => row.id,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let role = made("role", owner, "role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "reviewer", "reads_only": true })).await;
+        // Started by the project's Hive, as a member may name no role.
+        let reader: ThreadId = made("reader", Actor::Thread { thread: hive.clone() }, "thread.create", json!({ "project": project, "title": "Reviews", "role": role })).await.parse().unwrap();
+        let origin = pill_proto::ThreadOrigin::Hub { why: pill_proto::WIKI_REVIEW_WHY.into(), hidden: false, scope: None };
+        let review: ThreadId = made("review", Actor::Hub, "thread.create", json!({ "project": project, "title": "Wiki", "origin": origin })).await.parse().unwrap();
+        let missing: ThreadId = "thr_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap();
+
+        let mut callable_by = Vec::new();
+        for thread in [&hive, &reader, &review, &missing] {
+            let (id, plugins, now) = (thread.clone(), tools.agents_catalog(), tools.way.clock.now());
+            let (facts, caller, held) = hub
+                .record
+                .read(move |store| {
+                    let row = store.find::<Thread>(id.as_str())?;
+                    let caller = caller_in(store, &id)?;
+                    let held = held_facts_of(store, row.as_ref(), &caller, None);
+                    Ok((list_facts(store, &id, &plugins, now), caller, held))
+                })
+                .await
+                .unwrap();
+            assert_eq!((&facts.caller, facts.held), (&caller, held), "{thread}");
+            let callable: Vec<String> = tools.held_for(thread, &caller, held.flags).await.into_iter().map(|tool| tool.name).collect();
+            let listed: Vec<String> = tools.list_for(thread).await.1.into_iter().map(|tool| tool.name).collect();
+            assert!(!listed.is_empty(), "{thread}");
+            for name in listed.iter().filter(|name| !META_TOOLS.contains(&name.as_str())) {
+                assert!(callable.contains(name), "{thread} is listed {name}, which it may not call");
+            }
+            callable_by.push((facts, listed, callable));
+        }
+        let [(work, _, may), (reads, reader_listed, reader_may), (wiki, ..), (none, ..)] = &callable_by[..] else { panic!("four threads") };
+        assert!(!work.held.reads_only && may.iter().any(|name| held_from_reader(name)), "the premise: the Hive is held none of it back");
+        assert!(reads.held.reads_only && reads.held.kept_from_skills);
+        assert!(!reader_listed.iter().chain(reader_may).any(|name| held_from_reader(name)), "{reader_may:?}");
+        assert!(wiki.held.flags.wiki_review);
+        assert_eq!(none.held, HeldFacts::unread(ThreadFlags::default()), "one the record does not have: the narrowest");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

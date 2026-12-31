@@ -76,16 +76,27 @@ pub const FEW_FILES_READERS: usize = 2;
 /// (`progress`), a thread's name from a model (`name_by_model`), a tool
 /// call's caller and flags
 /// (`Tools::{caller_of, thread_flags, channel_actions_of, reads_only,
-/// kept_from_skills, thread_row}`) and whether it may call at all
+/// kept_from_skills, thread_row}`), what its thread's list is held to
+/// (`Tools::held_for`, one read) and whether it may call at all
 /// (`Tools::run_call`'s `caller_if_it_may_call`: the thread by key, who it
 /// is by `caller_for_row`'s role, Hive seat and contact look-ups, and for a
 /// thread not running its project by key, its open asks by index and, its
 /// project paused, `kept_through_pause`'s claims by `claim_thread` and
-/// outcome walks of at most 64), a board's reader and
+/// outcome walks of at most 64; for `tool_find` and `tool_run`, what the
+/// thread's list is held to besides, from the same row in the same read),
+/// a board's reader and
 /// a channel named by its id (`board::{reader, board_scope}`), and one
 /// board thread's page read unfiltered with its notices, of at most
 /// `board::BOARD_READ_FAST_LIMIT` messages (`board::board_read_is_fast`;
-/// a filtered, channel or whole-board read stays shared), a recovery's
+/// a filtered, channel or whole-board read stays shared), a batch of board
+/// threads read unfiltered with their notices, at most
+/// `BOARD_READ_THREADS_MOST` of them, a couple of messages each by key and
+/// index (`board::board_read_threads_is_fast`; one filtered or without
+/// notices stays shared), a wiki page read by its slug (`wiki::read_page`:
+/// the page or its version by index, its caller by key, a missing page's
+/// folder by its slugs' index range; a group's conversation, whose people
+/// are resolved from every contact, is read on the shared readers
+/// instead), a recovery's
 /// claims (`resume_fenced`), and a batch of work taken on alone with its
 /// duplicates' walls (`runner::lifecycle`, the leader's narrow view) and
 /// the threads stale or duplicate work matched, read again by key
@@ -1916,15 +1927,17 @@ impl Record {
     /// its own project's rows and wiki index by their index, config tables;
     /// the owner's contact by its index; never a cross-project or
     /// every-wiki read, nor every contact), the rest of a turn's start and
-    /// the runner's and tools' other bounded reads (a tool call's caller and
-    /// whether it may call, a board's reader, one board thread's bounded
-    /// unfiltered page), the parity reads' bounded paths
+    /// the runner's and tools' other bounded reads (a tool call's caller,
+    /// whether it may call and what its thread's list is held to, a
+    /// board's reader, one board thread's bounded unfiltered page or a
+    /// small unfiltered batch of threads, a wiki page by its slug but for a
+    /// group's conversation), the parity reads' bounded paths
     /// (`reads::held_from_thread`; `reply.formats`, `page.read`,
     /// `device.pairing_requests`, `job.find_verified`, `job.output` and
-    /// `record.rows` of one item or job read through the caller's sight of only
-    /// the threads they name), as [`FAST_READERS`] lists them. Never an unbounded scan (events since revision zero,
-    /// every row of a large kind, a search): a long read here holds up
-    /// every short one.
+    /// `record.rows` of one item or job read through the caller's sight of
+    /// only the threads they name), as [`FAST_READERS`] lists them. Never an
+    /// unbounded scan (events since revision zero, every row of a large
+    /// kind, a search): a long read here holds up every short one.
     ///
     /// A read that waited or ran [`SLOW_FAST_READ_MS`] or more is said in
     /// one line naming where it was called from ([`slow_fast_read`]), and

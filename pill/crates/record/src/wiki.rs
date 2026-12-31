@@ -896,7 +896,9 @@ fn missing_hint(conn: &Connection, of: &WikiOf, slug: &str) -> R<String> {
     if there.is_empty() {
         return Ok(format!("; nothing under `{under}`"));
     }
-    // Five named: how many more, counted on the index, never read.
+    // Five named: how many more, counted over the folder's range of the
+    // index, each page's row looked up for whether it is live, no body
+    // parsed ([`missing_hint_sql`]).
     let more = if there.len() < MISSING_HINT_MOST {
         0
     } else {
@@ -911,9 +913,16 @@ fn missing_hint(conn: &Connection, of: &WikiOf, slug: &str) -> R<String> {
 }
 
 /// The SQL [`missing_hint`] reads a wiki's live pages under a folder with
-/// (the first [`MISSING_HINT_MOST`] slugs, and how many in all): its slugs
-/// alone, on the wiki's unique `(wiki, slug)` index, in its order, never a
-/// page's body. `?1` the wiki's key; the folder never its own page, as a
+/// (the first [`MISSING_HINT_MOST`] slugs, and how many in all): only the
+/// folder's range of the wiki's unique `(wiki, slug)` index, in its order,
+/// never a page's body given or parsed. Not on the index alone: it holds
+/// neither `gone` nor `archived`, so each slug in the range has its row
+/// looked up by key, and `archived` is kept after `body`
+/// (`schema::kinds_ddl`), so a long body's overflow pages may be walked to
+/// reach it. The list stops at its limit; the count looks up every page
+/// of the folder, so it grows with the folder. Should `slow_fast_read`
+/// lines name `wiki.read`, an index on `(wiki, archived, gone, slug)`
+/// would cover both. `?1` the wiki's key; the folder never its own page, as a
 /// slug range from `?2` (`folder/`) up to, not including, `?3` (`folder0`,
 /// `0` the byte after `/`), so `folder-x` and `folder0/x` are left out as
 /// [`wiki_under`] leaves them.

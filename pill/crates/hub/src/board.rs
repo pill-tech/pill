@@ -1733,28 +1733,23 @@ fn header_only_roots(out: &mut Value) {
     }
 }
 
-/// The most threads a `board.read` of `threads` on the short readers
-/// ([`board_read_threads_is_fast`]) may name.
-const BOARD_READ_THREADS_FAST_LIMIT: usize = 25;
-
 /// Whether a `board.read` of `threads` goes on the record's fast readers
-/// ([`Record::read_fast`], #52771): at most
-/// [`BOARD_READ_THREADS_FAST_LIMIT`] of them, unfiltered, notices included
-/// (a batch's default). Then each thread's newest reply is the first its
-/// index (`parent`, `seq` newest first) gives, so the record reads at most
-/// a couple of messages per thread by key and index, its root by key, and
-/// (a `channel` asserted) where each is: a few look-ups each, never the
-/// record's scan cap (`SCAN_MOST`).
+/// ([`Record::read_fast`], #52771): any batch a read may name (at most
+/// [`BOARD_READ_THREADS_MOST`]; a bigger one is refused before any read),
+/// unfiltered, notices included (a batch's default). Then each thread's
+/// newest reply is the first its index (`parent`, `seq` newest first)
+/// gives, so the record reads at most a couple of messages per thread by
+/// key and index, its root by key, and (a `channel` asserted) where each
+/// is: a few look-ups each, never the record's scan cap (`SCAN_MOST`).
 ///
 /// Never a filtered batch (`by`, `labels`, `text`, `re`, `mentions`: each
-/// may pass over many messages to find a thread's newest match), one
+/// may pass over many messages to find a thread's newest match), nor one
 /// without notices (`notices: false`, or `latest_only` that leaves them
-/// out by default: it passes over them), or more than
-/// [`BOARD_READ_THREADS_FAST_LIMIT`] threads (past
-/// [`BOARD_READ_THREADS_MOST`], refused before any read, as a guard): those
-/// stay on the shared readers.
+/// out by default: it passes over them): those stay on the shared readers.
+/// The count is checked here too, so what is fast stays bounded whoever
+/// calls.
 fn board_read_threads_is_fast(asked: &BoardReadArgs, notices: bool) -> bool {
-    !asked.threads.is_empty() && asked.threads.len() <= BOARD_READ_THREADS_FAST_LIMIT && asked.filter.is_empty() && notices
+    !asked.threads.is_empty() && asked.threads.len() <= BOARD_READ_THREADS_MOST && asked.filter.is_empty() && notices
 }
 
 /// `board.read` of `threads`: each by any seq in it, a summary each in the
@@ -6618,18 +6613,18 @@ mod tests {
         drop((record, transcripts));
         let _ = std::fs::remove_dir_all(&dir);
     }
-    /// #52771: only a batch of 1 to `BOARD_READ_THREADS_FAST_LIMIT`
+    /// #52771: only a batch of 1 to `BOARD_READ_THREADS_MOST`
     /// threads, unfiltered, notices included, goes on the fast readers.
     #[test]
     fn only_a_small_unfiltered_batch_of_threads_goes_on_the_fast_readers() {
         use pill_proto::BoardFilter;
 
         let batch = |n: u64| BoardReadArgs { threads: (1..=n).collect(), ..BoardReadArgs::default() };
-        for n in [1, 2, 12, BOARD_READ_THREADS_FAST_LIMIT as u64] {
+        for n in [1, 2, BOARD_READ_THREADS_MOST as u64] {
             assert!(board_read_threads_is_fast(&batch(n), true), "{n} threads");
             assert!(!board_read_threads_is_fast(&batch(n), false), "{n} threads, notices passed over");
         }
-        assert!(!board_read_threads_is_fast(&batch(BOARD_READ_THREADS_FAST_LIMIT as u64 + 1), true), "past the fast batch");
+        assert!(!board_read_threads_is_fast(&batch(BOARD_READ_THREADS_MOST as u64 + 1), true), "past the most a read may name");
         assert!(!board_read_threads_is_fast(&BoardReadArgs::default(), true), "no threads");
         assert!(!board_read_threads_is_fast(&BoardReadArgs { thread: Some(7), ..BoardReadArgs::default() }, true), "one thread's page is not a batch");
         // `latest_only` leaves notices out unless they are asked for.
@@ -6651,8 +6646,9 @@ mod tests {
     /// #52771: with every shared reader held by a long read and more
     /// waiting behind them, a small unfiltered `threads` batch is answered
     /// at once through `board::read`, for a member and for a thread alike,
-    /// while a filtered batch, one without notices, `latest_only` and one
-    /// past `BOARD_READ_THREADS_FAST_LIMIT` wait their turn.
+    /// while a filtered batch, one without notices and `latest_only` wait
+    /// their turn. One past `BOARD_READ_THREADS_MOST` waits for nothing: it
+    /// is refused at once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_small_threads_batch_is_answered_while_every_shared_reader_is_held() {
         use pill_proto::{BoardPostArgs, Command, Envelope};
@@ -6753,9 +6749,9 @@ mod tests {
             let waited = tokio::time::timeout(Duration::from_millis(300), read(&record, &with, &me, "board.read", args)).await;
             assert!(waited.is_err(), "{why} waits on the shared readers: {waited:?}");
         }
-        // A batch past the fast limit is past `BOARD_READ_THREADS_MOST` too:
-        // refused at once, before any read is queued.
-        let too_many: Vec<u64> = (1..=BOARD_READ_THREADS_FAST_LIMIT as u64 + 1).collect();
+        // One thread more than a read may name: refused at once, before any
+        // read is queued.
+        let too_many: Vec<u64> = (1..=BOARD_READ_THREADS_MOST as u64 + 1).collect();
         let refused = tokio::time::timeout(Duration::from_millis(1_000), read(&record, &with, &me, "board.read", json!({ "project": project, "threads": too_many }))).await.expect("refused at once");
         assert!(refused.unwrap_err().contains(&format!("reads at most {BOARD_READ_THREADS_MOST} threads")));
 
