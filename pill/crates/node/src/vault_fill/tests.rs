@@ -2022,7 +2022,7 @@ async fn chrome_keeps_a_card_as_dots_when_its_page_draws_the_form_again() {
         assert_eq!(chrome.read(&format!("[bared.{id}, frames_.{id}.length > 20]")).await, json!([100, true]), "{id}: the premise: bare each time, and frames went by");
         assert_eq!(chrome.read(&format!("frames_.{id}.every((as) => as === 'disc')")).await, true, "{id}: {}", chrome.read(&format!("frames_.{id}")).await);
         assert_eq!(chrome.read(&format!("{SEEN}({id})")).await, json!(["text", PAN, "1", "disc", "disc"]), "{id}");
-        assert_eq!(chrome.kept(&format!("#{id}")).await, true, "{id}: seen from another session, so the next fill adds no observer");
+        assert!(chrome.kept(&format!("#{id}")).await, "{id}: seen from another session, so the next fill adds no observer");
     }
     chrome.close().await;
 }
@@ -2055,7 +2055,7 @@ async fn chrome_gives_up_on_a_page_that_takes_every_mark_off() {
         assert!((64..=80).contains(&(fought - before)), "{round}: {before} then {fought}");
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(chrome.read("fought").await, fought, "{round}: it is over");
-        assert_eq!(chrome.kept("#cc").await, false, "{round}: watched again by the next fill");
+        assert!(!chrome.kept("#cc").await, "{round}: watched again by the next fill");
         before = fought;
     }
     assert_eq!(chrome.read(&format!("{SEEN}(cc)")).await, json!(["text", PAN, null, "", "none"]), "the residual the module names");
