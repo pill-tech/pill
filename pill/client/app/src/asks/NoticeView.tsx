@@ -80,7 +80,7 @@ import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCo
 import { dismissNotice, noticeAboutNamed, noticeTitle } from "./noticeDismiss";
 import { noticeSheetParts } from "./mobileInbox";
 import { LinkCard } from "./LinkCard";
-import { SignOutNewDevice, useNotDismissable } from "./SignOutNewDevice";
+import { SignOutNewDevice, dismissBlockWords, useDismissBlock } from "./SignOutNewDevice";
 import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { dayClock, fullTime, isoTime } from "../times";
 import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
@@ -700,9 +700,9 @@ export function NoticeView(props: { id: string }): JSX.Element {
    * (`here`).
    */
   const replies = () => !past() && !!fromThread();
-  /** The hub's notice of a new device, on that device or one paired since: no Dismiss, and why in a line under its words. */
-  const notDismissable = useNotDismissable();
-  const kept = () => !past() && notDismissable(notice());
+  /** The hub's notice of a new device, where it is not this device's to dismiss: no Dismiss, and why in a line under its words. */
+  const dismissal = useDismissBlock();
+  const kept = () => (!past() && dismissal.known() ? dismissal.block(notice()) : null);
   /** `line`: the notice's own foot, where the reply is a line that is always there; else a file's foot over the window. */
   const actions = (here: boolean, line = false) => (
     <>
@@ -914,7 +914,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                 )}
               </Show>
               <Show when={kept()}>
-                <p class="akn-kept">{t("inbox.notice.earlierDevice")}</p>
+                {(why) => <p class="akn-kept">{dismissBlockWords(why())}</p>}
               </Show>
               <Show when={links().length > 0}>
                 <section class="akn-links" aria-label={t("asks.not.links")}>

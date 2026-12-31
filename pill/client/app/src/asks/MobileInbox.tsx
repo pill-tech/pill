@@ -176,7 +176,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
     dropNotices([id], "dismissed", focusBack);
     if (had) requestAnimationFrame(() => (near ? document.querySelector<HTMLElement>(`.mbi [data-notice-id="${CSS.escape(near)}"] > .mbi-face`) : heading())?.focus({ preventScroll: true }));
   };
-  const notDismissable = useNotDismissable(true);
+  const notDismissable = useNotDismissable();
   const clearable = () => props.notices.filter((n) => !notDismissable(n));
   const clearAll = () => {
     dropNotices(
@@ -644,7 +644,7 @@ function NoticeList(props: { where: string | null; notices: Row[]; before: (proj
   const k = "notices";
   const fold = () => foldOf(props.notices.length, shownWhole(props.where, k), SHOWN, LEAST);
   const shown = () => props.notices.slice(0, fold().shown);
-  const notDismissable = useNotDismissable(true);
+  const notDismissable = useNotDismissable();
   return (
     <section class="gp mbi-g" data-group={k} aria-label={t("asks.notices")}>
       <ul class="mbi-l" data-reflow="">

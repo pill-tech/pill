@@ -1,6 +1,7 @@
 // The hub's notice of a new device, in the real app against a real hub, on a desktop, a tablet and a phone: the device
-// is signed out from it; and on the new device itself it is read, never dismissed, nor cleared with the others.
-// With NEW_DEVICE_SHOTS=<folder> both are gone through in Dark and Light, and each step's picture is kept there.
+// is signed out from it; signed out some other way, it is still told of, and dismissed; and on the new device itself it
+// is read, never dismissed, nor cleared with the others.
+// With NEW_DEVICE_SHOTS=<folder> each is gone through in Dark and Light, and each step's picture is kept there.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -115,6 +116,43 @@ test("a new device is signed out from its notice, at every size", { timeout: 480
         await shot(`${as}-4-after`);
         assert.equal(rows(app.hub, "device").find((d) => d.id === device).revoked, true, "signed out");
         assert.equal(rows(app.hub, "notice").find((x) => x.id === notice).past, true, "and its notice is put away");
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("a new device signed out already is still told of, with nothing left but Dismiss, at every size", { timeout: 480_000 }, async (t) => {
+  if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  const { press, shot, fits } = hands(app);
+  try {
+    for (const size of SIZES) {
+      for (const mode of MODES) {
+        const name = `Pixel ${size.name}${mode === "paper" ? " light" : ""}`;
+        const as = `${size.name}-${mode === "paper" ? "light" : "dark"}`;
+        const { device, notice } = pair(app.hub, name, `synthetic-gone-${as}`);
+        // By the hub's own command line: its local key, as a program that got in would.
+        cmd(app.hub, "device.revoke", { device });
+        assert.equal(rows(app.hub, "notice").find((x) => x.id === notice).past, false, "its notice stands");
+        await at(app, size, mode);
+        const face = faceOf(size, notice);
+        await app.until(`!!${face} && !!${crossOf(notice)}`, 20_000);
+        await shot(`${as}-8-signed-out-list`);
+        await app.run(`(${face}.click(), true)`);
+        await app.until(`!!${button(OPEN, "Dismiss")}`, 10_000);
+        const said = await app.run(`document.querySelector(${J(OPEN)}).textContent`);
+        assert.match(said, new RegExp(`A new device signed in.*${name} signed in as .*It has since been signed out\\.`, "s"));
+        assert.doesNotMatch(said, /sign it out/);
+        assert.equal(await app.run(`!!${button(OPEN, "Sign out device")} || !!document.querySelector(${J(`${OPEN} :is(.mbi-kept, .akn-kept)`)})`), false, "nothing left to sign out, and no reason it cannot be dismissed");
+        await fits(`${as}: the notice of a device signed out`);
+        await shot(`${as}-9-signed-out-notice`);
+        await press(OPEN, "Dismiss");
+        await app.until(`!document.querySelector(${J(OPEN)}) && !${face}`, 15_000);
+        // Sent once the toast with its Undo has gone.
+        for (let i = 0; i < 100 && !rows(app.hub, "notice").find((x) => x.id === notice).past; i++) await new Promise((r) => setTimeout(r, 200));
+        assert.equal(rows(app.hub, "notice").find((x) => x.id === notice).past, true, "dismissed");
       }
     }
   } finally {

@@ -608,7 +608,7 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: (pro
   const fold = () => foldOf(props.notices.length, shownWhole(props.where, k), SHOWN, LEAST);
   const shown = () => props.notices.slice(0, fold().shown);
   const dismiss = (id: string) => dismissNoticeRow(props.notices, id);
-  const notDismissable = useNotDismissable(true);
+  const notDismissable = useNotDismissable();
   const clearable = () => props.notices.filter((n) => !notDismissable(n));
   const clear = () => {
     dropNotices(
@@ -926,7 +926,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   /** Whether a row is drawn now: not folded away with its group, nor behind its "Show more". */
   const drawnNow = (id: string) => shownNotices().includes(id) || openGroups().some((g) => g.asks.slice(0, foldOf(g.asks.length, shownWhole(where, g.k), SHOWN, LEAST).shown).some((a) => str(a.id) === id));
   const isNotice = (id: string) => notices().some((n) => str(n.id) === id);
-  const notDismissable = useNotDismissable(true);
+  const notDismissable = useNotDismissable();
   // The keyboard put on the list a frame on, as it is drawn by then. A busy machine's frame comes late, over half a
   // second at times: with an ask or a notice opened meanwhile the keyboard is that one's (its title, its Snooze menu, a
   // field being written in), and never taken back to the list.

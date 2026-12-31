@@ -443,6 +443,24 @@ fn a_batch_of_yeses_from_the_assistant_leaves_a_device() {
     assert_eq!(devices(&w), 1);
 }
 
+/// A yes keeps no word of the device it was given from, which may be the new
+/// one's own: the hub's notice of a device signed out on it stays, saying so.
+#[test]
+fn a_device_signed_out_on_a_yes_leaves_its_notice() {
+    let (mut w, _, work, _) = desk();
+    let tablet = a_device(&mut w, "A tablet", 0x5e);
+    let yes = yes_to(&w.ok(World::agent(&work), command("device.revoke", json!({ "device": tablet }))));
+    as_him(&mut w, &Shown::Device(tablet.clone()), command("ask.answer", yes.clone()));
+    // As the hub finishes it (`WayIn::finish_one`), where the answer did not.
+    let id = format!("setting-approved:{}:{}", yes["ask"].as_str().unwrap(), yes["part"].as_str().unwrap());
+    let m = w.member();
+    w.store.apply(&Envelope::new(id, m, command("device.revoke", json!({ "device": tablet }))), w.now).unwrap();
+    assert_eq!(devices(&w), 1);
+    let key = format!("{NEW_DEVICE_NOTICE}{tablet}");
+    let notice = w.store.all::<Notice>().unwrap().into_iter().find(|notice| notice.key.as_deref() == Some(key.as_str())).unwrap();
+    assert!(!notice.past && notice.text.ends_with("It has since been signed out."), "{notice:?}");
+}
+
 #[test]
 fn the_last_device_is_revoked_by_a_device_that_has_its_access_and_no_other() {
     let (mut w, _, _, phone) = desk();

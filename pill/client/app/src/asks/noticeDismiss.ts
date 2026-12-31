@@ -5,13 +5,14 @@
 
 import { createEffect, createRoot, createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
-import { send, the } from "../sync";
+import { send, status, the } from "../sync";
 import { go, place } from "../route";
 import { dismissToast, isToastOpen, toast } from "../kit/Toast";
 import type { ToastAction, ToastDetailItem } from "../kit/Toast";
 import { TOAST_ACTION_MS } from "../kit/say";
 import { currentToast, dropToast } from "./focusQueue";
 import { noticeSheetParts } from "./mobileInbox";
+import { newDeviceOf, sameMember } from "./newDevice";
 import { forgetNotice } from "./noticeRow";
 import { HOME_SCOPE, inboxPlace, inboxScopeOf, isHomeScope } from "./inboxScope";
 import { andMore } from "../kit/andMore";
@@ -73,8 +74,12 @@ let batch: Batch | null = null;
 
 /** Said when a dismissal did not reach the hub: the notice is back in the list. */
 export const NOTICE_NOT_DISMISSED = (): string => t("inbox.notice.notDismissed");
-/** The hub refuses a member one dismissal alone: of a new device's notice, from that device or one paired since. */
-export const NOTICE_FOR_EARLIER_DEVICE = (): string => t("inbox.notice.earlierDevice");
+/** The hub refuses a member one dismissal alone, of a new device's notice: where it is another member's device, or from that device or one paired since. */
+export const NOTICE_REFUSED = (id: string): string => {
+  const device = newDeviceOf(the().row("notice", id));
+  const of = device ? the().row("device", device)?.member : null;
+  return sameMember(of, status()?.member) ? t("inbox.notice.earlierDevice") : t("inbox.notice.otherMember");
+};
 
 /** The notices' card in the kit's stack: dismissals in a row change it in place. */
 const NOTICE_TOAST = "notice-dismiss";
@@ -122,7 +127,7 @@ function flushNotices(b: Batch | null = batch): void {
   if (batch === b) batch = null;
   for (const id of b.ids) known.delete(id);
   const failed: string[] = [];
-  let refused = false;
+  let refused = "";
   let left = b.ids.length;
   const done = (id: string, ok: boolean) => {
     if (!ok) failed.push(id);
@@ -132,14 +137,14 @@ function flushNotices(b: Batch | null = batch): void {
     backInList(failed);
     // Said in the one toast, unless a later dismissal's Undo stands there: the notices are back in the list either way.
     if (batch) return;
-    if (refused) toast({ text: NOTICE_FOR_EARLIER_DEVICE(), tone: "fault" });
+    if (refused) toast({ text: NOTICE_REFUSED(refused), tone: "fault" });
     else toast({ text: NOTICE_NOT_DISMISSED(), tone: "fault" });
   };
   for (const id of b.ids) {
     try {
       send("notice.dismiss", { notice: id }).answer.then(
         (res) => {
-          if (!res.ok && res.rejected?.why === "not_allowed") refused = true;
+          if (!res.ok && res.rejected?.why === "not_allowed") refused = id;
           done(id, !!res.ok);
         },
         () => done(id, false),

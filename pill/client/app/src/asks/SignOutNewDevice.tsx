@@ -1,5 +1,5 @@
 // "Sign out" on the hub's notice of a new device, behind the confirm Settings > Devices asks; and which notices this
-// device may not dismiss.
+// device may not dismiss, and why.
 
 import { Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -10,28 +10,40 @@ import { plainWords } from "../shell/refusals";
 import { Confirm } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
 import { str } from "../ui";
-import { cannotDismissNewDevice, newDeviceOf, seenName } from "./newDevice";
+import { newDeviceDismissBlock, newDeviceOf, sameMember, seenName } from "./newDevice";
+import type { NewDeviceBlock } from "./newDevice";
 import { isPastNotice } from "./noticeRow";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
 
-/**
- * Whether a notice is not this device's to dismiss: read live, as devices are paired and signed out. `unknown`: what a
- * new device's notice is told while the devices, or which one this is, are still on their way. A list says true, so
- * Clear all pressed as the page opens never takes with it a notice the hub would hand back.
- */
-export function useNotDismissable(unknown = false): (notice: Row | null | undefined) => boolean {
+/** Why a notice is not this device's to dismiss, or null: read live, as devices are paired and signed out. `known`: whether that can be told yet. */
+export function useDismissBlock(): { known: () => boolean; block: (notice: Row | null | undefined) => NewDeviceBlock | null } {
   const { rows: devices, loaded } = useRowsIn("device", () => ({ kind: "device" }));
-  const known = () => loaded() && (selfDevice() !== "" || !!status()?.caughtUp);
-  return (notice) => newDeviceOf(notice) !== null && (known() ? cannotDismissNewDevice(notice, selfDevice(), devices()) : unknown);
+  return {
+    known: () => loaded() && (selfDevice() !== "" || !!status()?.caughtUp),
+    block: (notice) => (newDeviceOf(notice) === null ? null : newDeviceDismissBlock(notice, selfDevice(), devices(), str(status()?.member))),
+  };
 }
+
+/**
+ * Whether a notice in a list is not this device's to dismiss (`useDismissBlock`). A new device's is held back while the
+ * devices, or which one this is, are still on their way: Clear all pressed as the page opens never takes with it a
+ * notice the hub would hand back.
+ */
+export function useNotDismissable(): (notice: Row | null | undefined) => boolean {
+  const { known, block } = useDismissBlock();
+  return (notice) => newDeviceOf(notice) !== null && (!known() || block(notice) !== null);
+}
+
+/** Said where Dismiss would stand. */
+export const dismissBlockWords = (block: NewDeviceBlock): string => (block === "other-member" ? t("inbox.notice.otherMember") : t("inbox.notice.earlierDevice"));
 
 export function SignOutNewDevice(props: { notice: Row | null | undefined; class: string; onDone: () => void }): JSX.Element {
   const device = useRow("device", () => newDeviceOf(props.notice));
-  // Only the member who paired it can sign it out.
+  // Only the member who paired it can sign it out; one that names no member, any (`device_revoke`).
   const offered = () => {
     const d = device();
-    return !!d && d.revoked !== true && str(d.id) !== selfDevice() && str(d.member) === str(status()?.member);
+    return !!d && d.revoked !== true && str(d.id) !== selfDevice() && sameMember(d.member, status()?.member);
   };
   /** What it is called, as its notice says it: "Unnamed device" where its name is none. */
   const called = () => seenName(str(device()?.name)) || t("inbox.notice.unnamedDevice");
@@ -52,7 +64,8 @@ export function SignOutNewDevice(props: { notice: Row | null | undefined; class:
     if (failed) return;
     setAsking(false);
     toast(t("inbox.notice.signedOut", { name }));
-    // The hub puts the notice away as the device is signed out; one from before it did is asked to.
+    // The hub puts the notice away as the device is signed out, or keeps it, saying so, where this device could not have
+    // dismissed it. One from before it did either is asked to.
     if (props.notice && !isPastNotice(props.notice)) send("notice.dismiss", { notice }).answer.catch(() => {});
     props.onDone();
   };

@@ -345,25 +345,72 @@ pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &
     Ok(row)
 }
 
-/// Tells the member of a new device in the Inbox. The first one has no other to tell.
-pub(crate) fn tell_of_device(ctx: &mut Ctx, device: &Device) -> R<()> {
-    if !ctx.list::<Device>("1", &[])?.iter().any(|other| !other.revoked && other.id != device.id) {
-        return Ok(());
+/// Whether two devices are one member's, as far as is known: a device that
+/// names no member (from before devices were a member's) may be anyone's, as
+/// [`device_revoke`] and [`device_holds`] have it.
+pub(super) fn same_member(a: Option<&MemberId>, b: Option<&MemberId>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
     }
-    // The device chose these words.
-    let safe = |text: &str| plain_markdown::escaped(&untrusted(text, 80));
-    let about: Vec<String> = [&device.os, &device.client].into_iter().map(|text| safe(text)).filter(|text| !text.is_empty()).collect();
-    let mut said = safe(&device.name);
+}
+
+/// A character [`untrusted`] keeps that shows nothing by itself: the joiners
+/// names are spelled with, variation selectors, and the rest of Unicode's
+/// default ignorables.
+fn draws_nothing(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{200c}' | '\u{200d}'
+                | '\u{17b4}' | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{206a}'..='\u{206f}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{fff0}'..='\u{fff8}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// Words a device chose, as plain text for the hub's own notice; empty where
+/// nothing of them would be seen. The blank Braille pattern is a space: it
+/// is drawn as one, but is not white space to Unicode.
+fn seen_words(text: &str) -> String {
+    let said = untrusted(&text.replace('\u{2800}', " "), 80);
+    if said.chars().all(draws_nothing) {
+        return String::new();
+    }
+    plain_markdown::escaped(&said)
+}
+
+/// What the hub's notice of a new device says: that it is signed in, or
+/// (`signed_out`) that it was and is no more, with nothing left to do.
+fn new_device_words(ctx: &Ctx, device: &Device, signed_out: bool) -> R<String> {
+    let mut said = seen_words(&device.name);
     if said.is_empty() {
         said = "Unnamed device".to_owned();
     }
+    let about: Vec<String> = [&device.os, &device.client].into_iter().map(|text| seen_words(text)).filter(|text| !text.is_empty()).collect();
     if !about.is_empty() {
         said = format!("{said} ({})", about.join(", "));
     }
+    said.push_str(if signed_out { " signed in" } else { " is signed in" });
     if let Some(member) = device.member.as_ref().map(|id| ctx.get::<Member>(id.as_str())).transpose()?.flatten() {
-        said = format!("{said} is signed in as {}", safe(&member.name));
+        said = format!("{said} as {}", seen_words(&member.name));
     }
-    let text = format!("A new device signed in\n\n{said}. If you don't know it, sign it out.");
+    let then = if signed_out { "It has since been signed out." } else { "If you don't know it, sign it out." };
+    Ok(format!("A new device signed in\n\n{said}. {then}"))
+}
+
+/// Tells the member of a new device in the Inbox. Their first one has no
+/// other to tell: another member's never counts.
+pub(crate) fn tell_of_device(ctx: &mut Ctx, device: &Device) -> R<()> {
+    if !ctx.list::<Device>("1", &[])?.iter().any(|other| !other.revoked && other.id != device.id && same_member(device.member.as_ref(), other.member.as_ref())) {
+        return Ok(());
+    }
+    let text = new_device_words(ctx, device, false)?;
     super::ask::post_notice(ctx, None, &text, Some(format!("{NEW_DEVICE_NOTICE}{}", device.id)), None, None)?;
     Ok(())
 }
@@ -611,6 +658,13 @@ pub const LAST_DEVICE_REFUSED: &str = "a device is already paired with this hub,
 /// Why what a device sent just before it was revoked is refused.
 pub(super) const NO_ACCESS_NOW: &str = "the device that sent this no longer has access";
 
+/// The ask and its part whose yes the hub finishes now
+/// (`setting-approved:<ask>:<part>`).
+fn of_an_ask<'a>(ctx: &'a Ctx) -> Option<(&'a str, &'a str)> {
+    let Cause::Command { id } = &ctx.cause else { return None };
+    id.strip_prefix("setting-approved:")?.rsplit_once(':')
+}
+
 /// Whether the revoke done now is on another's word than a signed-in
 /// device's: the hub's local key alone, a thread's turn on the member's
 /// direct word, or a yes his assistant thread gave for him, however long
@@ -619,8 +673,7 @@ fn on_anothers_word(ctx: &Ctx) -> R<bool> {
     if ctx.local_key || ctx.directed.is_some() {
         return Ok(true);
     }
-    let Cause::Command { id } = &ctx.cause else { return Ok(false) };
-    let Some((ask, part)) = id.strip_prefix("setting-approved:").and_then(|rest| rest.rsplit_once(':')) else { return Ok(false) };
+    let Some((ask, part)) = of_an_ask(ctx) else { return Ok(false) };
     let given = ctx.get::<Ask>(ask)?.and_then(|ask| ask.part(part).and_then(|part| part.answer.clone()));
     // One that is gone, or answered no more, says nobody's yes: not the
     // owner's.
@@ -632,6 +685,13 @@ fn on_anothers_word(ctx: &Ctx) -> R<bool> {
 /// stands for the workspace is revoked only from a device
 /// ([`on_anothers_word`]), weighed here in the change itself: of two revokes
 /// at once, by whatever ways they came, the second finds the first done.
+///
+/// The hub's notice of the device goes with it only for one who could have
+/// put that notice away (`ask::new_device_refused`). Signed out by itself, by
+/// one paired since, or on another's word, the notice stays, saying so: else
+/// a program that got in could pair a device, act from it and sign it out
+/// again, and the member would never have been told. So does it on a yes given
+/// in an ask, which keeps no word of the device it was given from.
 pub(crate) fn device_revoke(ctx: &mut Ctx, a: &OnDevice) -> R<Output> {
     let member = ctx.member("device.revoke")?;
     let mut row: Device = ctx.need(a.device.as_str())?;
@@ -649,13 +709,27 @@ pub(crate) fn device_revoke(ctx: &mut Ctx, a: &OnDevice) -> R<Output> {
             return not_allowed(NO_ACCESS_NOW);
         }
     }
-    if on_anothers_word(ctx)? && revokes_last_device(ctx, std::iter::once(&Command::DeviceRevoke(a.clone())), Some(&member))? {
+    let anothers = on_anothers_word(ctx)?;
+    if anothers && revokes_last_device(ctx, std::iter::once(&Command::DeviceRevoke(a.clone())), Some(&member))? {
         return not_allowed(LAST_DEVICE_REFUSED);
     }
+    // Weighed while the device still has its access: it may be the sender.
+    let key = format!("{NEW_DEVICE_NOTICE}{}", row.id);
+    let told = super::ask::hub_notice(ctx, &key)?;
+    let kept = match &told {
+        Some(notice) => anothers || of_an_ask(ctx).is_some() || super::ask::new_device_refused(ctx, notice)?.is_some(),
+        None => false,
+    };
     row.revoked = true;
     ctx.put(&mut row)?;
     ctx.emit_shown(EventKind::DeviceRevoked, ctx::row_ref(&row), json!({}));
-    // There is nothing left to sign out, however it was done.
-    super::ask::withdraw_hub_notice(ctx, format!("{NEW_DEVICE_NOTICE}{}", row.id), "the device was signed out")?;
+    match told {
+        Some(mut notice) if kept => {
+            notice.text = new_device_words(ctx, &row, true)?;
+            ctx.put(&mut notice)?;
+        }
+        Some(_) => super::ask::withdraw_hub_notice(ctx, key, "the device was signed out")?,
+        None => {}
+    }
     Ok(Output::Done)
 }

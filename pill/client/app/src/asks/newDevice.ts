@@ -9,23 +9,44 @@ export function newDeviceOf(notice: Row | null | undefined): string | null {
   return from?.kind === "hub" && typeof key === "string" && key.startsWith(NEW_DEVICE) ? key.slice(NEW_DEVICE.length) : null;
 }
 
-/** The device's name, or "" where it has none to be seen: blank, or of characters drawn as nothing. */
+/** The most characters of a device's name shown, as in the hub's own notice. */
+const NAME_MOST = 80;
+/** Drawn as a space: a control character, or the blank Braille pattern, which is no white space to Unicode. */
+const AS_SPACE = /[\u0000-\u001F\u007F-\u009F\u2800]/g;
+/** Drawn as nothing, though it may hide words or turn their order: zero-width and direction marks, fillers, tags. */
+const DROPPED = /[\u00AD\u034F\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
+
+/** A device's name as it is safe to show in one line, or "" where nothing of it would be seen. Whoever paired it chose it. */
 export function seenName(name: string): string {
-  return /[^\s\p{C}\p{Default_Ignorable_Code_Point}]/u.test(name) ? name.trim() : "";
+  const said = name.replace(AS_SPACE, " ").replace(DROPPED, "").replace(/\s+/gu, " ").trim();
+  if (!/[^\s\p{C}\p{Default_Ignorable_Code_Point}]/u.test(said)) return "";
+  return [...said].slice(0, NAME_MOST).join("").trimEnd();
 }
 
+/** Whether two devices, or a device and a member, are one member's: one that names no member may be anyone's (`same_member`). */
+export function sameMember(a: unknown, b: unknown): boolean {
+  return !a || !b || a === b;
+}
+
+/** Why this screen may not dismiss a new device's notice: it is another member's device, or one paired before it is signed in. */
+export type NewDeviceBlock = "other-member" | "earlier-device";
+
 /**
- * Whether the hub refuses `self` (this screen's device) putting `notice` away, as the record weighs it
- * (`new_device_refused`): while a device paired before the new one is signed in, only such a one dismisses its notice.
- * False for any other notice, and while either device's row is not known here: the hub says then.
+ * Why the hub refuses `self` (this screen's device, signed in as `member`) putting `notice` away, as the record weighs
+ * it (`new_device_refused`); null where it does not. Only the new device's own member dismisses its notice; and while a
+ * device of theirs paired before it is signed in, only such a one, the new one signed out since or not. Null too for any
+ * other notice, and while either device's row is not known here: the hub says then.
  */
-export function cannotDismissNewDevice(notice: Row | null | undefined, self: string, devices: readonly Row[]): boolean {
+export function newDeviceDismissBlock(notice: Row | null | undefined, self: string, devices: readonly Row[], member?: string): NewDeviceBlock | null {
   const id = newDeviceOf(notice);
-  if (!id) return false;
-  const signedIn = devices.filter((d) => d.revoked !== true && typeof d.created_rev === "number");
+  if (!id) return null;
   const paired = (d: Row) => d.created_rev as number;
-  const about = signedIn.find((d) => d.id === id);
+  const known = devices.filter((d) => typeof d.created_rev === "number");
+  const about = known.find((d) => d.id === id);
+  const signedIn = known.filter((d) => d.revoked !== true);
   const me = signedIn.find((d) => d.id === self);
-  if (!about || !me || paired(me) < paired(about)) return false;
-  return signedIn.some((d) => paired(d) < paired(about));
+  if (!about || !me) return null;
+  if (!sameMember(about.member, member) || !sameMember(about.member, me.member)) return "other-member";
+  if (paired(me) < paired(about)) return null;
+  return signedIn.some((d) => d.id !== id && sameMember(about.member, d.member) && paired(d) < paired(about)) ? "earlier-device" : null;
 }

@@ -26,7 +26,7 @@ import { Ic, ProjectIcon, cap, str } from "../ui";
 import { finger, pinsOfNotice, samePins } from "./NoticeView";
 import { pinsComing } from "./askPin";
 import { LinkCard } from "./LinkCard";
-import { SignOutNewDevice, useNotDismissable } from "./SignOutNewDevice";
+import { SignOutNewDevice, dismissBlockWords, useDismissBlock } from "./SignOutNewDevice";
 import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCommentBox";
 import { metaWords, noticeSheetParts } from "./mobileInbox";
@@ -115,9 +115,9 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
   // A past notice (dismissed, withdrawn or superseded, opened from Inbox History) is read only: it says so in its meta
   // line, and has nothing to dismiss.
   const past = () => isPastNotice(n());
-  // The hub's notice of a new device, on that device or one paired since: Close alone, and why in a line under its words.
-  const notDismissable = useNotDismissable();
-  const kept = () => !past() && notDismissable(n());
+  // The hub's notice of a new device, where it is not this device's to dismiss: Close alone, and why in a line under its words.
+  const dismissal = useDismissBlock();
+  const kept = () => (!past() && dismissal.known() ? dismissal.block(n()) : null);
   const from = useNoticeFrom(n, () => props.project, () => props.showProject);
   const at = () => Number(n()?.at ?? 0) || null;
   // Its title in the head, and its words under it less that line: nothing said twice (`noticeSheetParts`).
@@ -238,7 +238,7 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
         <Words text={body()} id={`mbi-n-${str(n()?.id)}`} class="mbi-words" hubImages project={props.project || undefined} noteTo={picturesNoteTo()} />
       </Show>
       <Show when={kept()}>
-        <p class="mbi-kept">{t("inbox.notice.earlierDevice")}</p>
+        {(why) => <p class="mbi-kept">{dismissBlockWords(why())}</p>}
       </Show>
       <Show when={links().length > 0}>
         <section class="mbi-links" aria-label={t("asks.not.links")}>

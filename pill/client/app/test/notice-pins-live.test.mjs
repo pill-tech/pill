@@ -49,7 +49,7 @@ const { useNoticePins } = await load("asks/NoticeDetailSheet", {
   "../ui": none("Ic", "ProjectIcon", "cap", "str"),
   "./NoticeView": "const pinsOfNotice = (id) => globalThis.__noticePins.read(id), samePins = (a, b) => a.length === b.length && a.every((p, i) => p.deliverable === b[i].deliverable && p.revision === b[i].revision);",
   "./LinkCard": none("LinkCard"),
-  "./SignOutNewDevice": none("SignOutNewDevice", "useNotDismissable"),
+  "./SignOutNewDevice": none("SignOutNewDevice", "dismissBlockWords", "useDismissBlock"),
   "./noticeAttachments": none("linkName", "noticeLinks", "noticePrimaryLink", "safeWeb"),
   "./NoticeCommentBox": none("CommentButton", "NoticeCommentBox", "createNoticeComment"),
   "./mobileInbox": none("metaWords", "noticeSheetParts"),

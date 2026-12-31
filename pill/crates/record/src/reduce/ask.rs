@@ -5679,6 +5679,11 @@ fn denied_spend_notice(ctx: &mut Ctx, ask: &Ask, index: usize) -> R<()> {
     Ok(())
 }
 
+/// The hub's own notice kept under `key`, where it is not put away yet.
+pub(super) fn hub_notice(ctx: &Ctx, key: &str) -> R<Option<Notice>> {
+    Ok(ctx.list::<Notice>("key = ?", &[Sql::Text(key.to_owned())])?.into_iter().find(|notice| !notice.past && notice.from.is_hub()))
+}
+
 /// Takes back the hub's own notices kept under `key`, those not put away yet.
 pub(super) fn withdraw_hub_notice(ctx: &mut Ctx, key: String, note: &str) -> R<()> {
     for mut stale in ctx.list::<Notice>("key = ?", &[Sql::Text(key)])? {
@@ -5919,25 +5924,39 @@ const NEW_DEVICE_REFUSED: &str = "this notice is about this device, so dismiss i
 /// Why a device paired after the one a notice is about is refused putting it away.
 const NEWER_DEVICE_REFUSED: &str = "this notice is about a device paired before this one, so dismiss it on a device paired before it";
 
-/// Why the device that sent this, if any, may not put away the hub's notice
-/// of a new device ([`NEW_DEVICE_NOTICE`]); none where it may, and none for
-/// any other notice.
+/// Why another member is refused putting away the notice of a new device.
+const OTHER_MEMBERS_DEVICE_REFUSED: &str = "only the member whose device signed in can dismiss this notice";
+
+/// Why the member who sent this, or the device they sent it from, may not
+/// put away the hub's notice of a new device ([`NEW_DEVICE_NOTICE`]); none
+/// where they may, and none for any other notice.
 ///
-/// While a device paired before the new one is signed in, only such a one
-/// puts it away: neither the new device, nor one paired since, which the new
-/// one could have let in to do it. With none left, or once the new device is
-/// signed out, any signed-in device may, so the notice is never stuck.
-/// The hub's local key is refused before this
-/// ([`super::direct::for_a_device`]), and a thread by
+/// It is for the member whose device it is, never another's to put away.
+/// While a device of theirs paired before the new one is signed in, only such
+/// a one puts it away: neither the new device, nor one paired since, which
+/// the new one could have let in to do it. That holds once the new device is
+/// signed out too, or it could let one in and sign itself out. With none
+/// left, any device of theirs may, so the notice is never stuck for them.
+/// A device that names no member counts as theirs
+/// ([`super::pairing::same_member`]). The hub's local key is refused before
+/// this ([`super::direct::for_a_device`]), and a thread by
 /// [`members_alone_refused`].
-fn new_device_refused(ctx: &Ctx, notice: &Notice) -> R<Option<&'static str>> {
-    let Shown::Device(sender) = &ctx.shown else { return Ok(None) };
+pub(super) fn new_device_refused(ctx: &Ctx, notice: &Notice) -> R<Option<&'static str>> {
     let Some(about) = notice.key.as_deref().filter(|_| notice.from.is_hub()).and_then(|key| key.strip_prefix(NEW_DEVICE_NOTICE)) else { return Ok(None) };
-    let Some(sender) = ctx.get::<Device>(sender.as_str())?.filter(|device| !device.revoked) else {
-        return Ok(Some(super::pairing::NO_ACCESS_NOW));
+    let sender = match &ctx.shown {
+        Shown::Device(sender) => match ctx.get::<Device>(sender.as_str())?.filter(|device| !device.revoked) {
+            Some(sender) => Some(sender),
+            None => return Ok(Some(super::pairing::NO_ACCESS_NOW)),
+        },
+        _ => None,
     };
-    let Some(about) = ctx.get::<Device>(about)?.filter(|device| !device.revoked) else { return Ok(None) };
-    if sender.created_rev < about.created_rev || !ctx.list::<Device>("1", &[])?.iter().any(|device| !device.revoked && device.created_rev < about.created_rev) {
+    let Some(about) = ctx.get::<Device>(about)? else { return Ok(None) };
+    let theirs = |member: Option<&MemberId>| super::pairing::same_member(about.member.as_ref(), member);
+    if !theirs(ctx.actor.member()) || !theirs(sender.as_ref().and_then(|sender| sender.member.as_ref())) {
+        return Ok(Some(OTHER_MEMBERS_DEVICE_REFUSED));
+    }
+    let Some(sender) = sender else { return Ok(None) };
+    if sender.created_rev < about.created_rev || !ctx.list::<Device>("1", &[])?.iter().any(|device| !device.revoked && device.id != about.id && theirs(device.member.as_ref()) && device.created_rev < about.created_rev) {
         return Ok(None);
     }
     Ok(Some(if sender.id == about.id { NEW_DEVICE_REFUSED } else { NEWER_DEVICE_REFUSED }))
@@ -5960,7 +5979,7 @@ fn notice_withdraw_refused(ctx: &Ctx, notice: &Notice) -> R<&'static str> {
 
 /// Whether the one acting may withdraw this notice (`notice.withdraw`, or
 /// superseded by `notice.post`): a member, or the hub, always (but the
-/// notice of a new device from an earlier one, [`new_device_refused`]); the owner's
+/// notice of a new device, [`new_device_refused`]); the owner's
 /// own assistant thread on any notice it sees but one that is the member's
 /// alone ([`pill_proto::notice_members_alone`]); a thread when it posted
 /// the notice, started the thread that did, or is the writing Hive of that
