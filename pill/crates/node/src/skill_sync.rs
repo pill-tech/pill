@@ -449,6 +449,21 @@ impl Cache {
         self.look(skill).await.map(|found| found.whole.then_some(found.dir))
     }
 
+    /// The folder `skill`'s bundle is kept in, if this process has checked it
+    /// and it is there whole now: unlike [`Cache::kept`], no other turn is
+    /// waited for, and nothing but its mark is read.
+    async fn kept_now(&self, skill: &ResolvedSkill) -> Option<PathBuf> {
+        resolved_skill_check(skill).ok()?;
+        let name = skill_cache_name(&skill.bundle_hash)?;
+        if !self.checked().contains(&name) {
+            return None;
+        }
+        let dir = self.root.join(name);
+        let (check, hash, files) = (dir.clone(), skill.bundle_hash.clone(), skill.files.clone());
+        let whole = tokio::task::spawn_blocking(move || cached_whole(&check, &hash, &files)).await.ok()?;
+        whole.then_some(dir)
+    }
+
     /// The folder `skill`'s bundle is kept in, fetched first when it is not
     /// there whole (through `fetch`, one piece at a time), within
     /// [`BUNDLE_WITHIN`]. Refused before a byte is fetched when the skill is
@@ -492,8 +507,11 @@ impl Cache {
             return Ok((dir, false));
         }
         let (fetch, packed, came) = (&fetch, &packed, &came);
-        let fetch = move |req| said_to(came, fetch(req));
-        let packed = move |req| said_to(came, packed(req));
+        let told = move || {
+            came.send_replace(());
+        };
+        let fetch = move |req| said_to(told, fetch(req));
+        let packed = move |req| said_to(told, packed(req));
         let blobs = self.root.join(BLOBS);
         let fetching = async {
             let missing = missing_files(skill, &blobs).await?;
@@ -844,12 +862,12 @@ trait Piece {
     fn refused(&self) -> bool;
 }
 
-/// `piece`, `came` moved on once it is here: not by a hub that only says it
+/// `piece`, `came` called once it is here: not for a hub that only says it
 /// is busy, or refuses, which sends nothing.
-async fn said_to<P: Piece>(came: &watch::Sender<()>, piece: impl Future<Output = Result<P, String>>) -> Result<P, String> {
+async fn said_to<P: Piece>(came: impl Fn(), piece: impl Future<Output = Result<P, String>>) -> Result<P, String> {
     piece.await.inspect(|piece| {
         if piece.busy().is_none() && !piece.refused() {
-            came.send_replace(());
+            came();
         }
     })
 }
@@ -1183,8 +1201,9 @@ impl Progress {
 /// They share one time: it goes on while any piece of any of them comes, though
 /// another turn asked for it (of a file, or of an archive, which keeps none of
 /// its files until it is whole), or one is found whole, and ends as
-/// [`Progress::out_of_time`] says. What came whole by then is kept, so the next
-/// turn goes on from there.
+/// [`Progress::out_of_time`] says. One another turn has put on the disk by
+/// then, while it waited behind others here, is handed on all the same. What
+/// came whole by then is kept, so the next turn goes on from there.
 async fn fetch_all<F, Fut, B, BFut, H>(cache: &Cache, skills: &[ResolvedSkill], fetch: F, packed: B, heard: H) -> Vec<(ResolvedSkill, Result<(PathBuf, bool), String>)>
 where
     F: Fn(ReadSkillBlob) -> Fut,
@@ -1197,17 +1216,18 @@ where
     let (progress, fetches, fetch, packed, heard) = (&progress, &fetches, &fetch, &packed, &heard);
     // Nothing is asked of the hub once the turn is to wait no longer: one of
     // its fetches given up, or another turn's, lets go of what the next was
-    // waiting for before that one is given up too.
+    // waiting for before that one is given up too. A piece that comes as the
+    // time runs out is counted at once, before the next is asked for.
     let fetch = move |req| async move {
         match progress.over() {
             Some(why) => Err(why),
-            None => fetch(req).await,
+            None => said_to(|| progress.came(), fetch(req)).await,
         }
     };
     let packed = move |req| async move {
         match progress.over() {
             Some(why) => Err(why),
-            None => packed(req).await,
+            None => said_to(|| progress.came(), packed(req)).await,
         }
     };
     let each = skills.iter().map(|skill| async move {
@@ -1229,9 +1249,15 @@ where
             never = cache.each_piece(skill, || progress.came()) => match never {},
             why = progress.out_of_time() => Err(why),
         };
-        if came.is_ok() {
-            progress.came();
-        }
+        let came = match came {
+            // Found only now, it gives the others no more time.
+            Err(why) if progress.over().is_some() => cache.kept_now(skill).await.map(|dir| (dir, false)).ok_or(why),
+            Err(why) => Err(why),
+            Ok(found) => {
+                progress.came();
+                Ok(found)
+            }
+        };
         (skill.clone(), came)
     });
     futures::future::join_all(each).await
