@@ -1649,8 +1649,8 @@ neither can another member. With every earlier device of yours signed out, any o
 Signing the new device out from one you paired earlier puts its notice away. Signed out any other way (from itself,
 from a device paired after it, with the local key, by an agent on your word, or by a yes in an ask, which does not
 record the device it was given from), its notice stays in your Inbox and is changed to say the device has since been
-signed out. The same devices as before can dismiss it. `pill-hub reset-devices` (below) signs every device out at
-once and puts these notices away. A reviewer link's screens on a review hub are not told of.
+signed out. The same devices as before can dismiss it. `pill-hub reset-devices` (below) signs out every device still
+signed in and puts their notices away. A reviewer link's screens on a review hub are not told of.
 
 A notification on your phones goes with the notice, but it is not held the same way. It follows your notification
 settings: Inbox notices turned off, quiet hours, or another device in use at the time keep it back, and the local key
