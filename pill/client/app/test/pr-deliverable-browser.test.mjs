@@ -83,8 +83,7 @@ let finger;
 
 /** Opens the lab at `at` and waits until it says it drew, `ms` at most. */
 async function open(b, at, ms = 30_000) {
-  b.said.length = 0;
-  await b.send("Page.navigate", { url: `${base}?${new URLSearchParams(at)}` });
+  await b.goto(`${base}?${new URLSearchParams(at)}`);
   const t0 = Date.now();
   while (!(await b.run("!!window.__prLabDrawn").catch(() => false))) {
     if (Date.now() - t0 > ms) throw new Error(`${J(at)}: the lab did not draw (${b.said.join(" | ").slice(0, 2000)})`);
