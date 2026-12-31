@@ -499,7 +499,7 @@ test("planVerification: path-scoped steps (client build + related tests, integra
   const lock = planVerification(["pill/client/app/package-lock.json"], fs);
   assert.equal(lock[0].forceCi, true, "a lockfile change asks for a fresh install");
 
-  const integ = planVerification(["pill/plugins/integrations/stripe/pill-plugin.json"], fs);
+  const integ = planVerification(["pill/plugins/integrations/int-x/pill-plugin.json"], fs);
   assert.deepEqual(integ.map((s) => s.name), ["integrations: offline audit", "integrations: roster.gen.ts check"]);
   assert.match(integ[0].cmd, /audit-integrations\.mjs --offline --require-icons$/, "a missing icon is an error");
 
@@ -5166,7 +5166,7 @@ test("#32818 M2 files beside the crates (pill/harnesses, pill/providers, pill/fo
   // A consumer whose crate is not in this tree is skipped, never guessed (pill-release is not in it here).
   assert.deepEqual(names(["pill/changelog/redpill.json"]), []);
   // Built-in integrations as a whole stay the offline audit's (lane C-leaf): no Rust for a manifest-only change.
-  assert.deepEqual(names(["pill/plugins/integrations/stripe/pill-plugin.json"]), []);
+  assert.deepEqual(names(["pill/plugins/integrations/int-x/pill-plugin.json"]), []);
   // Nor anything else beside the crates.
   assert.deepEqual(names(["pill/docs/guide.md", "pill/packaging/other.json", "pill/harnesses-old/x.json"]), []);
   // C-leaf: an outside file is never a test target, so its crates run their whole suites.
@@ -6448,7 +6448,7 @@ test("#32818 M2 Step 4 a .rs or Cargo.toml change (or a file COMPILED_IN_ELSEWHE
     assert.equal(guard([f]).length, 1, f);
   }
   // Nothing that cannot add an include: Cargo.lock, docs, client code, a manifest the table does not name.
-  for (const f of ["pill/Cargo.lock", "pill/crates/hub/README.md", "pill/client/app/src/main.ts", "pill/plugins/integrations/stripe/pill-plugin.json"]) {
+  for (const f of ["pill/Cargo.lock", "pill/crates/hub/README.md", "pill/client/app/src/main.ts", "pill/plugins/integrations/int-x/pill-plugin.json"]) {
     assert.deepEqual(guard([f]), [], f);
   }
   // Once, however many files; and not beside the scripts' node tests, which run it already.

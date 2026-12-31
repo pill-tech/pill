@@ -9,17 +9,36 @@
 //! (list items, front matter) still runs. The shared rule's own edge cases
 //! are `pill_proto::integrations_exec`'s unit tests.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{BlockedFlag, CapabilityTier, IntegrationManifest};
 use pill_plugin::runner::{check_blocked_arg_prefixes, check_blocked_dotted_flags, check_blocked_flag_spellings, check_blocked_flag_value_suffixes, check_blocked_flags, check_blocked_flags_for_tier, check_blocked_subcommands};
 
 const PADS: [&str; 7] = [" ", "\t", "\n", "\r", "\u{a0}", "\u{2003}", "\u{3000}"];
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "bruno" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/bruno/pill-plugin.json"),
+        "forgejo" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/forgejo/pill-plugin.json"),
+        "opentofu" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/opentofu/pill-plugin.json"),
+        "osv-scanner" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/osv-scanner/pill-plugin.json"),
+        "pandoc" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/pandoc/pill-plugin.json"),
+        "seqkit" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/seqkit/pill-plugin.json"),
+        "vdirsyncer" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/vdirsyncer/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
+fn read(path: &Path) -> IntegrationManifest {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    IntegrationManifest::from_json(&text).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
+}
+
 fn load(folder: &str) -> IntegrationManifest {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{folder}: {err}"));
-    IntegrationManifest::from_json(&text).unwrap_or_else(|err| panic!("{folder}: {err}"))
+    read(&manifest_of(folder))
 }
 
 fn v(words: &[&str]) -> Vec<String> {
@@ -34,14 +53,14 @@ fn padded(word: &str) -> Vec<String> {
 /// Every built-in with a `pill-plugin.json`, by its folder.
 fn built_ins() -> Vec<(String, IntegrationManifest)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
-    let mut folders: Vec<String> = std::fs::read_dir(root)
+    let mut folders: Vec<String> = std::fs::read_dir(&root)
         .expect("the built-ins' folder")
         .map(|entry| entry.expect("an entry").path())
         .filter(|path| path.join("pill-plugin.json").is_file())
         .map(|path| path.file_name().expect("named").to_string_lossy().into_owned())
         .collect();
     folders.sort();
-    folders.into_iter().map(|folder| (folder.clone(), load(&folder))).collect()
+    folders.into_iter().map(|folder| (folder.clone(), read(&root.join(folder).join("pill-plugin.json")))).collect()
 }
 
 #[test]

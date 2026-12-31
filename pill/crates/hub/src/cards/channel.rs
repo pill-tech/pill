@@ -488,8 +488,11 @@ mod tests {
     fn the_built_in_lines_declare_no_card_app_and_send_links() {
         let settings = |pairs: &[(&str, &str)]| pill_proto::ChannelSettings { adapter: pairs.iter().map(|(k, v)| ((*k).to_owned(), serde_json::json!(v))).collect(), ..Default::default() };
         let own = [("card_app", "custom"), ("card_app_name", "Pill Cards"), ("card_extension_bundle_id", "dev.pill.cards.MessagesExtension"), ("card_team_id", "ABCDE12345")];
-        for plugin in ["photon", "sendblue"] {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/{plugin}/pill-plugin.json"));
+        // Each path whole and literal, for RUNTIME_READS (pill-merge-train.mjs).
+        for (plugin, path) in [
+            ("photon", std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/photon/pill-plugin.json")),
+            ("sendblue", std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sendblue/pill-plugin.json")),
+        ] {
             let said = std::fs::read_to_string(&path).unwrap();
             for never in ["card_", "card app", "iMessage cards"] {
                 assert!(!said.contains(never), "{plugin}'s manifest names {never:?}");

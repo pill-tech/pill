@@ -2,13 +2,29 @@
 //! manifest as shipped refuses what its AUDIT.md says it refuses, and its
 //! everyday calls run.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{CapabilityTier, IntegrationManifest, ReadOnlyEnforcement, RuntimeMode, TriggersPolicy};
 use pill_plugin::runner::{check_blocked_dotted_flags, check_blocked_flags_for_tier, check_blocked_subcommands};
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "jupyter" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/jupyter/pill-plugin.json"),
+        "mlflow" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/mlflow/pill-plugin.json"),
+        "openalex" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/openalex/pill-plugin.json"),
+        "paypal" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/paypal/pill-plugin.json"),
+        "shippo" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/shippo/pill-plugin.json"),
+        "tectonic" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/tectonic/pill-plugin.json"),
+        "zotero" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zotero/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 fn load(folder: &str) -> IntegrationManifest {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+    let path = manifest_of(folder);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{folder}: {err}"));
     let manifest = IntegrationManifest::from_json(&text).unwrap_or_else(|err| panic!("{folder}: {err}"));
     assert_eq!(manifest.check(None, true), Ok(()), "{folder}");

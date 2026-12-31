@@ -3296,8 +3296,11 @@ fn an_import_reads_alike_in_the_schema_and_the_validator() {
 fn a_metered_test_is_said_by_its_manifest() {
     let schema = schema();
     let cases = Cases { validator: Validator::new(&schema) };
-    for id in ["exa", "perplexity", "google-places"] {
-        let shipped = read_json(&pill_dir().join(format!("plugins/integrations/{id}/pill-plugin.json")));
+    for (id, shipped) in [
+        ("exa", read_json(&pill_dir().join("plugins/integrations/exa/pill-plugin.json"))),
+        ("perplexity", read_json(&pill_dir().join("plugins/integrations/perplexity/pill-plugin.json"))),
+        ("google-places", read_json(&pill_dir().join("plugins/integrations/google-places/pill-plugin.json"))),
+    ] {
         assert_eq!(shipped["auth"]["test_metered"], json!(true), "{id} says its test is metered");
         cases.valid(&format!("{id} as shipped"), shipped, |_| {});
     }

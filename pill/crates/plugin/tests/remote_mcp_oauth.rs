@@ -5,7 +5,7 @@
 //! grant), and the shipped manifests that use them.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::integration::{
     check_cimd_url, check_remote_mcp_redirect_uri, CapabilityTier, IntegrationManifest, OauthScopes, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthSpec, TokenEndpointAuthMethod,
@@ -80,8 +80,44 @@ fn with_oauth(spec: Value) -> Value {
     manifest
 }
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "asana" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/asana/pill-plugin.json"),
+        "attio" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/attio/pill-plugin.json"),
+        "bamboohr" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/bamboohr/pill-plugin.json"),
+        "box" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/box/pill-plugin.json"),
+        "calendly" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/calendly/pill-plugin.json"),
+        "canva" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/canva/pill-plugin.json"),
+        "courtlistener" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/courtlistener/pill-plugin.json"),
+        "front" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/front/pill-plugin.json"),
+        "google-workspace" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-workspace/pill-plugin.json"),
+        "gusto" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/gusto/pill-plugin.json"),
+        "hubspot" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/hubspot/pill-plugin.json"),
+        "miro" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/miro/pill-plugin.json"),
+        "pagerduty" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/pagerduty/pill-plugin.json"),
+        "pandadoc" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/pandadoc/pill-plugin.json"),
+        "personio" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/personio/pill-plugin.json"),
+        "rippling" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/rippling/pill-plugin.json"),
+        "run-cloud" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/run-cloud/pill-plugin.json"),
+        "slack" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/slack/pill-plugin.json"),
+        "splunk" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/splunk/pill-plugin.json"),
+        "xero" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/xero/pill-plugin.json"),
+        "zoho-books" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoho-books/pill-plugin.json"),
+        "zoho-crm" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoho-crm/pill-plugin.json"),
+        "zoho-desk" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoho-desk/pill-plugin.json"),
+        "zoho-mail" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoho-mail/pill-plugin.json"),
+        "zoho-projects" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoho-projects/pill-plugin.json"),
+        "zoho-workdrive" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoho-workdrive/pill-plugin.json"),
+        "zoom" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/zoom/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 fn shipped(folder: &str) -> IntegrationManifest {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+    let path = manifest_of(folder);
     IntegrationManifest::from_json(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 

@@ -4,7 +4,7 @@
 //! script interpreter, Pill Node's macOS permission words) are tested in
 //! `crates/node/src/integrations/{prereqs,local_permission}.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pill_plugin::installer::{build_manifest_install_plan, InstallPlan, InstallStrategy, PlatformTarget, VersionCheck};
 use pill_plugin::integration::{AuthFlow, IntegrationManifest, OsPermission};
@@ -12,8 +12,24 @@ use serde_json::Value;
 
 const INSTALL_ROOT: &str = "/opt/pill/installs";
 
+/// The manifest of a built-in a test here names.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn manifest_of(id: &str) -> PathBuf {
+    match id {
+        "apple-calendar" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/apple-calendar/pill-plugin.json"),
+        "apple-reminders" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/apple-reminders/pill-plugin.json"),
+        "diff-pdf" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/diff-pdf/pill-plugin.json"),
+        "imessage" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/imessage/pill-plugin.json"),
+        "qpdf" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/qpdf/pill-plugin.json"),
+        "tesseract-ocr" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/tesseract-ocr/pill-plugin.json"),
+        "wp-cli" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/wp-cli/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 fn shipped_text(folder: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
+    let path = manifest_of(folder);
     std::fs::read_to_string(path).unwrap_or_else(|err| panic!("{folder}: {err}"))
 }
 
