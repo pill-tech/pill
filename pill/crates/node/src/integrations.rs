@@ -8835,7 +8835,7 @@ struct Scope {
 /// Whether what a run said is `systemd-run` failing to start its scope
 /// (no user manager, a bus it cannot reach, a cgroup it may not move to),
 /// rather than the program itself failing.
-fn scope_failed(stderr: &str) -> bool {
+pub(crate) fn scope_failed(stderr: &str) -> bool {
     stderr.lines().any(|line| line.starts_with("Failed to") && ["bus", "scope", "unit", "cgroup"].iter().any(|word| line.contains(word)))
 }
 
