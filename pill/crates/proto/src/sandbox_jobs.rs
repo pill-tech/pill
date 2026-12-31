@@ -226,6 +226,15 @@ pub const PACK_SIGNALLED_INT: i32 = 130;
 /// ... by `TERM`, as a node stops a job's whole group.
 pub const PACK_SIGNALLED_TERM: i32 = 143;
 
+/// The traps a pack's line and an unpack's end on a signal by. The `)` on a
+/// line of its own is for bash 5.2, which a machine's `sh` may be: a signal
+/// that waits as it comes to a `$(...)` has it read the trap up to a `)`,
+/// and without one the signal is lost. Every shell exits before it reads
+/// that line.
+fn signal_traps() -> String {
+    format!("trap 'exit {PACK_SIGNALLED_HUP}\n)' HUP; trap 'exit {PACK_SIGNALLED_INT}\n)' INT; trap 'exit {PACK_SIGNALLED_TERM}\n)' TERM; ")
+}
+
 fn yes() -> bool {
     true
 }
@@ -1703,7 +1712,7 @@ fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64
     format!(
         "{dir}; {guard}\
 (umask 077 && mkdir -p \"$o\") || exit 1; a=\"$o\"/{archive}; t=\"$a.list\"; \
-k=0; gp=; trap 'rm -f \"$t\" \"$t.nul\" \"$t.err\" \"$t.bad\" \"$t.drop\"{sync_files}; [ -z \"$gp\" ] || rm -rf \"$gp\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; trap 'exit {hup}' HUP; trap 'exit {int}' INT; trap 'exit {term}' TERM; \
+k=0; gp=; trap 'rm -f \"$t\" \"$t.nul\" \"$t.err\" \"$t.bad\" \"$t.drop\"{sync_files}; [ -z \"$gp\" ] || rm -rf \"$gp\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; {signals}\
 find \"$o\" -maxdepth 1 -name 'sandbox-job_*.tgz*' -mmin +{stale} -exec rm -rf {{}} + 2>/dev/null; {sync_sweep}\
 {confine}{config}{confined}\
 ir=0; ig=0; gi; case $? in 0) ir=1; ig=1;; 1) ;; 3) ir=1;; *) exit {PACK_REFUSED};; esac; \
@@ -1751,9 +1760,7 @@ if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk
         quiet = sh_quote(quiet_secret_names_re()),
         names = sh_quote(PACK_NAMES_AWK),
         stale = PACK_STALE_MINUTES,
-        hup = PACK_SIGNALLED_HUP,
-        int = PACK_SIGNALLED_INT,
-        term = PACK_SIGNALLED_TERM,
+        signals = signal_traps(),
         sync_files = synced.files,
         sync_sweep = synced.sweep,
         sync_clean = synced.clean,
@@ -1898,7 +1905,7 @@ ok=; [ -z \"$lx\" ] && ok=1; [ \"$p\" = \"$lx\" ] && ok=1; \
 for r in {within}; do [ -n \"$r\" ] || continue; rr=$(cd \"$r\" 2>/dev/null && rp && printf x) || continue; rr=${{rr%x}}; [ -n \"$rr\" ] || continue; case \"$p\" in \"$rr\"|\"$rr\"/*) ok=1;; esac; done; \
 [ -n \"$ok\" ] || {linked_out}; \
 mkdir -p -- \"$p\" && cd \"$p\" || exit 1; [ \"$(rp && printf x)\" = \"${{p}}x\" ] || {moved}; \
-a=\"$o\"/{archive}; u=; trap 'rm -f \"$a\" \"$a\".*.part \"$a.files\" \"$a.lower\"; [ -n \"$u\" ] && rm -rf \"$u\"' EXIT; trap 'exit {hup}' HUP; trap 'exit {int}' INT; trap 'exit {term}' TERM; \
+a=\"$o\"/{archive}; u=; trap 'rm -f \"$a\" \"$a\".*.part \"$a.files\" \"$a.lower\"; [ -n \"$u\" ] && rm -rf \"$u\"' EXIT; {signals}\
 (umask 077 && mkdir -p \"$o\") || exit 1; : > \"$a\" || exit 1; i=0; \
 while [ $i -lt {parts} ]; do cat \"$a.$i.part\" >> \"$a\" 2>/dev/null || {missing}; rm -f \"$a.$i.part\"; i=$((i+1)); done; \
 z=$(wc -c < \"$a\" | tr -d ' '); [ \"$z\" = {size} ] || {size_off}; \
@@ -1927,9 +1934,7 @@ printf '{PULLED_SAID} %s %s\\n' \"$n\" \"$p\"",
         unpack = fail("it could not be unpacked"),
         not_file = fail("it holds something that is neither a file nor a folder"),
         sha = sh_quote(&sha.to_ascii_lowercase()),
-        hup = PACK_SIGNALLED_HUP,
-        int = PACK_SIGNALLED_INT,
-        term = PACK_SIGNALLED_TERM,
+        signals = signal_traps(),
     )
 }
 
@@ -5397,7 +5402,55 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         // removed by the next pack of the thread; none sooner.
         let line = pack_line(None, SELF, "a.tgz");
         assert!(line.contains(&format!("-mmin +{PACK_STALE_MINUTES} ")) && !line.contains("-mmin +720"), "{line}");
-        assert!(line.contains("trap 'exit 143' TERM") && line.contains("[ \"$k\" = 1 ] || rm -f \"$a\"' EXIT"), "{line}");
+        assert!(line.contains("trap 'exit 143\n)' TERM") && line.contains("[ \"$k\" = 1 ] || rm -f \"$a\"' EXIT"), "{line}");
+    }
+
+    /// A signal that waits as the shell comes to a `$(...)` ends a pack, and
+    /// an unpack, as any other does: its own exit code, nothing said, nothing
+    /// left. Bash 5.2, as `sh` too, lost it where the trap was one line
+    /// ([`signal_traps`]).
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_that_waits_as_a_substitution_is_read_still_ends_a_pack_and_an_unpack() {
+        let pull = Pulling::new("signal-waits");
+        pull.dir.write("src/a.txt", b"a");
+        let bash_as_sh = pull.dir.0.join("sh");
+        let bash = std::process::Command::new("sh").args(["-c", "command -v bash"]).output().unwrap();
+        let mut under = shells();
+        if bash.status.success() {
+            std::os::unix::fs::symlink(String::from_utf8_lossy(&bash.stdout).trim(), &bash_as_sh).unwrap();
+            under.push(bash_as_sh.to_str().unwrap());
+        }
+        for shell in under {
+            for (signal, code) in [("HUP", PACK_SIGNALLED_HUP), ("INT", PACK_SIGNALLED_INT), ("TERM", PACK_SIGNALLED_TERM)] {
+                let (size, sha) = pull.archive("src", 2);
+                for (what, line) in [("pack", pack_line(None, SELF, "sandbox-job_S.tgz")), ("unpack", pull_unpack_line(None, SELF, "sandbox-job_P.pull.tgz", 2, size, &sha, &[]))] {
+                    // Sent from one `$(...)` of a word, so that it waits as
+                    // the shell comes to the next. Bash heeds an INT only
+                    // while it reads what the first says, hence the sleep.
+                    let traps = signal_traps();
+                    assert_eq!(line.matches(&traps).count(), 1, "{what}: {line}");
+                    let line = line.replace(&traps, &format!("{traps}mkdir -p \"$o\"; : > \"$a\"; : \"$(kill -{signal} $$; sleep 0.3)$(echo x)\"; echo 'went on'; exit 0; "));
+                    let mut sh = pack_command(shell, &line, &pull.state, &pull.home, Some(&pull.state), Some(&pull.packs));
+                    // A shell never traps a signal ignored as it started, as
+                    // INT is in the background and HUP under `nohup`.
+                    // SAFETY: `signal` is async-signal-safe.
+                    unsafe {
+                        std::os::unix::process::CommandExt::pre_exec(&mut sh, || {
+                            for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+                                libc::signal(signal, libc::SIG_DFL);
+                            }
+                            Ok(())
+                        });
+                    }
+                    let out = sh.output().unwrap();
+                    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                    assert_eq!((out.status.code(), said.as_str()), (Some(code), ""), "{shell}: {what}: {signal}");
+                    let left: Vec<String> = names_in(&pull.packs).into_iter().filter(|name| what == "unpack" || !name.ends_with(".part")).collect();
+                    assert!(left.is_empty(), "{shell}: {what}: {signal}: left {left:?}");
+                }
+            }
+        }
     }
 
     /// The shells here a pack may run under: `sh` (bash on macOS), and

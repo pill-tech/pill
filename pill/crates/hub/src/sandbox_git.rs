@@ -473,7 +473,10 @@ base64 -d > "$d/$1"
 /// whose `exec` was cut, marked `.git/.pill-seeding` until it is whole)
 /// fails ([`STILL_MADE`]), never taken for one made. Stopped by a signal it
 /// can clean up after, it ends as a shell says that signal (128 and it), so
-/// it reads as cut off, not as failed of its own. Where Git has no `user.name` or
+/// it reads as cut off, not as failed of its own (the `)` on a line of its
+/// own in those traps is for bash 5.2 as `sh`, which without one loses a
+/// signal that waits as it comes to a `$(...)`; every shell exits before it
+/// reads that line). Where Git has no `user.name` or
 /// `user.email` for it, each missing one is set in the repository alone to
 /// the person's identity `$5`/`$6` ([`identity_of`]); the email to its
 /// `HEAD`'s author's instead where that is the same no-reply address, or it
@@ -512,9 +515,12 @@ finish() {
   fi
 }
 trap finish EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'exit 129
+)' HUP
+trap 'exit 130
+)' INT
+trap 'exit 143
+)' TERM
 # What an earlier try, killed as it cleaned up, left aside.
 rm -rf "$mine".pill-gone.* "$mine".pill-new.* || true
 # Whether process $1 runs, and was sent $2: never for no process, or
@@ -642,9 +648,12 @@ finish() {
   if [ "$made" -eq 1 ]; then rm -f "$mark"; fi
 }
 trap finish EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'exit 129
+)' HUP
+trap 'exit 130
+)' INT
+trap 'exit 143
+)' TERM
 g() { git -c safe.directory="$dest" -C "$dest" "$@"; }
 if [ -n "$name" ]; then
   if [ -e "$mark" ] || [ "$(cat "$dest/.git/pill-seeded")" != "$base" ] || [ "$(g rev-parse --verify HEAD)" != "$base" ]; then
@@ -7248,6 +7257,58 @@ PATH="$CUT_PATH" exec rm "$@"
                     std::fs::remove_dir_all(w.join(dir)).unwrap();
                     assert_eq!(run("lost-3.tar", &path).status.code(), Some(1), "{case}");
                     assert_eq!(std::fs::read_dir(&w).unwrap().count(), 0, "{case}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A signal that waits as the shell comes to a `$(...)` ends a checkout,
+    /// and an update, as any other does: its own exit code, nothing said, what
+    /// it was sent removed. Bash 5.2, as `sh` too, lost it where the trap was
+    /// one line.
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_that_waits_as_a_substitution_is_read_still_ends_a_checkout_and_an_update() {
+        let root = scratch("seeding-signal-waits");
+        let (home, w) = (root.join("home"), root.join("w"));
+        let seed = home.join(".pill/seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::create_dir_all(&w).unwrap();
+        let bash_as_sh = root.join("sh");
+        let mut shells: Vec<&str> = ["sh", "dash", "bash"].into_iter().filter(|shell| std::process::Command::new(shell).args(["-c", ":"]).output().is_ok()).collect();
+        if shells.contains(&"bash") {
+            let bash = ok(std::process::Command::new("sh").args(["-c", "command -v bash"]).output().unwrap());
+            std::os::unix::fs::symlink(bash, &bash_as_sh).unwrap();
+            shells.push(bash_as_sh.to_str().unwrap());
+        }
+        const LAST: &str = ")' TERM\n";
+        for shell in shells {
+            for (what, script, args) in [("checkout", CHECKOUT, [w.to_str().unwrap(), ".", URL, "s.tar", "", ""]), ("update", UPDATE, [w.to_str().unwrap(), ".", "s.tar", "base", "head", ""])] {
+                for (signal, code) in [("HUP", 129), ("INT", 130), ("TERM", 143)] {
+                    std::fs::write(seed.join("s.tar"), "sent").unwrap();
+                    assert_eq!(script.matches(LAST).count(), 1, "{what}");
+                    // Sent from one `$(...)` of a word, so that it waits as
+                    // the shell comes to the next. Bash heeds an INT only
+                    // while it reads what the first says, hence the sleep.
+                    let script = script.replace(LAST, &format!("{LAST}: \"$(kill -{signal} $$; sleep 0.3)$(echo x)\"\necho 'went on'\nexit 0\n"));
+                    let mut sh = std::process::Command::new(shell);
+                    sh.args(["-c", &script, "pill"]).args(args).env("HOME", &home).env_remove("PILL_SANDBOX_HOME");
+                    // A shell never traps a signal ignored as it started, as
+                    // INT is in the background and HUP under `nohup`.
+                    // SAFETY: `signal` is async-signal-safe.
+                    unsafe {
+                        std::os::unix::process::CommandExt::pre_exec(&mut sh, || {
+                            for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+                                libc::signal(signal, libc::SIG_DFL);
+                            }
+                            Ok(())
+                        });
+                    }
+                    let out = sh.output().unwrap();
+                    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                    assert_eq!((out.status.code(), said.as_str()), (Some(code), ""), "{shell}: {what}: {signal}");
+                    assert!(!seed.join("s.tar").exists(), "{shell}: {what}: {signal}: what it was sent is left");
                 }
             }
         }
