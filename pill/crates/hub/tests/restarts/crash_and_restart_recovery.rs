@@ -281,7 +281,8 @@ async fn progress_resets_the_crash_count_and_crashes_with_none_stop_at_the_cap()
     let row = not_running(&mut client, &thread);
     assert_eq!(row["last_turn"]["how"], "failed", "spent: it fails with why: {row}");
     let notices = client.get("rows", json!({ "kind": "notice" }));
-    assert!(notices.to_string().contains("stopped picking up by itself after 2 crashes in a row with no progress"), "one short note: {notices}");
+    let said: Vec<&str> = notices.as_array().unwrap().iter().filter(|row| row["row"]["thread"] == thread.as_str()).filter_map(|row| row["row"]["text"].as_str()).collect();
+    assert_eq!(said, ["\"Build it\" stopped picking up by itself after 2 crashes in a row with no progress. Send it a message to try again."], "one short note, which never says why: {notices}");
     assert!(client.asks_of(&thread).is_empty(), "no Inbox ask");
     node.close().await;
 }

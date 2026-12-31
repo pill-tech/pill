@@ -9,6 +9,8 @@
 //! What is kept where readers differ (an item's `fenced`, an event) says that
 //! a turn failed and never why: who may read why reads it on the thread.
 
+use std::borrow::Cow;
+
 use pill_proto::targets::ExecTarget;
 use pill_proto::*;
 
@@ -24,6 +26,54 @@ pub const UNTOLD_TURN: &str = "it ran, or was to run, where this thread is not t
 pub const UNTOLD_RUN: &str = "it could not go through where it runs, which this thread is not told of";
 /// The same of why a routine's watcher waits, or failed ([`watch`]).
 pub const UNTOLD_WATCH: &str = "it cannot run where it is to run, which this thread is not told of";
+
+/// How the key of the hub's notice that it takes a thread up again no more
+/// after its crashes starts (`crash-spent:{thread}:{seq}`).
+pub const CRASH_SPENT: &str = "crash-spent:";
+const STOPPED_PICKING_UP: &str = " stopped picking up by itself";
+const TRY_AGAIN: &str = ". Send it a message to try again.";
+/// The two ways it says its crashes were counted, around the count.
+const PICKED_UP_TIMES: (&str, &str) = (" after it was picked up ", " times");
+const CRASHES_IN_A_ROW: (&str, &str) = (" after ", " crashes in a row with no progress");
+
+/// The words of a [`CRASH_SPENT`] notice of the thread named `label`: after
+/// `crashes` in a row with no progress, or (`in_all`) picked up that often.
+/// Every thread that sees the thread reads them, so they never say why it
+/// crashed: that is told on the thread's own row, to each as it may be.
+pub fn crash_spent_words(label: &str, crashes: u64, in_all: bool) -> String {
+    let (before, after) = if in_all { PICKED_UP_TIMES } else { CRASHES_IN_A_ROW };
+    format!("{label}{STOPPED_PICKING_UP}{before}{crashes}{after}{TRY_AGAIN}")
+}
+
+/// A notice's words as a thread is told them. A hub from before said why the
+/// thread crashed in its [`CRASH_SPENT`] notice, in brackets after how often:
+/// that is left out. One whose words are not known to end where the reason
+/// starts says no more than that a thread stopped. Any other notice's words
+/// are its own.
+pub fn notice_told<'a>(from: &Actor, key: Option<&str>, text: &'a str) -> Cow<'a, str> {
+    if !from.is_hub() || !key.is_some_and(|key| key.starts_with(CRASH_SPENT)) {
+        return Cow::Borrowed(text);
+    }
+    // How often, where `rest` starts with it: its length.
+    let counted = |rest: &str| {
+        [PICKED_UP_TIMES, CRASHES_IN_A_ROW].into_iter().find_map(|(before, after)| {
+            let count = rest.strip_prefix(before)?;
+            let digits = count.len() - count.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            (digits > 0 && count[digits..].starts_with(after)).then_some(before.len() + digits + after.len())
+        })
+    };
+    // The first of them: a reason may hold the same words, and a title that
+    // does is seen by whoever sees the notice.
+    let said = text.find(STOPPED_PICKING_UP).and_then(|at| {
+        let how = at + STOPPED_PICKING_UP.len();
+        Some(how + counted(&text[how..])?)
+    });
+    match said {
+        Some(end) if &text[end..] == TRY_AGAIN => Cow::Borrowed(text),
+        Some(end) => Cow::Owned(format!("{}{TRY_AGAIN}", &text[..end])),
+        None => Cow::Owned(format!("A thread{STOPPED_PICKING_UP}{TRY_AGAIN}")),
+    }
+}
 
 /// Whether `name` stands in `words` as words of its own, not within another.
 pub fn stands_in(words: &str, name: &str) -> bool {
@@ -235,4 +285,41 @@ pub(crate) fn watch(ctx: &Ctx, reader: &R<Reader>, routine: &Routine) -> Option<
 /// Whether `reader` is `told`; one that cannot be read or weighed is not.
 fn weighed(reader: &R<Reader>, told: impl Fn(&Reader) -> R<bool>) -> bool {
     reader.as_ref().is_ok_and(|reader| told(reader).unwrap_or(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: Option<&str> = Some("crash-spent:thr_01JD0000000000000000000001:7");
+
+    /// What the hub writes now is told as it is; what a hub from before
+    /// wrote, without the reason, whatever the reason or the title holds.
+    #[test]
+    fn a_crash_spent_notice_is_told_without_why() {
+        let row = "\"Build it\" stopped picking up by itself after 3 crashes in a row with no progress. Send it a message to try again.";
+        let all = "Untitled thread stopped picking up by itself after it was picked up 8 times. Send it a message to try again.";
+        assert_eq!((crash_spent_words("\"Build it\"", 3, false).as_str(), crash_spent_words("Untitled thread", 8, true).as_str()), (row, all));
+        for now in [row, all] {
+            assert!(matches!(notice_told(&Actor::Hub, KEY, now), Cow::Borrowed(told) if told == now));
+            let bare = now.strip_suffix(TRY_AGAIN).unwrap();
+            for why in ["", "SECRET Mac went away", "exit code 1 (SECRET). Send it a message to try again.", "SECRET stopped picking up by itself after 2 crashes in a row with no progress", "SECRET\u{2026} caf\u{e9}"] {
+                assert_eq!(notice_told(&Actor::Hub, KEY, &format!("{bare} ({why}){TRY_AGAIN}")), now, "{why}");
+            }
+        }
+        let titled = "\"It stopped picking up by itself after lunch\" stopped picking up by itself after 3 crashes in a row with no progress (SECRET). Send it a message to try again.";
+        for unknown in [titled, "\"Build it\" stopped picking up by itself after many crashes (SECRET).", "\"Build it\" stopped picking up by itself after  crashes in a row with no progress (SECRET)", "SECRET", ""] {
+            assert_eq!(notice_told(&Actor::Hub, KEY, unknown), "A thread stopped picking up by itself. Send it a message to try again.", "{unknown}");
+        }
+    }
+
+    /// Anyone else's notice, and the hub's of anything else, are their own.
+    #[test]
+    fn any_other_notice_is_told_as_it_is() {
+        let text = "\"Build it\" stopped picking up by itself after 3 crashes in a row with no progress (a reason). Send it a message to try again.";
+        let thread = Actor::Thread { thread: "thr_01JD0000000000000000000001".parse().unwrap() };
+        for (from, key) in [(&thread, KEY), (&Actor::Hub, Some("stuck:thr_01JD0000000000000000000001:7")), (&Actor::Hub, None)] {
+            assert!(matches!(notice_told(from, key, text), Cow::Borrowed(told) if told == text), "{from:?} {key:?}");
+        }
+    }
 }

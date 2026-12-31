@@ -22,7 +22,7 @@ use pill_proto::{
     reach_ctx_of, reaching_of, sees_thread, Actor, Compartment, CompartmentId, ExecTarget, Member, MemberId, MemberRole, Project, ProjectId, Reach, ReachCtx, ReachLookup, Reaching, Revision,
     Thread, ThreadId, ThreadState, Workspace, WORKSPACE_KEY,
 };
-use pill_record::{stands_in, withdrawal_told, RecordStore, SqliteStore, Stored, StoreError, SweptWorkers, QUIET, UNTOLD_RUN, UNTOLD_TURN, UNTOLD_WATCH};
+use pill_record::{notice_told, stands_in, withdrawal_told, RecordStore, SqliteStore, Stored, StoreError, SweptWorkers, QUIET, UNTOLD_RUN, UNTOLD_TURN, UNTOLD_WATCH};
 use serde_json::{json, Value};
 
 use crate::deliverables::OnHeap;
@@ -6293,7 +6293,17 @@ impl<'a> Seer<'a> {
             }
             // A notice is seen by what it is about, as any row is, and
             // never past the thread that posted it ([`Seer::poster_held`]).
-            C::Notices => self.about_seen_durable(&row) && !self.poster_held(&row),
+            // Of a thread that crashed again and again, never why
+            // ([`notice_told`]).
+            C::Notices => {
+                let seen = self.about_seen_durable(&row) && !self.poster_held(&row);
+                if seen {
+                    let from = serde_json::from_value::<Actor>(row["from"].clone()).unwrap_or(Actor::Hub);
+                    let told = notice_told(&from, row["key"].as_str(), row["text"].as_str().unwrap_or_default()).into_owned();
+                    row["text"] = json!(told);
+                }
+                seen
+            }
             // A page as `page.read` decides it ([`page_seen_in`]).
             C::Pages => self.about_seen_durable(&row),
             // An ask by every draft in it, as `Viewer::sees_ask` decides
@@ -8005,7 +8015,9 @@ fn resolve_one(store: &SqliteStore, with: Resolving<'_>, behind_about: &mut Opti
             let Ok(key) = NoticeId::parse(id) else { return Ok(None) };
             match store.find::<Notice>(key.as_str())? {
                 Some(row) if notice_seen(store, sight, &row)? => {
-                    let (title, rest) = pill_proto::plain_markdown::notice_parts(&row.text);
+                    // As `record.rows` tells it: the member reads it whole.
+                    let text = if sight.thread.is_some() { notice_told(&row.from, row.key.as_deref(), &row.text) } else { row.text.as_str().into() };
+                    let (title, rest) = pill_proto::plain_markdown::notice_parts(&text);
                     let state = if row.past { "dismissed" } else { "active" };
                     let (project, extra) = detail::notice(store, sight, &row, &rest)?;
                     Some((title, project, Some(state.to_owned()), extra))

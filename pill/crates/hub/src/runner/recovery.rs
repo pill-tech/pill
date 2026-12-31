@@ -1970,19 +1970,20 @@ impl Runner {
     }
 
     /// Its crashes are spent: one short note, the only thing a person is
-    /// told of a recovery.
+    /// told of a recovery. Every thread that sees this one reads it, so it
+    /// never says why: `error` may name the machine, and is told on the
+    /// thread itself, to each reader as it may be ([`pill_record::notice_told`]
+    /// for a note from before).
     pub(super) async fn tell_crash_spent(&self, thread: &ThreadId, seq: u64, error: &str, kept: KeptResume) {
         let said: String = error.lines().next().unwrap_or_default().chars().take(200).collect();
         let row = self.thread(thread).await;
         let label = thread_label(row.as_ref());
-        let (how, project) = if kept.total_crashes >= self.config.max_total_crash_resumes {
-            (format!("after it was picked up {} times", kept.total_crashes), row.and_then(|row| row.project))
-        } else {
-            (format!("after {} crashes in a row with no progress", kept.crash_count), row.and_then(|row| row.project))
-        };
-        eprintln!("pill-hub: thread {thread} crashed again ({said}) {how}; it is not taken up again by itself");
-        let text = format!("{label} stopped picking up by itself {how} ({said}). Send it a message to try again.");
-        let key = format!("crash-spent:{thread}:{seq}");
+        let project = row.and_then(|row| row.project);
+        let in_all = kept.total_crashes >= self.config.max_total_crash_resumes;
+        let crashes = if in_all { kept.total_crashes } else { kept.crash_count };
+        eprintln!("pill-hub: thread {thread} crashed again ({said}), {crashes} {}; it is not taken up again by itself", if in_all { "in all" } else { "in a row with no progress" });
+        let text = pill_record::crash_spent_words(&label, crashes.into(), in_all);
+        let key = format!("{}{thread}:{seq}", pill_record::CRASH_SPENT);
         let post = Command::NoticePost(NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project, thread: Some(thread.clone()), supersedes: Vec::new() });
         if let Err(err) = self.record.hub(format!("notice:{key}"), post).await {
             notice_not_posted(&err);

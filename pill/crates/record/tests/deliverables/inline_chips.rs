@@ -488,6 +488,17 @@ fn a_notice_is_named_by_its_first_line_and_says_where_it_stands() {
     let text = last(&w, &here).text;
     assert!(text.contains(&format!("- Reference to the notice \u{201C}Shipped the beta\u{201D} ({told}), in the project \u{201C}Daybreak\u{201D} ({ours}). Read it with `record_rows`.")), "{text}");
     assert_eq!(block(&text)["refs"][0]["notice"]["state"], "dismissed");
+    // The hub's of a thread that crashed again and again, from before it
+    // left out why: the thread it is sent to is not told why.
+    let post: NoticePost = serde_json::from_value(serde_json::json!({
+        "text": "\"Copy\" stopped picking up by itself after 3 crashes in a row with no progress (SECRET Mac went away). Send it a message to try again.",
+        "key": format!("crash-spent:{poster}:7"), "project": ours, "thread": poster,
+    })).unwrap();
+    let spent: NoticeId = made(&w.hub(Command::NoticePost(post)).unwrap());
+    w.ok(w.member(), Command::ThreadSendAttached(attached(&here, &format!("See [[pill:ref:notice:{spent}]]"))));
+    let text = last(&w, &here).text;
+    assert!(text.contains("stopped picking up by itself after 3 crashes"), "{text}");
+    assert!(!text.contains("SECRET"), "{text}");
     // One that is not there is refused.
     let gone = w.refused(w.member(), Command::ThreadSendAttached(attached(&here, "See [[pill:ref:notice:ntc_01JZZZZZZZZZZZZZZZZZZZZZZZ]]")));
     assert!(matches!(gone, Rejected::NotFound { .. }), "{gone:?}");

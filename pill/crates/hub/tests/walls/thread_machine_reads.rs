@@ -556,3 +556,60 @@ async fn an_item_taken_back_names_no_machine_its_reader_is_not_told_of() {
         }
     }
 }
+
+/// The hub's notice that a thread stopped being taken up after its crashes,
+/// as a hub from before wrote it, with why it crashed: a thread of another
+/// open project sees the notice and is never told why, however it reads it,
+/// nor are the project's own; the member reads it as it is kept. Another
+/// notice's words are left as they are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_crash_spent_notice_never_says_why_to_a_thread() {
+    const KEPT: &str = "SECRET Office Mac";
+    let scratch = Scratch::new("thread-crash-spent-readers");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let config = Config::at(&data);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    let [launch, office] = ["Launch", "Office"].map(|name| member.created("project.create", json!({ "name": name })));
+    let worker = member.created("thread.create", json!({ "project": office, "title": "Build it" }));
+    let [mut outside, mut inside] = [&launch, &office].map(|project| {
+        let thread = member.created("thread.create", json!({ "project": project, "title": "Work" }));
+        connect_thread(&hub, &ThreadId::parse(&thread).unwrap(), t0)
+    });
+    let mut own = connect_thread(&hub, &ThreadId::parse(&worker).unwrap(), t0);
+
+    let bare = "\"Build it\" stopped picking up by itself after 3 crashes in a row with no progress. Send it a message to try again.";
+    let old = format!("{} ({KEPT} went away). Send it a message to try again.", bare.strip_suffix(". Send it a message to try again.").unwrap());
+    let other = "\"Build it\" could not start (no paper). Its message is still queued.";
+    let mut ids = Vec::new();
+    for (key, text) in [("crash-spent", old.as_str()), ("unstarted-expired", other)] {
+        let key = format!("{key}:{worker}:7");
+        let post = serde_json::from_value(json!({ "name": "notice.post", "args": { "text": text, "key": key, "project": office, "thread": worker } })).unwrap();
+        let applied = hub.record.hub(format!("notice:{key}"), post).await.unwrap();
+        ids.push(serde_json::to_value(&applied.output).unwrap()["row"]["id"].as_str().unwrap().to_owned());
+    }
+    // Aged or dismissed, it is still read: `state: "all"`.
+    for past in [false, true] {
+        if past {
+            member.done("notice.dismiss", json!({ "notice": ids[0] }));
+        }
+        for (client, told) in [(&mut outside, bare), (&mut inside, bare), (&mut own, bare), (&mut member, old.as_str())] {
+            for args in [json!({ "id": ids[0], "view": "full" }), json!({ "id": ids[0], "fields": ["id", "text"] }), json!({ "view": "full", "state": "all", "limit": 100 }), json!({ "project": office, "view": "full", "state": "all" })] {
+                let mut args = args;
+                args["collection"] = json!("notices");
+                let answer = read_off(client, "record.rows", args.clone()).expect("record.rows");
+                let text = answer["rows"].as_array().unwrap().iter().find(|row| row["id"] == ids[0].as_str()).unwrap_or_else(|| panic!("seen by {args}: {answer}"))["text"].clone();
+                assert_eq!(text, told, "{args}");
+            }
+            let resolved = read_off(client, "entities.resolve", json!({ "ids": ids })).expect("entities.resolve").to_string();
+            assert!(resolved.contains("stopped picking up by itself after 3 crashes") && resolved.contains("no paper"), "{resolved}");
+            assert_eq!(resolved.contains("SECRET"), told == old, "{resolved}");
+            let answer = read_off(client, "record.rows", json!({ "collection": "notices", "id": ids[1], "view": "full" })).expect("record.rows");
+            assert_eq!(answer["rows"][0]["text"], other);
+        }
+    }
+}

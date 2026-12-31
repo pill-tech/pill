@@ -95,7 +95,7 @@ pub use reduce::upkeep::{hub_move_already_done, hub_move_refused};
 pub use reduce::registry::reminder as registry_reminder;
 pub use reduce::swept::SweptWorkers;
 pub use reduce::run::{withdrawal_told, CUT_SHORT, QUIET};
-pub use reduce::why_told::{stands_in, UNTOLD_RUN, UNTOLD_TURN, UNTOLD_WATCH};
+pub use reduce::why_told::{crash_spent_words, notice_told, stands_in, CRASH_SPENT, UNTOLD_RUN, UNTOLD_TURN, UNTOLD_WATCH};
 pub use registry::{cursor_of as index_cursor, Preamble, RegistrationSummary};
 pub use retention::{Pruned, Retention, HISTORY_KEPT, HISTORY_KEPT_FOR, HISTORY_PER_ROW};
 pub use said::{NoTranscripts, Said, Transcripts};

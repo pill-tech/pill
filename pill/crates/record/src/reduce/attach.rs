@@ -501,7 +501,8 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                     None => project_of_owner(ctx, filed_by, None)?,
                 },
             };
-            let (title, rest) = pill_proto::plain_markdown::notice_parts(&row.text);
+            // A thread reads it, whoever sends it.
+            let (title, rest) = pill_proto::plain_markdown::notice_parts(&super::why_told::notice_told(&row.from, row.key.as_deref(), &row.text));
             Ok(Resolved {
                 kind: "notice".into(),
                 id: row.id.to_string(),
