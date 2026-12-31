@@ -5,7 +5,8 @@
 //
 // The app's safety rules hold here as in the adapters (`adapters/safety.ts`): an SVG and a web page are only ever drawn
 // as a picture from a `data:` address, where no script runs and nothing is fetched, and only as `still.ts` wrote them out
-// again (what could ask is gone, what is drawn is counted); a model loads nothing but itself; every read is bounded, and
+// again (what could ask is gone); that is done apart from the app where the browser has a thread for it, and stopped there
+// if it takes too long (`offstage.ts`), and here where it has none, what is drawn counted first; a model loads nothing but itself; every read is bounded, and
 // so is what a file says it opens to (`bounds.ts`): its points, its faces, what it unpacks to. An Office file is opened
 // by the app's own engine first, which holds it to its bounds as it unpacks it: what that refuses, nothing here opens. A
 // picture made for a tile that is no longer wanted is let go by the sitting that made it (`Sitter.hold`).
@@ -19,8 +20,9 @@ import { isRefusal, isWasmCrash, sharedOfficeWasm } from "../office/wasmClient";
 import type * as ThreeNS from "three";
 import { CANVAS_MOST, modelFits, OFFICE_UNPACKED_MOST, PICTURE_MOST, pictureSize, PIXELS_ALONE, PIXELS_MOST, TooLarge } from "./bounds";
 import { inflated } from "./inflate";
-import { foretold, oneByOne, Slow, SLOW_MS, Unread, within } from "./keep";
+import { foretold, oneByOne, passing, Slow, SLOW_MS, Unread, within } from "./keep";
 import { BARS, edgeOf, hangOf, lookOf, shapeOf, TILE_RATIO, type Look } from "./look";
+import { offstage, type Stage } from "./offstage";
 import { zipEntries, zipRead, zipUnpacks } from "./pack";
 import type { Specimen } from "./specimen";
 import { drawingStill, SITE_H, SITE_W, siteStill, sizedTo, type Drawing } from "./still";
@@ -46,6 +48,8 @@ export interface Sitter {
   hold(url: string): string;
   /** Runs what draws a file someone else drew, timed: one that holds the app up is known, and not drawn again (`slowly`). */
   timed<T>(run: () => Promise<T>): Promise<T>;
+  /** It took too long where it held up nothing, and was stopped: known from then on too. */
+  late(): void;
 }
 
 const stopped = (s: AbortSignal): void => {
@@ -100,9 +104,32 @@ function atEasel<T>(s: Sitter, draw: () => Promise<T>, timed = true): Promise<T>
   return run;
 }
 
+/** Draws apart from the app (`offstage`): null where this browser can't, and the file is to be drawn at the easel. */
+async function drawnApart<T>(s: Sitter, draw: (stage: Stage) => Promise<T>): Promise<T | null> {
+  try {
+    return await offstage(s.signal, draw);
+  } catch (e) {
+    if (e instanceof Slow) s.late();
+    throw e;
+  }
+}
+
 // ------------------------------------------------------------------------------------------------------ prints
 
-type Drawable = CanvasImageSource;
+/** Draws all of a picture `w` by `h` from `x`, `y`. */
+type Paint = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) => Promise<void> | void;
+const paintOf =
+  (src: CanvasImageSource): Paint =>
+  (ctx, x, y, w, h) =>
+    ctx.drawImage(src, x, y, w, h);
+/** The same of what is open in the frame: its points alone come back. */
+const paintFrom =
+  (stage: Stage): Paint =>
+  async (ctx, x, y, w, h) => {
+    const points = await stage.paint(ctx.canvas.width, ctx.canvas.height, x, y, w, h);
+    ctx.drawImage(points, 0, 0);
+    points.close();
+  };
 
 function canvasOf(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   // A shape no tile has (a slide a mile tall): refused before it is given the memory.
@@ -139,10 +166,10 @@ async function imageFrom(url: string): Promise<HTMLImageElement> {
   return img;
 }
 
-function lookAt(src: Drawable, w: number, h: number): Look | null {
+async function lookAt(paint: Paint, w: number, h: number): Promise<Look | null> {
   const k = 48 / Math.max(w, h);
   const [c, ctx] = canvasOf(Math.max(4, w * k), Math.max(4, h * k));
-  ctx.drawImage(src, 0, 0, c.width, c.height);
+  await paint(ctx, 0, 0, c.width, c.height);
   try {
     return lookOf(ctx.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
   } catch {
@@ -189,18 +216,21 @@ async function soonDrawn(s: Sitter, svg: string, drawn: number, w: number, h: nu
   return foretold(trial, PRINT_W / 7.5, Math.max(w, h));
 }
 
-/** A drawing's file as it may be drawn (`drawingStill`), whole: with a picture left out of it, it is not that file. */
-function drawable(bytes: Uint8Array): Drawing {
+/** A drawing's file as letters. */
+function lettersOf(bytes: Uint8Array): string {
   if (bytes.length > SVG_MOST) throw new TooLarge();
   // In the letters it says it is in, where they are ones a browser reads: it is written out again in UTF-8.
   const said = /^[^<]*<\?xml[^>]*?\bencoding\s*=\s*["']([\w.:-]+)/i.exec(new TextDecoder("latin1").decode(bytes.subarray(0, 512)))?.[1];
-  let text: string;
   try {
     // A file that says it is in UTF-16 in letters that are not is in UTF-8, as a browser has it.
-    text = new TextDecoder(said && !/^utf-?16/i.test(said) ? said : "utf-8").decode(bytes);
+    return new TextDecoder(said && !/^utf-?16/i.test(said) ? said : "utf-8").decode(bytes);
   } catch {
-    text = new TextDecoder().decode(bytes);
+    return new TextDecoder().decode(bytes);
   }
+}
+
+/** A drawing's file as it may be drawn here (`drawingStill`), whole: with a picture left out of it, it is not that file. */
+function drawable(text: string): Drawing {
   const got = drawingStill(text);
   if (!got || got.short) throw new TooLarge();
   return { ...got, svg: sizedTo(got.svg, PRINT_W) };
@@ -227,35 +257,45 @@ export async function sitPicture(s: Sitter): Promise<Specimen> {
   let bytes = await s.bytes(PICTURE_MOST);
   if (isGzip(bytes)) bytes = await inflated(bytes, "gzip", SVG_MOST, s.signal);
   stopped(s.signal);
+  if (sniff(bytes) !== SVG) {
+    const src = await decoded(s, bytes);
+    try {
+      return await hung(s, paintOf(src), src.width, src.height);
+    } finally {
+      src.close();
+    }
+  }
+  const text = lettersOf(bytes);
+  const { w, h } = svgSize(bytes);
+  const apart = await drawnApart(s, async (stage) => {
+    if (!(await stage.open("drawing", text, PRINT_W)).drawn) throw new TooLarge();
+    return hung(s, paintFrom(stage), w, h, 8);
+  });
+  if (apart) return apart;
   // Counting a drawing is timed with drawing it: either could be made to take for ever.
-  if (sniff(bytes) !== SVG) return hung(s, bytes, null);
   return atEasel(s, async () => {
-    const { svg, drawn, asIs } = drawable(bytes);
+    const { svg, drawn, asIs } = drawable(text);
     if (!(await soonDrawn(s, svg, drawn, PRINT_W, PRINT_H))) throw new TooLarge();
-    return hung(s, bytes, new TextEncoder().encode(svg), asIs);
+    const url = svgUrl(new TextEncoder().encode(svg));
+    const img = await imageFrom(url);
+    return hung(s, paintOf(img), w, h, 8, asIs).catch((e: unknown) => {
+      if (e instanceof TooLarge || s.signal.aborted) throw e;
+      return { k: "picture", src: url, w: Math.round(w), h: Math.round(h), fit: "mat", mat: "", clear: true, edge: "" };
+    });
   });
 }
 
-/** A picture as its tile hangs it. `drawing`: what is drawn of a drawing's file, in place of its bytes; `asIs`, with its margin. */
-async function hung(s: Sitter, bytes: Uint8Array, drawing: Uint8Array | null, asIs = false): Promise<Specimen> {
-  const src: ImageBitmap | HTMLImageElement = drawing ? await imageFrom(svgUrl(drawing)) : await decoded(s, bytes);
-  const { w, h } = drawing ? svgSize(bytes) : { w: src.width, h: src.height };
-  try {
-    const look = lookAt(src, w, h);
-    const hang = hangOf(w, h, look);
-    // The artwork without its clear margin, so a small mark on a large canvas is hung as large as a large one.
-    const cut = look?.clear && !asIs ? look.box : { x: 0, y: 0, w: 1, h: 1 };
-    const [sw, sh] = [w * cut.w, h * cut.h];
-    const k = Math.min(drawing ? 8 : 1, hang.fit === "cover" ? Math.max(PRINT_W / sw, PRINT_H / sh) : Math.min(PRINT_W / sw, PRINT_H / sh));
-    const [c, ctx] = canvasOf(sw * k, sh * k);
-    ctx.drawImage(src, -w * cut.x * k, -h * cut.y * k, w * k, h * k);
-    return { k: "picture", src: await print(s, c, !!look?.clear), w: Math.round(w), h: Math.round(h), ...hang, clear: !!look?.clear, edge: edgeOf(look) };
-  } catch (e) {
-    if (!drawing || e instanceof TooLarge || s.signal.aborted) throw e;
-    return { k: "picture", src: svgUrl(drawing), w: Math.round(w), h: Math.round(h), fit: "mat", mat: "", clear: true, edge: "" };
-  } finally {
-    if ("close" in src) src.close();
-  }
+/** A picture as its tile hangs it, `w` by `h` of its own and drawn at most `larger` than that. `asIs`: with its margin. */
+async function hung(s: Sitter, paint: Paint, w: number, h: number, larger = 1, asIs = false): Promise<Specimen> {
+  const look = await lookAt(paint, w, h);
+  const hang = hangOf(w, h, look);
+  // The artwork without its clear margin, so a small mark on a large canvas is hung as large as a large one.
+  const cut = look?.clear && !asIs ? look.box : { x: 0, y: 0, w: 1, h: 1 };
+  const [sw, sh] = [w * cut.w, h * cut.h];
+  const k = Math.min(larger, hang.fit === "cover" ? Math.max(PRINT_W / sw, PRINT_H / sh) : Math.min(PRINT_W / sw, PRINT_H / sh));
+  const [c, ctx] = canvasOf(sw * k, sh * k);
+  await paint(ctx, -w * cut.x * k, -h * cut.y * k, w * k, h * k);
+  return { k: "picture", src: await print(s, c, !!look?.clear), w: Math.round(w), h: Math.round(h), ...hang, clear: !!look?.clear, edge: edgeOf(look) };
 }
 
 // ------------------------------------------------------------------------------------------------------ media
@@ -341,7 +381,7 @@ export function sitFilm(s: Sitter): Promise<Specimen> {
     const k = Math.min(1, Math.max(PRINT_W / w, PRINT_H / h), (PRINT_W * 2) / w, (PRINT_W * 2) / h);
     const [c, ctx] = canvasOf(w * k, h * k);
     ctx.drawImage(el, 0, 0, c.width, c.height);
-    const edge = edgeOf(lookAt(c, c.width, c.height));
+    const edge = edgeOf(await lookAt(paintOf(c), c.width, c.height));
     return { k: "film", src: await print(s, c, false), seconds, w, h, edge };
   });
 }
@@ -480,11 +520,13 @@ export async function openWorkbook(s: Sitter): Promise<{ grid: string[][]; rows:
 }
 
 /**
- * A slide's drawing as it may be drawn. Its photographs are written in it whole, so a slide of one is many times a drawing's
- * most: they are held to their points (`Held`), and the drawing itself to `SVG_MOST`. A picture past that is left out of it.
+ * Whether a slide's drawing may be read at all. Its photographs are written in it whole, so a slide of one is many times a
+ * drawing's most: they are held to their points (`Held`), and the drawing itself to `SVG_MOST`. A picture past that is left out of it.
  */
+const slideFits = (svg: string): boolean => svg.length <= OFFICE_MOST && svg.replace(/data:[^"]*/g, "").length <= SVG_MOST;
+
+/** A slide's drawing as it may be drawn here. */
 function slideOf(svg: string): Drawing {
-  if (svg.length > OFFICE_MOST || svg.replace(/data:[^"]*/g, "").length > SVG_MOST) throw new TooLarge();
   const got = drawingStill(svg);
   if (!got) throw new TooLarge();
   return { ...got, svg: sizedTo(got.svg, PRINT_W) };
@@ -505,17 +547,25 @@ export async function sitDeck(s: Sitter): Promise<Specimen> {
     const shown = deck.slides.filter((x) => !x.hidden);
     const draw = async (index: number, width: number): Promise<string> => {
       const made = await e.call("pptx.svg", index);
-      return atEasel(s, () => slide(made, width));
+      if (!slideFits(made)) throw new TooLarge();
+      const apart = await drawnApart(s, async (stage) => {
+        if (!(await stage.open("slide", made, PRINT_W)).drawn) throw new TooLarge();
+        return print(s, await onPaper(paintFrom(stage), width), false);
+      });
+      return apart ?? atEasel(s, () => slide(made, width));
+    };
+    const onPaper = async (paint: Paint, width: number): Promise<HTMLCanvasElement> => {
+      const [c, ctx] = canvasOf(width, (width * deck.h) / deck.w);
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      await paint(ctx, 0, 0, c.width, c.height);
+      return c;
     };
     const slide = async (made: string, width: number): Promise<string> => {
       const still = slideOf(made);
       if (!(await soonDrawn(s, still.svg, still.drawn, width, (width * deck.h) / deck.w))) throw new TooLarge();
       const svg = new TextEncoder().encode(still.svg);
-      const img = await imageFrom(svgUrl(svg));
-      const [c, ctx] = canvasOf(width, (width * deck.h) / deck.w);
-      ctx.fillStyle = "#fff";
-      ctx.fillRect(0, 0, c.width, c.height);
-      ctx.drawImage(img, 0, 0, c.width, c.height);
+      const c = await onPaper(paintOf(await imageFrom(svgUrl(svg))), width);
       // Read by `toBlob`: a browser that keeps a drawn SVG to itself gives the drawing's own address instead.
       return print(s, c, false).catch((x: unknown) => {
         if (s.signal.aborted || svg.length > SVG_MOST) throw x;
@@ -562,28 +612,41 @@ const SITE_MOST = 3 << 20;
 
 export async function sitSite(s: Sitter): Promise<Specimen> {
   const html = textOf(await s.bytes(SITE_MOST));
-  return atEasel(s, () => sitePrint(s, html));
+  /** What it calls itself: said, where it was read before its time was up. */
+  const said: { words?: Site } = {};
+  try {
+    const apart = await drawnApart(s, async (stage) => {
+      const { drawn, title, blurb } = await stage.open("site", html);
+      const words = (said.words = siteOf(s, title, blurb));
+      return drawn ? sitePrint(s, words, paintFrom(stage)) : words;
+    });
+    if (apart) return apart;
+  } catch (e) {
+    if (s.signal.aborted || passing(e) || !said.words) throw e;
+    return said.words;
+  }
+  return atEasel(s, async () => {
+    const { svg, title, blurb, drawn } = siteStill(html);
+    const bare = siteOf(s, title, blurb);
+    if (!svg || !(await soonDrawn(s, svg, drawn, SITE_W, SITE_H))) return bare;
+    const url = svgUrl(new TextEncoder().encode(svg));
+    const img = await imageFrom(url).catch(() => null);
+    return img ? sitePrint(s, bare, paintOf(img), url) : bare;
+  });
 }
 
-async function sitePrint(s: Sitter, html: string): Promise<Specimen> {
-  const { svg, title, blurb, drawn } = siteStill(html);
-  const named = title || s.name.replace(/\.[a-z]+$/i, "");
-  const bare: Specimen = { k: "site", title: named, src: "", blurb };
-  if (!svg || !(await soonDrawn(s, svg, drawn, SITE_W, SITE_H))) return bare;
-  const url = svgUrl(new TextEncoder().encode(svg));
-  let img: HTMLImageElement;
-  try {
-    img = await imageFrom(url);
-  } catch {
-    return bare;
-  }
+type Site = Extract<Specimen, { k: "site" }>;
+const siteOf = (s: Sitter, title: string, blurb: string): Site => ({ k: "site", title: title || s.name.replace(/\.[a-z]+$/i, ""), src: "", blurb });
+
+/** `bare` with its picture. `url`: its address, where a browser that keeps a drawn page to itself may be given that. */
+async function sitePrint(s: Sitter, bare: Site, paint: Paint, url?: string): Promise<Specimen> {
   // One flat colour is a page that shows itself only by script: its words say more.
-  const look = lookAt(img, SITE_W, SITE_H);
+  const look = await lookAt(paint, SITE_W, SITE_H);
   if (look && look.spread < 1.2) return bare;
   const [c, ctx] = canvasOf(SITE_W, SITE_H);
-  ctx.drawImage(img, 0, 0, SITE_W, SITE_H);
+  await paint(ctx, 0, 0, SITE_W, SITE_H);
   const src = await print(s, c, false).catch((e: unknown) => {
-    if (s.signal.aborted) throw e;
+    if (s.signal.aborted || !url) throw e;
     return url;
   });
   return { ...bare, src };

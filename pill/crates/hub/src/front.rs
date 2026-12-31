@@ -66,7 +66,9 @@
 //!   hub's program: beside it, in `share/pill`, or in a macOS app's
 //!   `Resources`), `index.html` for a route; the app's sandbox host page
 //!   (`/sandbox/frame.html`) under a policy of its own
-//!   ([`SANDBOX_FRAME_CSP`], [`SANDBOX_FRAME_CONNECTIONS`]), and the page an
+//!   ([`SANDBOX_FRAME_CSP`], [`SANDBOX_FRAME_CONNECTIONS`]), its twin the
+//!   Library draws a file in (`/sandbox/draw.html`) under the same and in a
+//!   process of its own ([`SANDBOX_DRAW_ISOLATION`]), and the page an
 //!   OAuth server sends a browser back to where the screen has no straight
 //!   line to its hub (`/oauth/callback`, [`OAUTH_BOUNCE_CSP`]). A text file of the app (its
 //!   pages, scripts, styles, SVG, JSON, WebAssembly) or a raw TrueType font
@@ -220,6 +222,17 @@ pub const SANDBOX_FRAME_CONNECTIONS: (&str, &str) = ("connection-allowlist", "()
 
 /// Where the sandbox host page is in the app's folder.
 const SANDBOX_FRAME: [&str; 2] = ["sandbox", "frame.html"];
+
+/// Where the host page of the frame the Deliverables Library draws a file in
+/// is: [`SANDBOX_FRAME`]'s twin, under the same policy.
+const SANDBOX_DRAW: [&str; 2] = ["sandbox", "draw.html"];
+
+/// Sent with [`SANDBOX_DRAW`] alone. Chrome and Edge run every sandboxed frame
+/// of the app in one process between them; a document with this has one to
+/// itself, so a file made to hold up the frame it is drawn in holds up no View
+/// or card on the screen, and ends with its frame. Chrome and Edge 137 and
+/// later; another browser passes over it. <https://wicg.github.io/document-isolation-policy/>
+pub const SANDBOX_DRAW_ISOLATION: (&str, &str) = ("document-isolation-policy", "isolate-and-credentialless");
 
 /// The `content-security-policy` of the static page a sign-in's browser
 /// comes back to ([`OAUTH_BOUNCE`]), as the static host's
@@ -885,9 +898,12 @@ struct AppFile {
     /// `index.html`, is not).
     hashed: bool,
     /// One of the app's pages with a policy of its own (the sandbox host
-    /// page, [`SANDBOX_FRAME`]; a sign-in's return, [`OAUTH_BOUNCE`]),
-    /// decided as `hashed` is: from where the file is on disk.
+    /// page, [`SANDBOX_FRAME`], and its twin, [`SANDBOX_DRAW`]; a sign-in's
+    /// return, [`OAUTH_BOUNCE`]), decided as `hashed` is: from where the file
+    /// is on disk.
     own_policy: Option<&'static str>,
+    /// It is [`SANDBOX_DRAW`], which has a process of its own.
+    isolated: bool,
 }
 
 /// [`app_file`], saying too whether the file is a hashed asset: decided
@@ -919,14 +935,15 @@ fn resolve_app_file(root: &Path, path: &str) -> Option<AppFile> {
     let inside = real.strip_prefix(&base).ok();
     let hashed = !fallback && inside.and_then(|inside| inside.components().next()).is_some_and(|first| first.as_os_str() == "assets");
     let is = |page: [&str; 2]| !fallback && inside.is_some_and(|inside| inside.components().map(|c| c.as_os_str()).eq(page.iter().map(std::ffi::OsStr::new)));
-    let own_policy = if is(SANDBOX_FRAME) {
+    let isolated = is(SANDBOX_DRAW);
+    let own_policy = if isolated || is(SANDBOX_FRAME) {
         Some(SANDBOX_FRAME_CSP)
     } else if is(OAUTH_BOUNCE) {
         Some(OAUTH_BOUNCE_CSP)
     } else {
         None
     };
-    Some(AppFile { file: real, hashed, own_policy })
+    Some(AppFile { file: real, hashed, own_policy, isolated })
 }
 
 /// Whether a path names the page a sign-in's browser comes back to, at
@@ -1167,7 +1184,7 @@ impl Front {
                 let Some(root) = &self.app else {
                     return no_app_file(stream, path, b"This hub serves no app (PILL_HUB_APP)", head_only, keep_alive).await;
                 };
-                let Some(AppFile { file, hashed, own_policy }) = resolve_app_file(root, path) else {
+                let Some(AppFile { file, hashed, own_policy, isolated }) = resolve_app_file(root, path) else {
                     return no_app_file(stream, path, b"", head_only, keep_alive).await;
                 };
                 let kind = kind_of(&file);
@@ -1177,6 +1194,9 @@ impl Front {
                     headers.push(("content-security-policy", own_policy.unwrap_or(APP_CSP)));
                     if own_policy.is_some() {
                         headers.push(SANDBOX_FRAME_CONNECTIONS);
+                    }
+                    if isolated {
+                        headers.push(SANDBOX_DRAW_ISOLATION);
                     }
                 }
                 if !gzips(kind) {
@@ -2210,14 +2230,17 @@ mod tests {
         std::fs::create_dir_all(dir.join("other")).unwrap();
         std::fs::write(dir.join("index.html"), "<html>").unwrap();
         std::fs::write(dir.join("sandbox/frame.html"), "<!doctype html><script>1</script>").unwrap();
+        std::fs::write(dir.join("sandbox/draw.html"), "<!doctype html><script>1</script>").unwrap();
         std::fs::write(dir.join("sandbox/other.html"), "<html>").unwrap();
         std::fs::write(dir.join("other/frame.html"), "<html>").unwrap();
         let front = Front { app: Some(dir.clone()), version: "0.0.0".into(), fleet: None, ids: HubIds::default(), streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
         let want = SANDBOX_FRAME_CSP.to_ascii_lowercase();
         // However the path is written, decided by where the file is.
-        for (method, path) in [("GET", "/sandbox/frame.html"), ("HEAD", "/sandbox/frame.html"), ("GET", "/sandbox/frame.html#0123456789abcdef01234567"), ("GET", "/sandbox/frame.html?x=1"), ("GET", "/sandbox/%66rame.html"), ("GET", "//sandbox/frame.html")] {
+        for (method, path) in [("GET", "/sandbox/frame.html"), ("HEAD", "/sandbox/frame.html"), ("GET", "/sandbox/frame.html#0123456789abcdef01234567"), ("GET", "/sandbox/frame.html?x=1"), ("GET", "/sandbox/%66rame.html"), ("GET", "//sandbox/frame.html"), ("GET", "/sandbox/draw.html"), ("GET", "/sandbox/%64raw.html#0123456789abcdef01234567")] {
             let (head, _) = asked(&front, &get(method, path)).await;
             assert!(head.starts_with("http/1.1 200 ") && has(&head, "content-type: text/html; charset=utf-8"), "{path}: {head}");
+            // The one a file is drawn in has a process of its own; a View's frame keeps the one it had.
+            assert_eq!(has(&head, "document-isolation-policy: isolate-and-credentialless"), path.contains("raw.html"), "{path}: {head}");
             // It connects nowhere, WebRTC included: said once, naming no address.
             assert_eq!(head.split("\r\n").filter(|l| l.starts_with("connection-allowlist")).collect::<Vec<_>>(), ["connection-allowlist: ()"], "{path}: {head}");
             let found = policies(&head);
@@ -2243,10 +2266,10 @@ mod tests {
             assert!(has(&head, "cache-control: no-store, no-cache, must-revalidate") && has(&head, "x-frame-options: sameorigin"), "{head}");
         }
         // Any other page of the app, a sandbox/ neighbour or a frame.html elsewhere included, keeps the app's.
-        for path in ["/", "/sandbox/other.html", "/other/frame.html", "/sandbox/frame", "/sandbox"] {
+        for path in ["/", "/sandbox/other.html", "/other/frame.html", "/sandbox/frame", "/sandbox/draw", "/sandbox"] {
             let (head, _) = asked(&front, &get("GET", path)).await;
             assert_eq!(policies(&head), [APP_CSP.to_ascii_lowercase()], "{path}: {head}");
-            assert!(!head.contains("connection-allowlist"), "the app's own pages are not held to it: {path}: {head}");
+            assert!(!head.contains("connection-allowlist") && !head.contains("document-isolation-policy"), "the app's own pages are not held to it: {path}: {head}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

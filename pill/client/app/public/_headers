@@ -165,6 +165,29 @@ https://:project.pages.dev/*
   ! Permissions-Policy
   Permissions-Policy: camera=(), geolocation=(), microphone=()
 
+# The host of the frame the Deliverables Library draws a file in
+# (deliverables/library/offstage.ts): the same page under the same policy, in a
+# process of its own (front.rs, SANDBOX_DRAW_ISOLATION), so a file made to hold
+# it up holds up no View beside it.
+/sandbox/draw.html
+  ! Content-Security-Policy
+  Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+  Connection-Allowlist: ()
+  Document-Isolation-Policy: isolate-and-credentialless
+  ! Permissions-Policy
+  Permissions-Policy: camera=(), geolocation=(), microphone=()
+/sandbox/draw
+  ! Content-Security-Policy
+  Content-Security-Policy: sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+  Connection-Allowlist: ()
+  Document-Isolation-Policy: isolate-and-credentialless
+  ! Permissions-Policy
+  Permissions-Policy: camera=(), geolocation=(), microphone=()
+
 # Where an OAuth server sends a browser back to an app with no hub behind it
 # (settings/integrations/oauthBounce.ts): one static page that hands the
 # return to the waiting tab of this same origin and to nobody else. Its

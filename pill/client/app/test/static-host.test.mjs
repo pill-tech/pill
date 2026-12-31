@@ -87,7 +87,7 @@ function relayHub() {
 const CONNECT = `(() => { const q = document.querySelector('.gate [data-relay-confirm]'); [...(q?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Connect')?.click(); return !q; })()`;
 
 /** The rules of the pages that may ask for no camera, microphone or location, each with a path it is served at. */
-const ASK_NOTHING = [...["/sandbox/frame.html", "/sandbox/frame", "/oauth/callback.html", "/oauth/callback", "/secret"].map((p) => [p, p]), ["/secret/*", "/secret/one"]];
+const ASK_NOTHING = [...["/sandbox/frame.html", "/sandbox/frame", "/sandbox/draw.html", "/sandbox/draw", "/oauth/callback.html", "/oauth/callback", "/secret"].map((p) => [p, p]), ["/secret/*", "/secret/one"]];
 
 // Every CSP violation a document sees, kept where the test reads it.
 const WATCH = `window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.effectiveDirective + ' ' + e.blockedURI + ' ' + (e.sourceFile || '') + ':' + e.lineNumber));`;
@@ -136,8 +136,10 @@ test("dist/ is what Pages needs: _headers with the security and cache headers, h
   assert.doesNotMatch(page, /<[a-z][^>]*\son[a-z]+\s*=/i, "index.html holds no inline handler");
   // The sandbox host page, at both addresses Pages answers it at (/sandbox/frame.html redirects to /sandbox/frame):
   // the app's policy taken off first (`!`), or Pages sends both and the browser holds the page to each.
-  assert.ok(existsSync(join(DIST, "sandbox", "frame.html")), "dist/sandbox/frame.html");
-  for (const page of ["/sandbox/frame.html", "/sandbox/frame"]) {
+  // And its twin a file is drawn in, which alone has a process of its own.
+  for (const file of ["frame.html", "draw.html"]) assert.ok(existsSync(join(DIST, "sandbox", file)), `dist/sandbox/${file}`);
+  for (const page of ["/sandbox/frame.html", "/sandbox/frame", "/sandbox/draw.html", "/sandbox/draw"]) {
+    assert.equal(h[page]?.["document-isolation-policy"], page.includes("draw") ? "isolate-and-credentialless" : undefined, page);
     assert.match(readFileSync(join(DIST, "_headers"), "utf8"), new RegExp(`^${page.replace(/[./]/g, "\\$&")}\\n  ! Content-Security-Policy\\n`, "m"), page);
     assert.equal(h[page]?.["content-security-policy"], SANDBOX_CSP, page);
     assert.equal(h[page]?.["cache-control"], "no-store, no-cache, must-revalidate", page);
@@ -259,6 +261,8 @@ test("deploy-app-pages.py --check takes this dist/ and refuses one Pages would m
       // The files that give that page's link to the phone apps: JSON, or no phone reads them.
       [headersFile.replace("/.well-known/apple-app-site-association\n  Content-Type: application/json", "/.well-known/apple-app-site-association\n  X-Robots-Tag: noindex"), /_headers \/\.well-known\/apple-app-site-association: content-type is None, not 'application\/json'/],
       [headersFile.replace("\n/sandbox/frame\n", "\n/sandbox/elsewhere\n"), /_headers: no \/sandbox\/frame rule/],
+      [headersFile.replace("\n/sandbox/draw\n", "\n/sandbox/elsewhere\n"), /_headers: no \/sandbox\/draw rule/],
+      [headersFile.replace("  Document-Isolation-Policy: isolate-and-credentialless\n", ""), /_headers \/sandbox\/draw\.html: document-isolation-policy is None/],
       // The camera: the app's own pages keep it (the sign-in page's scan), and nobody else's; the host page, the page a
       // sign-in comes back to and the secret intake form have neither it nor the microphone, the app's own taken off first.
       [headersFile.replace("Policy: camera=(self)", "Policy: camera=()"), /_headers \/: Permissions-Policy is 'camera=\(\), .*, not camera=\(self\)/],

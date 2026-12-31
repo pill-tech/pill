@@ -90,6 +90,28 @@ const PLAIN = /^(?:--|-?[a-z_])[\w-]*$/i;
 /** What asks for a file by a string, or by one a variable holds, or draws an element again: gone whole, whatever is in it. */
 const ASKS = /^(?:-[a-z]+-)?(?:image-set|image|src|element)$/;
 
+// What is written another way where a page is drawn on the app's own thread (`spare`), as nothing there can stop it: what
+// a few letters of CSS can make take minutes, for a look no tile is large enough to show. Not counted, but gone: how much
+// each comes to depends on how large a box turns out, what is in it and what its letters measure, which only drawing it tells.
+/** Lines of as many pieces as they are long: drawn whole. */
+const PIECED = /^(?:dotted|dashed|wavy)$/;
+/** Words written out again for every element, or every line of one, however long they are. */
+const REPEATED = /^(?:(?:no-)?(?:open|close)-quote|quotes|(?:-webkit-)?hyphenate-character)$/;
+/** As many tracks as there is room for. */
+const FILLED = /^auto-fi(?:ll|t)$/;
+/**
+ * The functions a value is worked out by that a tile needs. By any other (`pow`, `sibling-index`) a small number is a vast
+ * one, and by `attr`, `counters` or `symbols` a short value a long one; `:has` looks through all there is for each element.
+ */
+const WORKED = /^(?:-(?:webkit|moz)-)?(?:has|attr|counters|symbols|if|random|sibling-(?:index|count)|pow|sqrt|hypot|log|exp|a?(?:sin|cos|tan)|atan2|mod|rem|round|abs|sign|progress|calc-size)$/;
+
+/** As many tracks as `auto-fill` comes to in a tile's window, by the first length in the `repeat` it opens: a few, always. */
+const tracks = (after: string): number => {
+  const [, n = "", unit] = /^[^);{}]{0,200}?(\d+(?:\.\d+)?|\.\d+)(px|r?em)/i.exec(after) ?? [];
+  const wide = Number(n) * (unit?.toLowerCase() === "px" ? 1 : 16);
+  return wide ? Math.min(12, Math.max(1, Math.floor(720 / wide))) : 3;
+};
+
 const at = (re: RegExp, s: string, i: number): string => {
   re.lastIndex = i;
   return re.exec(s)?.[0] ?? "";
@@ -145,19 +167,26 @@ function stringAt(s: string, i: number): { said: string; end: number; whole: boo
 
 const quoted = (s: string): string => `"${s.replace(/["\\]/g, "\\$&").replace(/\n/g, "\\a ")}"`;
 
-/** CSS (a sheet's, a `style`'s or one value's) that asks for nothing: each address in it is what `keep` makes of it, or nothing. */
-export function cssInert(css: string, keep: (address: string) => string | null = (u) => ownAddress(u, undefined, true)): string {
+/**
+ * CSS (a sheet's, a `style`'s or one value's) that asks for nothing: each address in it is what `keep` makes of it, or
+ * nothing. `spare`: with nothing left in it, either, that a little of can take for ever to draw.
+ */
+export function cssInert(css: string, keep: (address: string) => string | null = (u) => ownAddress(u, undefined, true), spare = false): string {
   const s = css.replace(/\r\n?|\f/g, "\n").replace(/\0/g, "\ufffd");
   let out = "";
   /** How many brackets deep in something that is being left out. */
   let mute = 0;
+  /** The last letter said: reading it off `out` would lay all of it out again each time. */
+  let last = "";
   const say = (t: string) => {
-    if (!mute) out += t;
+    if (mute || !t) return;
+    out += t;
+    last = t[t.length - 1]!;
   };
   const sayAddress = (said: string) => {
     if (mute) return;
     const kept = keep(said.trim());
-    out += kept === null ? NOTHING : `url(${quoted(kept)})`;
+    say(kept === null ? NOTHING : `url(${quoted(kept)})`);
   };
   for (let i = 0; i < s.length; ) {
     const c = s[i]!;
@@ -173,7 +202,7 @@ export function cssInert(css: string, keep: (address: string) => string | null =
     } else if (c === "@") {
       const { name, end } = nameAt(s, i + 1);
       // No browser knows the rule this becomes: it is passed over to its end, with all it says.
-      say(/^import$/i.test(name) ? "@x-import" : s.slice(i, end));
+      say(/^import$/i.test(name) || (spare && /^counter-style$/i.test(name)) ? `@x-${name.toLowerCase()}` : s.slice(i, end));
       i = end;
     } else if (/[-\w\\\u0080-\uffff]/.test(c)) {
       const { name, end } = nameAt(s, i);
@@ -186,7 +215,11 @@ export function cssInert(css: string, keep: (address: string) => string | null =
       // A name spelt in escapes is written plainly, so whoever reads this for what it draws reads what a browser does.
       const plain = PLAIN.test(name) ? name : s.slice(i, end);
       if (s[end] !== "(") {
-        say(plain);
+        // Never a class, an id or an attribute of that name: those are the page's own.
+        const own = spare && !".#[=|".includes(last || " ");
+        if (own && PIECED.test(low)) say("solid");
+        else if (own && FILLED.test(low)) say(String(tracks(s.slice(end, end + 240))));
+        else say(own && REPEATED.test(low) ? `x-${low}` : plain);
         i = end;
       } else if (low === "url") {
         i = end + 1;
@@ -217,7 +250,7 @@ export function cssInert(css: string, keep: (address: string) => string | null =
           say(NOTHING);
           mute++;
         } else if (mute) mute++;
-        else say(`${plain}(`);
+        else say(`${spare && WORKED.test(low) ? "x-" : ""}${plain}(`);
         i = end + 1;
       }
     } else {

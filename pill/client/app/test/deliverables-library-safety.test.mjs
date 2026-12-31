@@ -56,6 +56,39 @@ test("a page's styles are otherwise as they were written", () => {
   assert.equal(I.cssInert("a{f\\69lter:bl\\75 r(2px);--\\61:\\31 23}"), "a{filter:blur(2px);--a:\\31 23}", "a name spelt in escapes is written plainly");
 });
 
+test("what a little of can take for ever to draw is written another way for a page drawn on the app's own thread, and only for one", () => {
+  const spare = (css) => I.cssInert(css, undefined, true);
+  const same = [
+    "a{border:1px solid;width:calc(100% - 2px);grid-template-columns:repeat(3,minmax(0,1fr))}",
+    ".dashed,#dotted,[data-line=dashed],[lang|=dotted],.quotes{color:red}",
+    'a::before{content:"dotted";counter-increment:n}b::before{content:counter(n) "."}',
+    "a{transform:rotate(3deg);width:min(9px,clamp(1px,2vw,3px));--dotted:1}",
+  ];
+  for (const css of same) assert.equal(spare(css), css);
+  const written = [
+    ["a{border:1px dotted;--l:2px DASHED}u{text-decoration:wavy underline}", "a{border:1px solid;--l:2px solid}u{text-decoration:solid underline}"],
+    ["a{border-style:d\\6ftted}", "a{border-style:solid}"],
+    ["q{quotes:'a' 'b'}q::before{content:open-quote open-quote}", 'q{x-quotes:"a" "b"}q::before{content:x-open-quote x-open-quote}'],
+    ["p{hyphenate-character:'long'}", 'p{x-hyphenate-character:"long"}'],
+    ["@counter-style w{symbols:'x'}", '@x-counter-style w{symbols:"x"}'],
+    ["*:has(~ .x){top:0}", "*:x-has(~ .x){top:0}"],
+    ["a{grid-row:pow(10,6);content:attr(data-x) counters(n,'.')}", 'a{grid-row:x-pow(10,6);content:x-attr(data-x) x-counters(n,".")}'],
+    ["a{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}", "a{grid-template-columns:repeat(3,minmax(220px,1fr))}"],
+    ["a{grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))}", "a{grid-template-columns:repeat(3,minmax(min(100%,15rem),1fr))}"],
+    ["a{grid-template-rows:repeat(auto-fill,1px)}", "a{grid-template-rows:repeat(12,1px)}"],
+    ["a{grid-template-rows:repeat(auto-fill,var(--n))}", "a{grid-template-rows:repeat(3,var(--n))}"],
+  ];
+  for (const [css, want] of written) {
+    assert.equal(spare(css), want);
+    // Drawn where it can be stopped, a page is drawn as it was written.
+    assert.doesNotMatch(I.cssInert(css), /x-|solid|repeat\((?:3|12)/, css);
+  }
+  // A great deal of it is as soon read.
+  const from = performance.now();
+  spare("a{border:1px dotted red}".repeat(100_000));
+  assert.ok(performance.now() - from < 1_500, `${performance.now() - from} ms`);
+});
+
 test("a font in an address is one by how it begins, never by what it is called", () => {
   const own = (u) => I.ownAddress(u, undefined, true);
   const font = (head, type = "font/woff") => inline(Buffer.concat([Buffer.from(head, "latin1"), Buffer.alloc(40)]), type);

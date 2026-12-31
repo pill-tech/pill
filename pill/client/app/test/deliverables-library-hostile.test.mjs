@@ -248,7 +248,6 @@ const PAGE_BOMBS = {
   "dashes, on a line drawn as large as can't be told": `<style>path{stroke:#000;stroke-dasharray:.1;vector-effect:non-scaling-stroke}</style><svg style="width:calc(1px * 1e7);height:9px" viewBox="0 0 9 9"><path d="M0 0h9"/></svg>`,
   "boxes laid out by their parts, thirty deep": `<style>i{display:flex;flex-direction:column;height:100%}i i{flex:1 1 auto;min-height:min-content}</style>${"<i>".repeat(30)}x${"</i>".repeat(30)}`,
   "what is under it, again": `<style>i{display:block;-webkit-box-reflect:below 0}</style>${"<i>".repeat(20)}x${"</i>".repeat(20)}`,
-  "a blur in an attribute's words": `<style>b{filter:attr(data-f type(*))}</style>${`<b data-f="${"blur(9px) ".repeat(20)}">x</b>`.repeat(300)}`,
 };
 /** What passed it after that (Review 3): what is passed down, laid out again or asked again without being said again. */
 const passed = (n, tag, of = (i) => `${tag}="url(#m${i})"`) => `<${tag} id="m0">${RECT}</${tag}>${times(n, (i) => `<${tag} id="m${i + 1}" ${of(i)}>${`<rect width="9" height="9" ${tag}="inherit"/>`.repeat(10)}</${tag}>`)}<rect width="9" height="9" ${tag}="url(#m${n})"/>`;
@@ -275,20 +274,27 @@ Object.assign(PAGE_BOMBS, {
   "gradients, by a variable or else taken": `<style>:root{--a:${GRADIENTS}}b{position:absolute;inset:0;background:var(--a,inherit)}</style>${"<b></b>".repeat(2_600)}`,
   "a shadow of words, by a variable or else taken": `<style>:root{--a:${Array(6).fill("0 0 9px #0003")}}b{text-shadow:var(--a,inherit)}</style>${"<b>x</b> ".repeat(2_600)}`,
   "layers blended, taken from what they stand in": `<style>p{mix-blend-mode:multiply}b{position:absolute;inset:0;background:#38c1;mix-blend-mode:inherit}</style><p>${"<b></b>".repeat(2_600)}</p>`,
-  "a long word for each quote": `<style>html{quotes:"${LETTERS}" "x"}</style>${"<q></q>".repeat(2_500)}`,
-  "a long word for each quote, by a variable": `<style>html{--q:"${LETTERS}";quotes:var(--q) "x"}</style>${"<q></q>".repeat(2_500)}`,
   "a long word for each line of a list": `<style>ul{list-style-type:"${LETTERS}"}</style><ul>${"<li>x</li>".repeat(2_500)}</ul>`,
   "a long word for each line of a list, in short": `<style>ul{list-style:inside "${LETTERS}"}</style><ul>${"<li>x</li>".repeat(2_500)}</ul>`,
+  "a grid of a million lines": `<style>p{display:grid}b{grid-area:999999/999999}</style>${"<p><b></b></p>".repeat(900)}`,
+  "a grid of a million lines, by a variable": `<style>:root{--n:999999}p{display:grid}b{grid-row:var(--n);grid-column:span calc(var(--n) * 1)}</style>${"<p><b></b></p>".repeat(900)}`,
+  "a grid of a million tracks": `<style>p{display:grid;grid-template-rows:repeat(999999,1px)}</style>${"<p>x</p>".repeat(900)}`,
+});
+/**
+ * What took as long as any of them and is no longer refused: what makes it dear is written out as something that is not
+ * (`inert.ts`, `spare`), and the page is drawn.
+ */
+const SPARED = {
+  "a blur in an attribute's words": `<style>b{filter:attr(data-f type(*))}</style>${`<b data-f="${"blur(9px) ".repeat(20)}">x</b>`.repeat(300)}`,
+  "a long word for each quote": `<style>html{quotes:"${LETTERS}" "x"}</style>${"<q></q>".repeat(2_500)}`,
+  "a long word for each quote, by a variable": `<style>html{--q:"${LETTERS}";quotes:var(--q) "x"}</style>${"<q></q>".repeat(2_500)}`,
   "a long word for each line of a list, as its own way to count": `<style>@counter-style w{system:cyclic;symbols:"${LETTERS}"}ul{list-style-type:w}</style><ul>${"<li>x</li>".repeat(2_500)}</ul>`,
   "what each has after it, a thousand times": `<style>${times(1_000, (i) => `*:has(~ .x${i}){top:0}`)}</style>${"<i></i>".repeat(2_800)}`,
   "what each has after it, in a rule within a rule": `<style>i{${times(1_000, (i) => `&:has(~ .x${i}){top:0}`)}}</style>${"<i></i>".repeat(2_800)}`,
   "dots round a box of many windows": `<style>b{display:block;height:900000px;border:1px dotted #000;border-radius:9px}</style>${"<b></b>".repeat(2_600)}`,
   "dashes round a box, how high worked out": `<style>:root{--h:1000px;--l:1px dashed}b{display:block;height:calc(var(--h) * 900);border:var(--l) #000;border-radius:9px}</style>${"<b></b>".repeat(2_600)}`,
   "dots down boxes in one of many windows": `<style>p{height:900000px}b{position:absolute;height:100%;border-left:3px dotted}</style><p>${"<b></b>".repeat(2_600)}</p>`,
-  "a grid of a million lines": `<style>p{display:grid}b{grid-area:999999/999999}</style>${"<p><b></b></p>".repeat(900)}`,
-  "a grid of a million lines, by a variable": `<style>:root{--n:999999}p{display:grid}b{grid-row:var(--n);grid-column:span calc(var(--n) * 1)}</style>${"<p><b></b></p>".repeat(900)}`,
-  "a grid of a million tracks": `<style>p{display:grid;grid-template-rows:repeat(999999,1px)}</style>${"<p>x</p>".repeat(900)}`,
-});
+};
 /** Whole files, each with a box of its own: one no browser reads, that says all in it is small. */
 const spread = (box, inside = `<filter id="f"><feMorphology operator="dilate" radius="200"/></filter>${'<rect width="760" height="500" filter="url(#f)"/>'.repeat(200)}`) => `<svg xmlns="${SVG}" width="760" height="500" viewBox="${box}">${inside}</svg>`;
 const BOXES = Object.fromEntries(["0 0 1e9 1e9 x", "0 0 1e9 1e9 9", "0 0 1e9 1e9,", "0 0 1e9. 1e9", "0,,0 1e9 1e9", "0 0 1e39 1e39", "0 0 -1e9 1e9", "0 0 1e9", ""].map((box) => [`a box of ${box || "nothing"}`, spread(box)]));
@@ -338,12 +344,19 @@ test("a drawing is counted as it is drawn, however it is written: billions are r
       assert.ok(kept.ms < 2_000, `${name}, in an address: ${kept.ms} ms`);
     }
     // A style no browser here reads is nothing in it: what is not read is not drawn.
-    const reads = { "what is under it, again": "-webkit-box-reflect: below 0", "a blur in an attribute's words": "filter: attr(data-f type(*))" };
+    const reads = { "what is under it, again": "-webkit-box-reflect: below 0" };
     for (const [name, html] of Object.entries(PAGE_BOMBS)) {
       if (reads[name] && !(await page.run(`CSS.supports(${J(reads[name])})`))) continue;
       const got = await run("siteStill", `<title>T</title><p>Some words on it</p>${html}`);
       assert.deepEqual([got.got.svg, got.got.title], [null, "T"], `${name}: said in its words`);
       assert.ok(got.ms < 1_000, `${name}: ${got.ms} ms`);
+    }
+    for (const [name, inside] of Object.entries(SPARED)) {
+      const html = `<title>T</title><p>Some words on it</p>${inside}`;
+      const got = await run("siteStill", html);
+      assert.ok(got.got.svg && got.ms < 1_000, `${name}: ${got.ms} ms`);
+      const ms = await page.run(`(async () => { const at = performance.now(); const i = new Image(); i.src = "data:image/svg+xml," + encodeURIComponent(__still.siteStill(${J(html)}).svg); await i.decode(); const x = document.createElement("canvas").getContext("2d"); x.drawImage(i, 0, 0); x.getImageData(0, 0, 1, 1); return performance.now() - at; })()`);
+      assert.ok(ms < 1_500, `${name}, drawn: ${ms} ms`);
     }
     for (const [name, inside] of Object.entries(HIDDEN)) {
       const file = await run("drawingStill", drawing(inside));
@@ -606,10 +619,32 @@ const paintedGlb = () => {
 /** A tar whose second entry says its size is below nought, which leads back to the first. */
 const tarBack = () => Buffer.concat([tarBlock("a.txt", "00000000000", "0"), tarBlock("x", "-1000", "x"), Buffer.alloc(1024)]);
 
+/**
+ * Has the app draw every file on its own thread, as Safari, the app for the Mac and phones do: the frame Chrome would draw
+ * one in apart (`offstage.ts`) never has its page. Now, and at each start until told otherwise. (By the page itself: what
+ * DevTools blocks, `Network.setBlockedURLs`, is what a page asks for, never where a frame goes.)
+ */
+let frameless;
+const NO_FRAME = `(() => {
+  const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "src");
+  Object.defineProperty(HTMLIFrameElement.prototype, "src", { ...src, set(to) { src.set.call(this, /\\/sandbox\\/draw/.test(to) ? "about:blank" : to); } });
+})()`;
+const drawHere = async (yes) => {
+  if (yes === !!frameless) return;
+  if (yes) {
+    ({ identifier: frameless } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: NO_FRAME }));
+    await app.run(`(${NO_FRAME}, true)`);
+  } else {
+    await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: frameless });
+    frameless = undefined;
+  }
+};
+
 test("in the Library: every hostile file is drawn or said by its kind, nothing runs, nothing is asked, and the app goes on", async () => {
   const project = rows(app.hub, "project").find((p) => !p.archived)?.id;
   cmd(app.hub, "thread.create", { project, title: "Files from outside", harness: "claude-code" });
   const thread = rows(app.hub, "thread").filter((t) => t.title === "Files from outside").at(-1).id;
+  await drawHere(true);
   let many = 0;
   const put = (name, mime, bytes) => ++many && registerKept(app.hub, { project, thread, name, mime, bytes: Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes, "utf8") });
   asked.length = 0;
@@ -622,7 +657,7 @@ test("in the Library: every hostile file is drawn or said by its kind, nothing r
   const files = { ...FILES, ...Object.fromEntries(Object.entries(HIDDEN).map(([name, inside]) => [name, drawing(inside)])) };
   for (const [name, whole] of Object.entries(files)) put(`Bomb ${name}.svg`, "image/svg+xml", whole);
   for (const [name, whole] of Object.entries(files)) put(`Bomb ${name}.html`, "text/html", `<title>T</title><p>Some words on it</p>${whole}<img src="data:image/svg+xml;base64,${b64(whole)}">`);
-  for (const [name, html] of Object.entries(PAGE_BOMBS)) put(`Bomb ${name}.html`, "text/html", `<title>T</title><p>Some words on it</p>${html}`);
+  for (const [name, html] of Object.entries({ ...PAGE_BOMBS, ...SPARED })) put(`Bomb ${name}.html`, "text/html", `<title>T</title><p>Some words on it</p>${html}`);
   put("Pictures as fonts.html", "text/html", `<style>${times(100, (i) => `.p${i}{background:url("${VAST.replace("image/png", "font/woff")}")}`)}</style><h1>Pictures of nothing</h1>${times(100, (i) => `<i class="p${i}">x</i>`)}`);
   put("Hidden picture.png", "image/png", behindAnother(12_000));
   put("Two in one.glb", "model/gltf-binary", glb([JSON_PART, glTf({ accessors: [], meshes: [] })], [JSON_PART, glTf({ accessors: [{ count: 4e7, type: "VEC3", componentType: 5126 }], meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }] })]));
@@ -702,7 +737,7 @@ test("in the Library: every hostile file is drawn or said by its kind, nothing r
   const [r, g, b] = await app.run(`(async () => { const i = ${mine}.find((e) => e.querySelector(".dlx-n").textContent === "Painted.glb").querySelector(".dlx-show img"); await i.decode(); const c = Object.assign(document.createElement("canvas"), { width: 9, height: 9 }); const x = c.getContext("2d"); x.drawImage(i, i.naturalWidth * 0.4, i.naturalHeight * 0.4, i.naturalWidth * 0.2, i.naturalHeight * 0.2, 0, 0, 9, 9); return [...x.getImageData(4, 4, 1, 1).data]; })()`);
   assert.ok(r > g + 60 && r > b + 60, `${[r, g, b]}: red`);
   for (const name of [...Object.keys(files).map((n) => `Bomb ${n}.svg`), "Vast pictures.svg", "One point.gif", "Hidden picture.png", "Two in one.glb", "Cut.png", "Lying book.xlsx", "Lying deck.pptx", "Cut book.xlsx", "Cut deck.pptx"]) assert.equal(drawn[name], "sp-plain", `${name}: said by its kind`);
-  for (const name of ["Vast pictures.html", "Pictures as fonts.html", ...Object.keys(PAGE_BOMBS).map((n) => `Bomb ${n}.html`)]) assert.equal(drawn[name], "sp-site", name);
+  for (const name of ["Vast pictures.html", "Pictures as fonts.html", ...Object.keys({ ...PAGE_BOMBS, ...SPARED }).map((n) => `Bomb ${n}.html`)]) assert.equal(drawn[name], "sp-site", name);
   assert.deepEqual(await app.run(`JSON.parse(localStorage.getItem("pill.deliverables.slow") ?? "{}").slow ?? []`), [], "nothing was slow: each was refused before it was drawn");
   for (const name of ["Nested drawing.svg", "Vast.png", "Not a drawing.svg", "Bomb.tar.gz", "Vast.gltf", "Points away.gltf"]) assert.equal(drawn[name], "sp-plain", `${name}: said by its kind`);
   for (const [name, as] of [["Drawing.svg", "sp-picture"], ["Never ends.tar", "sp-pack"], ["Notes.zip", "sp-pack"], ["Spaces.md", "sp-prose"], ["Marked up.md", "sp-prose"], ["Last.md", "sp-prose"], ["Page styles.html", "sp-site"], ["Page pictures.html", "sp-site"]]) assert.equal(drawn[name], as, name);
@@ -712,6 +747,7 @@ test("in the Library: every hostile file is drawn or said by its kind, nothing r
 });
 
 test("a drawing that holds the app up does so once, though the page is reloaded or put away for it, or a model is drawn beside it", async () => {
+  await drawHere(true);
   const project = JSON.stringify(cmd(app.hub, "project.create", { name: "Slow to draw" })).match(/prj_[0-9A-HJKMNP-TV-Z]{26}/)[0];
   cmd(app.hub, "thread.create", { project, title: "Slow files", harness: "claude-code" });
   const thread = rows(app.hub, "thread").filter((t) => t.title === "Slow files").at(-1).id;
@@ -810,4 +846,55 @@ test("a drawing that holds the app up does so once, though the page is reloaded 
   assert.deepEqual(await app.run("[window.__held, window.__models > 0, window.__both ?? false]"), [true, true, false], "one after the other");
   await again(slow.model);
   assert.equal(await app.until(`!!${tile("Painted beside.glb")}?.querySelector(".sp-picture")`, 60_000), true, "and the model is still drawn");
+});
+
+test("where the browser has a thread for it, a file that takes for ever is stopped there: the app never waits, and it is not drawn again", async (t) => {
+  await drawHere(false);
+  // The app also warms its capsule up a few seconds in, and that holds the page for seconds where there is no GPU, as here
+  // (craft/ShipLayer.tsx): with less motion it does not, and what holds the page is then the files' doing.
+  const motion = (value) => app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
+  await motion("reduce");
+  t.after(() => motion("no-preference"));
+  const project = JSON.stringify(cmd(app.hub, "project.create", { name: "Drawn apart" })).match(/prj_[0-9A-HJKMNP-TV-Z]{26}/)[0];
+  cmd(app.hub, "thread.create", { project, title: "Files that take for ever", harness: "claude-code" });
+  const thread = rows(app.hub, "thread").filter((t) => t.title === "Files that take for ever").at(-1).id;
+  const put = (name, mime, text) => registerKept(app.hub, { project, thread, name, mime, bytes: Buffer.from(text) });
+  const quotes = `<style>q{quotes:"${"W".repeat(244)}" "x"}q::before{content:${"open-quote ".repeat(22)}}</style>${"<q></q>".repeat(5_900)}`;
+  const slow = [
+    put("For ever.html", "text/html", `<title>For ever</title><p>Some words on it</p>${quotes}`),
+    put("For ever.svg", "image/svg+xml", `<svg xmlns="${SVG}" viewBox="0 0 760 500"><foreignObject width="760" height="500"><div xmlns="http://www.w3.org/1999/xhtml">${quotes}</div></foreignObject></svg>`),
+  ];
+  put("Plain.html", "text/html", "<title>Plain</title><style>h1{color:#38c}</style><h1>Some words on it</h1>");
+  put("Plain.svg", "image/svg+xml", `<svg xmlns="${SVG}" viewBox="0 0 90 60"><rect width="60" height="40" fill="#38c"/></svg>`);
+  const tile = (name) => `[...document.querySelectorAll(".dlx-c")].find((e) => e.querySelector(".dlx-n")?.textContent === ${J(name)})`;
+  const all = ["For ever.html", "For ever.svg", "Plain.html", "Plain.svg"];
+  // The Library up already, in a project of its own: what its own first start takes is no measure of a file.
+  const warm = JSON.stringify(cmd(app.hub, "project.create", { name: "Drawn before" })).match(/prj_[0-9A-HJKMNP-TV-Z]{26}/)[0];
+  cmd(app.hub, "thread.create", { project: warm, title: "A plain file", harness: "claude-code" });
+  registerKept(app.hub, { project: warm, thread: rows(app.hub, "thread").filter((t) => t.title === "A plain file").at(-1).id, name: "First.svg", mime: "image/svg+xml", bytes: Buffer.from(`<svg xmlns="${SVG}" viewBox="0 0 90 60"><rect width="9" height="9" fill="#38c"/></svg>`) });
+  const open = async (id, names) => {
+    await app.run(`(__pill.go({ project: ${J(id)}, screen: { kind: "deliverables" } }), true)`);
+    await app.until(`${J(names)}.every((n) => [...document.querySelectorAll(".dlx-c")].some((e) => e.querySelector(".dlx-n")?.textContent === n && e.querySelector(".dlx-show")?.hasAttribute("data-drawn")))`, 60_000);
+  };
+  const start = async () => {
+    await app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), sessionStorage.clear(), true)`);
+    await app.send("Page.reload", { ignoreCache: false });
+    await app.until(`typeof __pill !== "undefined" && __pill.whole !== false`, 30_000);
+    await open(warm, ["First.svg"]);
+    await app.run(`(window.__beat = [performance.now()], setInterval(() => window.__beat.push(performance.now()), 20), true)`);
+    await open(project, all);
+    const [held, took] = await app.run(`(() => { const b = [...window.__beat, performance.now()]; return [Math.max(...b.slice(1).map((t, i) => t - b[i])), b.at(-1) - b[0]]; })()`);
+    return { held, took, drawn: Object.fromEntries(await Promise.all(all.map(async (n) => [n, await app.run(`${tile(n)}.querySelector(".sp > *").classList[0]`)]))) };
+  };
+  const first = await start();
+  assert.deepEqual(first.drawn, { "For ever.html": "sp-site", "For ever.svg": "sp-plain", "Plain.html": "sp-site", "Plain.svg": "sp-picture" });
+  assert.ok(first.took > 5_000, `${Math.round(first.took)} ms: a file that takes for ever was given its time`);
+  assert.ok(first.held < 1_000, `the app was held up ${Math.round(first.held)} ms`);
+  assert.ok(await app.run(`!!${tile("Plain.html")}.querySelector("img[src^='blob:']")`), "a page is drawn there");
+  const known = await app.run(`JSON.parse(localStorage.getItem("pill.deliverables.slow") ?? "{}").slow ?? []`);
+  for (const id of slow) assert.ok(known.some((k) => k.startsWith(`${id}|`)), `${id} is known: ${known}`);
+  // At the next start neither is drawn again, which would take 5 s of itself, and the rest are.
+  const again = await start();
+  assert.deepEqual([again.drawn["For ever.svg"], again.drawn["Plain.svg"]], ["sp-plain", "sp-picture"]);
+  assert.ok(again.took < 5_000, `${Math.round(again.took)} ms`);
 });

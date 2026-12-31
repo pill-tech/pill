@@ -152,7 +152,7 @@ async function readSpecimen(d: DeliverableRecord, head: DeliverableRevisionRecor
       if (got.s === "ok") return got.bytes;
       throw got.s === "big" ? new TooLarge() : new Unread(got.s === "no" ? got.why : "Not read");
     };
-    const sitter: Sitter = { name: d.name, ext, mime: d.media_type.split(";")[0]!.trim().toLowerCase(), url, streams: !address.local && !address.crossOrigin, size, signal, bytes, hold: made.hold, timed: (run) => slow.during(key, run) };
+    const sitter: Sitter = { name: d.name, ext, mime: d.media_type.split(";")[0]!.trim().toLowerCase(), url, streams: !address.local && !address.crossOrigin, size, signal, bytes, hold: made.hold, timed: (run) => slow.during(key, run), late: () => slow.mark(key) };
     try {
       const told = slow.told(key);
       if (told === "begun") throw new Unread("Being drawn in another tab");

@@ -124,6 +124,20 @@ test("a drawing that held the app up is said by its kind from then on, in any ta
   assert.deepEqual(T.sat, ["b.svg", "a.svg"]);
 });
 
+test("one stopped where it held up nothing is known from then on too, in any tab, until its next revision", async () => {
+  const S = await fresh();
+  const slow = detail({ name: "a.svg" });
+  T.sit = async (s) => (s.late(), Promise.reject(new Error("Too slow to be drawn")));
+  assert.equal((await drawn(S, slow)).k, "plain");
+  kept.clear();
+  T.sit = async () => PICTURE;
+  T.sat = [];
+  const again = await fresh();
+  assert.equal((await drawn(again, slow)).k, "plain");
+  assert.deepEqual(T.sat, [], "nothing opened it");
+  assert.equal((await drawn(again, { ...slow, head: { ...slow.head, id: "rev_next" } })).k, "picture");
+});
+
 test("a drawing that held the app up is known though the page was reloaded or put away for it", async (t) => {
   let ahead = 0;
   const real = Date.now;

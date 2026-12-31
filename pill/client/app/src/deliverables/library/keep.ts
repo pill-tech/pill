@@ -217,7 +217,8 @@ export class Slow extends Error {}
 /**
  * The drawings and web pages that held the app up as they were drawn, kept on this device (`localStorage`), so each does
  * so once and not once a tab or once a start. One that never came to its end is known by having been begun: it is
- * written down before it is drawn, with the time, and taken off again after.
+ * written down before it is drawn, with the time, and taken off again after. One drawn where it holds up nothing, and
+ * stopped there (`offstage.ts`), is kept with them (`mark`): it would take as long again.
  */
 export function slowly(store: () => Pick<Storage, "getItem" | "setItem"> | null, now: () => number = () => Date.now(), name = "pill.deliverables.slow") {
   /** What this tab is drawing now. `away`: the time it takes from here on says nothing of it (the app was put away). `late`: it had taken too long before that. */
@@ -261,6 +262,8 @@ export function slowly(store: () => Pick<Storage, "getItem" | "setItem"> | null,
       }
       return !mine.has(key) && was.begun.some(([k]) => k === key) ? "begun" : null;
     },
+    /** It took too long where it was drawn, and was stopped there: known as one that held the app up is. */
+    mark: (key: string): void => end(key, true),
     /** `run`, timed: nothing else that holds the app up may be let run beside it. Throws `Slow` for one that took too long. */
     async during<T>(key: string, run: () => Promise<T>): Promise<T> {
       const own = { at: now(), away: resting, late: false };

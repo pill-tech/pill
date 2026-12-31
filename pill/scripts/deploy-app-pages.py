@@ -186,6 +186,12 @@ NO_PERMISSIONS = {"camera": "()", "geolocation": "()", "microphone": "()"}
 # media never reach the network, so a view may show them.
 SANDBOX_FILE = "sandbox/frame.html"
 SANDBOX_PATHS = ("/sandbox/frame.html", "/sandbox/frame")
+# Its twin the Deliverables Library draws a file in (library/offstage.ts), under
+# the same policy and, by one header more, in a process of its own, as front.rs's
+# SANDBOX_DRAW_ISOLATION. A release from before it has neither page nor rule.
+DRAW_FILE = "sandbox/draw.html"
+DRAW_PATHS = ("/sandbox/draw.html", "/sandbox/draw")
+DRAW_ISOLATION = "isolate-and-credentialless"
 SANDBOX_CSP = (
     "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; "
@@ -282,9 +288,9 @@ BOOT_GUARD = "/boot-guard.js"
 # rules, and the rule.
 SECRET_PATHS = {"/secret": "/secret", "/secret/one": "/secret/*"}
 # The pages that may ask a person for nothing, each with the rule that says so.
-ASK_NOTHING = {**{page: page for page in SANDBOX_PATHS + BOUNCE_PATHS}, **SECRET_PATHS}
-NEVER_STORED = ("/", "/index.html", "/site.webmanifest", BOOT_GUARD) + SANDBOX_PATHS + BOUNCE_PATHS
-CHECKED = APP_PAGES + ("/site.webmanifest", ASSET_PATH, BOOT_GUARD) + SANDBOX_PATHS + BOUNCE_PATHS + LINK_PATHS
+ASK_NOTHING = {**{page: page for page in SANDBOX_PATHS + DRAW_PATHS + BOUNCE_PATHS}, **SECRET_PATHS}
+NEVER_STORED = ("/", "/index.html", "/site.webmanifest", BOOT_GUARD) + SANDBOX_PATHS + DRAW_PATHS + BOUNCE_PATHS
+CHECKED = APP_PAGES + ("/site.webmanifest", ASSET_PATH, BOOT_GUARD) + SANDBOX_PATHS + DRAW_PATHS + BOUNCE_PATHS + LINK_PATHS
 
 # The secret intake form's own project (pill/client/app/vite.secrets.config.ts,
 # secrets/public/_headers), whose link's key is in the address: held to exactly
@@ -909,6 +915,8 @@ def check_release(root, project, source):
     pages, own = (SECRETS_PAGES if secrets else APP_PAGES), {}
     if not secrets and os.path.isfile(os.path.join(root, SANDBOX_FILE)):
         own.update(dict.fromkeys(SANDBOX_PATHS, FLOOR_SANDBOX))
+    if not secrets and os.path.isfile(os.path.join(root, DRAW_FILE)):
+        own.update(dict.fromkeys(DRAW_PATHS, FLOOR_SANDBOX))
     if not secrets and os.path.isfile(os.path.join(root, BOUNCE_FILE)):
         with open(os.path.join(root, BOUNCE_FILE), encoding="utf-8", errors="replace", newline="") as f:
             held = re.findall(r"<script>(.*?)</script>", f.read(), re.DOTALL)
@@ -927,7 +935,7 @@ def check_release(root, project, source):
             for name, may in floor["headers"].items():
                 if got.get(name) not in may:
                     wrong.append(f"_headers {at(page)}: {name} is {got.get(name)!r}, not {' or '.join(may)}")
-            hold_csp(got.get("content-security-policy", ""), own.get(page, floor["csp"]), at(page), wrong, only=page in SANDBOX_PATHS)
+            hold_csp(got.get("content-security-policy", ""), own.get(page, floor["csp"]), at(page), wrong, only=page in SANDBOX_PATHS + DRAW_PATHS)
             if page in never_stored and "no-store" not in got.get("cache-control", ""):
                 wrong.append(f"_headers: {at(page)} may be stored (its Cache-Control lacks no-store)")
             if page in pages:
@@ -1010,7 +1018,10 @@ def check(root, project="pill-app", source=None):
             for page in LINK_PATHS:
                 if served[page].get("content-type") != "application/json":
                     wrong.append(f"_headers {at(page)}: content-type is {served[page].get('content-type')!r}, not 'application/json' (a phone reads it as nothing else)")
-            for page in SANDBOX_PATHS:
+            for page in DRAW_PATHS:
+                if served[page].get("document-isolation-policy") != DRAW_ISOLATION:
+                    wrong.append(f"_headers {at(page)}: document-isolation-policy is {served[page].get('document-isolation-policy')!r}, not {DRAW_ISOLATION!r} (a file drawn there would hold up the Views beside it)")
+            for page in SANDBOX_PATHS + DRAW_PATHS:
                 if host == APP_HOST:
                     rule = named.get(page)
                     if rule is None:
@@ -1046,6 +1057,8 @@ def check(root, project="pill-app", source=None):
     frame = os.path.join(root, SANDBOX_FILE)
     if not os.path.isfile(frame):
         wrong.append(f"{SANDBOX_FILE} is missing (pill/client/app/public/sandbox/frame.html): no view or diagram would be drawn")
+    if not os.path.isfile(os.path.join(root, DRAW_FILE)):
+        wrong.append(f"{DRAW_FILE} is missing (pill/client/app/public/sandbox/draw.html): the Library would draw no file in a process of its own")
     check_page(html, wrong)
     check_sizes(root, wrong)
     return wrong

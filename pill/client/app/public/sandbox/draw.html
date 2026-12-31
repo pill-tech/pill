@@ -1,0 +1,44 @@
+<!doctype html>
+<!--
+  The host of the frame the Deliverables Library draws an SVG file or a web page in (deliverables/library/offstage.ts):
+  as sandbox/frame.html, script and policy the same (test/deliverables-library-offstage.test.mjs holds the two together),
+  at an address of its own so that it is served with one header more, `Document-Isolation-Policy`. Chrome and Edge run
+  every sandboxed frame of the app in one process between them; with that header this one has a process to itself, so a
+  file made to hold it up holds up no View or card on the screen, and ends with its frame.
+-->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Pill drawing frame</title>
+  </head>
+  <body>
+    <script>
+      (() => {
+        "use strict";
+        const channel = location.hash.slice(1);
+        const up = window.parent;
+        if (up === window || !/^[0-9a-f]{24,64}$/.test(channel)) return;
+        // Taken now: nothing written later can stand another in for them.
+        const say = up.postMessage.bind(up);
+        const later = setTimeout.bind(window);
+        const take = (e) => {
+          const d = e.data;
+          if (e.source !== up || !d || typeof d !== "object" || d.type !== "pill-frame-doc" || d.channel !== channel || typeof d.html !== "string") return;
+          removeEventListener("message", take);
+          const html = d.html;
+          // Written from a task of its own, never inside this listener: the document's first scripts run during the
+          // write, and inside the listener they could read the message (its channel and the page, with the bootstrap's
+          // token and the nonce) as `window.event`.
+          later(() => {
+            document.open();
+            document.write(html);
+            document.close();
+          }, 0);
+        };
+        addEventListener("message", take);
+        // Said once this page has loaded, so the document is written into a finished one and never cuts it short.
+        addEventListener("load", () => say({ type: "pill-frame-ready", channel }, "*"), { once: true });
+      })();
+    </script>
+  </body>
+</html>

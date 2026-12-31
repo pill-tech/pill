@@ -27,6 +27,9 @@ const APP_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval';
 /// The sandbox host page's (`/sandbox/frame.html`), the hub's own too.
 const SANDBOX_FRAME_CSP: &str = "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'";
 const SANDBOX_FRAME: [&str; 2] = ["sandbox", "frame.html"];
+/// Its twin the Library draws a file in, in a process of its own, as the hub
+/// has it (`SANDBOX_DRAW_ISOLATION`).
+const SANDBOX_DRAW: [&str; 2] = ["sandbox", "draw.html"];
 /// What a hub says of itself: there is none here.
 const A_HUBS: [&str; 3] = ["pill.json", "healthz", "whats-new.json"];
 
@@ -203,6 +206,9 @@ fn reply(head: &str, root: &Path, port: u16) -> (bool, Reply) {
         if found.sandbox_frame {
             headers.push(("connection-allowlist", "()"));
         }
+        if found.isolated {
+            headers.push(("document-isolation-policy", "isolate-and-credentialless"));
+        }
     }
     (head_only, Reply { status: 200, kind, headers, body })
 }
@@ -211,7 +217,9 @@ struct Found {
     file: PathBuf,
     /// One of the build's content-hashed files, under `assets/`.
     hashed: bool,
+    /// The sandbox host page, or its twin: that one alone is `isolated`.
     sandbox_frame: bool,
+    isolated: bool,
 }
 
 /// The app's file for a path, as the hub finds it: `index.html` for a route
@@ -237,8 +245,9 @@ fn find(root: &Path, path: &str) -> Option<Found> {
     // In any case: macOS and Windows find a file by a name in another one, and may give it back so.
     let parts: Vec<_> = inside.components().map(|part| part.as_os_str()).collect();
     let is = |at: usize, name: &str| parts.get(at).is_some_and(|part| part.eq_ignore_ascii_case(name));
-    let sandbox_frame = parts.len() == SANDBOX_FRAME.len() && SANDBOX_FRAME.iter().enumerate().all(|(at, name)| is(at, name));
-    Some(Found { hashed: !route && is(0, "assets"), sandbox_frame: !route && sandbox_frame, file })
+    let page = |page: [&str; 2]| !route && parts.len() == page.len() && page.iter().enumerate().all(|(at, name)| is(at, name));
+    let isolated = page(SANDBOX_DRAW);
+    Some(Found { hashed: !route && is(0, "assets"), sandbox_frame: isolated || page(SANDBOX_FRAME), isolated, file })
 }
 
 fn percent_decode(text: &str) -> Option<String> {
@@ -287,7 +296,7 @@ pub(crate) mod tests {
     /// A stand-in for the bundled app, with a secret beside it.
     pub(crate) fn app(dir: &Path) -> PathBuf {
         let app = dir.join("app");
-        for (path, text) in [("index.html", "<app>"), ("assets/x-1a2b.js", "js"), ("sandbox/frame.html", "<frame>"), ("site.webmanifest", "{}"), (".hidden", "no"), ("pill.json", "no"), ("healthz", "no")] {
+        for (path, text) in [("index.html", "<app>"), ("assets/x-1a2b.js", "js"), ("sandbox/frame.html", "<frame>"), ("sandbox/draw.html", "<draw>"), ("site.webmanifest", "{}"), (".hidden", "no"), ("pill.json", "no"), ("healthz", "no")] {
             let path = app.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
@@ -339,7 +348,9 @@ pub(crate) mod tests {
         let asset = get(port, "/assets/x-1a2b.js");
         assert!(body(&asset) == "js" && asset.contains("immutable") && asset.contains("text/javascript"), "{asset}");
         let frame = get(port, "/sandbox/frame.html");
-        assert!(frame.contains(&format!("content-security-policy: {SANDBOX_FRAME_CSP}\r\n")) && frame.contains("connection-allowlist: ()") && !frame.contains(APP_CSP), "{frame}");
+        assert!(frame.contains(&format!("content-security-policy: {SANDBOX_FRAME_CSP}\r\n")) && frame.contains("connection-allowlist: ()") && !frame.contains(APP_CSP) && !frame.contains("document-isolation-policy"), "{frame}");
+        let draw = get(port, "/sandbox/draw.html");
+        assert!(body(&draw) == "<draw>" && draw.contains(&format!("content-security-policy: {SANDBOX_FRAME_CSP}\r\n")) && draw.contains("document-isolation-policy: isolate-and-credentialless\r\n"), "{draw}");
         assert!(get(port, "/site.webmanifest").contains("application/manifest+json"));
         // Another folder's index is the app's, with no asset's year of keeping.
         assert!(get(port, "/assets/foo").contains("no-store"));

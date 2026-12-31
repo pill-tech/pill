@@ -29,6 +29,7 @@ const HELD = /microphone|camera/i;
 const MAKERS = [
   "src/chat/InAppCard.tsx",
   "src/deliverables/adapters/ProviderAdapter.tsx",
+  "src/deliverables/library/offstage.ts",
   "src/sidebar-pages/sandbox.ts",
   "src/thread/LiveSessionPreview.tsx",
   "src/viz/HtmlView.tsx",
