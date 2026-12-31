@@ -98,6 +98,12 @@ html[data-u-at="phone"] .us-page .us-rows + .upd-n {
   border-start-start-radius: 0;
   border-start-end-radius: 0;
 }
+/* Memory's refused files and a plugin's checks keep a fill and a height of their own; a row's words stand 16 in from
+   their edges too, on the same corner. */
+html[data-u-at="phone"] .us-page :is(.mmbad, .apc) {
+  padding-inline: 16px;
+  border-radius: var(--u-r-window);
+}
 /* In a confirm the sheet is the surface: what stops stands on its edges. Auto-settle's Amount and Unit the same, on the
    edges its title, its refusal and Save stand on. */
 html[data-u-at="phone"] :is(.u-confirm, .pcf) .us-rows.us-stops,

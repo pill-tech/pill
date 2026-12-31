@@ -86,6 +86,9 @@ html[data-u-at="phone"] .mmqd>.fld{width:100%;min-width:0}
 /* ---------- Attach a plugin: the form, then each check as passed or failed ---------- */
 .apf{display:grid;gap:14px;min-width:0;max-width:none}
 .apc{display:grid;gap:0;margin:0;padding:4px 12px;border-radius:10px;background:var(--ctl,var(--control));list-style:none}
+/* The page's list reset (.u-page ul, unified.css) outweighs the inset above: it is the panel's own again on a Settings
+   page (the phone's, settings-surfaces.css), as the Assistant's wizard has it back for its copy (setup.css). */
+.us-page .apc{padding:4px 12px;border-radius:var(--u-r-panel)}
 .apc>li{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;row-gap:2px;align-items:start;padding:8px 0}
 .apc>li>.ic{margin-top:3px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .apc>li.ok>.ic{color:var(--text)}

@@ -21,6 +21,9 @@ html[data-u-at="phone"] .mmq :is(.mmqm,.mmqw)>.u-seg{flex:1 1 100%}
 .mmsum{margin:0;font:var(--t-name);font-variant-numeric:tabular-nums}
 
 .mmbad{display:grid;gap:8px;max-height:min(320px,40dvh);margin:0;padding:10px 12px;border-radius:10px;background:var(--ctl,var(--control));list-style:none;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+/* The page's list reset (.u-page ul, unified.css) outweighs the inset above: it is the panel's own again on a Settings
+   page (the phone's, settings-surfaces.css). */
+.us-page .mmbad{padding:10px 12px;border-radius:var(--u-r-panel)}
 .mmbad>li{display:grid;gap:4px;min-width:0}
 .mmbad>li+li{padding-top:8px}
 .mmbad b{font:var(--t-name);overflow-wrap:anywhere;white-space:normal}

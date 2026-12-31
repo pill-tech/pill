@@ -1203,6 +1203,19 @@ test("the states a page draws only sometimes, on the desktop (1440x900), a table
             await wait(200);
             await app.shot(join(SHOTS, `${name.toLowerCase().replace(/[^a-z]+/g, "-")}-${w}-${mode === "ink" ? "dark" : "light"}.png`));
           }
+          // The panels the kit's list reset (.u-page ul) would leave with no inset: a row stands 12 in from both edges,
+          // 16 on the phone as every panel's there, and never on the panel's top or foot; the corner is a panel's.
+          const panel = { "Memory's refused files": [".mmbad", 10], "A plugin's checks": [".apc", 4] }[name];
+          if (panel) {
+            const [sel, block] = panel;
+            const want = phone ? [16, 16, block, block, "16px"] : [12, 12, block, block, "12px"];
+            const got = await app.run(`(() => { const p = document.querySelector('.us-page ${sel}'); const b = p.getBoundingClientRect(); const a = p.firstElementChild.getBoundingClientRect(); const z = p.lastElementChild.getBoundingClientRect(); return [a.left - b.left, b.right - a.right, a.top - b.top, b.bottom - z.bottom, getComputedStyle(p).borderRadius]; })()`);
+            if (got.some((v, i) => (typeof v === "number" ? Math.abs(v - want[i]) > 0.5 : v !== want[i]))) bad.push(`${at} rows stand ${J(got)} inside ${sel}, want ${J(want)}`);
+          }
+          if (name === "A plugin's checks") {
+            const said = await app.run(`document.querySelector('.us-page .apv .aps')?.textContent ?? null`);
+            if (said !== "Describe: the plugin did not answer in JSON") bad.push(`${at} the summary reads ${J(said)}`);
+          }
           if (!phone) continue;
           const s = await app.run(SURFACES);
           if (!s.outer.length) bad.push(`${at} no surface measured`);
@@ -1215,10 +1228,10 @@ test("the states a page draws only sometimes, on the desktop (1440x900), a table
           const inset = await app.run(`(() => { const p = document.querySelector('.us-page .pcn').getBoundingClientRect(); return [...document.querySelectorAll('.us-page .pcn > li')].map((li) => { const b = li.firstElementChild.getBoundingClientRect(); return [b.left - p.left, p.right - b.right]; }); })()`);
           for (const [l, r] of inset) if (Math.abs(l - 16) > 0.5 || Math.abs(r - 16) > 0.5) bad.push(`${at} a way in stands ${l} and ${r} inside its panel, want 16`);
           // The measure itself, tried: a panel made wider than the phone shows in the page's scroller, never in the document.
-          const panel = `document.querySelector('.us-page .pcn').style`;
-          await app.run(`(${panel}.setProperty('min-width', '600px', 'important'), true)`);
+          const ways = `document.querySelector('.us-page .pcn').style`;
+          await app.run(`(${ways}.setProperty('min-width', '600px', 'important'), true)`);
           const wide = await app.run(SURFACES);
-          await app.run(`(${panel}.removeProperty('min-width'), true)`);
+          await app.run(`(${ways}.removeProperty('min-width'), true)`);
           if (!(wide.scrollerH > 1) || wide.hScroll > 1) bad.push(`${at} a 600px panel was not told by the scroller alone: page ${wide.hScroll}, scroller ${wide.scrollerH}`);
         }
       }
