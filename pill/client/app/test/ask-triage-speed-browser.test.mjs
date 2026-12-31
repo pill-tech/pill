@@ -9,6 +9,8 @@
 // - An access request is first in the order, answered and gone on from; refused, it is there again with why.
 // - A pre-flight approval and a secret saved go on as any; the last ask in the list goes on to one above it.
 // - An answer no Undo takes back waits longer under a run of quick presses, and offers none.
+// - Request changes on a pinned file, refused: the focus is back on it before any key can be, so Enter never sends a yes;
+//   sent with words, What changes? opens again and says why, and no toast says it too.
 // - A wide window's Inbox opens the first thing that waits, once a visit.
 // - An ask drawn ahead says what its asker says now, and is never taken as read.
 //
@@ -397,6 +399,119 @@ test("a pre-flight approval, a secret saved and an access request each go on to 
       throw new Error(`${e.message}: the secret is ${L.stateOf(app, secret)}, the page ${J(was)}`);
     });
     assert.equal(L.stateOf(app, secret), "answered", "never gone on from before it was kept");
+    assert.deepEqual(L.pageErrors(app), []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Request changes on a pinned file, refused: Enter pressed again never sends a yes; with words, What changes? says why and no toast does", { skip, timeout: 420_000 }, async (t) => {
+  const app = await open(t);
+  try {
+    const { project, thread } = world(app, "Refused");
+    L.raise(app.hub, thread, "Last one", L.APPROVE("the last"));
+    const { ask } = L.raisePinned(app.hub, project, thread, "Refused plan");
+    // Every answer reaches the hub as one it refuses; what each was, as the page sent it, is kept. From then on the
+    // files an ask pins are read `__slow` ms late.
+    await app.run(`(() => {
+      const p = __pill.the(), send = p.send.bind(p), read = p.read.bind(p);
+      window.__sent = []; window.__slow = 0; let late = 0;
+      p.send = (n, a, ...r) => {
+        if (n !== 'ask.answer') return send(n, a, ...r);
+        window.__sent.push(a.value.kind); late = window.__slow;
+        return send(n, { ...a, value: { kind: 'chosen', options: ['nope'] } }, ...r);
+      };
+      p.read = (n, ...a) => (late && /pins/.test(n) ? new Promise((ok) => setTimeout(ok, late)).then(() => read(n, ...a)) : read(n, ...a));
+      return true;
+    })()`);
+    const v = view(ask);
+    const req = `[...(${v}?.querySelectorAll('.akp-answers:not(.is-req) [data-answers="no"]') ?? [])].find((b) => b.getClientRects().length)`;
+    const field = `[...(${v}?.querySelectorAll('.akp-req textarea') ?? [])].find((b) => b.getClientRects().length)`;
+    const sendNo = `[...(${v}?.querySelectorAll('.akp-req [data-answers="no"]') ?? [])].find((b) => b.getClientRects().length)`;
+    const toasts = `[...document.querySelectorAll('.u-toast-item:not([data-leaving])')].map((i) => i.textContent).join('|')`;
+    const NOT_SENT = "Your answer was not sent";
+    /** Frames where Enter would press the filled Approve: it takes a press, and the focus is not at the no. */
+    const WATCH = `(() => {
+      window.__open = []; window.__watching = true;
+      const look = () => {
+        if (!window.__watching) return;
+        const pri = ${SHOWN} === ${J(ask)} && ${PRIMARY}, on = document.activeElement;
+        if (pri && !pri.disabled && pri.dataset.answers === 'yes' && on?.dataset?.answers !== 'no' && !on?.closest?.('.akp-req')) window.__open.push(on?.tagName + '.' + (on?.className ?? ''));
+        requestAnimationFrame(look);
+      };
+      look();
+      return true;
+    })()`;
+    const press = async (el, how) => {
+      if (how === "mouse") return L.clickAt(app, el);
+      await app.run(`(${el}.focus({ preventScroll: true }), true)`);
+      await L.key(app, "Enter");
+    };
+    const opened = {
+      list: () => L.openFromList(app, project, ask),
+      address: async () => {
+        await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } }), true)`);
+        await app.until(`!!document.querySelector('.th #th-title')`, 20_000);
+        await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "needs", ask: ${J(ask)} } }), true)`);
+      },
+    };
+    /** Request changes sent with `words`, and refused: the ask is on screen again with its answers. */
+    const refused = async (from, how, words = "") => {
+      await opened[from]();
+      await app.until(`!!${v}?.querySelector('.akp-file') && !!(${req}) && !(${req}).disabled && __pillFocus.pressSettled(${J(`ask:${ask}`)}, performance.now())`, 20_000);
+      await sleep(500);
+      await app.run(`(__pillFocus.dropToast(), window.__sent.length = 0, true)`);
+      await press(req, how);
+      await app.until(`!!(${field})`, 5_000);
+      // Past the guard of a double tap on what it opened.
+      await sleep(700);
+      if (words) {
+        await app.run(`(${field}.focus(), true)`);
+        await app.send("Input.insertText", { text: words });
+        await sleep(100);
+      }
+      await press(sendNo, how);
+      await app.until(`window.__sent.length === 1`, 10_000);
+      await app.run(WATCH);
+      await app.until(`${SHOWN} === ${J(ask)} && !!(${words ? field : req}) && !(${words ? sendNo : req}).disabled`, 20_000);
+    };
+
+    for (const [from, how, slow, wait] of [["list", "mouse", 0, 0], ["list", "key", 0, 2200], ["address", "mouse", 0, 2200], ["address", "key", 0, 0], ["list", "key", 2500, 2200]]) {
+      const what = `opened from ${from}, by ${how}${slow ? ", its file read late" : ""}, Enter ${wait ? "later" : "at once"}`;
+      step(what);
+      await app.run(`(window.__slow = ${slow}, true)`);
+      await refused(from, how);
+      await sleep(wait);
+      const on = await app.run(`document.activeElement?.dataset?.answers ?? document.activeElement?.tagName`);
+      await app.until(`(${toasts}).includes(${J(NOT_SENT)})`, 5_000);
+      await L.key(app, "Enter");
+      await sleep(300);
+      // Again, as a hand that saw nothing happen would.
+      await L.key(app, "Enter");
+      await sleep(1700);
+      const got = await app.run(`(window.__watching = false, { sent: window.__sent.slice(), open: [...new Set(window.__open)], frames: window.__open.length })`);
+      console.log(`  ${J({ on, ...got })}`);
+      assert.ok(!got.sent.includes("yes"), `${what}: ${J(got)}`);
+      assert.equal(on, "no", `${what}: the focus is on what was pressed`);
+      assert.deepEqual(got.open, [], `${what}: no frame where Enter is an Approve`);
+      assert.equal(L.stateOf(app, ask), "open");
+    }
+
+    await app.run(`(window.__slow = 0, true)`);
+    for (const from of ["list", "address"]) {
+      step(`with words, opened from ${from}: What changes? says why, once`);
+      await refused(from, "key", "The dates are wrong.");
+      await app.until(`document.activeElement === (${field}) && !!${v}.querySelector('.akp-req [role=alert]')`, 5_000);
+      await sleep(1000);
+      const said = await app.run(`({ text: ${field}.value, why: ${v}.querySelector('.akp-req [role=alert]').textContent.trim(), toasts: ${toasts} })`);
+      console.log(`  ${J(said)}`);
+      assert.equal(said.text, "The dates are wrong.");
+      assert.ok(said.why.includes(NOT_SENT), J(said));
+      assert.ok(!said.toasts.includes(NOT_SENT), `said in What changes? alone: ${J(said)}`);
+      assert.deepEqual(await app.run(`(window.__watching = false, [...new Set(window.__open)])`), []);
+      await L.clickAt(app, `[...${v}.querySelectorAll('.akp-req-acts > button')].find((b) => b.textContent.trim() === 'Cancel' && b.getClientRects().length)`);
+      await app.until(`!(${field})`, 5_000);
+    }
     assert.deepEqual(L.pageErrors(app), []);
   } finally {
     await app.close();

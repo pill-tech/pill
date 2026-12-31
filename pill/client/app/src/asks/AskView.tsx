@@ -111,6 +111,7 @@ import { createMenuController } from "@ui-sdk/solid/menu";
 import { RQ_ARROWS, RQ_COMPOSITES, RQ_CONTROLS, RQ_OWN_KEYS, RQ_POPUPS, RQ_PRIMARY, classifyReviewQueueKey, completeReviewQueue, exitReviewQueue, inPath, isQueueActedOn, isReviewQueueActive, nextReviewAsk, openRequestField, recordQueueAction, reviewQueue, reviewQueuePosition, rqOptionInputs, unrecordQueueAction } from "./reviewQueue";
 import { titleOf } from "./askTitle";
 import type { QueueAction } from "./reviewQueue";
+import { rememberedRequest } from "./requestChanges";
 import { QueueSnooze, QueueSteps, ReviewQueueBar, ReviewQueueKeys, SingleAskFocusBar } from "./ReviewQueueBar";
 import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "./askExpand";
 import type { About } from "./askToast";
@@ -969,6 +970,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   let sentFrom: ReturnType<typeof placeOf> | null = null;
   /** That answer was a pinned file's Approve or Request changes, whose buttons stand in no bar that says why (`AskPin.tsx`). */
   let sentOnPin = false;
+  /** Whether What changes? opens again with a pinned file's refused request, and says why itself: words went with it, and no notes (`AskPin.tsx`, `recallRequest`). */
+  const reopensRequest = (verdict: string | undefined, part: string) => verdict === "no" && !!rememberedRequest(props.id, part) && pinNotes() + notesFor(qs()[0]!.part, false) <= 0;
   /** No refusal of that answer is to come (nothing went, it was taken, or Undo took it back): its place is let go. */
   const dropPlace = (of = sentFrom) => {
     of?.stop();
@@ -1144,7 +1147,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    */
   const settleLater = (id: string, token: AtOnce, taken: Array<{ ask: string; part: string }>, settle: Promise<Settled>, said: { about: About; went: string | null | undefined }, push: SetupPush | null = null, rqSessionId: number | null = null, own = false) => {
     const from = own ? null : sentFrom;
-    // Nothing on the ask's page says why: a part's own controls drawn anew, and a pinned file's.
+    // Nothing on the ask's page says why: a part's own controls drawn anew, and a pinned file's but for What changes?.
     const unsaid = own || sentOnPin;
     // However it ends, even by a throw, the ask takes a press again: only this send's own hold is let go (`endAtOnce`).
     void settle
@@ -1385,7 +1388,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (uploading()) return;
     dropPlace();
     sentFrom = placeOf(rootEl, pressed && pressed !== "rest" ? pressed : "send");
-    sentOnPin = pinned() && !!pinVerdict();
+    sentOnPin = pinned() && !!pinVerdict() && !reopensRequest(verdict, str(list[0]!.part.id));
     setRefused("");
     // A note added on the ask's pages still on its way (drawn, and counted in Send notes, at once): the answer waits for
     // it, so it never goes for a note the hub refused. Taken, as it nearly always is, it was a moment's wait.
