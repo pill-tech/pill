@@ -1065,6 +1065,8 @@ test("planVerification: a file outside pill/mobile that its checks read runs tho
     ["pill/client/app/src/platform/native.ts", "clipboard-contract", "file-save-contract", "oauth-capture-contract", "ota-compat-guard", "quick-reply-contract", "selection-menu-contract", "share-intents-contract"],
     ["pill/crates/release/keys/root.json", "ota-contract", "store-hardening", "sync-web"],
     ["pill/client/app/public/licenses/NOTICE", "store-hardening"],
+    ["fastlane/metadata/android/en-US/title.txt", "store-hardening"],
+    ["fastlane/metadata/android/zh-CN/title.txt", "store-hardening"],
   ]) for (const lane of [undefined, "A", "B", "C", "C-leaf"]) assert.deepEqual(ours([file], fs, { lane }), [step(...tests)], `${file} (lane ${lane})`);
   assert.deepEqual(ours(["pill/desktop/Info.plist", "pill/desktop/src/notify.rs"]), [step("quick-reply-contract", "transport-rules")], "one step for them all");
   assert.deepEqual(ours(["pill/desktop/Info.plist", "pill/mobile/capacitor.config.ts"]).map((s) => s.name), ["pill/mobile: static checks"], "all of them have it");

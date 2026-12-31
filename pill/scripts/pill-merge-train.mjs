@@ -2393,7 +2393,7 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
     "pill/client/app/public/fonts/JetBrainsMono-latin.woff2",
     "pill/client/app/public/icon-512.png",
     "pill/client/app/src/qr.ts",
-    "fastlane/metadata/android/en-US/",
+    "fastlane/metadata/android/",
     "pill/client/app/public/licenses/",
     "pill/client/app/src/settings/licenses/Licenses.tsx",
     "pill/client/app/src/settings/licenses/catalog.ts",

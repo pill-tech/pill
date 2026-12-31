@@ -31,13 +31,26 @@ A release tag `mobile-vX.Y.Z` gives the name and code (`scripts/android-version.
 `X * 10000000 + Y * 100000 + Z * 1000 + 900`. The codes already in stores are small (Google Play has 2), and no store goes back
 to a lower one: from the first build that uses a tag's code, every later one must too.
 
-Each release needs `fastlane/metadata/android/en-US/changelogs/<version code>.txt`, at most 500 characters.
+Each release needs `fastlane/metadata/android/en-US/changelogs/<version code>.txt`, at most 500 characters. Another language can have
+its own in its folder; where it has none, F-Droid shows the `en-US` one.
 `2.txt` belongs to 1.0.0 (2), which had no tag code.
 
 ## Store texts and pictures
 
-F-Droid reads `fastlane/metadata/android/en-US/` at the root of the repository. The name there is `Pill` alone. The pictures are
-still to come from Pill Marketing, with no other company's logo in them (gate `V1-03`):
+F-Droid reads every language's folder in `fastlane/metadata/android/` at the root of the repository: `en-US`, `zh-CN` and `zh-TW` so
+far. Each has the three texts, in UTF-8:
+
+| File | At most |
+|---|---|
+| `title.txt` | 50 characters, and `Pill` alone |
+| `short_description.txt` | 80 characters, with none of `.`, `!` and `?` at the end, which `fdroid lint` refuses |
+| `full_description.txt` | 4000 characters |
+
+To add a language, add its folder, named as `pt-BR` is, with all three. `publish-fdroid-repo.sh` takes every folder there, and stops at
+one that lacks a text or is not named as a language is.
+
+Pictures and changelogs are needed in `en-US` alone, which F-Droid falls back on. The pictures are still to come from Pill Marketing,
+with no other company's logo in them (gate `V1-03`):
 
 | File | Size |
 |---|---|
@@ -87,10 +100,10 @@ header lists every option.
 - **The index.** fdroidserver 2.4.6 makes it, in F-Droid's `buildserver-trixie` image, both pinned by SHA-256. The image holds what
   fdroidserver needs, not fdroidserver itself, so the release is fetched from PyPI. The container is given the key and no network.
   `--local-fdroid` runs the `fdroid` on this machine instead, for a dry run alone. The app's fields come from `dev.pill.app.yml` and
-  its texts from `fastlane/`.
-- **The check.** Every APK is in the index with its SHA-256, version and signer; every file the index names is there; `entry.jar` names
-  this index; and it and `index-v1.jar`, which older clients read, each hold the file beside them and are signed with this key.
-  `jarsigner -verify -strict` answers 4 for that, not 0: no authority vouches for the key. It answers 0 for a jar that is not signed,
+  its texts, in every language, from `fastlane/`.
+- **The check.** Every APK is in the index with its SHA-256, version and signer; every language's texts are there whole; every file the
+  index names is there; `entry.jar` names this index; and it and `index-v1.jar`, which older clients read, each hold the file beside
+  them and are signed with this key. `jarsigner -verify -strict` answers 4 for that, not 0: no authority vouches for the key. It answers 0 for a jar that is not signed,
   and 4 again for a certificate that has expired or is not valid yet, which the script refuses by its words.
 
 ### The order of the upload
