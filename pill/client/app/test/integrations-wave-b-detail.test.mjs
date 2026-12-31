@@ -1583,6 +1583,9 @@ test("itm_01MAS6EYAC467GECEYCXX9KKEQ: a hosted server's address says what a setu
   assert.deepEqual(addresses({ ...signIn, sign_in_hosts: ["accounts.example.org", "*.example.net"] }), ["Besides the server's own", "accounts.example.org *.example.net"], "a wildcard as it is written");
   assert.equal(addresses(signIn), undefined, "none said, no fact");
   // The fixed headers stay unsaid, whatever the hub's answer holds.
+  // The machine that keeps its file, before the machines have come: begun as a value, as in Approve's confirm.
+  const kept = (machine) => W.detailGroups(hosted, { machine, others: "test" }).flatMap((g) => g.facts).find((f) => f.k === "Machine")?.v;
+  assert.deepEqual([kept("its machine"), kept("Mac mini")], ["Its machine", "Mac mini"]);
   assert.ok(!JSON.stringify(W.detailGroups({ ...hosted, remote_mcp_url: books, remote_mcp_headers: { "x-region": "eu-only" } }, { machine: "Mac mini", others: "test" })).includes("eu-only"));
 });
 
@@ -1647,7 +1650,6 @@ test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and 
   assert.deepEqual(unheard({ level: undefined, runs: hosted })[0], ["Runs on", "mcp.example.com:8443", undefined]);
   assert.equal(W.runsOn(cli, "mac mini"), "mac mini", "a machine's own name as it is written");
   assert.equal(W.runsOn(cli, ""), "", "nothing where the page says nothing");
-  assert.deepEqual(W.detailGroups(hosted, { machine: "its machine", others: "on" }).flatMap((g) => g.facts).find((f) => f.k === "Machine")?.v, "Its machine", "and in the details");
   assert.deepEqual(facts({}, "cannot").at(-1), ["Other machines", "Cannot use it yet", "Not supported on Mac mini."]);
   assert.deepEqual(facts({ type: "mcp", level: "admin", runs: hosted }), [["Kind", "MCP server"], ["Runs on", "mcp.example.com:8443"], ["Can do", "Full access"], ["Other machines", W.HOSTED_OTHERS()]]);
   assert.deepEqual(facts({ runs: hosted }, "cannot").at(-1), ["Other machines", "Can use it"], "it asks nothing of a machine");
