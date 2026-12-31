@@ -1054,7 +1054,9 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   the profile use. It is part of Pill's own data as much as the profile is: no agent's file tools
   list, read, search or change anything in it, and no sandbox job takes it or writes there. Agent
   Browser and Jupyter load programs or code from their profile's folder, so a call of theirs gets
-  empty folders of its own in place of it. No word of the caller's may name a path outside its folder.
+  empty folders of its own in place of it, and is refused if its manifest would lead it there. What
+  earlier calls could have left in Jupyter's is cleared once, as the node starts. No word of the
+  caller's may name a path outside its folder.
 - **Its network.** It reaches only the hosts its manifest names (`permissions.network`) and the
   public site or server its profile names, through a proxy of its own on the loopback: HTTP, HTTPS
   through `CONNECT`, and HTTPS asked of the proxy whole (the way axios asks; the proxy then makes

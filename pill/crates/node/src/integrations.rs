@@ -196,6 +196,9 @@ pub const SECRETS_FILE: &str = "secrets.json";
 /// is looked in for secrets again, so one a run wrote there later is never
 /// taken for the profile's (A3b-2 Review 2 P2-2).
 pub const LEGACY_MIGRATED: &str = ".legacy-migrated-v1";
+/// The mark, in the node's folder of integrations, that Jupyter's profiles
+/// were cleared once ([`clear_jupyter_profiles`]): no confined run writes there.
+const JUPYTER_CLEARED: &str = ".jupyter-profiles-cleared-v1";
 /// Where profiles keep their secrets, beside their folders and never in
 /// them (A3b-2 Review 1 P2-1): `<data>/integrations/secrets/<integration>/<profile>.json`,
 /// a JSON object of variable name to value. No run is ever given this
@@ -380,8 +383,9 @@ const REFUSED: &[&str] = &[
 /// ([`sweep_orphaned_runs`], [`sweep_orphaned_installs`]), the large outputs
 /// no hub came back for and the files staged for no run too
 /// ([`sweep_orphaned_outputs`], [`sweep_orphaned_inputs`]), the browsers held
-/// for other machines ([`remote_browser::sweep`]), the short temporary folders
-/// whose profile is gone ([`short_dirs::sweep`]), and a new host proof made
+/// for other machines ([`remote_browser::sweep`]), once, what is in Jupyter's
+/// profiles ([`clear_jupyter_profiles`]), the short temporary folders whose
+/// profile is gone ([`short_dirs::sweep`]), and a new host proof made
 /// ([`renew_host_proof`]). Never fatal: each is logged, never its proof.
 pub fn start(data: &Path) {
     let swept = sweep_orphaned_runs(data);
@@ -404,6 +408,11 @@ pub fn start(data: &Path) {
     let swept = remote_browser::sweep(data);
     if swept > 0 {
         tracing::info!(swept, "browsers held for other machines, left by a node that did not stop, were ended");
+    }
+    match clear_jupyter_profiles(data) {
+        Ok(false) => {}
+        Ok(true) => tracing::info!("Jupyter's profile folders, where calls from elsewhere could write before, were cleared"),
+        Err(why) => tracing::warn!("Jupyter's profile folders, where calls from elsewhere could write before, could not be cleared: tried again at the next start: {why}"),
     }
     let swept = short_dirs::sweep(data);
     if swept > 0 {
@@ -3401,6 +3410,10 @@ impl Runner {
         if proxied && let Some(word) = proxied_escaping_word_with(argv, opts, &run.non_path_flags, &run.non_path_positionals) {
             return Err(escape_reason(word));
         }
+        // One kept from its profile's folder is pointed at nothing in it.
+        if proxied && !drives_browser {
+            check_kept_apart(run, &dir_text, &shared_text)?;
+        }
         // The folders, private, parents first.
         let root = self.data.join(DIR);
         let integration_dir = dir.parent().map(Path::to_path_buf).ok_or("the profile's folder has no integration folder")?;
@@ -5414,6 +5427,42 @@ pub fn migrate_legacy_secrets(data: &Path) -> Result<usize, String> {
     }
     seed_one(&secrets, LEGACY_MIGRATED, b"", false)?;
     Ok(moved)
+}
+
+/// Clears Jupyter's profiles (`<data>/integrations/profiles/jupyter`) once, at
+/// the node's start: before [`KEPT_APART`] held it, a call from elsewhere could
+/// leave a template, a kernel or settings there, which this machine's own runs
+/// would load. Nothing is lost that a run does not make again: Jupyter signs in
+/// to nothing. Then [`JUPYTER_CLEARED`] is made, and what this machine's own
+/// runs keep there afterwards stays. A link is never followed: one inside goes
+/// itself, one in place of a folder on the way is left and is an error, as it
+/// is for a run. On any error there is no mark, so the next start tries again.
+/// Says whether there was anything to clear.
+fn clear_jupyter_profiles(data: &Path) -> Result<bool, String> {
+    let root = data.join(DIR);
+    let mark = root.join(JUPYTER_CLEARED);
+    match std::fs::symlink_metadata(&mark) {
+        Ok(meta) if meta.is_file() => return Ok(false),
+        // A link, say: never taken for the mark, and replaced by it below.
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("{}: {err}", mark.display())),
+    }
+    std::fs::create_dir_all(data).map_err(|err| format!("{}: {err}", data.display()))?;
+    private_dir(&root)?;
+    let profiles = root.join(PROFILES);
+    let jupyter = profiles.join(JUPYTER);
+    let there = private_dir_there(&profiles)? && private_dir_there(&jupyter)?;
+    if there {
+        // One a run shut its owner out of is opened up first.
+        #[cfg(unix)]
+        let removed = pill_platform::sealed_root::at::remove_tree(&jupyter);
+        #[cfg(not(unix))]
+        let removed = remove_written_folder(&jupyter, &root, &mut None);
+        removed.map_err(|err| format!("{}: {err}", jupyter.display()))?;
+    }
+    seed_one(&root, JUPYTER_CLEARED, b"", true)?;
+    Ok(there)
 }
 
 // --------------------------------------------------- installs' own checks
@@ -8604,16 +8653,49 @@ fn home_of(system: bool, run: &IntegrationRunSpec, profile: &Path, host: Option<
 
 /// The tools whose calls from elsewhere never use the profile's folder, by
 /// catalog id: this machine's own runs start programs or load code from it.
-const KEPT_APART: &[&str] = &[pill_proto::agent_browser::AGENT_BROWSER, "jupyter"];
+const KEPT_APART: &[&str] = &[pill_proto::agent_browser::AGENT_BROWSER, JUPYTER];
+
+/// Jupyter's catalog id.
+const JUPYTER: &str = "jupyter";
+
+/// Refuses a call from elsewhere of a tool in [`KEPT_APART`] whose manifest
+/// would start it in its profile's folder (`dir_text`), or name that or the
+/// one every profile shares (`shared_text`) to it: [`keep_apart`] moves only
+/// the folders every run is given. Said before anything is made for the run.
+fn check_kept_apart(run: &IntegrationRunSpec, dir_text: &str, shared_text: &str) -> Result<(), String> {
+    use pill_proto::integrations_exec::{PROFILE_DIR, RunFolder, SHARED_DIR};
+    if !KEPT_APART.contains(&run.integration_id.as_str()) {
+        return Ok(());
+    }
+    let named = |word: &String| [PROFILE_DIR, SHARED_DIR, dir_text, shared_text].iter().any(|folder| word.contains(folder));
+    let what = if matches!(run.run_folder, Some(RunFolder::Profile)) {
+        "start in".to_owned()
+    } else if let Some(name) = run.profile_dirs.keys().chain(run.profile_files.keys()).next() {
+        format!("be pointed by {name} at")
+    } else if let Some((name, _)) = run.profile_env.iter().find(|(_, value)| named(value)) {
+        format!("be pointed by {name} at")
+    } else if run.prefix_args.iter().any(named) {
+        "be pointed by its arguments at".to_owned()
+    } else {
+        return Ok(());
+    };
+    Err(format!("{} cannot be called from another machine or a sandbox: it would {what} a folder this machine's own runs load code from", run.integration_id))
+}
 
 /// Points a call from elsewhere of a tool in [`KEPT_APART`] at folders of
 /// `scratch`, the run's own, gone with it. Says whether it did.
 fn keep_apart(run: &IntegrationRunSpec, env: &mut BTreeMap<String, String>, scratch: &Path) -> Result<bool, String> {
+    keep_apart_for(isolates_home(), run, env, scratch)
+}
+
+/// [`keep_apart`], `system` as [`home_of`] has it: a run whose `HOME` is its
+/// profile's has one of `scratch` instead.
+fn keep_apart_for(system: bool, run: &IntegrationRunSpec, env: &mut BTreeMap<String, String>, scratch: &Path) -> Result<bool, String> {
     if !KEPT_APART.contains(&run.integration_id.as_str()) {
         return Ok(false);
     }
     let sockets = short_dirs::socket_dir_env(&run.integration_id).map(|name| (name, "s"));
-    for (name, sub) in ISOLATED_ENV.iter().copied().chain(sockets).chain(isolates_home().then_some(ISOLATED_HOME)) {
+    for (name, sub) in ISOLATED_ENV.iter().copied().chain(sockets).chain((system || run.isolate_home).then_some(ISOLATED_HOME)) {
         let dir = scratch.join(sub);
         private_dir(&dir)?;
         env.insert(name.to_owned(), dir.to_string_lossy().into_owned());
@@ -14851,6 +14933,129 @@ done
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A tool kept from its profile's folder is never started there or pointed
+    /// at it on a call from elsewhere, whatever its manifest comes to say, and
+    /// nothing is made for a call refused. This machine's own runs may be.
+    #[test]
+    fn a_call_kept_apart_is_refused_what_leads_to_its_profiles_folder() {
+        use pill_proto::integrations_exec::{PROFILE_DIR, RunFolder, SHARED_DIR};
+        let dir = scratch("kept-apart-refused");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        let one = |name: &str, value: String| BTreeMap::from([(name.to_owned(), value)]);
+        for id in KEPT_APART {
+            let base = IntegrationRunSpec { integration_id: (*id).into(), ..spec("ex-tool", &[]) };
+            let profile = runner.profile_dir(id, "work").unwrap();
+            let shared = runner.shared_dir(id).unwrap();
+            for (why, run) in [
+                ("start in", IntegrationRunSpec { run_folder: Some(RunFolder::Profile), ..base.clone() }),
+                ("EX_DIR", IntegrationRunSpec { profile_dirs: one("EX_DIR", "data/ex".into()), ..base.clone() }),
+                ("EX_FILE", IntegrationRunSpec { profile_files: one("EX_FILE", "ex/session.json".into()), ..base.clone() }),
+                ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", PROFILE_DIR.into()), ..base.clone() }),
+                ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", format!("{PROFILE_DIR}/data")), ..base.clone() }),
+                ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", profile.join("data").to_string_lossy().into_owned()), ..base.clone() }),
+                ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", SHARED_DIR.into()), ..base.clone() }),
+                ("EX_HOME", IntegrationRunSpec { profile_env: one("EX_HOME", shared.to_string_lossy().into_owned()), ..base.clone() }),
+                ("its arguments", IntegrationRunSpec { prefix_args: vec![format!("--store={PROFILE_DIR}")], ..base.clone() }),
+            ] {
+                let said = runner.prepare(&IntegrationRunSpec { proxied: true, ..run.clone() }, &[], false, false).unwrap_err();
+                assert!(said.contains(why) && said.contains("this machine's own runs load code from"), "{id}: {said}");
+                assert!(!said.contains(dir.to_str().unwrap()), "{id}: no path in what the caller is told: {said}");
+                if run.run_folder.is_none() {
+                    // Of another tool it says nothing.
+                    let other = IntegrationRunSpec { integration_id: "example".into(), ..run };
+                    assert_eq!(check_kept_apart(&other, profile.to_str().unwrap(), shared.to_str().unwrap()), Ok(()), "{id} {why}");
+                }
+            }
+            assert!(!profile.exists() && !shared.exists(), "{id}: nothing was made");
+            // What names no folder of the profile's is let through.
+            let site = IntegrationRunSpec { profile_env: one("EX_SITE", "https://example.com".into()), ..base.clone() };
+            assert_eq!(check_kept_apart(&site, profile.to_str().unwrap(), shared.to_str().unwrap()), Ok(()), "{id}");
+            let own = IntegrationRunSpec { profile_env: one("EX_HOME", PROFILE_DIR.into()), ..base };
+            let prepared = runner.prepare(&own, &[], false, false).unwrap();
+            assert_eq!(prepared.env["EX_HOME"], profile.to_string_lossy(), "{id}: this machine's own run");
+        }
+        assert!(!runner.data.join(DIR).join(RUNS).read_dir().unwrap().any(|left| left.is_ok()), "no run's folder is left");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The first start clears what a call from elsewhere could have left in
+    /// Jupyter's profiles, a folder shut to its owner too, and never through a
+    /// link in them. A later start leaves what this machine's own runs keep.
+    #[tokio::test]
+    async fn the_first_start_alone_clears_jupyters_profiles() {
+        let dir = scratch("jupyter-cleared");
+        let data = dir.join("data");
+        let root = data.join(DIR);
+        let profiles = root.join(PROFILES);
+        let left = profiles.join("jupyter").join("default").join("data").join("left");
+        let other = profiles.join("example").join("work").join("kept");
+        let outside = dir.join("outside");
+        for file in [&left, &other, &outside.join("kept")] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, profiles.join("jupyter").join("default").join("config")).unwrap();
+        std::os::unix::fs::symlink(&outside, profiles.join("jupyter").join("linked")).unwrap();
+        std::fs::set_permissions(left.parent().unwrap(), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        start(&data);
+        assert!(!profiles.join("jupyter").exists());
+        assert!(root.join(JUPYTER_CLEARED).is_file());
+        assert!(other.is_file(), "another integration's is left");
+        assert!(outside.join("kept").is_file(), "a link in it goes, never what it leads to");
+
+        std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+        std::fs::write(&left, "own").unwrap();
+        start(&data);
+        assert_eq!(std::fs::read_to_string(&left).unwrap(), "own");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A link where a folder on the way to Jupyter's profiles should be is left
+    /// with what it leads to, one in place of the mark is not taken for it, and
+    /// while they cannot be cleared there is no mark, so the next start does it.
+    #[test]
+    fn jupyters_profiles_are_never_cleared_through_a_link_and_a_failure_is_tried_again() {
+        let dir = scratch("jupyter-cleared-link");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(outside.join("jupyter")).unwrap();
+        std::fs::write(outside.join("jupyter").join("kept"), "x").unwrap();
+        for (name, linked, to) in [("profiles", PROFILES.to_owned(), outside.clone()), ("jupyter", format!("{PROFILES}/jupyter"), outside.join("jupyter"))] {
+            let data = dir.join(name);
+            let link = data.join(DIR).join(linked);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&to, &link).unwrap();
+            assert!(clear_jupyter_profiles(&data).unwrap_err().contains("is a link"), "{name}");
+            assert!(link.is_symlink() && outside.join("jupyter").join("kept").is_file(), "{name}");
+            assert!(!data.join(DIR).join(JUPYTER_CLEARED).exists(), "{name}");
+            std::fs::remove_file(&link).unwrap();
+            assert_eq!(clear_jupyter_profiles(&data), Ok(false), "{name}: nothing there");
+            assert!(data.join(DIR).join(JUPYTER_CLEARED).is_file(), "{name}");
+        }
+
+        let data = dir.join("data");
+        let mark = data.join(DIR).join(JUPYTER_CLEARED);
+        let profiles = data.join(DIR).join(PROFILES);
+        let left = profiles.join("jupyter").join("default").join("left");
+        std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+        std::fs::write(&left, "x").unwrap();
+        let elsewhere = outside.join("mark");
+        std::fs::write(&elsewhere, "theirs").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &mark).unwrap();
+        // Root removes from a folder whatever its mode.
+        // SAFETY: geteuid takes no arguments and never fails.
+        if unsafe { libc::geteuid() } != 0 {
+            std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o500)).unwrap();
+            assert!(clear_jupyter_profiles(&data).is_err());
+            assert!(mark.is_symlink(), "no mark is made");
+            std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(clear_jupyter_profiles(&data), Ok(true));
+        assert!(!left.exists() && !mark.is_symlink() && mark.is_file());
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "theirs");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// `#81519`: a Python tool whose install path is too long for a `#!`
     /// line, or has a space in it, is started by the `/bin/sh` wrapper `uv`
     /// writes. Held as a call from elsewhere, it runs its virtualenv's own
@@ -20789,6 +20994,41 @@ mod every_system_tests {
         let mut env = BTreeMap::new();
         assert_eq!(keep_apart(&run("example"), &mut env, Path::new("unused")), Ok(false));
         assert!(env.is_empty(), "{env:?}");
+    }
+
+    /// Its `HOME` is its run's own wherever a run's is its profile's: on every
+    /// system but macOS, and there where its manifest asks (`isolate_home`).
+    /// Else the person's is left as it is.
+    #[test]
+    fn a_call_kept_apart_has_its_runs_own_home_wherever_a_run_has_its_profiles() {
+        for id in KEPT_APART {
+            for (system, isolate_home) in [(true, false), (true, true), (false, true), (false, false)] {
+                let dir = scratch("kept-apart-home");
+                let run = IntegrationRunSpec { integration_id: (*id).into(), isolate_home, ..IntegrationRunSpec::default() };
+                let before = home_of(system, &run, Path::new("profile"), Some("person".into())).unwrap();
+                let mut env = BTreeMap::from([(ISOLATED_HOME.0.to_owned(), before)]);
+                assert_eq!(keep_apart_for(system, &run, &mut env, &dir), Ok(true));
+                let own = dir.join(ISOLATED_HOME.1);
+                let home = if system || isolate_home { own.to_str().unwrap() } else { "person" };
+                assert_eq!(env[ISOLATED_HOME.0], home, "{id}: system {system}, isolate_home {isolate_home}");
+                assert_eq!(own.is_dir(), system || isolate_home || cfg!(windows), "{id}");
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    /// Jupyter's profiles are cleared once: what is kept there after stays.
+    #[test]
+    fn jupyters_profiles_are_cleared_once() {
+        let data = scratch("jupyter-cleared-once");
+        let kept = [DIR, PROFILES, "jupyter", "default", "data", "left"];
+        let left = put(&data, &kept, b"x");
+        assert_eq!(clear_jupyter_profiles(&data), Ok(true));
+        assert!(!data.join(DIR).join(PROFILES).join("jupyter").exists());
+        put(&data, &kept, b"own");
+        assert_eq!(clear_jupyter_profiles(&data), Ok(false));
+        assert_eq!(std::fs::read(&left).unwrap(), b"own");
+        let _ = std::fs::remove_dir_all(data);
     }
 
     /// The person's folders, as a Windows program finds them, are the run's
