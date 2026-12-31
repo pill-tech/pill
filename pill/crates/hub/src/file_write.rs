@@ -1359,8 +1359,7 @@ impl Writes<'_> {
     /// one ask to the next, the wait for its answer within it.
     pub(crate) async fn drop_late_stages(&self, node: &NodeId, actor: &Actor, session: &str) {
         let Ok(Some(key)) = session_actor_key(actor, Some(session)) else { return };
-        let mut pace = tokio::time::interval(STAGE_WAIT);
-        pace.tick().await;
+        let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + STAGE_WAIT, STAGE_WAIT);
         let mut dropped = self.release_on(node, &key, None).await;
         for _ in 0..LATE_DROPS_MOST {
             pace.tick().await;
