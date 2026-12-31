@@ -2940,13 +2940,27 @@ const HUGGING_FACE_JOB_RUNS: [(&[&str], &[&str]); 4] = [
     (&["jobs", "scheduled", "uv", "run"], &["@daily", "train.py"]),
 ];
 
-/// `itm_01MB6NJ6Z8XVS3YXFDMJQJJHGG`: a bare `-e HF_TOKEN` takes the profile's
-/// token from the environment, and `hf jobs` prints a job's environment before
-/// it sends it, in clear; `--env-file` does the same with a file. Refused at
-/// every level, by the runner and by the node's own rule. A secret goes by
-/// `-s`, which prints `***`.
+/// The other commands that take the three in 2.7.0, each with what its call
+/// ends in, and whether `hf` takes its own format flags out of the call before
+/// it reads the rest (`_consume_format_flags_for_leaf`, `cli/_cli_utils.py`).
+const HUGGING_FACE_ENV_COMMANDS: [(&[&str], &[&str], bool); 7] = [
+    (&["spaces", "variables", "add"], &["me/space"], true),
+    (&["repos", "create"], &["me/space", "--type", "space", "--sdk", "docker"], true),
+    (&["repos", "duplicate"], &["org/space", "me/space", "--type", "space"], true),
+    (&["endpoints", "deploy"], &["ep", "--repo", "gpt2", "--framework", "pytorch"], true),
+    (&["sandbox", "create"], &["ubuntu:24.04"], true),
+    (&["sandbox", "exec"], &["sb1", "--", "python", "app.py"], false),
+    (&["sandbox", "spawn"], &["sb1", "--", "python", "app.py"], false),
+];
+
+/// `itm_01MB6NJ6Z8XVS3YXFDMJQJJHGG`, `itm_01MB6VVYJW8TQM4X4W7DFKDC8H`: a bare
+/// `-e HF_TOKEN` takes the profile's token from the environment. `hf jobs`
+/// prints a job's environment before it sends it, in clear, and the others
+/// send it as a plain variable, which a public Space shows to anyone;
+/// `--env-file` does the same with a file. Refused at every level, by the
+/// runner and by the node's own rule. A secret goes by `-s`.
 #[test]
-fn hugging_face_jobs_never_put_the_token_in_clear() {
+fn hugging_face_never_puts_the_token_in_a_plain_environment() {
     use CapabilityTier::{Admin, ReadOnly, Standard};
     let (hf, _) = load("huggingface");
     let values: [(&str, &[&[&str]]); 2] = [
@@ -2954,10 +2968,10 @@ fn hugging_face_jobs_never_put_the_token_in_clear() {
         ("--env", &[&["--env", "HF_TOKEN"], &["--env=HF_TOKEN"], &["--ENV", "HF_TOKEN"], &["--env", "hf_token"], &["--env", "HF_TOKEN=x"], &["--env", "FOO=bar", "--env=HF_TOKEN"]]),
     ];
     let files: [&[&str]; 5] = [&["--env-file", "/proc/self/environ"], &["--env-file=.env"], &["--env-file", "-"], &["--ENV-FILE=.env"], &["-e", "FOO=bar", "--env-file", ".env"]];
-    for (command, rest) in HUGGING_FACE_JOB_RUNS {
+    for (command, rest) in HUGGING_FACE_JOB_RUNS.into_iter().chain(HUGGING_FACE_ENV_COMMANDS.map(|(command, rest, _)| (command, rest))) {
         let (command, rest) = (strings(command), strings(rest));
-        // Ahead of the image or script, between other flags, after `--`, and
-        // last: all but `jobs run` read their flags there too.
+        // Ahead of the image, script or name, between other flags, after `--`,
+        // and last: most read their flags there too.
         let calls = |passed: &[&str]| {
             let passed = strings(passed);
             [
@@ -2965,7 +2979,7 @@ fn hugging_face_jobs_never_put_the_token_in_clear() {
                 [command.clone(), strings(&["--dry-run"]), passed.clone(), strings(&["--flavor", "cpu-basic"]), rest.clone()].concat(),
                 [command.clone(), strings(&["--"]), passed.clone(), rest.clone()].concat(),
                 [command.clone(), rest.clone(), passed.clone()].concat(),
-                [strings(&["jobs", "--format", "json"]), command[1..].to_vec(), passed, rest.clone()].concat(),
+                [command[..1].to_vec(), strings(&["--format", "json"]), command[1..].to_vec(), passed, rest.clone()].concat(),
             ]
         };
         for tier in [ReadOnly, Standard, Admin] {
@@ -3026,6 +3040,87 @@ fn hugging_face_jobs_keep_their_everyday_calls() {
     for argv in [&["jobs", "rerun", "j1"][..], &["jobs", "logs", "j1"], &["jobs", "scheduled", "trigger", "s1"]] {
         for tier in [Standard, Admin] {
             assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+}
+
+/// `itm_01MB6VVYJW8TQM4X4W7DFKDC8H`: most commands of `hf` take the format
+/// flags out of a call before its parser reads it, so `-e --no-truncate
+/// HF_TOKEN` is `-e HF_TOKEN` to them, while the rule on `-e` reads
+/// `--no-truncate` as its value. A rule on each of the five holds what follows.
+/// Each spelling was run on 2.7.0, and sent the token.
+#[test]
+fn hugging_face_holds_a_token_behind_a_format_flag() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let between: [&[&str]; 8] = [&["--no-truncate"], &["--json"], &["--quiet"], &["-q"], &["--format", "json"], &["--format=json"], &["--no-truncate", "--json"], &["--format", "json", "--no-truncate"]];
+    for (command, rest, strips) in HUGGING_FACE_ENV_COMMANDS {
+        for tier in [ReadOnly, Standard, Admin] {
+            let rules = hf.runtime.flag_value_substrings_blocked_at(Some(tier));
+            for (env, format) in ["-e", "--env"].into_iter().flat_map(|env| between.map(|format| (env, format))) {
+                for passed in [[&[env], format, &["HF_TOKEN"]].concat(), [&[env, "FOO=bar", env], format, &["HF_TOKEN"]].concat()] {
+                    for argv in [[command, &passed[..], rest].concat(), [command, rest, &passed[..]].concat()] {
+                        let argv = strings(&argv);
+                        let refused = check_blocked_flag_value_substrings(&hf, Some(tier), &argv).is_err();
+                        // `sandbox exec` and `spawn` read the format flag as the value of `-e`.
+                        assert_eq!(refused, strips, "{argv:?} at {tier:?}");
+                        assert_eq!(pill_proto::integrations_exec::blocked_flag_value_substring(&rules, &[], &hf.runtime.args, &argv).is_some(), strips, "{argv:?} at {tier:?}, on the node");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The seven keep their everyday calls at Standard and Admin, and what the
+/// rules cost is what `AUDIT.md` says.
+#[test]
+fn hugging_face_env_commands_keep_their_everyday_calls() {
+    use CapabilityTier::{Admin, Standard};
+    let (hf, _) = load("huggingface");
+    let runs: [&[&str]; 22] = [
+        &["spaces", "variables", "add", "me/space", "-e", "DEBUG=1", "--env", "MODEL_ID=gpt2"],
+        &["spaces", "variables", "add", "me/space", "-e", "DEBUG=1", "--json"],
+        &["spaces", "variables", "delete", "me/space", "HF_TOKEN", "--yes"],
+        &["spaces", "secrets", "add", "me/space", "-s", "HF_TOKEN"],
+        &["spaces", "secrets", "add", "me/space", "--secrets-file", ".env.secrets"],
+        &["repos", "create", "me/model", "--private", "--json"],
+        &["repos", "create", "me/space", "--type", "space", "--sdk", "docker", "-e", "FOO=bar", "-s", "HF_TOKEN", "--json"],
+        &["repos", "create", "me/space", "--type", "space", "--json", "-e", "FOO=bar", "-s", "HF_TOKEN"],
+        &["repos", "duplicate", "org/space", "me/space", "--type", "space", "--flavor", "l4x4", "--secrets", "HF_TOKEN", "--private"],
+        &["repos", "duplicate", "org/space", "--type", "space", "--secrets-file", ".env.secrets", "--quiet"],
+        &["endpoints", "deploy", "ep", "--repo", "gpt2", "-e", "MAX_TOKENS=512", "--secrets", "HF_TOKEN", "--format", "json"],
+        &["endpoints", "deploy", "ep", "--format", "json", "--repo", "gpt2", "--secrets=HF_TOKEN"],
+        &["sandbox", "create", "ubuntu:24.04", "-s", "HF_TOKEN", "--no-truncate"],
+        &["sandbox", "create", "--pool", "pool-1", "--env", "LOG_LEVEL=debug", "-q"],
+        &["sandbox", "create", "--json", "--forward-hf-token"],
+        &["sandbox", "exec", "-e", "FOO=bar", "sb1", "--", "python", "app.py"],
+        &["sandbox", "exec", "sb1", "--", "sed", "-e", "s/foo/bar/", "notes.txt"],
+        &["sandbox", "exec", "sb1", "--", "bash", "-ec", "ls"],
+        &["sandbox", "exec", "sb1", "--", "bash", "-c", "echo $HF_TOKEN"],
+        &["sandbox", "exec", "sb1", "--", "tool", "--json", "HF_TOKEN"],
+        &["sandbox", "spawn", "-w", "/app", "-e", "PORT=8000", "sb1", "--", "uvicorn", "app:app"],
+        &["sandbox", "spawn", "sb1", "--", "python", "-m", "http.server", "8000"],
+    ];
+    let cost: [&[&str]; 11] = [
+        &["repos", "create", "me/space", "-e", "HF_TOKEN_PATH=/x"],
+        &["repos", "create", "-e", "FOO=bar", "me/HF_TOKEN-demo"],
+        &["repos", "create", "me/space", "-s", "--json", "HF_TOKEN"],
+        &["repos", "create", "--json", "me/HF_TOKEN-demo"],
+        &["repos", "create", "--format", "json", "me/HF_TOKEN-demo"],
+        &["sandbox", "exec", "-e", "FOO=bar", "sb1", "--", "printenv", "HF_TOKEN"],
+        &["sandbox", "exec", "sb1", "--", "grep", "-e", "HF_TOKEN", "notes.txt"],
+        &["sandbox", "exec", "sb1", "--", "bash", "-ec", "echo $HF_TOKEN"],
+        &["sandbox", "exec", "sb1", "--", "docker", "run", "--env-file", ".env", "img"],
+        &["sandbox", "spawn", "sb1", "--", "grep", "-e", "HF_TOKEN", "notes.txt"],
+        &["sandbox", "spawn", "sb1", "--", "docker", "run", "--env-file", ".env", "img"],
+    ];
+    for tier in [Standard, Admin] {
+        for argv in runs {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+        for argv in cost {
+            assert!(hf.runtime.tier_allows(tier, &strings(argv)) && why_refused_at(&hf, tier, &strings(argv)).is_some(), "{argv:?} at {tier:?}");
         }
     }
 }

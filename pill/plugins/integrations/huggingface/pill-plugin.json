@@ -154,6 +154,56 @@
           "run"
         ],
         "flag": "--env-file"
+      },
+      {
+        "subcommand": [
+          "spaces",
+          "variables",
+          "add"
+        ],
+        "flag": "--env-file"
+      },
+      {
+        "subcommand": [
+          "repos",
+          "create"
+        ],
+        "flag": "--env-file"
+      },
+      {
+        "subcommand": [
+          "repos",
+          "duplicate"
+        ],
+        "flag": "--env-file"
+      },
+      {
+        "subcommand": [
+          "endpoints",
+          "deploy"
+        ],
+        "flag": "--env-file"
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "create"
+        ],
+        "flag": "--env-file"
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "exec"
+        ],
+        "flag": "--env-file"
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "spawn"
+        ],
+        "flag": "--env-file"
       }
     ],
     "blocked_flag_value_substrings": [
@@ -239,6 +289,403 @@
         "subcommand": [
           "jobs",
           "run"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "spaces",
+          "variables",
+          "add"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "spaces",
+          "variables",
+          "add"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "spaces",
+          "variables",
+          "add"
+        ],
+        "flag": "--no-truncate",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "spaces",
+          "variables",
+          "add"
+        ],
+        "flag": "--json",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "spaces",
+          "variables",
+          "add"
+        ],
+        "flag": "--quiet",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "spaces",
+          "variables",
+          "add"
+        ],
+        "flag": "-q",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "spaces",
+          "variables",
+          "add"
+        ],
+        "flag": "--format",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "create"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "create"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "create"
+        ],
+        "flag": "--no-truncate",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "create"
+        ],
+        "flag": "--json",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "create"
+        ],
+        "flag": "--quiet",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "create"
+        ],
+        "flag": "-q",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "create"
+        ],
+        "flag": "--format",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "duplicate"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "duplicate"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "duplicate"
+        ],
+        "flag": "--no-truncate",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "duplicate"
+        ],
+        "flag": "--json",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "duplicate"
+        ],
+        "flag": "--quiet",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "duplicate"
+        ],
+        "flag": "-q",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "repos",
+          "duplicate"
+        ],
+        "flag": "--format",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "endpoints",
+          "deploy"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "endpoints",
+          "deploy"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "endpoints",
+          "deploy"
+        ],
+        "flag": "--no-truncate",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "endpoints",
+          "deploy"
+        ],
+        "flag": "--json",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "endpoints",
+          "deploy"
+        ],
+        "flag": "--quiet",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "endpoints",
+          "deploy"
+        ],
+        "flag": "-q",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "endpoints",
+          "deploy"
+        ],
+        "flag": "--format",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "create"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "create"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "create"
+        ],
+        "flag": "--no-truncate",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "create"
+        ],
+        "flag": "--json",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "create"
+        ],
+        "flag": "--quiet",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "create"
+        ],
+        "flag": "-q",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "create"
+        ],
+        "flag": "--format",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "exec"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "exec"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "spawn"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "sandbox",
+          "spawn"
         ],
         "flag": "--env",
         "substrings": [
@@ -1037,6 +1484,7 @@
     ],
     "safety_notes": [
       "`hf jobs`, `hf endpoints` and `hf sandbox` run paid compute on the member's account: confirm cost first.",
+      "To give a job, Space, endpoint or new sandbox the token, pass `-s HF_TOKEN` (on an existing Space, `hf spaces secrets add`), never `-e` or `--env-file`: those keep it in clear and are refused.",
       "Deleting repos, files or branches, and making a repo public, cannot be undone: confirm first.",
       "Downloads land in this profile's own HF_HOME cache and can be very large."
     ]
