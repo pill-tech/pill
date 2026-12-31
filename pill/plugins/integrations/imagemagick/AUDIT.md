@@ -28,7 +28,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
   - `darwin_arm64`: `ImageMagick-7.1.2-39-portable-Q16-HDRI-macos-arm64/bin/magick`
   - `linux_x86_64`: `ImageMagick-7.1.2-39-portable-Q16-HDRI-linux-x64/bin/magick`
   - `linux_arm64`: `ImageMagick-7.1.2-39-portable-Q16-HDRI-linux-arm64/bin/magick`
-- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above) and the manifest contract takes one `asset_pattern` for all platforms, so a single pattern would be wrong on some. Follow-up: a per-platform `asset_pattern` (or a `{target}` placeholder).
+- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above); with no pattern pinned, the node takes the shallowest file named `magick` in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead.
 - **macOS links nothing outside the system.** `bin/magick` in the macOS archive loads `/usr/lib/libc++.1.dylib`, `libresolv.9.dylib`, `libiconv.2.dylib` and `libSystem.B.dylib` alone (its Mach-O load commands, read 2026-12-27). 7.1.2-37 also loaded `/opt/homebrew/opt/libomp/lib/libomp.dylib`, so on a Mac without Homebrew's `libomp` every run ended at once (`dyld: Library not loaded`). From 7.1.2-39 OpenMP is linked in. Read the load commands again on every version bump: a path under `/opt/homebrew` or `/usr/local` is a broken pin.
 
 ## Runtime

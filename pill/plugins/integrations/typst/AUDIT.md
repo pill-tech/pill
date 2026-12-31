@@ -32,7 +32,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
   - `linux_x86_64`: `typst-x86_64-unknown-linux-musl/typst`
   - `linux_arm64`: `typst-aarch64-unknown-linux-musl/typst`
   - `windows_x86_64`: `typst-x86_64-pc-windows-msvc/typst.exe`
-- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above) and the manifest contract takes one `asset_pattern` for all platforms, so a single pattern would be wrong on some. Follow-up: a per-platform `asset_pattern` (or a `{target}` placeholder).
+- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above); with no pattern pinned, the node takes the shallowest file named `typst` (`typst.exe` on Windows) in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead.
 
 ## Runtime
 

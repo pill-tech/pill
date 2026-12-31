@@ -31,7 +31,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
   - `linux_x86_64`: `quarto-1.11.10/bin/quarto`
   - `linux_arm64`: `quarto-1.11.10/bin/quarto`
   - `windows_x86_64`: `bin/quarto.exe`
-- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above) and the manifest format takes one `asset_pattern` for all platforms, so a single pattern would be wrong on some. A per-platform `asset_pattern` (or a `{target}` placeholder) is a planned follow-up.
+- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above); with no pattern pinned, the node takes the shallowest file named `quarto` (`quarto.exe` on Windows) in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead.
 
 ## Advisories
 

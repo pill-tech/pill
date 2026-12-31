@@ -32,7 +32,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
   - `linux_x86_64`: `pandoc-3.15/bin/pandoc`
   - `linux_arm64`: `pandoc-3.15/bin/pandoc`
   - `windows_x86_64`: `pandoc-3.15/pandoc.exe`
-- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above) and the install contract takes one `asset_pattern` for all platforms, so a single pattern would be wrong on some. Follow-up: a per-platform `asset_pattern` (or a `{target}` placeholder).
+- **`asset_pattern`:** left out. The program sits at a different path on each platform (see above); with no pattern pinned, the node takes the shallowest file named `pandoc` (`pandoc.exe` on Windows) in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead.
 
 ## Runtime
 
