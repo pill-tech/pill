@@ -5594,7 +5594,7 @@ async fn answer_gc<H: Host + Send + Sync + 'static>(stream: tokio::net::UnixStre
     use std::sync::atomic::Ordering;
     let request = serde_json::from_str::<GcRequest>(line.trim());
     let first = request.is_ok() && busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok();
-    let _release = first.then(|| Release(busy.clone()));
+    let release = first.then(|| Release(busy.clone()));
     let reply = match request {
         Ok(_) if !first => serde_json::json!({ "error": "a sweep `pill-node gc` asked for is already running: try again once it is done" }),
         Ok(GcRequest { dry_run }) => match tokio::task::spawn_blocking(move || gc(&*host, &config, SystemTime::now(), dry_run)).await {
@@ -5606,6 +5606,8 @@ async fn answer_gc<H: Host + Send + Sync + 'static>(stream: tokio::net::UnixStre
         },
         Err(err) => serde_json::json!({ "error": format!("not a request `pill-node gc` makes ({{\"dry_run\": bool}}): {err}") }),
     };
+    // Before the answer goes: whoever reads it may ask again at once.
+    drop(release);
 
     let mut text = serde_json::to_string(&reply)?;
     text.push('\n');

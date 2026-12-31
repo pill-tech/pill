@@ -1231,7 +1231,7 @@ echo "{\"success\":true,\"data\":{\"messages\":$list,\"page\":{\"has_more\":$mor
 
     /// A stream that prints two events (one twice), a line that is not
     /// JSON, then a child that sleeps on in its group.
-    const STREAM: &str = "#!/bin/sh\necho \"$*\" >> \"$EX_STATE/args\"\necho '{\"id\": 1, \"at\": \"s1\"}'\necho 'not json'\necho \"{\\\"id\\\": 2, \\\"at\\\": \\\"s2\\\", \\\"token\\\": \\\"$EX_TOKEN\\\"}\"\necho '{\"id\": 1, \"at\": \"s1\"}'\nsleep 30 &\necho $! > \"$EX_STATE/child\"\nwait\n";
+    const STREAM: &str = "#!/bin/sh\necho \"$*\" >> \"$EX_STATE/args\"\necho '{\"id\": 1, \"at\": \"s1\"}'\necho 'not json'\necho \"{\\\"id\\\": 2, \\\"at\\\": \\\"s2\\\", \\\"token\\\": \\\"$EX_TOKEN\\\"}\"\necho '{\"id\": 1, \"at\": \"s1\"}'\nsleep 30 &\necho $! > \"$EX_STATE/child.new\" && mv \"$EX_STATE/child.new\" \"$EX_STATE/child\"\nwait\n";
 
     #[tokio::test]
     async fn a_stream_passes_each_event_on_once_scrubbed_and_its_whole_group_ends_when_stopped() {
@@ -1276,6 +1276,9 @@ echo "{\"success\":true,\"data\":{\"messages\":$list,\"page\":{\"has_more\":$mor
         let child: i32 = frames
             .wait("the child's pid", |_| std::fs::read_to_string(state.join("child")).ok().and_then(|t| t.trim().parse().ok()))
             .await;
+        // The child may say its pid before the supervisor has kept the stream's:
+        // it is kept once the stream is said to run.
+        frames.wait("it runs", |f| f.reports().iter().any(|r| matches!(r, RoutineWatchReport::Running { .. })).then_some(())).await;
         let pid = sup.watcher_pid(&routine).await.expect("it runs");
         let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
         let wiped = runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }).await;
