@@ -1048,14 +1048,19 @@ async fn an_agents_words_never_go_under_the_id_of_a_held_send() {
     stage(&core, "up-2").await;
     send(&core, "m2", "up-2").await;
     let row = core.doc_host.queue_message(CHAT, "a queued one", Vec::new()).unwrap();
+    // (A row is someone's own though it starts as an agent's messages do.)
+    let headed = zeron_proto::agent_messages::agent_message("Asker (asker)", "asker", "pasted");
+    let pasted = core.doc_host.queue_message(CHAT, &headed, Vec::new()).unwrap();
     agents("m3", "mine").unwrap();
-    assert_eq!(held(&core).len(), 4, "the premise");
+    assert_eq!(held(&core).len(), 5, "the premise");
     for id in ["m2", row.as_str(), "m3"] {
         refused(id);
     }
     // Nor in the very words of someone else's.
-    let why = agents(&row, "a queued one").expect_err("the row's").to_string();
-    assert!(why.contains("already has another message"), "{why}");
+    for (id, words) in [(&row, "a queued one"), (&pasted, headed.as_str())] {
+        let why = agents(id, words).expect_err(words).to_string();
+        assert!(why.contains("already has another message"), "{words}: {why}");
+    }
     // Its own, again, is the one shown.
     agents("m3", "mine").unwrap();
     assert!(commands(&core).is_empty());

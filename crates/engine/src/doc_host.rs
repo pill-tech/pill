@@ -12394,6 +12394,26 @@ mod sent_message_tests {
         rig.close().await;
     }
 
+    /// An agent's own, sent again with its files and held for the turn's end,
+    /// is the one shown already, and stays so when a Stop cancels it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_own_held_again_with_files_is_shown_once_by_a_stop() {
+        let rig = Rig::new();
+        rig.handle.queue_paused.store(true, Ordering::Release);
+        let shown = SessionMessageEntry { by_agent: true, ..rig.handle.user_entry("m-1", "look", now_ms()) };
+        rig.handle.doc.push_message(&shown).unwrap();
+        let SessionCommandPayload::Run { request, .. } = Rig::run("c-1", "m-1", "look").payload else {
+            unreachable!()
+        };
+        lock(&rig.handle.held_sends).insert("m-1".into(), request);
+        let again = QueuedMessage { by_agent: true, ..Rig::row("m-1", "look", &["/tmp/a.png"]) };
+        rig.handle.doc.push_queued(&again).unwrap();
+        rig.host().cancel_held_sends(&rig.handle);
+        assert!(rig.handle.doc.read_queue().unwrap().is_empty() && lock(&rig.handle.held_sends).is_empty());
+        assert_eq!(rig.users(), ["m-1"]);
+        rig.close().await;
+    }
+
     /// A Stop knows a message by the id it was sent under: it cancels one
     /// that goes under a new id all the same, marked before it does or after,
     /// or in the queue, and leaves no mark. And one sent before a Stop is no
