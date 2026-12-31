@@ -4,6 +4,12 @@
 import "../i18n/catalogs/en/deliverables";
 import { t } from "../i18n/t";
 
+/** Words closed as a sentence, with the language's own stop where they end in none: another sentence may follow them. */
+export const closed = (words: string): string => {
+  const w = words.trim();
+  return !w || /[.!?。！？]$/.test(w) ? w : `${w}${t("deliverables.list.stop")}`;
+};
+
 /** Sentences one after another, with the space between them each language takes. */
 export const sentences = (...said: readonly string[]): string => said.filter(Boolean).reduce((a, b) => (a ? t("deliverables.list.then", { a, b }) : b), "");
 

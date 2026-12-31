@@ -2067,6 +2067,7 @@ describe("a failed save is let go only by a change that stands (itm_01MAVEKNYF)"
       props: { deliverable: { name: "a.xlsx", media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" } },
       SESSION_WORDS: R.SESSION_WORDS,
       keptWords: AC.keptWords,
+      closed: AR.closed,
       sentences: AR.sentences,
       OfficeSaveFlow: class extends F.OfficeSaveFlow {
         constructor(host) {
@@ -2169,6 +2170,36 @@ describe("a failed save is let go only by a change that stands (itm_01MAVEKNYF)"
     await wait(60);
     assert.deepEqual(v.sink.tries, [JSON.stringify(["A1"]), JSON.stringify(["A1"])]);
     assert.equal(v.session.dirty, false);
+  });
+
+  test("a notice that ends in no stop is closed before the failure's words follow it, in each language", async () => {
+    const [Current, T, Contract, Around, Simplified, Traditional] = await loadMany(["i18n/current", "i18n/t", "deliverables/adapterContract", "deliverables/around", "i18n/catalogs/zh-CN/index", "i18n/catalogs/zh-TW/index"], {
+      "./catalogs": "const wordsOf = (locale, namespace) => globalThis.__officeWords[locale]?.[namespace];",
+    });
+    globalThis.__officeWords = { "zh-CN": Simplified.words, "zh-TW": Traditional.words };
+    let locale = "en";
+    Current.localeReadBy(() => locale);
+    /** What the view's own `say` shows for a word of the catalog, with a save failed or not. */
+    const shown = (key, saveFailed = true) => {
+      const env = { saveFailed, failMessage: Contract.keptWords(T.t("deliverables.session.saveFailed")), ...Around, setNotice: (words) => (env.shown = words) };
+      closureOf("OfficeView.tsx", "const say = (text: string)", "/** A Word file's tracked changes", env, ["say"]).say(T.t(key));
+      return env.shown;
+    };
+    const each = (key, saveFailed) => ["en", "zh-CN", "zh-TW"].map((l) => ((locale = l), shown(key, saveFailed)));
+    try {
+      assert.deepEqual(each("deliverables.sheet.sortFiltered"), [
+        "Clear filters to sort. Couldn't save. Your edits are kept here.",
+        "清除筛选后才能排序。未保存。你的编辑会保留在这里。",
+        "清除篩選後才能排序。未儲存。你的編輯會保留在這裡。",
+      ]);
+      assert.equal(each("deliverables.picture.wrongType")[0], "Pick a PNG, JPEG or GIF. Couldn't save. Your edits are kept here.");
+      // One that ends in its own stop takes no second.
+      for (const words of each("deliverables.session.notKept")) assert.doesNotMatch(words, /[.。]\s*[.。]/);
+      // With no failed save the notice is said as it is written.
+      assert.deepEqual(each("deliverables.sheet.sortFiltered", false), ["Clear filters to sort", "清除筛选后才能排序", "清除篩選後才能排序"]);
+    } finally {
+      delete globalThis.__officeWords;
+    }
   });
 });
 

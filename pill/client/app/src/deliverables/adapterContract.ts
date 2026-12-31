@@ -5,6 +5,7 @@
 // Changing a name or a field here is a contract change: both waves and DL-2C move together.
 
 import type { Component } from "solid-js";
+import { closed } from "./around";
 import type { CompareChange } from "./notes/notesModel";
 import type { DeliverableNoteId, DeliverableNoteRecord, DeliverableRecord, DeliverableRevisionRecord, DeliverableSelector, SelectorKind } from "./types";
 import "../i18n/catalogs/en/deliverables";
@@ -44,7 +45,7 @@ export function keptWords(message: string): string {
   const m = message.trim();
   if (!m) return editsKept();
   if (m.includes(editsKept())) return m;
-  return t("deliverables.list.then", { a: /[.!?。！？]$/.test(m) ? m : `${m}${t("deliverables.list.stop")}`, b: editsKept() });
+  return t("deliverables.list.then", { a: closed(m), b: editsKept() });
 }
 
 export type DeliverableAdapterKind = "office" | "pdf" | "image" | "audio" | "video" | "model3d" | "data" | "code" | "markdown" | "diff" | "html" | "archive";

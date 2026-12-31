@@ -13,7 +13,7 @@ import { Portal } from "@solidjs/web";
 import { Ic } from "../../ui";
 import type { DeliverableAdapterProps } from "../adapterContract";
 import { keptWords } from "../adapterContract";
-import { sentences } from "../around";
+import { closed, sentences } from "../around";
 import { ChromeTools, IconTool, ToolGroup, ToolSep } from "../ChromeTools";
 import { hasFeature } from "../../features";
 import { confirmDiscard, useDeliverableHost } from "../hostContext";
@@ -182,8 +182,11 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   const canEdit = () => mayEdit() && !conflict() && !held();
   const dirty = () => state()?.dirty ?? false;
 
-  /** Said in the notice line. While a failed save stands its words stay after it (an edit refused): Retry there is the save's. */
-  const say = (text: string) => setNotice(saveFailed && failMessage && text !== failMessage ? sentences(text, failMessage) : text);
+  /**
+   * Said in the notice line. While a failed save stands its words stay after it (an edit refused): Retry there is the
+   * save's. Many notices end in no stop (`Clear filters to sort`), so each is closed before the failure's words follow.
+   */
+  const say = (text: string) => setNotice(saveFailed && failMessage && text !== failMessage ? sentences(closed(text), failMessage) : text);
 
   /** A Word file's tracked changes and comments are reviewed here: the hub offers it, and the file is one. */
   const redline = createMemo(() => hasFeature("docx_track_changes_ui") && inspection()?.kind === "docx");
