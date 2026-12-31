@@ -87,7 +87,7 @@ use serde_json::{json, Map, Value};
 
 use crate::files::works_in_line;
 use crate::record::Record;
-use crate::tool_args::clipped_escaped;
+use crate::tool_args::{clipped_escaped, clipped_plain};
 use crate::way_in::WayIn;
 
 // ------------------------------------------------------------------ names
@@ -5504,7 +5504,7 @@ fn replay_from<'a>(source: &'a dyn DeliverableByteSource, heavy: &'a Arc<tokio::
                 let id = revision.id.clone();
                 let made = heavy_on(heavy, move || pill_office::apply_patches_with_limits(&base, &patches, &PackageLimits::default()))
                     .await?
-                    .map_err(|err| ToolError::new("bytes_unavailable", format!("revision {id}'s inline patch no longer applies: {err}")))?
+                    .map_err(|err| ToolError::new("bytes_unavailable", format!("revision {id}'s inline patch no longer applies: {}", clipped_plain(&err.to_string()))))?
                     .bytes;
                 if made.len() as u64 > BYTES_MOST {
                     return Err(ToolError::new("too_large", format!("revision {}'s bytes are over {BYTES_MOST} bytes", revision.id)));
