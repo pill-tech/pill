@@ -13,6 +13,10 @@
 //! the workspace's routines, and an ask about a sealed helper's item set
 //! off every routine.
 //!
+//! An item alone goes on past the thread that owes it: what is written of it
+//! once that thread is gone is its project's (`routine::whose_item`,
+//! `itm_01MB3FXH83VQ5R3E4H5HPZWS03`).
+//!
 //! An ordinary open project's thread, a sealed project's thread and a
 //! sealed helper outside projects still set off exactly the routines they
 //! did; work across two open projects is the workspace's alone.
@@ -675,6 +679,93 @@ fn a_removed_threads_rows_set_off_no_routine() {
     }
     for (what, event, seq) in members {
         misses.check(&mut w, &p, what, event, seq, NOBODY);
+    }
+    misses.none();
+}
+
+/// What is written of an item once the thread that owes it is gone is its
+/// project's alone, as `Viewer::sees_item` reads the item: it sets off the
+/// routines any of that project's work does, wherever the owner was as it
+/// went. What was written while the owner was there, or as it went, never
+/// does. An ask about the item, a note on it and a pull request tied to it
+/// are no item's events: each reads the owner it names as gone, and sets off
+/// no routine whenever it was written.
+#[test]
+fn an_item_whose_owner_is_gone_sets_off_its_projects_routines_from_then_on() {
+    for sealed_owner in [false, true] {
+        let what = if sealed_owner { "an owner removed behind a wall" } else { "an open owner removed" };
+        let mut w = World::new();
+        let p = projects(&mut w);
+        let member = w.member();
+        git_account(&mut w);
+        let owner = w.discussion(&p.launch, "The announcement");
+        let (item, filed) = file(&mut w, owed_by(&owner, "Proof the announcement"));
+        seal(&mut w, &p);
+        if sealed_owner {
+            w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: owner.clone(), project: Some(p.client_a.clone()) }));
+        }
+        let wake_on = wake(&w, &item);
+        let (_, woken): (WakeId, u64) = act(&mut w, member.clone(), wake_on, EventKind::WakeSet);
+        w.ok(member.clone(), Command::ThreadRemove(OnThread { thread: owner.clone() }.into()));
+        let row = w.item(&item);
+        assert_eq!((row.project.as_ref(), row.thread.as_ref()), (Some(&p.launch), Some(&owner)), "{what}: the premise: its project's, still naming it");
+
+        w.pass(60_000);
+        let wake_on = wake(&w, &item);
+        let (_, woken_after): (WakeId, u64) = act(&mut w, member.clone(), wake_on, EventKind::WakeSet);
+        let (_, asked): (AskId, u64) = act(&mut w, member.clone(), ask(None, Some(&item), "May the announcement go?"), EventKind::AskRaised);
+        let (_, tied): (PrLinkId, u64) = act(&mut w, member.clone(), pr(600, Some(&item), None), EventKind::PrLinked);
+        let closed = seq_of(&w.close(&item, "Done."), EventKind::ItemClosed);
+        let mut misses = Misses::default();
+        for (row, event, seq, sees) in [
+            ("filed while it was there", "item.filed", filed, NOBODY),
+            ("a wake set while it was there", "wake.set", woken, NOBODY),
+            ("a wake set once it was gone", "wake.set", woken_after, &["workspace", "launch"][..]),
+            ("closed once it was gone", "item.closed", closed, &["workspace", "launch"][..]),
+            ("an ask raised about it once it was gone", "ask.raised", asked, NOBODY),
+            ("a pull request tied to it once it was gone", "pr.linked", tied, NOBODY),
+        ] {
+            misses.check(&mut w, &p, &format!("{what}: {row}"), event, seq, sees);
+        }
+        misses.none();
+    }
+}
+
+/// An open owner's item goes on naming it into a sealed project: from there it
+/// sets off that project's routines alone, never those of where it was.
+#[test]
+fn an_item_of_a_removed_owner_moved_behind_a_wall_sets_off_the_routines_there_alone() {
+    let mut w = World::new();
+    let p = projects(&mut w);
+    let owner = w.thread(Some(&p.launch), "The announcement");
+    let (item, _) = file(&mut w, owed_by(&owner, "Proof the announcement"));
+    seal(&mut w, &p);
+    w.ok(w.member(), Command::ThreadRemove(OnThread { thread: owner.clone() }.into()));
+    w.ok(w.member(), Command::ItemMove(ItemMove { item: item.clone(), outcome: None, project: Some(p.client_a.clone()), rank: None }));
+    assert_eq!(w.item(&item).thread.as_ref(), Some(&owner), "the premise: kept");
+    let closed = seq_of(&w.close(&item, "Done."), EventKind::ItemClosed);
+    let mut misses = Misses::default();
+    misses.check(&mut w, &p, "closed behind the wall", "item.closed", closed, &["client_a"]);
+    misses.none();
+}
+
+/// What is written of an item as its owner goes, in that same change, is
+/// written of the owner's work still: a claim let go of with it sets off no
+/// routine.
+#[test]
+fn what_an_owners_removal_writes_of_its_item_sets_off_no_routine() {
+    let mut w = World::new();
+    let p = projects(&mut w);
+    let owner = w.thread(Some(&p.launch), "The announcement");
+    let (item, _) = file(&mut w, owed_by(&owner, "Proof the announcement"));
+    w.claim(&owner, &item, 60 * 60_000).unwrap();
+    seal(&mut w, &p);
+    let went = w.ok(w.member(), Command::ThreadRemove(OnThread { thread: owner.clone() }.into()));
+    let written: Vec<(String, u64)> = went.events.iter().filter(|e| e.row.kind == RowKind::Item && e.row.id == item.as_str()).map(|e| (e.kind.as_str().to_owned(), e.seq)).collect();
+    assert!(!written.is_empty(), "the premise: its claim is let go of: {:?}", went.events);
+    let mut misses = Misses::default();
+    for (event, seq) in written {
+        misses.check(&mut w, &p, "as its owner went", &event, seq, NOBODY);
     }
     misses.none();
 }
