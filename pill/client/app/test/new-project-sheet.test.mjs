@@ -6,16 +6,17 @@
 //      `project.create` with its Project setup discussion's id (`setup_thread`), and Create lands in that discussion:
 //      listed under Discussions, opened by the hub's "Project setup started" row, never "Reply or pin".
 //   2. Each role's model and limit reach the hub after the sheet has closed and the member has moved on
-//      (itm_01M9VSCT0PYTG3KTRR6NGMK1Y0), and while `project.create` is held 2s "Creating" holds, nothing typed or
-//      stepped snaps back, and the landing waits for the hub's yes.
+//      (itm_01M9VSCT0PYTG3KTRR6NGMK1Y0), and while `project.create` is held, until the test releases it, "Creating"
+//      holds, nothing typed or stepped snaps back, and the landing waits for the hub's yes.
 //   3. A refusal keeps the sheet and what was typed; Create is live and has the focus; pressing it again makes it. One
 //      in a developer's words still shows, as "Not created." alone.
 //   4. The kept address `#/settings/projects/add` opens the sheet over Settings and leaves no entry that reopens it.
 //   5. The stepper: No limit is its floor, + from it gives 1, a number typed over 999 is 999 and + is off there.
 //   6. Set up with an agent: Home's unsent brief, carrying the typed name; nothing made.
 //   7. The old page and popup are gone from the bundle.
+//   8. Closed while it creates and opened again, the sheet is a new one, before and after the left draft's refusal.
 //   9. Escape closes the top layer alone: the icon picker (a popover on the desktop, a sheet on the phone), then the
-//      sheet.
+//      sheet. On a window too short for them, the picker stays open as the view scrolls.
 //  10. What the project covers is never asked here (its Hive asks it in Project setup): no field, nothing sent.
 
 import { after, before, test } from "node:test";
@@ -362,26 +363,41 @@ test("8: closed while it creates and opened again, the sheet is a new one: never
   await openSheet();
   await app.run(typeIn(NAME, "Left while creating"));
   const from = proxy.commands.length;
-  proxy.hold("project.create", { delayMs: 2000, refuse: { reason: "The hub is busy" } });
-  await app.run(`${CREATE}.click()`);
-  await sentSince("project.create", from);
-  await app.until(`${CREATE}?.getAttribute('aria-busy') === 'true'`, 5_000);
-  await closeSheet();
-  await app.run(`document.querySelector('.rail button.npr').click()`);
-  await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role').length === 2`, 15_000);
-  // Through the left draft's refusal (it lands 2s after the press) and a beat after.
-  const samples = [];
-  const end = Date.now() + 2600;
-  while (Date.now() < end) {
-    samples.push(await app.run(`(() => ({ open: !!${SHEET}, say: ${CREATE}?.textContent.trim(), busy: ${CREATE}?.getAttribute('aria-busy'), name: ${NAME}?.value, off: ${NAME}?.disabled, step: ${STEP("Hive")}?.disabled, agent: ${SHEET}?.querySelector('.np-agent')?.disabled, alert: !!${SHEET}?.querySelector('[role=alert]') }))()`));
-    await sleep(80);
+  // Refused only once the sheet has been opened again and read, however long that takes here.
+  proxy.hold("project.create", { refuse: { reason: "The hub is busy" } });
+  try {
+    await app.run(`${CREATE}.click()`);
+    const cmd = await sentSince("project.create", from);
+    await app.until(`${CREATE}?.getAttribute('aria-busy') === 'true'`, 15_000);
+    await closeSheet();
+    await app.run(`document.querySelector('.rail button.npr').click()`);
+    await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role').length === 2`, 15_000);
+    /** The sheet read every 80ms for `ms`, five times at least: each time a new one, with nothing of the left draft's. */
+    const isNew = async (when, ms) => {
+      const samples = [];
+      const end = Date.now() + ms;
+      while (Date.now() < end || samples.length < 5) {
+        samples.push(await app.run(`(() => ({ open: !!${SHEET}, say: ${CREATE}?.textContent.trim(), busy: ${CREATE}?.getAttribute('aria-busy'), name: ${NAME}?.value, off: ${NAME}?.disabled, step: ${STEP("Hive")}?.disabled, agent: ${SHEET}?.querySelector('.np-agent')?.disabled, alert: !!${SHEET}?.querySelector('[role=alert]') }))()`));
+        await sleep(80);
+      }
+      for (const x of samples) assert.deepEqual(x, { open: true, say: "Create", busy: null, name: "", off: false, step: false, agent: false, alert: false }, `${when}: ${J(samples)}`);
+    };
+    await isNew("while the left draft is still creating", 600);
+    assert.ok((await app.run(`__pill.the().status.waiting`)) > 0, "the left draft's Create has no answer yet");
+    assert.equal(proxy.release("project.create"), 1, "it was held until now");
+    assert.ok(cmd.refusedAt, "the left draft was refused, with the new sheet up");
+    // The page has the refusal once no command of its waits for an answer.
+    await app.until(`__pill.the().status.waiting === 0`, 15_000);
+    await isNew("after the left draft's refusal", 1000);
+    await closeSheet();
+  } finally {
+    proxy.release("project.create");
   }
-  assert.ok(proxy.commands.slice(from).some((c) => c.name === "project.create" && c.refusedAt), "the left draft was refused meanwhile");
-  for (const x of samples) assert.deepEqual(x, { open: true, say: "Create", busy: null, name: "", off: false, step: false, agent: false, alert: false }, J(samples));
-  await closeSheet();
 });
 
 test("9: Escape closes the top layer alone: the icon picker (a popover on the desktop, a sheet on the phone), then the sheet", async () => {
+  // Never held up by a sheet an earlier test left open.
+  if (await app.run(`!!${SHEET}`)) await closeSheet();
   const PICKER = `document.querySelector('.np-ik .ikc')`;
   /**
    * How the picker is presented, who places it, and what of it layout-lint's scroll walk would scroll: `walked` from the
@@ -405,11 +421,41 @@ test("9: Escape closes the top layer alone: the icon picker (a popover on the de
   /** Up: its layer has the focus and, as a sheet, the library has taken its placing (it is in the page before either). */
   const UP = (sheet) => `(() => { const ik = document.querySelector('.np-ik'); return !!ik && ik.contains(document.activeElement)${sheet ? " && ik.hasAttribute('data-driver')" : ""}; })()`;
   const esc = () => press("Escape", "Escape", 27);
-  const pickThenEscape = async (where, sheet) => {
+  /**
+   * layout-lint's scroll walk (`acrossScroll`) without its reads: each scroller it marks taken to its top, down by its
+   * steps to its end, then put back. What each is, and how far down it got, also where it left the page on the way.
+   */
+  const walkScroll = async () => {
+    const scrollers = await app.run(SCROLLERS_EXPR);
+    const to = (i, top) => app.run(`(() => { const e = document.querySelector('[data-lint-scroll="${i}"]'); if (!e) return null; e.scrollTo({ top: ${top}, behavior: 'instant' }); return { what: e === document.scrollingElement ? 'document' : e.className || e.tagName, top: Math.round(e.scrollTop) }; })()`);
+    const walked = [];
+    for (const { i, max, step: by, top: was } of scrollers) {
+      let got = await to(i, 0);
+      let gone = !got;
+      for (let at = by, n = 0; !gone && n < 24; at += by, n++) {
+        const now = await to(i, Math.min(at, max));
+        if (now) got = now;
+        else gone = true;
+        await sleep(60);
+        if (at >= max) break;
+      }
+      walked.push({ what: "", top: 0, ...got, max, ...(gone ? { gone } : {}) });
+      await to(i, 0);
+      await sleep(60);
+      await to(i, was);
+    }
+    await app.run(`document.querySelectorAll('[data-lint-scroll]').forEach((e) => e.removeAttribute('data-lint-scroll'))`);
+    return walked;
+  };
+  const openPicker = async (sheet) => {
     await app.run(`${SHEET}.querySelector('.np-tile').click()`);
     await app.until(`document.querySelectorAll('.np-ik .ikc').length > 2`, 15_000);
     // Not up in time is said by what is read next, with all of it.
     await app.until(UP(sheet), 15_000).catch(() => {});
+  };
+  /** `scrolls`: on a window too short for the view, the classes of what the walk must scroll with the picker up. */
+  const pickThenEscape = async (where, sheet, scrolls = []) => {
+    await openPicker(sheet);
     const shown = await app.run(SHOWN);
     assert.equal(shown?.focus, true, `${where}: the picker has the focus (${J(shown)})`);
     if (sheet) {
@@ -423,7 +469,14 @@ test("9: Escape closes the top layer alone: the icon picker (a popover on the de
       assert.ok(shown && shown.presentation !== "sheet", `${where}: the picker is a popover, not a sheet (${J(shown)})`);
       assert.notEqual(shown.driver, "scroll-snap", `${where}: no scroll-snap sheet driver (${J(shown)})`);
     }
-    assert.equal(await app.run(`!!${PICKER}`), true, `${where}: the picker stays open under the scroll walk`);
+    if (scrolls.length) {
+      const walked = await walkScroll();
+      step(`${where}: walked ${J(walked)}`);
+      // A close the scroll caused may come a beat after it.
+      await sleep(600);
+      assert.equal(await app.run(`!!${PICKER} && ${UP(sheet)}`), true, `${where}: the picker stays open, with the focus, through the scroll walk (${J(walked)})`);
+      for (const c of scrolls) assert.ok(walked.some((w) => w.what.split(" ").includes(c) && w.top > 0), `${where}: the walk scrolled .${c} (${J(walked)})`);
+    }
     await esc();
     await app.until(`!${PICKER}`, 15_000);
     await sleep(300);
@@ -437,6 +490,18 @@ test("9: Escape closes the top layer alone: the icon picker (a popover on the de
   await openSheet();
   await pickThenEscape("1440", false);
 
+  step("the desktop, on a short window: the sheet's body and the popover both scroll");
+  await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 320, deviceScaleFactor: 0, mobile: false });
+  try {
+    await app.until(`innerHeight === 320`, 15_000);
+    await sleep(300);
+    await openSheet();
+    await pickThenEscape("1440x320", false, ["u-sheet-b", "np-ik"]);
+  } finally {
+    await app.send("Emulation.clearDeviceMetricsOverride");
+    await sleep(300);
+  }
+
   step("the phone: the picker is a sheet over the sheet");
   await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -449,6 +514,15 @@ test("9: Escape closes the top layer alone: the icon picker (a popover on the de
     await sleep(500);
     await app.run(typeIn(NAME, "Spring catalogue"));
     await pickThenEscape("390", true);
+
+    step("the phone, on a short window: the sheet's body scrolls under the picker's sheet");
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 480, deviceScaleFactor: 0, mobile: true });
+    await app.until(`innerHeight === 480`, 15_000);
+    await sleep(300);
+    await app.run(`window.__pillNewProject.open()`);
+    await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role').length === 2`, 15_000);
+    await sleep(500);
+    await pickThenEscape("390x480", true, ["u-sheet-b"]);
   } finally {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await app.send("Emulation.clearDeviceMetricsOverride");
