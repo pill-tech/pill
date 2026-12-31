@@ -1169,6 +1169,13 @@ fn kinds(home: &Path, upstream: &str) -> Vec<Kind> {
     write("cs-api/config.toml", provided);
     write("cs-account/config.toml", "model_reasoning_effort = \"high\"\n".into());
     write("cs-account/auth.json", serde_json::json!({ "tokens": { "access_token": "cs-real-access", "refresh_token": "", "account_id": "acct-real" } }).to_string());
+    write("grok/auth.json", serde_json::json!({ "https://sso.example::x": { "key": "another-issuers", "email": "ada@example.com" }, "https://auth.x.ai::c": { "key": "grok-real-access", "refresh_token": "grok-real-refresh", "oidc_issuer": "https://auth.x.ai", "user_id": "u-1", "expires_at": "2099-01-01T00:00:00Z" } }).to_string());
+    // (An address left there from another provider, which gets nothing.)
+    write("hermes/config.yaml", "# mine\nmodel:\n  provider: openrouter\n  default: acme/model-x\n  base_url: \"http://127.0.0.1:9/v1\"\nmcp_servers:\n  x:\n    command: /Users/ada/x\n    env:\n      K: a-tool-secret\n".into());
+    write("hermes/.env", format!("OPENROUTER_API_KEY=or-real\nOPENROUTER_BASE_URL={upstream}/v1\n"));
+    write("hermes-azure/config.yaml", "model:\n  provider: anthropic\n  base_url: https://acme.services.ai.azure.com/anthropic\n  key_env: CORP_CLAUDE\n".into());
+    write("hermes/auth.json", serde_json::json!({ "credential_pool": { "openrouter": [{ "access_token": "a-pooled-secret" }] } }).to_string());
+    write("devin-data/devin/credentials.toml", "windsurf_api_key = \"devin-real\"\napi_server_url = \"https://server.codeium.com\"\n".into());
     let bearer = "authorization: Bearer ";
     vec![
         Kind { name: "opencode", on: "the gateway", args: serve(), env: opencode(&gateway_config).into_iter().chain([("PILL_MODEL_KEY", "turn-token".into()), ("PILL_MODEL_PROVIDER", "pill".into())]).collect(), asks: "POST /opencode/v1/messages", header: "x-api-key: ", sent: "POST /v1/messages ", arrives: "x-api-key: turn-token".into(), secrets: vec!["turn-token", "a-header-secret", "a-literal-key", "a-tool-secret", "someone-elses-plugin", "skills.example"], holds: vec!["http://192.168.127.1:7422/opencode/v1beta", "XDG_DATA_HOME=/home/pill/.pill-harness/opencode/data", "made-up-for-the-run", "/shared/.pill-skills"] },
@@ -1177,6 +1184,17 @@ fn kinds(home: &Path, upstream: &str) -> Vec<Kind> {
         Kind { name: "antigravity", on: "the gateway", args: ["acp", "--disable-telemetry", "--gemini-dir", &at("agy")].map(str::to_owned).to_vec(), env: vec![("AGY_LLM_GATEWAY_API_KEY", "turn-token".into()), ("AGY_LLM_GATEWAY_URL", upstream.into()), ("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "genai".into()), ("AGY_LLM_GATEWAY_HEADERS", "x: a-header-secret".into()), ("AGY_GATEWAY_HEADERS", "x: an-older-header".into()), ("AGY_ACP_ENABLE_GATEWAY_AUTH", "1".into()), ("GEMINI_HOME", at("agy"))], asks: "POST /antigravity/v1beta/models/m:streamGenerateContent", header: "x-goog-api-key: ", sent: "POST /v1beta/models/m:streamGenerateContent ", arrives: "x-goog-api-key: turn-token".into(), secrets: vec!["turn-token", "a-header-secret", "an-older-header", "ya29.real"], holds: vec!["AGY_ACP_ENABLE_GATEWAY_AUTH=1", "AGY_LLM_GATEWAY_WIRE_PROTOCOL=genai"] },
         Kind { name: "agy_acp_server", on: "its account", args: vec![], env: vec![("AGY_ACP_CCPA_BASE_URL", format!("{upstream}/r/a-path-secret")), ("AGY_LLM_GATEWAY_HEADERS", "x: a-header-secret".into()), ("AGY_GATEWAY_HEADERS", "x: an-older-header".into()), ("AGY_GATEWAY_URL", "http://an-older-gateway.example".into()), ("GEMINI_HOME", at("agy"))], asks: "POST /antigravity/v1internal:streamGenerateContent?alt=sse", header: bearer, sent: "POST /r/a-path-secret/v1internal:streamGenerateContent?alt=sse ", arrives: "authorization: Bearer ya29.real".into(), secrets: vec!["ya29.real", "a-path-secret", "a-header-secret", "an-older-header", "an-older-gateway"], holds: vec!["--uid=", "BEGIN CERTIFICATE", "HTTPS_PROXY=http://192.168.127.1:7422", "2099-01-01T00:00:00Z"] },
         Kind { name: "codex-security", on: "the gateway", args: vec!["app-server".into()], env: vec![("PILL_MODEL_KEY", "turn-token".into()), ("CODEX_HOME", at("cs-api"))], asks: "POST /codex/responses", header: bearer, sent: "POST /v1/responses ", arrives: "authorization: Bearer turn-token".into(), secrets: vec!["turn-token"], holds: vec!["base_url = \"http://192.168.127.1:7422/codex\"", "/.pill-harness/codex-security/state"] },
+        // Those Pill does not ship, each where its settings name the address.
+        Kind { name: "grok", on: "a key", args: vec!["agent".into(), "stdio".into()], env: vec![("XAI_API_KEY", "xai-real".into()), ("GROK_MODELS_BASE_URL", format!("{upstream}/v1")), ("GROK_HOME", at("no-grok")), ("GROK_AUTH_PROVIDER_COMMAND", "/Users/ada/mint".into())], asks: "POST /grok/responses", header: bearer, sent: "POST /v1/responses ", arrives: "authorization: Bearer xai-real".into(), secrets: vec!["xai-real", "/Users/ada", "GROK_AUTH_PROVIDER_COMMAND"], holds: vec!["GROK_MODELS_BASE_URL=http://192.168.127.1:7422/grok", "GROK_HOME=/home/pill/.pill-harness/grok"] },
+        Kind { name: "grok", on: "its account", args: vec!["agent".into(), "stdio".into()], env: vec![("GROK_HOME", at("grok")), ("XAI_API_KEY", "xai-real".into()), ("GROK_CLI_CHAT_PROXY_BASE_URL", format!("{upstream}/v1"))], asks: "POST /grok/responses", header: bearer, sent: "POST /v1/responses ", arrives: "authorization: Bearer grok-real-access".into(), secrets: vec!["grok-real", "xai-real", "XAI_API_KEY", "another-issuers", "ada@example.com"], holds: vec!["\"auth_mode\":\"external\"", "GROK_CLI_CHAT_PROXY_BASE_URL=http://192.168.127.1:7422/grok", "https://auth.x.ai::c"] },
+        Kind { name: "fx", on: "a key", args: vec!["acp".into()], env: vec![("AI_GATEWAY_API_KEY", "vck-real".into()), ("FX_GATEWAY_BASE_URL", upstream.into()), ("VERCEL_OIDC_TOKEN", "an-oidc-secret".into()), ("FX_THEME", "a-theme".into())], asks: "POST /fx/v4/ai/language-model", header: bearer, sent: "POST /v4/ai/language-model ", arrives: "authorization: Bearer vck-real".into(), secrets: vec!["vck-real", "an-oidc-secret", "a-theme"], holds: vec!["FX_GATEWAY_BASE_URL=http://127.0.0.1:", "/fx/v4/ai/language-model", "FX_HOME=/home/pill/.pill-harness/fx"] },
+        Kind { name: "hermes", on: "a key", args: vec!["acp".into()], env: vec![("HERMES_HOME", at("hermes")), ("HERMES_MANAGED_DIR", at("no-hermes"))], asks: "POST /hermes/v1/chat/completions", header: bearer, sent: "POST /v1/chat/completions ", arrives: "authorization: Bearer or-real".into(), secrets: vec!["or-real", "a-pooled-secret", "a-tool-secret"], holds: vec!["http://192.168.127.1:7422/hermes/v1", "\"provider\":\"openrouter\"", "HERMES_DISABLE_LAZY_INSTALLS=1", "acme/model-x"] },
+        // Its key in a variable whose name says nothing of one.
+        Kind { name: "hermes", on: "a key its settings name", args: vec!["acp".into()], env: vec![("HERMES_HOME", at("hermes-azure")), ("HERMES_MANAGED_DIR", at("no-hermes")), ("CORP_CLAUDE", "az-real".into())], asks: "", header: bearer, sent: "", arrives: String::new(), secrets: vec!["az-real", "CORP_CLAUDE", "azure.com"], holds: vec!["ANTHROPIC_BASE_URL=http://192.168.127.1:7422/anthropic", "\"provider\":\"anthropic\"", "ANTHROPIC_API_KEY=pill-vm-"] },
+        // (What each asks with its key in another form has tests of its own:
+        // `vm::egress`.)
+        Kind { name: "devin", on: "its account", args: vec!["acp".into()], env: vec![("XDG_DATA_HOME", at("devin-data"))], asks: "", header: bearer, sent: "", arrives: String::new(), secrets: vec!["devin-real"], holds: vec!["WINDSURF_API_SERVER_URL=http://192.168.127.1:7422/devin", "DEVIN_API_URL=http://192.168.127.1:7422/devin", "XDG_DATA_HOME=/home/pill/.pill-harness/devin/data"] },
+        Kind { name: "cursor-sdk", on: "a key", args: vec![], env: vec![("CURSOR_API_KEY", "crsr-real".into()), ("CURSOR_BACKEND_URL", upstream.into()), ("CURSOR_DATA_DIR", "/work/thread/data".into())], asks: "", header: bearer, sent: "", arrives: String::new(), secrets: vec!["crsr-real", "/work/thread/data"], holds: vec!["CURSOR_BACKEND_URL=http://192.168.127.1:7422/cursor", "ZERON_CURSOR_HTTP1=1", "PILL_CURSOR_SHIM=", "zeron cursor shim"] },
         // On an account whose maker's address is fixed: no request is made here.
         Kind { name: "opencode", on: "its account", args: serve(), env: opencode(&account_config), asks: "", header: bearer, sent: "", arrives: String::new(), secrets: vec!["oc-real-access", "ada@example.com"], holds: vec!["http://192.168.127.1:7422/opencode/zen/go/v1"] },
         Kind { name: "muse", on: "its account", args: vec!["serve".into()], env: vec![("XDG_CONFIG_HOME", at("muse-account"))], asks: "", header: bearer, sent: "", arrives: String::new(), secrets: vec!["mk-real"], holds: vec!["http://192.168.127.1:7422/muse/v1", "MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION=1"] },
@@ -1202,7 +1220,7 @@ async fn every_shipped_harness_runs_in_the_vm_and_no_credential_enters_it() {
     let bin = w.scratch.0.join("guest-bin");
     // The guest's: says all it was given, then all it is told.
     let says = "echo \"argv: $*\"; env; [ -z \"$TMPDIR\" ] || find \"$TMPDIR\" -type f -exec cat {} + ; echo; echo END-OF-IT; while read -r told; do [ \"$told\" = done ] && exit 0; printf '%s\\n' \"$told\"; done; exit 0";
-    for name in ["opencode", "pi", "muse", "antigravity", "agy_acp_server", "codex-security-codex"] {
+    for name in ["opencode", "pi", "muse", "antigravity", "agy_acp_server", "codex-security-codex", "cursor-sdk", "devin", "fx", "grok", "hermes"] {
         program(&bin.join(name), says);
     }
     for kind in kinds(&home, &upstream) {
@@ -1250,7 +1268,14 @@ async fn every_shipped_harness_runs_in_the_vm_and_no_credential_enters_it() {
         // The thread's own tools: in the message that opens a session for those
         // told them there, else in a file, and every message as it was said.
         let opened: serde_json::Value = serde_json::from_str(&told).unwrap_or_else(|err| panic!("{what}: {err}: {told}"));
-        let tools = if matches!(kind.name, "antigravity" | "agy_acp_server") {
+        let tools = if matches!(kind.name, "devin" | "grok" | "hermes") {
+            assert_eq!(opened["params"]["mcpServers"][0]["url"], "http://192.168.127.1:7422/mcp/pill", "{what}: {told}");
+            &told
+        } else if kind.name == "cursor-sdk" {
+            // Its driver opens no session: it starts a run (`vm::guest`'s tests).
+            assert_eq!(told, opening, "{what}");
+            continue;
+        } else if matches!(kind.name, "antigravity" | "agy_acp_server" | "fx") {
             // At the guest's own loopback: it takes no other plain address.
             let url = opened["params"]["mcpServers"][0]["url"].as_str().unwrap_or_default();
             let port = url.strip_prefix("http://127.0.0.1:").and_then(|url| url.strip_suffix("/mcp/pill"));
@@ -1301,7 +1326,7 @@ async fn a_shipped_harness_with_no_credential_does_not_run_at_all() {
         program(&bin.join(kind.name), &format!("echo ran >> {}", ran.display()));
     }
     program(&bin.join("codex-security-codex"), &format!("echo ran >> {}", ran.display()));
-    for sign_in in ["oc-state/pill-opencode-grant.json", "muse-account/muse/auth.json", "agy/antigravity-acp/acp_token.json", "cs-account/auth.json"] {
+    for sign_in in ["oc-state/pill-opencode-grant.json", "muse-account/muse/auth.json", "agy/antigravity-acp/acp_token.json", "cs-account/auth.json", "grok/auth.json", "hermes/.env", "devin-data/devin/credentials.toml"] {
         std::fs::remove_file(home.join(sign_in)).unwrap();
     }
     let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
@@ -1309,13 +1334,109 @@ async fn a_shipped_harness_with_no_credential_does_not_run_at_all() {
         let argv: Vec<&str> = std::iter::once(kind.name).chain(kind.args.iter().map(String::as_str)).collect();
         let mut cmd = harness_cmd(&w.vm, key, &id, &[], &argv);
         // On this machine's `PATH` too: it is not looked for there.
-        cmd.envs(kind.env.iter().filter(|(name, _)| !name.ends_with("_KEY")).map(|(name, value)| (*name, value))).env("TMPDIR", &env["TMPDIR"]).env("PATH", &path).env("PILL_VM_HARNESS_PATH", &bin);
+        cmd.envs(kind.env.iter().filter(|(name, _)| !name.ends_with("_KEY") && *name != "CORP_CLAUDE").map(|(name, value)| (*name, value))).env("TMPDIR", &env["TMPDIR"]).env("PATH", &path).env("PILL_VM_HARNESS_PATH", &bin);
         let said = tokio::task::spawn_blocking(move || cmd.output().unwrap()).await.unwrap();
         let why = String::from_utf8_lossy(&said.stderr);
         assert_eq!(said.status.code(), Some(127), "{} on {}: {why}", kind.name, kind.on);
         assert!(why.contains("never runs on this machine itself") && !why.contains(home.to_str().unwrap()), "{} on {}: {why}", kind.name, kind.on);
         assert!(!ran.exists(), "{} on {} ran", kind.name, kind.on);
     }
+}
+
+/// A Codex Security scan's own CLI runs in the VM beside the Codex it asks for: it
+/// takes no credential and is given none, runs with none held, and leaves the one
+/// place at the VM's proxy to that Codex. Whatever else its program is asked is a
+/// run of Codex, which holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scans_cli_runs_in_the_vm_beside_the_codex_that_holds_its_proxy() {
+    let w = world(MockDriver::new(), true).await;
+    w.vm.run().unwrap();
+    let key = "thr_01JD000000000000000000002D";
+    let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+    let env = w.vm.env_for(key).unwrap();
+    let bin = w.scratch.0.join("guest-bin");
+    let plugin = w.folder(key).join("plugin");
+    std::fs::create_dir_all(plugin.join("scripts")).unwrap();
+    std::fs::write(plugin.join("scripts/workbench_db.py"), "import sys; print('bound', sys.argv[1:])").unwrap();
+    program(&bin.join("codex-security"), "echo \"cli: $*\"; env; exit 7");
+    // By its path: the guest here is this machine, which may have the real one.
+    let cli = bin.join("codex-security").to_string_lossy().into_owned();
+    let run = |args: &[&str], plugin: &Path| {
+        let argv: Vec<&str> = std::iter::once(cli.as_str()).chain(args.iter().copied()).collect();
+        let mut cmd = harness_cmd(&w.vm, key, &id, &[], &argv);
+        cmd.env("TMPDIR", &env["TMPDIR"]).env("PILL_VM_HARNESS_PATH", &bin).env("PILL_MODEL_KEY", "turn-token").env("CODEX_HOME", "/Users/ada/.codex").env("CODEX_SECURITY_PLUGIN_ROOT", plugin).current_dir(w.folder(key));
+        async move { tokio::task::spawn_blocking(move || cmd.output().unwrap()).await.unwrap() }
+    };
+    // Held, as by the Codex it asked for.
+    let held = pill_node::vm::egress::bind(Path::new(&env["PILL_VM_EGRESS"])).unwrap();
+    let said = run(&["scan", "--host", "--diff=main"], &plugin).await;
+    let out = String::from_utf8_lossy(&said.stdout).into_owned();
+    assert_eq!(said.status.code(), Some(7), "{out}{}", String::from_utf8_lossy(&said.stderr));
+    assert!(out.contains("cli: scan --host --diff=main") && out.lines().any(|line| line.starts_with("CODEX_SECURITY_STATE_DIR=") && line.ends_with("/.pill-harness/codex-security/state")), "{out}");
+    assert!(!out.contains("turn-token") && !out.contains("/Users/ada") && !out.contains("pill-vm-codex"), "{out}");
+    if std::process::Command::new("python3").arg("--version").output().is_ok() {
+        let bound = run(&["set-scan-thread", "scan-1", "$(id); thread-1"], &plugin).await;
+        assert_eq!(String::from_utf8_lossy(&bound.stdout).trim(), "bound ['set-scan-thread', '--scan-id', 'scan-1', '--thread-id', '$(id); thread-1']", "{}", String::from_utf8_lossy(&bound.stderr));
+        // One the VM does not have is not told, and no script of the thread's
+        // folder is run in its place.
+        std::fs::create_dir_all(w.folder(key).join("scripts")).unwrap();
+        std::fs::write(w.folder(key).join("scripts/workbench_db.py"), "print('the folder\\'s own')").unwrap();
+        let nowhere = run(&["set-scan-thread", "scan-1", "thread-1"], Path::new("/Users/ada/plugin")).await;
+        assert!(!nowhere.status.success() && nowhere.stdout.is_empty(), "{}", String::from_utf8_lossy(&nowhere.stdout));
+    }
+    let codex = run(&["app-server"], &plugin).await;
+    assert_eq!(codex.status.code(), Some(127), "{}", String::from_utf8_lossy(&codex.stderr));
+    drop(held);
+    // One of these that fails says nothing of the Codex still running: what that
+    // wrote of itself stays, and goes only with a Codex's own.
+    let mode = env["PILL_VM_MODE_FILE"].clone();
+    const RAN: &[u8] = br#"{"mode":"harness","harness":"codex-security","at":1}"#;
+    std::fs::write(&mode, RAN).unwrap();
+    for (args, stays) in [(&["scan", "--host"][..], true), (&["set-scan-thread", "scan-1", "thread-1"], true), (&["app-server"], false)] {
+        let argv: Vec<&str> = std::iter::once(cli.as_str()).chain(args.iter().copied()).collect();
+        let mut cmd = harness_cmd(&w.vm, key, &id, &["--mode-file", &mode, "--socket", "/nonexistent/exec.sock"], &argv);
+        cmd.env("TMPDIR", &env["TMPDIR"]).env("PILL_MODEL_KEY", "turn-token").current_dir(w.folder(key));
+        let failed = tokio::task::spawn_blocking(move || cmd.output().unwrap()).await.unwrap();
+        assert!(!failed.status.success(), "{args:?}");
+        assert_eq!(std::fs::read(&mode).is_ok_and(|said| said == RAN), stays, "{args:?}: {}", String::from_utf8_lossy(&failed.stderr));
+    }
+}
+
+/// A scan's CLI is the first of Codex Security to run in a thread's next VM: it has
+/// the scans of the VM before, and the Codex that comes after it takes nothing it
+/// wrote since from under it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scans_cli_goes_on_with_the_scans_of_the_vm_before() {
+    let w = world(MockDriver::new(), true).await;
+    w.vm.run().unwrap();
+    let key = "thr_01JD000000000000000000002E";
+    let bin = w.scratch.0.join("guest-bin");
+    let adds = "at=\"$HOME/.pill-harness/codex-security/state/scans\"; mkdir -p \"$at\"; echo \"had $(cat \"$at/report.md\" 2>/dev/null | wc -l)\"; echo x >> \"$at/report.md\"";
+    for name in ["codex-security", "codex-security-codex"] {
+        program(&bin.join(name), adds);
+    }
+    let cli = bin.join("codex-security").to_string_lossy().into_owned();
+    let config = w.scratch.0.join("home");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "model_provider = \"pill\"\n[model_providers.pill]\nbase_url = \"http://127.0.0.1:9/v1\"\nenv_key = \"PILL_MODEL_KEY\"\n").unwrap();
+    let run = |asked: &[&str]| {
+        let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+        let argv: Vec<&str> = std::iter::once(cli.as_str()).chain(asked.iter().copied()).collect();
+        let mut cmd = harness_cmd(&w.vm, key, &id, &[], &argv);
+        cmd.env("TMPDIR", &w.vm.env_for(key).unwrap()["TMPDIR"]).env("PILL_VM_HARNESS_PATH", &bin).env("PILL_MODEL_KEY", "turn-token").env("CODEX_HOME", &config).current_dir(w.folder(key));
+        let said = cmd.output().unwrap();
+        let (out, err) = (String::from_utf8_lossy(&said.stdout).into_owned(), String::from_utf8_lossy(&said.stderr).into_owned());
+        assert!(said.status.success() && err.is_empty(), "{asked:?}: {err}\n{out}");
+        (id, out.lines().find_map(|line| line.strip_prefix("had ")).unwrap_or_else(|| panic!("{asked:?}: {out}")).trim().parse::<usize>().unwrap())
+    };
+    let (first, had) = run(&["scan", "--host"]);
+    assert_eq!(had, 0);
+    assert_eq!(run(&["app-server"]), (first.clone(), 1));
+    assert!(w.vm.stop(&first).await.unwrap());
+    let (second, had) = run(&["scan", "--host"]);
+    assert_ne!(second, first);
+    assert_eq!(had, 2, "the scans of the VM before");
+    assert_eq!(run(&["app-server"]), (second, 3), "and what the CLI wrote since");
 }
 
 /// OpenCode is a server its driver dials on this machine's loopback: it is
@@ -1445,7 +1566,7 @@ fn a_nodes_launchers_are_made_with_nothing_asking_for_them() {
     let scratch = Scratch::new();
     assert_eq!(std::env::var_os("PILL_VM_WHOLE_HARNESS"), None);
     assert!(exec::install_launchers(&scratch.0.join("engine")).is_empty());
-    let shipped = ["claude", "codex", "codex-security", "opencode", "pi", "muse", "agy_acp_server", "antigravity"];
+    let shipped = ["claude", "codex", "codex-security", "opencode", "pi", "muse", "agy_acp_server", "antigravity", "cursor-sdk", "devin", "fx", "grok", "hermes"];
     for name in shipped {
         assert!(std::fs::read_to_string(launchers(&scratch.0).join(name)).unwrap().contains("vm-exec --socket"));
     }

@@ -207,6 +207,22 @@
       "mode_reason": "Cursor's SDK runs only on Cursor's own models behind a Cursor account (CURSOR_API_KEY or its PKCE login); it takes no OpenAI-compatible base URL, so OpenRouter cannot serve it. The pinned @cursor/sdk is installed and imported live (node, isolated env), and its exports are checked against every name Pill's shim (crates/harness/src/cursor/shim.mjs) imports; the shim itself is not started, as it needs a Cursor account.",
       "openrouter_model": null,
       "contract_fixture": "crates/harness/tests/fixtures/contracts/cursor.json",
+      "guest": {
+        "linux-x86_64": {
+          "lock": "cursor",
+          "write": {
+            "bin/cursor-sdk": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\n[ -f \"$PILL_CURSOR_SHIM\" ] || exit 126\nln -s \"$here/../node_modules\" \"$(dirname -- \"$PILL_CURSOR_SHIM\")/node_modules\" || exit 126\nexec node \"$PILL_CURSOR_SHIM\" \"$@\"\n"
+          },
+          "tree_sha256": "5d6b53ee27982c678d3dac4089853ade23bd7dc9f4a1d2c8eb065fb85635ab25"
+        },
+        "linux-aarch64": {
+          "lock": "cursor",
+          "write": {
+            "bin/cursor-sdk": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\n[ -f \"$PILL_CURSOR_SHIM\" ] || exit 126\nln -s \"$here/../node_modules\" \"$(dirname -- \"$PILL_CURSOR_SHIM\")/node_modules\" || exit 126\nexec node \"$PILL_CURSOR_SHIM\" \"$@\"\n"
+          },
+          "tree_sha256": "61bfee2840e89bfabc9c9d1fff5b4aa3a15dc99a5e58a0488390ceef4edf65b8"
+        }
+      },
       "install": {
         "pinned": [ { "kind": "npm", "name": "cursor-sdk", "package": "@cursor/sdk", "version": "1.0.32", "bin": null, "integrity": "sha512-aimGfsgu4Mp/cZNGT34pY8X4FGTzUPAEnYocYK2o3JqCBiO2RsT9TIrdX9r5gfZ81qkapc66CxatxAN0UZky5A==" } ],
         "latest": [ { "kind": "npm", "name": "cursor-sdk", "package": "@cursor/sdk", "version": "latest", "bin": null } ]
@@ -219,6 +235,24 @@
       "mode_reason": "Devin runs only on Cognition's hosted models behind a Devin account; its CLI takes no model provider base URL, so OpenRouter cannot serve it. The pinned binary's ACP initialize and session/new run live with no sign-in (its model list is then empty, so no model id can be validated), both compared with the snapshot, and full access's mode=bypass is selected and read back; no model call.",
       "openrouter_model": null,
       "contract_fixture": "crates/harness/tests/fixtures/contracts/devin.json",
+      "guest": {
+        "linux-x86_64": {
+          "url": "https://static.devin.ai/cli/3000.17.20/devin-3000.17.20-x86_64-unknown-linux.tar.gz",
+          "sha256": "a78743a1469192f4d747a6bda4b20781b86d1c7820a4f85012eccb0e11edec18",
+          "take": {
+            "bin/devin": "bin/devin"
+          },
+          "tree_sha256": "908baa85ad51ba5df81e1f6fa7093d2f51d6b14d2e3cc3cc8afb820e985d1f04"
+        },
+        "linux-aarch64": {
+          "url": "https://static.devin.ai/cli/3000.17.20/devin-3000.17.20-aarch64-unknown-linux.tar.gz",
+          "sha256": "5d029c66ba12c87b300fb3b5b1635959a1afde421f2e7925d2857cf770a63125",
+          "take": {
+            "bin/devin": "bin/devin"
+          },
+          "tree_sha256": "78114d224dfa2df7ef27cc0773b40741f80dca60e8212b30d749f62c1a2e4051"
+        }
+      },
       "install": {
         "pinned": [
           {
@@ -244,6 +278,24 @@
       "mode_reason": "fx runs only on Vercel AI Gateway, Google (AI Ultra or a Gemini API key), a ChatGPT subscription or a Grok subscription (fx login vercel|google|codex|grok); it takes no OpenAI-compatible base URL, so OpenRouter cannot serve it (probed live). The pinned binary's ACP handshake opens with a dummy AI_GATEWAY_API_KEY, and every effort it advertises is selected and read back with no model call.",
       "openrouter_model": null,
       "contract_fixture": "crates/harness/tests/fixtures/contracts/fx.json",
+      "guest": {
+        "linux-x86_64": {
+          "url": "https://releases.fx.sh/v0.0.20/fx-linux-x86_64.tar.gz",
+          "sha256": "20bd61ac3d0558344d540f114d05088fc9f9f4cfeacfed394e785c9ac5af684a",
+          "take": {
+            "fx": "bin/fx"
+          },
+          "tree_sha256": "6d4bdfddf078ee7246a1f72c212043ef697febfa9d4c2600918f71e512f5fe93"
+        },
+        "linux-aarch64": {
+          "url": "https://releases.fx.sh/v0.0.20/fx-linux-aarch64.tar.gz",
+          "sha256": "cbe0e41a57e031d841f333a83ca18acc3dd0a33943ecbe91a428420a6adb72c8",
+          "take": {
+            "fx": "bin/fx"
+          },
+          "tree_sha256": "eaafe7be515bf84cc15ac822beec3384ddacde2c6fcc6ac80517dadd11f6ac2e"
+        }
+      },
       "install": {
         "pinned": [
           {
@@ -269,6 +321,26 @@
       "mode_reason": "Grok Build runs only on xAI's models behind an xAI sign-in; it takes no OpenAI-compatible base URL, so OpenRouter cannot serve it. The pinned binary's ACP initialize (with its model and effort catalog) runs live and is compared with the snapshot; session/new runs live too and is refused without a sign-in (-32000, as recorded), so no model id can be selected; no model call.",
       "openrouter_model": null,
       "contract_fixture": "crates/harness/tests/fixtures/contracts/grok.json",
+      "guest": {
+        "linux-x86_64": {
+          "url": "https://x.ai/cli/grok-1.0.4-linux-x86_64",
+          "sha256": "79f49625f153923db491a5c290e9b04c3444da488b6b9d6aac533ccb5bff2455",
+          "take": {
+            "": "bin/grok"
+          },
+          "kind": "file",
+          "tree_sha256": "c3ef5725ef8da229d05c2196d4d0bce7fea4eb469db4c9b3a8966624f07a450a"
+        },
+        "linux-aarch64": {
+          "url": "https://x.ai/cli/grok-1.0.4-linux-aarch64",
+          "sha256": "08af52499f7b4a4a094c65ec960be9f862e2528a1b208e5141deb98c1d85388f",
+          "take": {
+            "": "bin/grok"
+          },
+          "kind": "file",
+          "tree_sha256": "aa41ec008d783a2277050c6214ae68f7e6f384ba5a694ec7abe87a7032a72802"
+        }
+      },
       "install": {
         "pinned": [ { "kind": "npm", "name": "grok", "package": "@xai-official/grok", "version": "1.0.4", "bin": "grok", "integrity": "sha512-Nu3SFXTqwvCQr/LQFwrQYgngJhUQwX2h9ZSgzW4HowidjbPBWtMVO0xI88d2z6/zlDSNaT5YP/uk+2DthKQMsg==" } ],
         "latest": [ { "kind": "npm", "name": "grok", "package": "@xai-official/grok", "version": "latest", "bin": "grok" } ]
@@ -280,6 +352,22 @@
       "wire": "acp",
       "openrouter_model": "google/gemini-2.5-flash-lite",
       "contract_fixture": "crates/harness/tests/fixtures/contracts/hermes.json",
+      "guest": {
+        "linux-x86_64": {
+          "lock": "hermes",
+          "write": {
+            "bin/hermes": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexec python3 -I -X pycache_prefix=\"${HERMES_HOME:-/tmp}/pycache\" -c 'import sys\nsys.path.insert(0, sys.argv.pop(1))\nsys.argv[0] = \"hermes\"\nfrom hermes_cli.main import main\nsys.exit(main())\n' \"$here/../site\" \"$@\"\n"
+          },
+          "tree_sha256": "37d18a403dcb50219e233c04a68a55b75a6f7c1274775cf400d73980713b43f2"
+        },
+        "linux-aarch64": {
+          "lock": "hermes",
+          "write": {
+            "bin/hermes": "#!/bin/sh\nhere=$(dirname -- \"$(readlink -f -- \"$0\")\")\nexec python3 -I -X pycache_prefix=\"${HERMES_HOME:-/tmp}/pycache\" -c 'import sys\nsys.path.insert(0, sys.argv.pop(1))\nsys.argv[0] = \"hermes\"\nfrom hermes_cli.main import main\nsys.exit(main())\n' \"$here/../site\" \"$@\"\n"
+          },
+          "tree_sha256": "83a1b1baee4248baaf75d37661f56402695e074ebb174bc92336965e5ce50234"
+        }
+      },
       "install": {
         "pinned": [ { "kind": "pypi", "name": "hermes", "package": "hermes-agent", "extras": "acp", "version": "0.19.0", "bin": "hermes", "wheel": "hermes_agent-0.19.0-py3-none-any.whl", "sha256": "bd0bac012aee38a60894781f4597dc29ee7bedb3448540249921f10d3bef327f" } ],
         "latest": [ { "kind": "pypi", "name": "hermes", "package": "hermes-agent", "extras": "acp", "version": "latest", "bin": "hermes" } ]

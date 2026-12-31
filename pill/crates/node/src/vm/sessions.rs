@@ -21,8 +21,8 @@
 //! or as it runs on its machine again (`VmManager::let_out`), and by age as any session does
 //! (`crate::retention`).
 //!
-//! The other harnesses keep theirs in databases, or among what is no session
-//! ([`ON_DISK`]): those stay on the VM's own disk, where a database's locks and
+//! The others Pill ships keep theirs in databases, or among what is no session
+//! ([`ON_DISK`]; those it does not ship lose theirs with the VM): those stay on the VM's own disk, where a database's locks and
 //! shared memory work, and are copied to the scratch folder and back by a program
 //! run in the guest (`disk_sessions.py`). To it ([`keep_argv`]) as a harness ends,
 //! before the VM sleeps and before it stops; from it ([`restore`]) before the

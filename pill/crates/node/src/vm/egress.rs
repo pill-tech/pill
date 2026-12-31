@@ -138,6 +138,40 @@ const OPENCODE_ALLOWED: &[Allow] = &[
 /// Cloud Code proxy takes them (`crate::antigravity_ccpa_proxy`).
 const CLOUD_CODE_ALLOWED: &[Allow] = &[Allow { methods: &["GET", "POST"], path: "v1internal", under: true }, Allow { methods: &["POST"], path: "v1internal:", under: false }];
 
+/// Grok's, on its key's address and its account's alike. (Who is signed in and
+/// what its app shows of them are not asked for: it goes on without.)
+const GROK_ALLOWED: &[Allow] = &[allow_under(&["POST"], "responses"), allow(&["POST"], "chat/completions"), allow_under(&["GET"], "models")];
+
+/// Vercel's AI Gateway, as fx asks it.
+const FX_ALLOWED: &[Allow] = &[allow(&["POST"], "v4/ai/language-model"), allow(&["GET"], "coding-agent/v1/models")];
+
+/// Devin's: a model's answer, its models, its team's settings, and who is signed
+/// in, without which it starts no session. Those alone, as
+/// the real key goes in the body too ([`with_key_in_metadata`]): each was seen to
+/// hold it in that one field. In a call whose field 1 is anything else the guest
+/// could have the key said back to it.
+const DEVIN_ALLOWED: &[Allow] = &[
+    allow(&["POST"], "exa.api_server_pb.ApiServerService/GetChatMessage"),
+    allow(&["POST"], "exa.api_server_pb.ApiServerService/GetCliModelConfigs"),
+    allow(&["POST"], "exa.seat_management_pb.SeatManagementService/GetCliTeamSettings"),
+    allow(&["POST"], "exa.seat_management_pb.SeatManagementService/GetUserStatus"),
+];
+
+/// Cursor's: its two halves of a conversation, what its account and team are
+/// held to, and the two that take the key itself ([`Trades`]).
+const CURSOR_ALLOWED: &[Allow] = &[
+    allow(&["POST"], CURSOR_EXCHANGE),
+    allow(&["GET"], CURSOR_MODELS),
+    allow(&["POST"], "agent.v1.AgentService/RunSSE"),
+    allow(&["POST"], "aiserver.v1.BidiService/BidiAppend"),
+    allow(&["POST"], "aiserver.v1.ServerConfigService/GetServerConfig"),
+    allow(&["POST"], "aiserver.v1.DashboardService/GetUserPrivacyMode"),
+    allow(&["POST"], "aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam"),
+];
+/// Where Cursor gives a session's token for a key: asked by the proxy alone.
+const CURSOR_EXCHANGE: &str = "auth/exchange_user_api_key";
+const CURSOR_MODELS: &str = "v1/models";
+
 /// Gemini's: models and what is done with one (`:generateContent`, ...).
 const GEMINI_ALLOWED: &[Allow] = &[allow_under(&["GET", "POST"], "v1beta/models"), allow_under(&["GET", "POST"], "v1/models")];
 
@@ -172,25 +206,29 @@ enum Credential {
     Header(&'static str),
     /// `authorization: Bearer <value>`.
     Bearer,
+    /// `authorization: Basic <value>-<value>`: Devin's.
+    Doubled,
 }
 
 impl Credential {
     fn header(self) -> HeaderName {
         match self {
             Credential::Header(name) => HeaderName::from_static(name),
-            Credential::Bearer => hyper::header::AUTHORIZATION,
+            Credential::Bearer | Credential::Doubled => hyper::header::AUTHORIZATION,
         }
     }
     fn value(self, secret: &str) -> String {
         match self {
             Credential::Header(_) => secret.to_owned(),
             Credential::Bearer => format!("Bearer {secret}"),
+            Credential::Doubled => format!("Basic {secret}-{secret}"),
         }
     }
     /// Whether a request's header holds `placeholder` as this credential.
     fn presents(self, value: &[u8], placeholder: &str) -> bool {
         let value = match self {
             Credential::Header(_) => value,
+            Credential::Doubled => return constant_time_eq(value, self.value(placeholder).as_bytes()),
             Credential::Bearer => match value.get(..7) {
                 Some(scheme) if scheme.eq_ignore_ascii_case(b"bearer ") => &value[7..],
                 _ => return false,
@@ -277,6 +315,22 @@ pub struct Route {
     /// The credential goes in the header the guest showed its placeholder in,
     /// and in no other: Pill's gateway takes it in each wire's own.
     as_presented: bool,
+    /// Its key, where a request holds it in its body too (Devin's).
+    in_body: Option<String>,
+    /// Its key, where that is traded for a token first (Cursor's).
+    trades: Option<Trades>,
+}
+
+/// A key Cursor's own SDK trades for a session's token, which is what its calls
+/// are made with. The guest makes the trade here and gets a stand-in: the token
+/// Cursor gives for the key is a credential, and stays in this process.
+#[derive(Clone)]
+struct Trades {
+    key: String,
+    /// Cursor's list of models, which takes the key itself.
+    models: reqwest::Url,
+    /// What the guest is given for a token.
+    stand_in: String,
 }
 
 impl std::fmt::Debug for Route {
@@ -402,7 +456,7 @@ pub fn plan_with(vars: &BTreeMap<String, String>, endpoint: &str, codex: Option<
         if let Some(var) = provider.base_var {
             out.guest_env.insert(var.to_owned(), format!("{endpoint}/{}", provider.route));
         }
-        out.routes.push(Route { name: provider.route.to_owned(), upstream, configured: configured.is_some(), inject, placeholder, presented_as, allowed: provider.allowed, sign_in: None, at_root: &[], as_presented: false });
+        out.routes.push(Route { name: provider.route.to_owned(), upstream, configured: configured.is_some(), inject, placeholder, presented_as, allowed: provider.allowed, sign_in: None, at_root: &[], as_presented: false, in_body: None, trades: None });
     }
     if let Some(key) = vars.get(CODEX_KEY_VAR).map(|k| k.trim()).filter(|k| !k.is_empty()) {
         match codex.ok_or_else(|| "its settings (CODEX_HOME's config.toml) are not where the VM can be given them".to_owned()).and_then(|homes| codex_route(CODEX_KEY_VAR, key, homes, endpoint)) {
@@ -459,6 +513,8 @@ fn codex_route(var: &str, key: &str, homes: &CodexHomes, endpoint: &str) -> Resu
         sign_in: None,
         at_root: &[],
         as_presented: false,
+        in_body: None,
+        trades: None,
     };
     Ok((route, GuestFile { root: homes.root.clone(), dir: homes.dir.clone(), name: "config.toml".into(), body: doc.to_string() }))
 }
@@ -486,6 +542,7 @@ enum AccountOf {
     Muse,
     OpenCode,
     Antigravity,
+    Grok,
 }
 
 impl AccountOf {
@@ -497,6 +554,7 @@ impl AccountOf {
             AccountOf::Muse => "Muse",
             AccountOf::OpenCode => "OpenCode",
             AccountOf::Antigravity => "Antigravity",
+            AccountOf::Grok => "Grok",
         }
     }
 
@@ -557,6 +615,7 @@ impl SignIn {
             // in its database, which is not read.
             "opencode" => Some(Self { of: AccountOf::OpenCode, file: dir("XDG_STATE_HOME", ".local/state")?.join("pill-opencode-grant.json") }),
             "agy_acp_server" => Some(Self { of: AccountOf::Antigravity, file: dir("GEMINI_HOME", ".gemini")?.join("antigravity-acp").join("acp_token.json") }),
+            "grok" => Some(Self { of: AccountOf::Grok, file: dir("GROK_HOME", ".grok")?.join("auth.json") }),
             _ => None,
         }
     }
@@ -596,6 +655,10 @@ impl SignIn {
             AccountOf::Muse => (said(&whole["providers"]["meta"]["api_key"]), None, None),
             AccountOf::OpenCode => (said(&whole["access"]), whole["expires"].as_i64(), None),
             AccountOf::Antigravity => (said(&whole["token"]).or_else(|| said(&whole["access_token"])), whole["expiry"].as_str().and_then(crate::past::rfc3339), None),
+            AccountOf::Grok => {
+                let (_, held) = grok_sign_in(whole).unwrap_or_default();
+                (said(&held["key"]), held["expires_at"].as_str().and_then(crate::past::rfc3339), None)
+            }
         };
         let access = access.ok_or_else(none)?;
         if lapses.is_some_and(|at| at <= now_ms) {
@@ -614,6 +677,33 @@ impl SignIn {
     }
 }
 
+/// Grok's sign-in among those its file holds, one an issuer (`<issuer>::<client>`):
+/// xAI's own before another's, then one that says whose it is (as the engine's own
+/// reading of it, `agent_accounts::stores::parse_grok_auth`).
+fn grok_sign_in(whole: &serde_json::Value) -> Option<(String, serde_json::Value)> {
+    let text = |at: &serde_json::Value, name: &str| at[name].as_str().is_some_and(|said| !said.trim().is_empty());
+    let xais = |name: &str, held: &serde_json::Value| {
+        let issuer = held["oidc_issuer"].as_str().unwrap_or_else(|| name.split_once("::").map_or(name, |(issuer, _)| issuer));
+        // By its host, whole: one that only begins as xAI's is another's.
+        reqwest::Url::parse(issuer).is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("auth.x.ai") && url.port().is_none())
+    };
+    let all = whole.as_object()?.iter().filter(|(_, held)| text(held, "key"));
+    all.max_by_key(|(name, held)| (xais(name, held), ["user_id", "principal_id", "email"].iter().any(|id| text(held, id)))).map(|(name, held)| (name.clone(), held.clone()))
+}
+
+/// Whether a sign-in of `program`'s is kept on this machine, one that can be used
+/// or not: a file that is there and does not say it holds none.
+pub(super) fn holds_sign_in(program: &str, vars: &BTreeMap<String, String>) -> bool {
+    use std::io::Read;
+    let Some(sign_in) = SignIn::of_run(program, vars) else { return false };
+    let mut text = Vec::new();
+    match std::fs::File::open(&sign_in.file).and_then(|file| file.take(SIGN_IN_MOST).read_to_end(&mut text)) {
+        Ok(_) if text.trim_ascii().is_empty() => false,
+        Ok(_) => !serde_json::from_slice::<serde_json::Value>(&text).is_ok_and(|held| held.is_null() || held.as_object().is_some_and(|held| held.is_empty())),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 /// The claims of a JWT, unchecked: only read for when it lapses and whose it
 /// is, by the machine that holds it.
 fn jwt_claims(token: &str) -> Option<serde_json::Value> {
@@ -622,7 +712,7 @@ fn jwt_claims(token: &str) -> Option<serde_json::Value> {
     serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body.trim_end_matches('=')).ok()?).ok()
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
 }
 
@@ -695,7 +785,205 @@ pub(super) fn gateway_route(name: &str, base: &str, key: &str) -> Result<Route, 
         })
         .collect::<Result<Vec<_>, String>>()?;
     let placeholder = format!("pill-vm-{name}-{}", uuid::Uuid::new_v4().simple());
-    Ok(Route { name: name.to_owned(), upstream: configured_upstream(base)?, configured: true, inject, sign_in: None, placeholder, presented_as: forms.to_vec(), allowed: GATEWAY_ALLOWED, at_root: &[], as_presented: true })
+    Ok(Route { name: name.to_owned(), upstream: configured_upstream(base)?, configured: true, inject, sign_in: None, placeholder, presented_as: forms.to_vec(), allowed: GATEWAY_ALLOWED, at_root: &[], as_presented: true, in_body: None, trades: None })
+}
+
+/// Where a harness's key is for: what the machine's settings name (`named`),
+/// else its maker's own address.
+fn upstream_of(named: Option<&str>, own: &str) -> Result<(reqwest::Url, bool), String> {
+    match named {
+        Some(base) => Ok((configured_upstream(base)?, true)),
+        None => Ok((allowed_upstream(own)?, false)),
+    }
+}
+
+/// A route for a run on `key`, sent in the forms `how`.
+fn key_route(name: &str, (upstream, configured): (reqwest::Url, bool), key: &str, how: &[Credential], allowed: &'static [Allow]) -> Result<Route, String> {
+    let mut inject: Vec<(HeaderName, HeaderValue)> = Vec::new();
+    for how in how {
+        let mut value = HeaderValue::from_str(&how.value(key.trim())).map_err(|_| "its key cannot be a header".to_owned())?;
+        value.set_sensitive(true);
+        inject.push((how.header(), value));
+    }
+    let placeholder = format!("pill-vm-{name}-{}", uuid::Uuid::new_v4().simple());
+    Ok(Route { name: name.to_owned(), upstream, configured, inject, sign_in: None, placeholder, presented_as: how.to_vec(), allowed, at_root: &[], as_presented: how.len() > 1, in_body: None, trades: None })
+}
+
+/// Grok on an API key.
+pub(super) fn grok_route(named: Option<&str>, key: &str) -> Result<Route, String> {
+    key_route("grok", upstream_of(named, "https://api.x.ai/v1")?, key, &[Credential::Bearer], GROK_ALLOWED)
+}
+
+/// fx on a key of Vercel's AI Gateway.
+pub(super) fn fx_route(named: Option<&str>, key: &str) -> Result<Route, String> {
+    key_route("fx", upstream_of(named, "https://ai-gateway.vercel.sh")?, key, &[Credential::Bearer], FX_ALLOWED)
+}
+
+/// Hermes on a key of a provider that speaks OpenAI's wire, at `own` unless the
+/// machine's settings name another address.
+pub(super) fn hermes_route(named: Option<&str>, own: &str, key: &str) -> Result<Route, String> {
+    key_route("hermes", upstream_of(named, own)?, key, &[Credential::Bearer], OPENAI_ALLOWED)
+}
+
+/// Hermes on Anthropic, by the one name it takes for an address of that wire.
+pub(super) fn hermes_anthropic_route(named: Option<&str>, key: &str) -> Result<Route, String> {
+    key_route("anthropic", upstream_of(named, "https://api.anthropic.com")?, key, &[Credential::Header("x-api-key"), Credential::Bearer], ANTHROPIC_ALLOWED)
+}
+
+/// Devin, whose key is in each request's body as well as its header. `named` is
+/// one the machine's variables name, `kept` the one its sign-in was made at.
+pub(super) fn devin_route(named: Option<&str>, kept: Option<&str>, key: &str) -> Result<Route, String> {
+    let own = maker_address(kept, "https://server.codeium.com", &["codeium.com", "windsurf.com", "devin.ai"])?;
+    let mut route = key_route("devin", upstream_of(named, &own)?, key, &[Credential::Doubled], DEVIN_ALLOWED)?;
+    route.in_body = Some(key.trim().to_owned());
+    Ok(route)
+}
+
+/// Cursor, whose key is traded for a token here ([`Trades`]). `named` and `kept`
+/// as [`devin_route`]'s.
+pub(super) fn cursor_route(named: Option<&str>, kept: Option<&str>, key: &str) -> Result<Route, String> {
+    use base64::Engine;
+    let own = maker_address(kept, "https://api2.cursor.sh", &["cursor.sh", "cursor.com"])?;
+    let at = upstream_of(named, &own)?;
+    let mut models = match at.1 {
+        true => at.0.clone(),
+        false => allowed_upstream("https://api.cursor.com")?,
+    };
+    models.set_path(&format!("{}/{CURSOR_MODELS}", models.path().trim_end_matches('/')));
+    let mut route = key_route("cursor", at, key, &[Credential::Bearer], CURSOR_ALLOWED)?;
+    // Its form is a token's, which the SDK reads for when it lapses: never here.
+    let part = |body: serde_json::Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body.to_string());
+    let stand_in = format!("{}.{}.pill-vm-cursor-{}", part(serde_json::json!({ "alg": "none", "typ": "JWT" })), part(serde_json::json!({ "sub": "pill-vm", "type": "session", "exp": 4_070_908_800i64 })), uuid::Uuid::new_v4().simple());
+    route.trades = Some(Trades { key: key.trim().to_owned(), models, stand_in });
+    Ok(route)
+}
+
+/// `kept`, the address a sign-in says it was made at, where it is its maker's own
+/// (HTTPS, below one of `domains`); `own` where it says none.
+fn maker_address(kept: Option<&str>, own: &str, domains: &[&str]) -> Result<String, String> {
+    let Some(kept) = kept.map(str::trim).filter(|kept| !kept.is_empty()) else { return Ok(own.to_owned()) };
+    if host_below(&allowed_upstream(kept)?, domains) { Ok(kept.to_owned()) } else { Err("its sign-in names an address that is not its maker's".to_owned()) }
+}
+
+/// Whether an address's host is one of `domains`, or below one.
+pub(super) fn host_below(url: &reqwest::Url, domains: &[&str]) -> bool {
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    domains.iter().any(|domain| host == *domain || host.strip_suffix(domain).is_some_and(|rest| rest.ends_with('.')))
+}
+
+/// The most a compressed message of Devin's may hold: as much as one that is not
+/// ([`BODY_MOST`]), so a small request takes no more room here than a large one.
+const UNPACKED_MOST: u64 = BODY_MOST as u64;
+
+/// What a stream's message is sent as.
+const CONNECT_PROTO: &str = "application/connect+proto";
+
+/// One request of Devin's with `key` in the place of `stand_in`, in the one field
+/// it is read from: field 3 (`api_key`) of field 1 (`metadata`), as every call of
+/// [`DEVIN_ALLOWED`] has it. By that place and never by looking for it: what a
+/// prompt says of the stand-in is sent as it is, or the model could be had to say
+/// the key. `framed`: a stream's one message (`application/connect+proto`), whose
+/// frame says whether it is compressed. None: it does not hold the stand-in there.
+fn with_key_in_metadata(body: &[u8], framed: bool, stand_in: &str, key: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !framed {
+        return keyed(body, stand_in, key);
+    }
+    let (head, rest) = body.split_at_checked(5)?;
+    if head[0] > 1 || u32::from_be_bytes(head[1..].try_into().ok()?) as usize != rest.len() {
+        return None;
+    }
+    let mut whole = Vec::new();
+    let message = if head[0] == 1 {
+        flate2::read::GzDecoder::new(rest).take(UNPACKED_MOST + 1).read_to_end(&mut whole).ok()?;
+        (whole.len() as u64 <= UNPACKED_MOST).then_some(whole.as_slice())?
+    } else {
+        rest
+    };
+    let message = keyed(message, stand_in, key)?;
+    let mut out = vec![0];
+    out.extend(u32::try_from(message.len()).ok()?.to_be_bytes());
+    out.extend(message);
+    Some(out)
+}
+
+/// A protobuf message with the key in it: see [`with_key_in_metadata`]. A field
+/// given twice is read as its last, or as both put together: each is looked at,
+/// and one that holds anything but the stand-in is refused with the request.
+fn keyed(message: &[u8], stand_in: &str, key: &str) -> Option<Vec<u8>> {
+    let mut found = false;
+    let out = each_field(message, 1, &mut |metadata| {
+        each_field(metadata, 3, &mut |held| {
+            found = constant_time_eq(held, stand_in.as_bytes());
+            found.then(|| key.as_bytes().to_vec())
+        })
+    })?;
+    found.then_some(out)
+}
+
+/// `message` with each of its fields `number` made anew by `made`; every other is
+/// kept byte for byte. None: it is no message, that field is no text or message,
+/// or `made` has none.
+fn each_field(message: &[u8], number: u64, made: &mut dyn FnMut(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    fn varint(from: &mut &[u8]) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let (byte, rest) = from.split_first()?;
+            *from = rest;
+            // The tenth holds the one bit left: more is no number of 64 bits, and
+            // another reader may take it for another.
+            if shift == 63 && *byte > 1 {
+                return None;
+            }
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+    fn push(mut value: u64, to: &mut Vec<u8>) {
+        while value >= 0x80 {
+            to.push(value as u8 | 0x80);
+            value >>= 7;
+        }
+        to.push(value as u8);
+    }
+    let mut out = Vec::with_capacity(message.len());
+    let mut left = message;
+    while !left.is_empty() {
+        let start = left;
+        let tag = varint(&mut left)?;
+        // A field's number is 1 to 2^29 - 1. One past that is another field to a
+        // reader that keeps 32 bits of it.
+        if tag > u64::from(u32::MAX) || tag >> 3 == 0 {
+            return None;
+        }
+        let long = match tag & 7 {
+            0 => {
+                varint(&mut left)?;
+                0
+            }
+            1 => 8,
+            2 => usize::try_from(varint(&mut left)?).ok()?,
+            5 => 4,
+            _ => return None,
+        };
+        let (held, rest) = left.split_at_checked(long)?;
+        left = rest;
+        if tag >> 3 != number {
+            out.extend(&start[..start.len() - left.len()]);
+            continue;
+        }
+        if tag & 7 != 2 {
+            return None;
+        }
+        let held = made(held)?;
+        push(tag, &mut out);
+        push(held.len() as u64, &mut out);
+        out.extend(held);
+    }
+    Some(out)
 }
 
 /// The route of a run of `program` on its account, whose sign-in is read on
@@ -710,17 +998,24 @@ pub(super) fn sign_in_route(program: &str, vars: &BTreeMap<String, String>) -> R
         AccountOf::Muse => ("muse", "https://api.meta.ai", MUSE_ALLOWED, MUSE_AT_ROOT),
         AccountOf::OpenCode => ("opencode", "https://opencode.ai", OPENCODE_ALLOWED, &[]),
         AccountOf::Antigravity => ("antigravity", CLOUD_CODE, CLOUD_CODE_ALLOWED, &[]),
+        AccountOf::Grok => ("grok", "https://cli-chat-proxy.grok.com/v1", GROK_ALLOWED, &[]),
         AccountOf::Claude | AccountOf::Codex | AccountOf::CodexSecurity => return Err(format!("{program}'s account is not carried this way")),
     };
     // The node's own proxy of a leased account, which keeps the lease's token
     // (`crate::antigravity_ccpa_proxy`): this machine's loopback, by its name.
-    let through = vars.get(crate::antigravity_ccpa_proxy::BASE_URL_ENV).map(|at| at.trim()).filter(|at| sign_in.of == AccountOf::Antigravity && !at.is_empty());
+    // (Or where the machine's settings send Grok's account: its company's proxy.)
+    let named = match sign_in.of {
+        AccountOf::Antigravity => Some(crate::antigravity_ccpa_proxy::BASE_URL_ENV),
+        AccountOf::Grok => Some("GROK_CLI_CHAT_PROXY_BASE_URL"),
+        _ => None,
+    };
+    let through = named.and_then(|name| vars.get(name)).map(|at| at.trim()).filter(|at| !at.is_empty());
     let upstream = match through {
         Some(at) => configured_upstream(at)?,
         None => allowed_upstream(own)?,
     };
     let placeholder = format!("pill-vm-{name}-{}", uuid::Uuid::new_v4().simple());
-    Ok(Route { name: name.to_owned(), upstream, configured: through.is_some(), inject: Vec::new(), sign_in: Some(sign_in), placeholder, presented_as: vec![Credential::Bearer], allowed, at_root, as_presented: false })
+    Ok(Route { name: name.to_owned(), upstream, configured: through.is_some(), inject: Vec::new(), sign_in: Some(sign_in), placeholder, presented_as: vec![Credential::Bearer], allowed, at_root, as_presented: false, in_body: None, trades: None })
 }
 
 /// Cloud Code for an account on the consumer terms, and on Google Cloud's.
@@ -735,6 +1030,12 @@ const RENEW_AHEAD_MS: i64 = 5 * 60 * 1000;
 const RENEWED_LEAST_S: i64 = RENEW_AHEAD_MS / 1000 + 60;
 
 impl Route {
+    /// What it adds to a request, for a test to say where a key goes.
+    #[cfg(test)]
+    pub(super) fn adds(&self) -> String {
+        self.inject.first().map(|(_, value)| value.to_str().unwrap().to_owned()).unwrap_or_default()
+    }
+
     /// What the guest shows in the place of the credential.
     pub(super) fn placeholder(&self) -> &str {
         &self.placeholder
@@ -750,6 +1051,15 @@ impl Route {
         self.presented_as.iter().any(|how| self.shows(headers, *how))
     }
 
+    /// Whether `headers` hold what `rest`, a path below this route, takes: the
+    /// placeholder, but for what Cursor asks with the token it was given for it.
+    fn admits(&self, headers: &hyper::HeaderMap, rest: &str) -> bool {
+        match self.trades.as_ref().filter(|_| !matches!(rest, CURSOR_EXCHANGE | CURSOR_MODELS)) {
+            Some(trades) => headers.get_all(hyper::header::AUTHORIZATION).iter().any(|value| Credential::Bearer.presents(value.as_bytes(), &trades.stand_in)),
+            None => self.shown(headers),
+        }
+    }
+
     /// Muse Code asks its models at its server's root as well.
     pub(super) fn for_muse(&mut self) {
         self.at_root = MUSE_AT_ROOT;
@@ -763,6 +1073,15 @@ impl Route {
             fields.retain(|name, _| matches!(name.as_str(), "orgID" | "orgName"));
         }
         Ok(said)
+    }
+}
+
+impl Route {
+    /// What Grok keeps its sign-in under (`<issuer>::<client id>`, its maker's
+    /// own and no secret): it takes one kept under that name alone.
+    pub(super) fn grok_name(&self) -> Result<String, String> {
+        let whole = self.sign_in.as_ref().ok_or("it is on no account")?.read()?;
+        grok_sign_in(&whole).map(|(name, _)| name).ok_or_else(|| AccountOf::Grok.not_signed_in(false))
     }
 }
 
@@ -790,7 +1109,7 @@ fn account_route(sign_in: SignIn, vars: &BTreeMap<String, String>, endpoint: &st
     let (name, allowed) = match sign_in.of {
         AccountOf::Claude => ("anthropic", ANTHROPIC_ALLOWED),
         AccountOf::Codex | AccountOf::CodexSecurity => (CODEX_ROUTE, OPENAI_ALLOWED),
-        AccountOf::Muse | AccountOf::OpenCode | AccountOf::Antigravity => return Err(format!("{}'s account is not carried this way", sign_in.of.name())),
+        AccountOf::Muse | AccountOf::OpenCode | AccountOf::Antigravity | AccountOf::Grok => return Err(format!("{}'s account is not carried this way", sign_in.of.name())),
     };
     let placeholder = format!("pill-vm-{name}-{}", uuid::Uuid::new_v4().simple());
     let at = format!("{endpoint}/{name}");
@@ -809,13 +1128,13 @@ fn account_route(sign_in: SignIn, vars: &BTreeMap<String, String>, endpoint: &st
             let env = vec![(CODEX_KEY_VAR, placeholder.clone()), ("CODEX_HOME", super::paths::below_in_guest(&homes.root, &[&homes.dir])), ("OPENAI_BASE_URL", at)];
             (set("OPENAI_BASE_URL").or(named), CHATGPT_BASE, env, Some(GuestFile { root: homes.root.clone(), dir: homes.dir.clone(), name: "config.toml".into(), body }))
         }
-        AccountOf::Muse | AccountOf::OpenCode | AccountOf::Antigravity => unreachable!("refused above"),
+        AccountOf::Muse | AccountOf::OpenCode | AccountOf::Antigravity | AccountOf::Grok => unreachable!("refused above"),
     };
     let upstream = match &base {
         Some(base) => configured_upstream(base),
         None => allowed_upstream(own),
     }?;
-    let route = Route { name: name.to_owned(), upstream, configured: base.is_some(), inject: Vec::new(), sign_in: Some(sign_in), placeholder, presented_as: vec![Credential::Bearer], allowed, at_root: &[], as_presented: false };
+    let route = Route { name: name.to_owned(), upstream, configured: base.is_some(), inject: Vec::new(), sign_in: Some(sign_in), placeholder, presented_as: vec![Credential::Bearer], allowed, at_root: &[], as_presented: false, in_body: None, trades: None };
     Ok(AccountRoute { route, env: env.into_iter().map(|(var, value)| (var.to_owned(), value)).collect(), file })
 }
 
@@ -1225,12 +1544,12 @@ impl Proxy {
         let mut held = self.renewed.lock().await;
         if held.as_ref().is_none_or(|held| held.with != with || lapsed(Some(held.lapses_ms))) {
             let failed = || format!("{}'s sign-in on this machine has lapsed and could not be renewed: sign in to it again in Pill's settings, then send your message again", sign_in.of.name());
-            let answer = self.google.post(self.google_token.clone()).timeout(std::time::Duration::from_secs(30)).form(&form).send().await.map_err(|err| {
+            let mut answer = self.google.post(self.google_token.clone()).timeout(std::time::Duration::from_secs(30)).form(&form).send().await.map_err(|err| {
                 tracing::warn!(error = %without_url(&err), "the VM's egress proxy could not renew a sign-in");
                 failed()
             })?;
             let status = answer.status();
-            let said: serde_json::Value = answer.json().await.unwrap_or_default();
+            let said: serde_json::Value = whole_of(&mut answer).await.and_then(|whole| serde_json::from_slice(&whole).ok()).unwrap_or_default();
             let token = said["access_token"].as_str().filter(|token| status.is_success() && !token.is_empty()).ok_or_else(|| {
                 tracing::warn!(status = status.as_u16(), "the VM's egress proxy could not renew a sign-in");
                 failed()
@@ -1241,6 +1560,37 @@ impl Proxy {
         whole["token"] = token.into();
         whole["expiry"] = serde_json::Value::Null;
         sign_in.headers_of(&whole, now_ms())
+    }
+
+    /// The token Cursor gives for this run's key ([`Trades`]): asked for once, and
+    /// again as it is about to lapse. In this process's memory alone.
+    async fn token_for(&self, route: &Route, trades: &Trades) -> Result<String, String> {
+        let with: [u8; 32] = {
+            use sha2::Digest;
+            sha2::Sha256::digest(&trades.key).into()
+        };
+        // One at a time: who waited for it takes it.
+        let mut held = self.renewed.lock().await;
+        if let Some(held) = held.as_ref().filter(|held| held.with == with && held.lapses_ms - now_ms() > RENEW_AHEAD_MS) {
+            return Ok(held.token.clone());
+        }
+        let mut at = route.upstream.clone();
+        at.set_path(&format!("{}/{CURSOR_EXCHANGE}", at.path().trim_end_matches('/')));
+        let client = if route.configured { &self.configured } else { &self.public };
+        let sent = client.post(at).timeout(std::time::Duration::from_secs(30)).bearer_auth(&trades.key).header(hyper::header::CONTENT_TYPE, "application/json").body("{}").send().await;
+        let mut answer = sent.map_err(|err| {
+            tracing::warn!(error = %without_url(&err), "the VM's egress proxy could not reach Cursor");
+            "Cursor could not be reached".to_owned()
+        })?;
+        let status = answer.status();
+        let said: serde_json::Value = whole_of(&mut answer).await.and_then(|whole| serde_json::from_slice(&whole).ok()).unwrap_or_default();
+        let token = said["accessToken"].as_str().map(str::trim).filter(|token| status.is_success() && !token.is_empty()).ok_or_else(|| {
+            tracing::warn!(status = status.as_u16(), "Cursor gave no token for this run's key");
+            if status.is_client_error() { "Cursor did not take its key: sign in to it again, or give it another API key, then send your message again" } else { "Cursor could not say who is signed in: send your message again in a while" }.to_owned()
+        })?;
+        let lapses = jwt_claims(token).and_then(|claims| claims["exp"].as_i64()).and_then(|at| at.checked_mul(1000)).unwrap_or(0);
+        *held = Some(Renewed { with, token: token.to_owned(), lapses_ms: lapses.max(now_ms() + RENEWED_LEAST_S * 1000) });
+        Ok(token.to_owned())
     }
 
     /// A `CONNECT`, from a run that needs one: to the one address answered here,
@@ -1329,14 +1679,7 @@ impl Proxy {
         }
         // Its terms say which origin its calls are for: read here, passed on whole.
         let (status, headers) = (upstream.status(), upstream.headers().clone());
-        let mut whole = Vec::new();
-        loop {
-            match upstream.chunk().await {
-                Ok(Some(chunk)) if whole.len() + chunk.len() <= SIGN_IN_MOST as usize => whole.extend_from_slice(&chunk),
-                Ok(None) => break,
-                Ok(Some(_)) | Err(_) => return refuse(StatusCode::BAD_GATEWAY, "Cloud Code's answer could not be read"),
-            }
-        }
+        let Some(whole) = whole_of(&mut upstream).await else { return refuse(StatusCode::BAD_GATEWAY, "Cloud Code's answer could not be read") };
         if status.is_success()
             && let Ok(said) = serde_json::from_slice::<serde_json::Value>(&whole)
         {
@@ -1472,10 +1815,20 @@ impl Proxy {
         };
         let (parts, body) = request.into_parts();
         let client = if route.configured { &self.configured } else { &self.public };
+        if let Some(trades) = route.trades.as_ref().filter(|_| target.path().ends_with(CURSOR_EXCHANGE)) {
+            return match self.token_for(route, trades).await {
+                Ok(_) => answer_json(StatusCode::OK, &serde_json::json!({ "accessToken": trades.stand_in, "refreshToken": trades.stand_in })),
+                Err(why) => not_signed_in(&why),
+            };
+        }
         let mut upstream = match self.send(route, client, parts, body, target).await {
             Ok(upstream) => upstream,
             Err(refused) => return *refused,
         };
+        // A token taken back before it lapsed: the next trade is made anew.
+        if route.trades.is_some() && upstream.status() == StatusCode::UNAUTHORIZED {
+            *self.renewed.lock().await = None;
+        }
         let mut response = Response::builder().status(upstream.status());
         let hops = one_hops(upstream.headers());
         for (name, value) in upstream.headers() {
@@ -1514,20 +1867,50 @@ impl Proxy {
     {
         // An account's credential as it is now: one renewed since is sent, one
         // that lapsed or was taken away is not.
-        let signed_in = match &route.sign_in {
-            None => Vec::new(),
-            Some(sign_in) => self.signed_in(sign_in).await.map_err(|why| {
+        let signed_in = match (&route.sign_in, &route.trades) {
+            (None, None) => Vec::new(),
+            // Its list of models takes the key, which the route adds.
+            (None, Some(trades)) if target == trades.models => Vec::new(),
+            (None, Some(trades)) => {
+                let token = self.token_for(route, trades).await.map_err(|why| Box::new(not_signed_in(&why)))?;
+                let mut value = HeaderValue::from_str(&Credential::Bearer.value(&token)).map_err(|_| Box::new(not_signed_in("Cursor gave a token that cannot be sent")))?;
+                value.set_sensitive(true);
+                vec![(hyper::header::AUTHORIZATION, value)]
+            }
+            (Some(sign_in), _) => self.signed_in(sign_in).await.map_err(|why| {
                 tracing::warn!(route = %route.name, why, "the VM's egress proxy has no sign-in to send");
                 Box::new(not_signed_in(&why))
             })?,
         };
         let body = http_body_util::Limited::new(body, BODY_MOST).collect().await.map_err(|err| Box::new(refuse(StatusCode::PAYLOAD_TOO_LARGE, &format!("the request's body: {err}"))))?.to_bytes();
+        // The one form its body was read in, which is what it is sent as.
+        let mut kind = None;
+        let body = match &route.in_body {
+            None => body,
+            Some(key) => {
+                let mut said = parts.headers.get_all(hyper::header::CONTENT_TYPE).iter();
+                kind = match (said.next(), said.next()) {
+                    (Some(one), None) => [CONNECT_PROTO, "application/proto"].into_iter().find(|kind| one.as_bytes().eq_ignore_ascii_case(kind.as_bytes())),
+                    _ => None,
+                };
+                let kept = kind.filter(|_| !parts.headers.contains_key(hyper::header::CONTENT_ENCODING));
+                match kept.and_then(|kind| with_key_in_metadata(&body, kind == CONNECT_PROTO, &route.placeholder, key)) {
+                    Some(body) => body.into(),
+                    None => return Err(Box::new(refuse(StatusCode::FORBIDDEN, "not this run's credential in the request's body"))),
+                }
+            }
+        };
         let mut headers = reqwest::header::HeaderMap::new();
         let hops = one_hops(&parts.headers);
         for (name, value) in &parts.headers {
             if !hops.contains(name) && !stripped(name, route) {
                 headers.append(name.clone(), value.clone());
             }
+        }
+        if let Some(kind) = kind {
+            headers.insert(hyper::header::CONTENT_TYPE, HeaderValue::from_static(kind));
+            // Its message goes on unpacked, whatever it came as.
+            headers.remove("connect-content-encoding");
         }
         let shown_in = |name: &HeaderName| route.presented_as.iter().any(|how| how.header() == *name && route.shows(&parts.headers, *how));
         for (name, value) in route.inject.iter().filter(|(name, _)| !route.as_presented || shown_in(name)).chain(&signed_in) {
@@ -1571,8 +1954,11 @@ impl Proxy {
         if rooted.is_none() && !route.allowed.iter().any(|allow| allow.takes(request.method(), rest)) {
             return Err((StatusCode::FORBIDDEN, "not an inference endpoint of this route"));
         }
-        if !route.shown(headers) {
+        if !route.admits(headers, rest) {
             return Err((StatusCode::FORBIDDEN, "not this run's credential"));
+        }
+        if let Some(trades) = route.trades.as_ref().filter(|_| rest == CURSOR_MODELS) {
+            return Ok((route, trades.models.clone()));
         }
         let mut upstream = route.upstream.clone();
         if rooted.is_some() {
@@ -1592,6 +1978,19 @@ impl Proxy {
         }
         Ok((route, target))
     }
+}
+
+/// The whole of an answer that says who is signed in, or what with: none of one
+/// longer than any such is ([`SIGN_IN_MOST`]), or that ends early.
+async fn whole_of(answer: &mut reqwest::Response) -> Option<Vec<u8>> {
+    let mut whole = Vec::new();
+    while let Some(chunk) = answer.chunk().await.ok()? {
+        if whole.len() + chunk.len() > SIGN_IN_MOST as usize {
+            return None;
+        }
+        whole.extend_from_slice(&chunk);
+    }
+    Some(whole)
 }
 
 /// The headers of these that are one connection's and never passed on: the
@@ -1627,14 +2026,18 @@ fn refuse(status: StatusCode, why: &str) -> Response<Body> {
     response
 }
 
+fn answer_json(status: StatusCode, said: &serde_json::Value) -> Response<Body> {
+    let mut response = Response::new(Full::new(Bytes::from(said.to_string())).map_err(|never| match never {}).boxed_unsync());
+    *response.status_mut() = status;
+    response.headers_mut().insert(hyper::header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
+}
+
 /// No sign-in to add: said as the providers say it, so the harness shows `why`
 /// to the person instead of trying again.
 fn not_signed_in(why: &str) -> Response<Body> {
     let said = serde_json::json!({ "type": "error", "error": { "type": "authentication_error", "message": why } });
-    let mut response = Response::new(Full::new(Bytes::from(said.to_string())).map_err(|never| match never {}).boxed_unsync());
-    *response.status_mut() = StatusCode::UNAUTHORIZED;
-    response.headers_mut().insert(hyper::header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    response
+    answer_json(StatusCode::UNAUTHORIZED, &said)
 }
 
 /// An error's words without the address it was for (a query may hold
@@ -3165,5 +3568,275 @@ mod tests {
         for (method, path) in [("GET", "v1internal:streamGenerateContent"), ("POST", "v1internal:"), ("POST", "v1internal:a/b"), ("POST", "v1internal:a:b"), ("POST", "v1internalx"), ("DELETE", "v1internal/operations/abc"), ("POST", "v1/token")] {
             assert!(!takes(method, path), "{method} {path}");
         }
+    }
+
+    /// A protobuf field `number` that is `held`, of less than 16 KiB.
+    fn field(number: u8, held: &[u8]) -> Vec<u8> {
+        let (low, high) = ((held.len() & 0x7f) as u8, (held.len() >> 7) as u8);
+        [&[number << 3 | 2, low | 0x80, high][..], held].concat()
+    }
+
+    /// Devin's key goes in the one field it is read from. What a prompt says of the
+    /// stand-in is sent as it is, or a model could be had to say the key.
+    #[test]
+    fn devins_key_goes_in_its_one_field_and_never_where_a_prompt_names_it() {
+        const KEY: &[u8] = b"a-much-longer-key-than-the-one-it-is-put-for";
+        let message = |key: &[u8]| [field(1, &[field(1, b"probe"), field(3, key), field(4, b"stand-in")].concat()), field(2, b"say stand-in"), field(3, &field(3, b"stand-in")), vec![7 << 3, 5]].concat();
+        let sent = message(b"stand-in");
+        let given = |body: &[u8], framed| with_key_in_metadata(body, framed, "stand-in", std::str::from_utf8(KEY).unwrap());
+        // (Lengths are written the shortest way: read, not compared.)
+        let plain = given(&sent, false).unwrap();
+        let count = |body: &[u8], what: &[u8]| body.windows(what.len()).filter(|at| *at == what).count();
+        assert_eq!((count(&plain, KEY), count(&plain, b"stand-in")), (1, 3));
+        assert!(plain.ends_with(&message(b"")[field(1, &[field(1, b"probe"), field(3, b""), field(4, b"stand-in")].concat()).len()..]), "all after it, byte for byte");
+        let mut read = Vec::new();
+        each_field(&plain, 1, &mut |metadata| {
+            each_field(metadata, 3, &mut |held| {
+                read = held.to_vec();
+                Some(held.to_vec())
+            })
+        })
+        .unwrap();
+        assert_eq!(read, KEY);
+        // A stream's one frame, compressed or not, goes on uncompressed.
+        let frame = |flag: u8, body: &[u8]| [&[flag][..], &(body.len() as u32).to_be_bytes(), body].concat();
+        let packed = {
+            use std::io::Write;
+            let mut to = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            to.write_all(&sent).unwrap();
+            to.finish().unwrap()
+        };
+        for framed in [frame(0, &sent), frame(1, &packed)] {
+            assert_eq!(given(&framed, true).unwrap(), frame(0, &plain));
+        }
+        // Not there, another there beside it, or no whole message: none goes.
+        let another = [field(1, &field(3, b"stand-in")), field(1, &field(3, b"guessed"))].concat();
+        let nowhere = [field(2, b"stand-in"), field(1, &field(4, b"stand-in"))].concat();
+        for refused in [another, nowhere, message(b"stand-in2"), message(b""), Vec::new(), sent[..sent.len() - 9].to_vec(), vec![1 << 3, 5], vec![0xff; 12]] {
+            assert_eq!(given(&refused, false), None);
+        }
+        for refused in [frame(2, &sent), frame(0, &sent)[..40].to_vec(), [frame(0, &sent), frame(0, &sent)].concat(), frame(1, &sent), sent.clone(), vec![0; 3]] {
+            assert_eq!(given(&refused, true), None);
+        }
+    }
+
+    /// What one reader of protobuf takes for one field and another for another is
+    /// passed to neither: the key could be put where the model reads it.
+    #[test]
+    fn what_two_readers_could_read_two_ways_is_refused() {
+        let held = field(1, &field(3, b"stand-in"));
+        let given = |more: &[u8]| with_key_in_metadata(&[&held[..], more].concat(), false, "stand-in", "k");
+        let varint = |mut value: u128| {
+            let mut out = Vec::new();
+            while value >= 0x80 {
+                out.push(value as u8 | 0x80);
+                value >>= 7;
+            }
+            out.push(value as u8);
+            out
+        };
+        let number = |value: u128| [&[2 << 3][..], &varint(value)].concat();
+        assert!(given(&number(u64::MAX.into())).is_some());
+        assert_eq!(given(&number(1 << 64)), None, "a tenth byte of more than the one bit left");
+        assert_eq!(given(&[&[2 << 3][..], &[0xff; 9], &[0x7f]].concat()), None);
+        assert_eq!(given(&[&[2 << 3][..], &[0xff; 10], &[0]].concat()), None, "an eleventh");
+        let tagged = |tag: u128| [varint(tag), vec![0]].concat();
+        for (tag, taken) in [(u32::MAX as u128 & !7 | 2, true), (2 << 3 | 2, true), (2, false), (0, false), (1 << 32 | 1 << 3 | 2, false), (1 << 32 | 2 << 3 | 2, false), (1 << 63 | 1 << 3 | 2, false)] {
+            assert_eq!(given(&tagged(tag)).is_some(), taken, "{tag:#x}");
+            // In the metadata too.
+            let within = field(1, &[field(3, b"stand-in"), tagged(tag)].concat());
+            assert_eq!(with_key_in_metadata(&within, false, "stand-in", "k").is_some(), taken, "{tag:#x}");
+        }
+    }
+
+    /// A small request unpacks to no more than a large one may be.
+    #[test]
+    fn a_compressed_message_unpacks_to_no_more_than_a_plain_one_holds() {
+        use std::io::Write;
+        let framed = |padding: usize| {
+            let mut to = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            to.write_all(&field(1, &field(3, b"stand-in"))).unwrap();
+            // Field 2, of `padding` bytes.
+            to.write_all(&[2 << 3 | 2, padding as u8 | 0x80, (padding >> 7) as u8 | 0x80, (padding >> 14) as u8 | 0x80, (padding >> 21) as u8]).unwrap();
+            to.write_all(&vec![0; padding]).unwrap();
+            let packed = to.finish().unwrap();
+            assert!(packed.len() < BODY_MOST / 64);
+            [&[1][..], &(packed.len() as u32).to_be_bytes(), &packed].concat()
+        };
+        assert!(with_key_in_metadata(&framed(BODY_MOST - 64), true, "stand-in", "k").is_some());
+        assert_eq!(with_key_in_metadata(&framed(BODY_MOST), true, "stand-in", "k"), None);
+    }
+
+    /// A body is sent as the one kind it was read as, and as one that is not
+    /// compressed, which is how it goes.
+    #[tokio::test]
+    async fn devins_body_is_sent_as_what_it_was_read_as() {
+        let (base, mut seen) = upstream().await;
+        let route = devin_route(Some(&base), None, "dv-real").unwrap();
+        let shown = Credential::Doubled.value(&route.placeholder);
+        let held = field(1, &field(3, route.placeholder.as_bytes()));
+        let packed = {
+            use std::io::Write;
+            let mut to = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            to.write_all(&held).unwrap();
+            to.finish().unwrap()
+        };
+        let packed = [&[1][..], &(packed.len() as u32).to_be_bytes(), &packed].concat();
+        let proxy = Proxy::new(vec![route]).unwrap();
+        let ask = |body: &[u8], headers: &[(&str, &str)]| {
+            let asked = Request::builder().method("POST").uri("/devin/exa.api_server_pb.ApiServerService/GetChatMessage").header("authorization", &shown);
+            headers.iter().fold(asked, |asked, (name, value)| asked.header(*name, *value)).body(Full::new(Bytes::copy_from_slice(body))).unwrap()
+        };
+        let all = |headers: &[(String, String)], name: &str| headers.iter().filter(|(held, _)| held == name).map(|(_, value)| value.clone()).collect::<Vec<_>>();
+        let sent = ask(&packed, &[("content-type", "Application/Connect+Proto"), ("connect-content-encoding", "gzip"), ("connect-accept-encoding", "gzip")]);
+        assert_eq!(proxy.handle(sent).await.status(), StatusCode::OK);
+        let (_, headers) = seen.recv().await.unwrap();
+        assert_eq!(all(&headers, "content-type"), ["application/connect+proto"]);
+        assert!(all(&headers, "connect-content-encoding").is_empty(), "{headers:?}");
+        assert_eq!(all(&headers, "connect-accept-encoding"), ["gzip"], "what it takes back is its own to say");
+        const PLAIN: (&str, &str) = ("content-type", "application/proto");
+        for refused in [vec![], vec![PLAIN, ("content-type", "application/connect+proto")], vec![PLAIN, PLAIN], vec![("content-type", "application/proto, application/connect+proto")], vec![PLAIN, ("content-encoding", "gzip")]] {
+            assert_eq!(proxy.handle(ask(&held, &refused)).await.status(), StatusCode::FORBIDDEN, "{refused:?}");
+        }
+        assert!(seen.try_recv().is_err());
+        assert_eq!(proxy.handle(ask(&held, &[PLAIN])).await.status(), StatusCode::OK);
+    }
+
+    /// An answer with no end, or one longer than any that names a token, is not
+    /// read to its end: no token is had of it.
+    #[tokio::test]
+    async fn a_token_is_read_from_no_answer_longer_than_one_is() {
+        for (padding, taken) in [(1usize << 10, true), (2 << 20, false)] {
+            let (at, asked) = google(serde_json::json!({ "accessToken": "a-token", "padding": " ".repeat(padding) })).await;
+            let route = cursor_route(Some(at.as_str()), None, "crsr-real").unwrap();
+            let proxy = Proxy::new(vec![route.clone()]).unwrap();
+            let had = proxy.token_for(&route, route.trades.as_ref().unwrap()).await;
+            assert_eq!(had.is_ok(), taken, "{had:?}");
+            assert_eq!(proxy.renewed.lock().await.is_some(), taken);
+            assert_eq!(asked.lock().unwrap().len(), 1);
+        }
+    }
+
+    /// xAI's own sign-in is told by its issuer's host, whole.
+    #[test]
+    fn groks_own_sign_in_is_no_other_that_begins_as_it_does() {
+        let of = |issuers: &[(&str, Option<&str>)]| {
+            let whole: serde_json::Map<String, serde_json::Value> = issuers.iter().map(|(name, issuer)| ((*name).to_owned(), serde_json::json!({ "key": "k", "oidc_issuer": issuer }))).collect();
+            grok_sign_in(&whole.into()).unwrap().0
+        };
+        // (The last of those alike is taken, so xAI's is put before each.)
+        for other in ["https://auth.x.ai.evil.example::z", "https://auth.x.aim::z", "https://auth.x.ai@evil.example::z", "http://auth.x.ai::z", "https://auth.x.ai:8443::z"] {
+            assert_eq!(of(&[("https://auth.x.ai::a", None), (other, None)]), "https://auth.x.ai::a", "{other}");
+            assert_eq!(of(&[("a", Some("https://auth.x.ai/")), ("z", Some(other.trim_end_matches("::z")))]), "a", "{other}");
+        }
+    }
+
+    /// Devin's calls carry its key in both places it is asked for, and one that
+    /// holds the stand-in in its header alone does not go.
+    #[tokio::test]
+    async fn devins_calls_arrive_with_its_key_in_both_places() {
+        let (base, mut seen) = upstream().await;
+        let route = devin_route(Some(&base), None, "dv-real").unwrap();
+        let shown = Credential::Doubled.value(&route.placeholder);
+        let held = field(1, &field(3, route.placeholder.as_bytes()));
+        let proxy = Proxy::new(vec![route]).unwrap();
+        let ask = |path: &str, kind: &str, shown: &str, body: &[u8]| Request::builder().method("POST").uri(format!("/devin/{path}")).header("authorization", shown).header("content-type", kind).body(Full::new(Bytes::copy_from_slice(body))).unwrap();
+        const MODELS: &str = "exa.api_server_pb.ApiServerService/GetCliModelConfigs";
+        assert_eq!(proxy.handle(ask(MODELS, "application/proto", &shown, &held)).await.status(), StatusCode::OK);
+        let (_, headers) = seen.recv().await.unwrap();
+        assert!(headers.contains(&("authorization".into(), "Basic dv-real-dv-real".into())), "{headers:?}");
+        for refused in [
+            ask(MODELS, "application/proto", &shown, &field(1, b"")),
+            ask(MODELS, "text/plain", &shown, &held),
+            ask(MODELS, "application/proto", "Basic guessed-guessed", &held),
+            // What gives another credential, or could say a request back, is not asked.
+            ask("exa.seat_management_pb.SeatManagementService/ExchangeDevinCLIPKCECode", "application/proto", &shown, &held),
+            ask("exa.api_server_pb.ApiServerService/SubmitBugReport", "application/proto", &shown, &held),
+        ] {
+            assert_eq!(proxy.handle(refused).await.status(), StatusCode::FORBIDDEN);
+        }
+        assert!(seen.try_recv().is_err());
+    }
+
+    /// Cursor's own server: what it was asked, by path and credential. It gives a
+    /// token for the key, a new one each time.
+    async fn cursors() -> (String, Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let all = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let all = all.clone();
+                let service = hyper::service::service_fn(move |request: Request<Incoming>| {
+                    let all = all.clone();
+                    async move {
+                        let shown = request.headers().get("authorization").and_then(|value| value.to_str().ok()).unwrap_or_default().to_owned();
+                        let path = request.uri().path().to_owned();
+                        let trades = path.ends_with(CURSOR_EXCHANGE);
+                        let made = {
+                            let mut all = all.lock().unwrap();
+                            all.push((path, shown.clone()));
+                            all.iter().filter(|(path, _)| path.ends_with(CURSOR_EXCHANGE)).count()
+                        };
+                        let status = if trades && shown != "Bearer crsr-real" || shown == "Bearer token-1" { 401 } else { 200 };
+                        let said = if trades && status == 200 { format!("{{\"accessToken\":\"token-{made}\",\"refreshToken\":\"refresh-real\"}}") } else { "{}".to_owned() };
+                        Ok::<_, std::convert::Infallible>(Response::builder().status(status).body(Full::new(Bytes::from(said))).unwrap())
+                    }
+                });
+                tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), service));
+            }
+        });
+        (base, asked)
+    }
+
+    /// Cursor's SDK trades its key for a token, and makes its calls with that. The
+    /// guest makes the trade here: the token is this process's, and it gets another
+    /// in its place that no one but this proxy takes.
+    #[tokio::test]
+    async fn the_token_cursor_gives_for_a_key_never_reaches_the_guest() {
+        let (base, asked) = cursors().await;
+        let route = cursor_route(Some(&base), None, "crsr-real").unwrap();
+        let (key, stand_in) = (format!("Bearer {}", route.placeholder), format!("Bearer {}", route.trades.as_ref().unwrap().stand_in));
+        assert!(!format!("{route:?}").contains("crsr-real"));
+        let lapses = jwt_claims(&stand_in["Bearer ".len()..]).unwrap()["exp"].as_i64().unwrap();
+        assert!(lapses * 1000 > now_ms() + 365 * 24 * 3600 * 1000, "the SDK takes it for one that lasts");
+        let proxy = Proxy::new(vec![route]).unwrap();
+        const RUN: &str = "/cursor/agent.v1.AgentService/RunSSE";
+        let trade = format!("/cursor/{CURSOR_EXCHANGE}");
+        let (status, _, said) = text(proxy.handle(request("POST", &trade, &[("authorization", &key)])).await).await;
+        assert_eq!(status, StatusCode::OK);
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!((said["accessToken"].as_str(), said["refreshToken"].as_str()), (Some(&stand_in["Bearer ".len()..]), Some(&stand_in["Bearer ".len()..])));
+        // Its calls go with the token, one that is taken back is asked for anew,
+        // and its models are asked for with the key.
+        assert_eq!(proxy.handle(request("POST", RUN, &[("authorization", &stand_in)])).await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(proxy.handle(request("POST", RUN, &[("authorization", &stand_in)])).await.status(), StatusCode::OK);
+        assert_eq!(proxy.handle(request("GET", "/cursor/v1/models", &[("authorization", &key)])).await.status(), StatusCode::OK);
+        let exchange = format!("/{CURSOR_EXCHANGE}");
+        let seen = |all: &[(&str, &str)]| all.iter().map(|(path, shown)| ((*path).to_owned(), format!("Bearer {shown}"))).collect::<Vec<_>>();
+        let run = &RUN["/cursor".len()..];
+        assert_eq!(*asked.lock().unwrap(), seen(&[(exchange.as_str(), "crsr-real"), (run, "token-1"), (exchange.as_str(), "crsr-real"), (run, "token-2"), ("/v1/models", "crsr-real")]));
+        // Each stand-in where it belongs, and nothing else of Cursor's.
+        for (method, path, shown) in [("POST", RUN, &key), ("POST", trade.as_str(), &stand_in), ("GET", "/cursor/v1/models", &stand_in), ("POST", "/cursor/aiserver.v1.AnalyticsService/TrackEvents", &stand_in), ("POST", "/cursor/aiserver.v1.DashboardService/GetEffectiveUserPlugins", &stand_in)] {
+            assert_eq!(proxy.handle(request(method, path, &[("authorization", shown)])).await.status(), StatusCode::FORBIDDEN, "{path}");
+        }
+        assert_eq!(asked.lock().unwrap().len(), 5);
+        // A key Cursor does not take is said so, and nothing goes on.
+        let route = cursor_route(Some(&base), None, "crsr-old").unwrap();
+        let key = format!("Bearer {}", route.placeholder);
+        let (status, _, said) = text(Proxy::new(vec![route]).unwrap().handle(request("POST", &trade, &[("authorization", &key)])).await).await;
+        assert!(status == StatusCode::UNAUTHORIZED && said.contains("did not take its key") && !said.contains("crsr-old"), "{said}");
+    }
+
+    /// An address a sign-in names is its maker's or none: a key is sent nowhere
+    /// else on a file's word.
+    #[test]
+    fn a_sign_ins_own_address_is_its_makers() {
+        for (kept, taken) in [(None, true), (Some("https://server.codeium.com"), true), (Some("https://eu.windsurf.com/_route"), true), (Some("https://codeium.com.example"), false), (Some("https://notcodeium.com"), false), (Some("http://server.codeium.com"), false), (Some("https://127.0.0.1"), false)] {
+            assert_eq!(devin_route(None, kept, "k").is_ok(), taken, "{kept:?}");
+        }
+        assert!(cursor_route(None, Some("https://api2.cursor.sh"), "k").is_ok() && cursor_route(None, Some("https://api2.cursor.sh.example"), "k").is_err());
+        assert_eq!(cursor_route(None, None, "k").unwrap().trades.unwrap().models.as_str(), "https://api.cursor.com/v1/models");
     }
 }

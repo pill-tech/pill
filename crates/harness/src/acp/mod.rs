@@ -5225,6 +5225,10 @@ impl AcpHarness {
             (exe, ANTIGRAVITY_CLI_ACP_ARGS.iter().map(|arg| (*arg).to_owned()).collect())
         } else if let Some(named) = self.named_program(run_env) {
             named?
+        } else if self.executable.is_none() && run_env.contains_key(crate::ISOLATED_VM_ENV) {
+            // Its host names each it can start in the VM: this is none of them
+            // (an agent of the registry's, which no variable names).
+            return Err(crate::not_named_in_vm(self.spec.display_name));
         } else {
             // Everything else: the member's own account (`agy_acp_server`,
             // which takes no `--disable-telemetry`), an override's program,
@@ -6183,7 +6187,9 @@ impl Harness for AcpHarness {
         // leased. End the turn on the sanitized stale-replay error before
         // spawning anything; the engine retires the session and runs the
         // turn again in a fresh one with the conversation carried over.
+        // (Not for one in an Isolated VM: what it writes is not here.)
         if self.spec.id == HarnessId::Antigravity
+            && !request.env.contains_key(crate::ISOLATED_VM_ENV)
             && let Some(resume) = request.resume.as_deref().filter(|r| !r.is_empty())
         {
             let on_cli = self.runs_on_cli(&request.env);
@@ -6270,7 +6276,13 @@ impl Harness for AcpHarness {
         };
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
         let devin_catalog = if self.spec.id == HarnessId::Devin {
-            let (exe, _) = self.resolve_program(false).await?;
+            // In an Isolated VM its own CLI is not run here for its models: what
+            // the picker found already is all it goes by.
+            let exe = if self.executable.is_none() && request.env.contains_key(crate::ISOLATED_VM_ENV) {
+                None
+            } else {
+                Some(self.resolve_program(false).await?.0)
+            };
             Some(DevinCatalog {
                 catalog: self.devin_models.clone(),
                 exe,
@@ -6891,7 +6903,9 @@ struct Session {
 /// Devin's model catalog, for selecting a model's group on the live session.
 struct DevinCatalog {
     catalog: std::sync::Arc<devin_models::Catalog>,
-    exe: PathBuf,
+    /// What lists them where they are not known yet; none for a run that is not
+    /// to start anything here.
+    exe: Option<PathBuf>,
     timeout: Duration,
 }
 
@@ -6902,7 +6916,7 @@ impl DevinCatalog {
         options: &serde_json::Map<String, Value>,
     ) -> Option<devin_models::Selection> {
         self.catalog
-            .selection(&self.exe, self.timeout, model, options)
+            .selection(self.exe.as_deref(), self.timeout, model, options)
             .await
     }
 }
@@ -9128,6 +9142,19 @@ fn session_unrestorable(harness: HarnessId, error: &HarnessError) -> bool {
             && message.contains("fs_not_found"))
 }
 
+/// Whether Hermes's answer to a `session/load` says it has no such session: it
+/// answers with an empty result and no error, then refuses every prompt. One it
+/// loaded names its models or its modes, since 0.11.0; before that both answers
+/// were empty, so an older Hermes (or one that names no version) is taken at its
+/// word: a session it has is never started over.
+fn hermes_has_no_session(init: &Value, method: &str, response: &Value) -> bool {
+    let version = init["agentInfo"]["version"].as_str().and_then(|said| crate::executable::parse_version(said.as_bytes()));
+    method == "session/load"
+        && version.is_some_and(|version| version >= semver::Version::new(0, 11, 0))
+        && !response["models"].is_object()
+        && !response["modes"].is_object()
+}
+
 /// Marks a run whose thread may reach the whole host
 /// ([`session_additional_directories`]): `1` alone grants it. Only pill-node
 /// sets it, for an owner's thread that is neither isolated nor a contact's
@@ -9431,6 +9458,12 @@ async fn open_session(
                     load_timeout.as_secs()
                 )
             }))
+        })
+        .and_then(|response| {
+            if harness == HarnessId::Hermes && hermes_has_no_session(init, method, &response) {
+                return Err(HarnessError::Protocol(format!("{method}: session not found")));
+            }
+            Ok(response)
         });
         match restored {
             Ok(response) => return Ok((resume.clone(), response)),
@@ -11217,13 +11250,19 @@ async fn run_session(session: Session) {
     let mut subagents = if harness == HarnessId::Devin {
         SubagentObserver::Devin(DevinTracker::default())
     } else if harness == HarnessId::Antigravity {
-        let brain_root = sessions_root.or_else(|| {
-            antigravity_paths::brain_root(&request.env, on_cli, antigravity_paths::home)
-                .inspect_err(|error| {
-                    tracing::warn!(target: "zeron_harness::acp", %error, "Antigravity brain directory unresolved; subagent transcripts are not tailed");
-                })
-                .ok()
-        });
+        // One in an Isolated VM writes its transcripts there, and names its
+        // sessions itself: no file of this machine's is read by such a name.
+        let brain_root = if request.env.contains_key(crate::ISOLATED_VM_ENV) {
+            None
+        } else {
+            sessions_root.or_else(|| {
+                antigravity_paths::brain_root(&request.env, on_cli, antigravity_paths::home)
+                    .inspect_err(|error| {
+                        tracing::warn!(target: "zeron_harness::acp", %error, "Antigravity brain directory unresolved; subagent transcripts are not tailed");
+                    })
+                    .ok()
+            })
+        };
         bg_transcript = brain_root
             .as_deref()
             .and_then(|brain| antigravity_transcript_path(brain, &session_id));
@@ -11248,11 +11287,10 @@ async fn run_session(session: Session) {
             None => tracker,
         }))
     } else {
-        SubagentObserver::Grok(SubagentTracker::new(
-            session_id.clone(),
-            event_tx.clone(),
-            sessions_root,
-        ))
+        // What an agent in an Isolated VM writes is not here, and what it says
+        // of a session names no file of this machine's to be read.
+        let tracker = SubagentTracker::new(session_id.clone(), event_tx.clone(), sessions_root);
+        SubagentObserver::Grok(if request.env.contains_key(crate::ISOLATED_VM_ENV) { tracker.reading_nothing() } else { tracker })
     };
 
     // ---- main loop --------------------------------------------------------
@@ -18240,6 +18278,56 @@ for line in sys.stdin:
     }
 }
 
+/// Hermes answers the load of a session it has not (its VM was replaced) with an
+/// empty result: that is a missing session, as another agent's refusal is. One it
+/// loaded names its models or modes, and before 0.11 nothing told the two apart.
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn an_empty_load_from_hermes_is_a_missing_session() {
+    // A load is answered as its session's name says.
+    let script = r#"
+import json, sys
+for line in sys.stdin:
+    frame = json.loads(line)
+    ident, params = frame.get("id"), frame.get("params") or {}
+    if ident is None:
+        continue
+    result = {
+        "gone": {},
+        "models": {"models": {"availableModels": [], "currentModelId": "m"}},
+        "modes": {"modes": {"availableModes": [], "currentModeId": "default"}},
+    }.get(params.get("sessionId"), {"sessionId": "fresh"})
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": ident, "result": result}) + "\n")
+    sys.stdout.flush()
+"#;
+    let gone = "harness protocol error: No conversation found with session ID: gone";
+    for (harness, version, session, held, opens) in [
+        (HarnessId::Hermes, Some("0.19.0"), "gone", false, Ok("fresh")),
+        (HarnessId::Hermes, Some("0.19.0"), "gone", true, Err(gone)),
+        (HarnessId::Hermes, Some("0.11.0"), "gone", false, Ok("fresh")),
+        (HarnessId::Hermes, Some("0.19.0"), "models", false, Ok("models")),
+        (HarnessId::Hermes, Some("0.19.0"), "modes", true, Ok("modes")),
+        (HarnessId::Hermes, Some("0.10.0"), "gone", false, Ok("gone")),
+        (HarnessId::Hermes, None, "gone", false, Ok("gone")),
+        // Another agent's empty answer is ACP's own for a session it loaded.
+        (HarnessId::Devin, Some("3000.17.20"), "gone", false, Ok("gone")),
+    ] {
+        let case = format!("{harness:?} {version:?} {session} held={held}");
+        let mut child = Command::new("python3").args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let (client, mut incoming) = RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let (event_tx, mut events) = mpsc::channel(8);
+        let init = json!({ "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "resume": {} } }, "agentInfo": { "name": "agent", "version": version } });
+        let request: RunRequest = serde_json::from_value(json!({ "prompt": "hi", "model": null, "reasoning": null, "cwd": "/work", "sandbox": "workspace-write", "resume": session })).unwrap();
+        let bound = Duration::from_secs(10);
+        let progress = SetupTracker::new();
+        let opened = open_session(&client, &mut incoming, &init, harness, &request, held, false, AccessMode::FullAccess, "Agent", bound, bound, &event_tx, &progress).await;
+        assert_eq!(opened.map(|(id, _)| id).map_err(|e| e.to_string()), opens.map(str::to_owned).map_err(str::to_owned), "{case}");
+        drop(event_tx);
+        assert_eq!(events.recv().await.is_some(), opens == Ok("fresh"), "{case}: only a new session is told of");
+        child.kill().await.unwrap();
+    }
+}
+
 /// Google's CLI 1.5.26+ reaches a client's MCP servers only through its lazy
 /// `call_mcp_tool` unless the session names them eager (wire-verified on
 /// 1.5.31, `waves/active` #16120, and 1.5.32, #19499). A gateway turn on the CLI names every server it gives the session in
@@ -21604,6 +21692,23 @@ for line in sys.stdin:
         }
     }
 
+    /// An agent in an Isolated VM has no transcript read here, whatever session it
+    /// is said to go on with: the one that ends a run on this machine before it
+    /// starts does not end that one.
+    #[tokio::test]
+    async fn a_resume_in_an_isolated_vm_reads_no_transcript_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = tempfile::tempdir().unwrap();
+        transcript(brain.path(), "s-poisoned", &[json!({"type": "ERROR_MESSAGE", "status": "ERROR", "source": "SYSTEM", "content": VERIFY})]);
+        let exe = fake_agy(dir.path(), "        out({\"jsonrpc\": \"2.0\", \"id\": ident, \"result\": {\"sessionId\": sid, \"configOptions\": OPTIONS}})");
+        let harness = AcpHarness::antigravity().with_executable(&exe).with_sessions_root(brain.path());
+        let mut request = request(dir.path(), Some("s-poisoned"));
+        request.env.insert(crate::ISOLATED_VM_ENV.into(), "vm-1".into());
+        let events = run_to_done(&harness, request).await;
+        assert_eq!(done(&events).0, DoneStatus::Completed, "{events:?}");
+        assert!(dir.path().join("started").exists());
+    }
+
     /// A restore the agent refuses with the replayed verification banner
     /// ends on the stale-replay error: no `plt=` token, nothing the broker
     /// reads as a verification, no new session and no prompt.
@@ -23598,6 +23703,10 @@ for line in sys.stdin:
     }
 
     async fn start(harness: &AcpHarness, cwd: &Path, prompt: &str) -> Live {
+        start_with(harness, request(cwd, prompt)).await
+    }
+
+    async fn start_with(harness: &AcpHarness, request: RunRequest) -> Live {
         let (steer, steering) = mpsc::channel(8);
         let turn = crate::TurnControl::default();
         let controls = RunControls {
@@ -23608,7 +23717,7 @@ for line in sys.stdin:
             interrupt: CancellationToken::new(),
             turn: turn.clone(),
         };
-        let stream = harness.run(request(cwd, prompt), controls).await.expect("run starts");
+        let stream = harness.run(request, controls).await.expect("run starts");
         Live { stream, steer: Some(steer), turn }
     }
 
@@ -23966,6 +24075,25 @@ for line in sys.stdin:
         assert!(live.turn.background_live(), "registered before the turn's end went out");
         let turn = live.end().await;
         assert!(!turn.background_live());
+    }
+
+    /// An agent in an Isolated VM names its own session: no transcript of this
+    /// machine's is followed by that name, whatever it says.
+    #[tokio::test]
+    async fn an_agent_in_an_isolated_vm_has_no_transcript_followed_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = tempfile::tempdir().unwrap();
+        let harness = AcpHarness::antigravity()
+            .with_executable(fake_agy(dir.path(), brain.path(), 1.5))
+            .with_sessions_root(brain.path())
+            .with_turn_silence(None);
+        let mut request = request(dir.path(), "BGTRANSCRIPT the deploy check");
+        request.env.insert(crate::ISOLATED_VM_ENV.into(), "vm-1".into());
+        let mut live = start_with(&harness, request).await;
+        completed(&live.turn().await);
+        assert!(transcript_of(brain.path()).is_file(), "it is there to be read");
+        assert!(!live.turn.background_live(), "and is not");
+        live.end().await;
     }
 
     /// P1-2: the prompt waits on a timer past the silence bound; the

@@ -167,6 +167,8 @@ export const Agent={
   async resume(id,{local, mcpServers}) {
     if (mcpServers) fs.writeFileSync(new URL("../../../mcp-options.json", import.meta.url), JSON.stringify({mcpServers, settingSources: local.settingSources}));
     startupLimit();
+    // As @cursor/sdk 1.0.32 says of an agent its store has not.
+    if(id==='agent-gone')throw Object.assign(new Error(`Agent ${id} not found`),{name:'AgentNotFoundError',code:'agent_not_found',isRetryable:false});
     const doc=await local.store.agents.get({agentId:id});
     if(doc.latestCheckpoint.rootBlobId!==checkpoint.rootBlobId || !doc.sdkMetadata.mustKeep)throw new Error('conversation history was lost');
     return instance(local.store);

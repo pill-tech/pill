@@ -1348,6 +1348,29 @@ fn codex_security_argv(argv: Vec<String>, tmp: &str) -> Vec<String> {
     ["/bin/sh".to_owned(), "-c".to_owned(), script, "pill".to_owned()].into_iter().chain(argv.into_iter().skip(1)).collect()
 }
 
+/// What of Codex Security runs beside its scan's Codex and reaches no model: the
+/// scan's own CLI, and what binds a scan to a thread
+/// (`zeron_harness::codex_security::GUEST_BESIDE`). How the guest starts it; none
+/// for a run of its Codex. The scan's CLI is the first of them all, so the scans of
+/// the VM before are copied back before it, from the scratch folder `tmp`: once its
+/// workbench is open, a Codex that copied them would take that from under it. What
+/// binds a scan runs amid one, and copies nothing: nor is anything kept as it ends
+/// (`sessions::started_by`).
+fn codex_security_beside(argv: &[String], tmp: &str) -> Option<Vec<String>> {
+    use zeron_harness::codex_security::GUEST_BESIDE;
+    let [scan, bind] = GUEST_BESIDE;
+    let asked = argv.get(1).filter(|_| super::egress::program_of(argv.first().map(String::as_str).unwrap_or_default()) == super::egress::CODEX_SECURITY)?;
+    let (first, runs) = match asked.as_str() {
+        asked if asked == scan => (true, "exec \"$0\" \"$@\""),
+        asked if asked == bind && argv.len() == 4 => (false, "cd \"${CODEX_SECURITY_PLUGIN_ROOT:?}\" && exec python3 scripts/workbench_db.py \"$1\" --scan-id \"$2\" --thread-id \"$3\""),
+        _ => return None,
+    };
+    // (Its state is where the scan is told it is, `codex_security::GUEST_STATE`.)
+    let restore = if !first || tmp.is_empty() { String::new() } else { super::sessions::restore(&super::sessions::CODEX_SECURITY, tmp) };
+    let script = format!("{restore}kept=\"${{HOME:-/home/pill}}/.pill-harness/codex-security\"\nexport CODEX_SECURITY_STATE_DIR=\"$kept/state\" CODEX_HOME=\"$kept/home\"\n(umask 077 && mkdir -p \"$CODEX_SECURITY_STATE_DIR\" \"$CODEX_HOME\") || exit 126\n{runs}\n");
+    Some(["/bin/sh".to_owned(), "-c".to_owned(), script].into_iter().chain(argv.iter().cloned()).collect())
+}
+
 /// Codex's settings for the egress plan, when the run holds its key or is
 /// Codex's own: its `config.toml` on the machine, and the guest's own home for a
 /// copy, in the scratch folder `tmp` as the guest sees it. One that holds no key
@@ -1561,7 +1584,7 @@ enum Outcome {
 /// in the VM, or nothing ([`not_in_the_vm`]): when the guest does not have it,
 /// and when the VM could not carry its credential, for it would fail every
 /// call.
-fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32 {
+fn harness(socket: &Path, vm: &str, mut args: HarnessArgs, argv: Vec<String>) -> i32 {
     let Some(name) = argv.first().cloned() else {
         eprintln!("pill-node vm-exec --harness names no harness");
         return 2;
@@ -1569,6 +1592,11 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     let vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = vars.get("TMPDIR").cloned().unwrap_or_default();
+    // What runs beside a scan's Codex says nothing of how that ran: what is
+    // written of it is the Codex's, and stays however this ends.
+    if codex_security_beside(&argv, "").is_some() {
+        args.mode_file = None;
+    }
     // Both as the guest sees them: the same paths but on Windows.
     let seen = |dir: &str| if dir.is_empty() { Ok(String::new()) } else { super::paths::guest_cwd(Path::new(dir)) };
     let (guest_cwd, guest_tmp) = match (seen(&cwd), seen(&tmp)) {
@@ -1589,6 +1617,21 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     let fetched = if cfg!(windows) { "" } else { super::layer::GUEST_ROOT };
     let shared: Vec<&Path> = [cwd.as_str(), tmp.as_str(), skills.as_str(), fetched].into_iter().filter(|p| !p.is_empty() && *p != "/").map(Path::new).collect();
     let mut env = harness_env(&vars, &shared);
+    // One that asks no model takes no credential, no proxy and no turn at it: a
+    // scan's CLI is there for as long as the Codex it asks for.
+    if let Some(guest) = codex_security_beside(&argv, &guest_tmp) {
+        if let Some(dirs) = vars.get(GUEST_HARNESS_PATH_VAR) {
+            with_fetched_harnesses(&mut env, dirs);
+        }
+        let launch = wire::LaunchVia { launch: Launch { request: Request { vm: vm.to_owned(), argv: guest, cwd: guest_cwd, env }, pty: None, harness: true }, loopback_egress: None, run: None };
+        let ran = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|err| format!("pill: the Isolated VM: {err}")).and_then(|runtime| {
+            runtime.block_on(async {
+                let signals = Signals::listen(false).map_err(|err| format!("pill: the Isolated VM: signals: {err}"))?;
+                run_harness(socket, &launch, signals, || {}, None, None, None).await
+            })
+        });
+        return ended(&args, &name, false, ran);
+    }
     let as_us = guest_runs_as_us(Path::new(&cwd));
     // The hub's MCP servers the turn was given, reached from the guest
     // through the proxy alone (`egress::mcp_plan`): none is told an address or
@@ -1769,7 +1812,7 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
         // (Its own: a file its driver named is in its home by now.)
         #[cfg(windows)]
         guest_paths_in(&mut special.argv, &resolved_shares(&shared));
-        env.retain(|name, _| !special.without.contains(&name.as_str()));
+        env.retain(|name, _| !special.without.contains(name) && (plan.guest_env.contains_key(name) || !special.own.iter().any(|own| name.starts_with(own))));
         guest = special.launch(&guest_tmp);
         if plan.intercepts {
             through_the_proxy(&mut env, &super::paths::below_in_guest(Path::new(&special.home), &[AUTHORITY]));
@@ -1841,6 +1884,12 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     }
     // Its socket goes with its run, while it still holds the lock.
     drop(hold);
+    ended(&args, &name, in_a_shell, outcome)
+}
+
+/// What a run that ended so exits with, its reason said. `in_a_shell`: a shell of
+/// the guest's started it.
+fn ended(args: &HarnessArgs, name: &str, in_a_shell: bool, outcome: Result<Outcome, String>) -> i32 {
     match outcome {
         Ok(Outcome::Exit(exit)) => {
             // The shell that starts it found none (and said so): it ran nowhere.
@@ -1853,7 +1902,7 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
             exit.shell_code()
         }
         Ok(Outcome::Stopped(signal)) => 128 + signal,
-        Ok(Outcome::NotFound) => not_in_the_vm(&args, &name, &format!("{name} is not installed in the thread's Isolated VM")),
+        Ok(Outcome::NotFound) => not_in_the_vm(args, name, &format!("{name} is not installed in the thread's Isolated VM")),
         Err(why) => {
             // Nothing of this run says how a harness ran.
             if let Some(file) = &args.mode_file {
@@ -1864,7 +1913,6 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
         }
     }
 }
-
 
 /// Why a run in a VM with its network off does not run: the harness is in the VM,
 /// and its models are not.
@@ -2393,9 +2441,9 @@ impl Drop for RawTerminal {
     }
 }
 
-/// The harnesses a launcher is made for: the variable the engine reads
-/// their program from, and the program's name.
-pub const LAUNCHED: &[(&str, &str)] = &[
+/// Every harness that can run whole in a VM: the variable the engine reads its
+/// program from, on every system, and the program's name.
+const PROGRAMS: &[(&str, &str)] = &[
     ("CLAUDE_CODE_EXECUTABLE", "claude"),
     ("CODEX_EXECUTABLE", "codex"),
     ("CODEX_SECURITY_EXECUTABLE", super::egress::CODEX_SECURITY),
@@ -2405,7 +2453,21 @@ pub const LAUNCHED: &[(&str, &str)] = &[
     // Antigravity's two: its own server on an account, google's CLI through a gateway.
     ("ANTIGRAVITY_ACP_EXECUTABLE", "agy_acp_server"),
     (zeron_harness::acp::ANTIGRAVITY_CLI_EXECUTABLE_ENV, "antigravity"),
+    // Those Pill has a driver for and does not ship ([`NOT_SHIPPED`]), last.
+    (zeron_harness::cursor::EXECUTABLE_ENV, super::guest::CURSOR),
+    ("DEVIN_EXECUTABLE", "devin"),
+    ("FX_EXECUTABLE", "fx"),
+    ("GROK_EXECUTABLE", "grok"),
+    ("HERMES_EXECUTABLE", "hermes"),
 ];
+
+/// How many of [`PROGRAMS`], its last, Pill does not ship.
+const NOT_SHIPPED: usize = 5;
+
+/// Those of [`PROGRAMS`] a launcher is made for. On Windows none that Pill does
+/// not ship: no run of one was ever looked at there, so they are refused, and
+/// nothing of theirs is fetched.
+pub const LAUNCHED: &[(&str, &str)] = if cfg!(windows) { PROGRAMS.split_at(PROGRAMS.len() - NOT_SHIPPED).0 } else { PROGRAMS };
 
 /// Those whose launcher a Windows node names in its own variables, which every
 /// thread's run reads: it stands in front of the machine's own program, and
@@ -2426,12 +2488,15 @@ pub(super) fn launcher_of(data: &Path, name: &str) -> std::path::PathBuf {
 }
 
 /// Takes out of a run's variables what names the program of a harness in
-/// [`LAUNCHED`], in any case, as Windows reads names: that is this node's to say,
-/// of a thread in an Isolated VM ([`super::VmManager::env_for`]), and nobody
-/// else's. One that a request or a setting named would run in the launcher's
-/// place, on this machine.
+/// [`PROGRAMS`], launched here or not, and the install Codex Security has in a VM
+/// ([`zeron_harness::codex_security::GUEST_INSTALL_ENV`]), in any case, as Windows
+/// reads names: that is this node's to say, of a thread in an Isolated VM
+/// ([`super::VmManager::env_for`]), and nobody else's. A program that a request or
+/// a setting named would run in the launcher's place, on this machine, and an
+/// install would have its driver read a folder of their choosing.
 pub fn without_programs(env: &mut std::collections::BTreeMap<String, String>) {
-    env.retain(|name, _| !LAUNCHED.iter().any(|(var, _)| var.eq_ignore_ascii_case(name)));
+    let ours = || PROGRAMS.iter().map(|(var, _)| *var).chain([zeron_harness::codex_security::GUEST_INSTALL_ENV]);
+    env.retain(|name, _| !ours().any(|var| var.eq_ignore_ascii_case(name)));
 }
 
 /// Whether a launcher is made for the harness whose program is `name`.
@@ -2997,6 +3062,42 @@ mod tests {
                 .map(|(a, b)| (a.to_owned(), b.to_owned())),
         );
         assert_eq!(env.keys().map(String::as_str).collect::<Vec<_>>(), vec!["GIT_AUTHOR_NAME", "PILL_THREAD"]);
+    }
+
+    /// No request or setting names a harness's program, nor Codex Security's
+    /// install in a VM: on every system, those with no launcher on Windows among
+    /// them, and in any case.
+    #[test]
+    fn no_harnesss_program_is_named_by_a_run_on_any_system() {
+        let names = [
+            "CLAUDE_CODE_EXECUTABLE", "CODEX_EXECUTABLE", "CODEX_SECURITY_EXECUTABLE", "OPENCODE_EXECUTABLE", "PI_EXECUTABLE", "MUSE_EXECUTABLE", "ANTIGRAVITY_ACP_EXECUTABLE",
+            "ANTIGRAVITY_CLI_EXECUTABLE", "CURSOR_SDK_SHIM_EXECUTABLE", "DEVIN_EXECUTABLE", "FX_EXECUTABLE", "GROK_EXECUTABLE", "HERMES_EXECUTABLE",
+        ];
+        assert_eq!(PROGRAMS.iter().map(|(var, _)| *var).collect::<Vec<_>>(), names);
+        let unshipped = ["cursor-sdk", "devin", "fx", "grok", "hermes"];
+        assert_eq!(PROGRAMS[PROGRAMS.len() - NOT_SHIPPED..].iter().map(|(_, name)| *name).collect::<Vec<_>>(), unshipped);
+        assert_eq!(unshipped.map(is_launched), [cfg!(not(windows)); 5]);
+        let mut env: std::collections::BTreeMap<String, String> = names
+            .into_iter()
+            .chain(["ZERON_CODEX_SECURITY_GUEST"])
+            .flat_map(|name| [name.to_owned(), name.to_lowercase(), format!("{}{}", &name[..1], name[1..].to_lowercase())])
+            .chain(["KEPT_EXECUTABLE".to_owned()])
+            .map(|name| (name, "/x".to_owned()))
+            .collect();
+        without_programs(&mut env);
+        assert_eq!(env.keys().collect::<Vec<_>>(), ["KEPT_EXECUTABLE"]);
+    }
+
+    /// The scans of the VM before are copied back before a scan's CLI alone: what
+    /// binds a scan runs amid one, and ends with nothing kept from under it.
+    #[test]
+    fn only_a_scans_cli_copies_the_scans_of_the_vm_before() {
+        let copies = |args: &[&str]| {
+            let argv: Vec<String> = std::iter::once("codex-security").chain(args.iter().copied()).map(str::to_owned).collect();
+            super::super::sessions::started_by(&codex_security_beside(&argv, "/tmp/vm").unwrap()).map(|of| of.harness)
+        };
+        assert_eq!(copies(&["scan", "--host"]), Some("codex-security"));
+        assert_eq!(copies(&["set-scan-thread", "scan-1", "thread-1"]), None);
     }
 
     /// The mode file is in the VM's folder, which its VMM may write: what was put

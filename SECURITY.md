@@ -143,11 +143,13 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   image is installed. For each harness you have in Settings, and no other, the node downloads the
   Linux build for the machine's own processor (x86_64 or arm64) that the image does not carry, at the
   version this release pins, and checks every archive against its pinned SHA-256 before it is
-  unpacked. Claude Code, Codex, Codex Security, OpenCode and Pi come from `registry.npmjs.org`,
-  Antigravity from `dl.google.com` and `storage.googleapis.com`, and Muse Code from
-  `lookaside.facebook.com` (on Windows, Claude Code and Codex alone). They are 130 to 515 MB each,
-  Pi less. They run inside the VM only, and no VM can write them. The `User-Agent` header names only
-  the node's release (`pill-node/<version>`), and to Muse Code's server the launcher it serves
+  unpacked. Claude Code, Codex, Codex Security, OpenCode, Pi and Cursor come from
+  `registry.npmjs.org`, Antigravity from `dl.google.com` and `storage.googleapis.com`, Muse Code from
+  `lookaside.facebook.com`, Devin from `static.devin.ai`, fx from `releases.fx.sh`, Grok from `x.ai`,
+  and Hermes from `files.pythonhosted.org` (on Windows, not Cursor, Devin, fx, Grok
+  or Hermes). Most are 90 to 515 MB each; Pi, Cursor and fx are less. They run inside the VM only,
+  and no VM can write them. The `User-Agent` header names only the node's release
+  (`pill-node/<version>`), and to Muse Code's server the launcher it serves
   (`muse-code/launcher-4`). It downloads each once per pinned version, and tries again after a minute,
   5, 15 and 60 minutes while it fails. `PILL_VM_AUTO_FETCH=0` turns this off too.
 - **A harness's requests from an Isolated VM.** A harness in a VM holds no credential: the node adds
@@ -156,7 +158,12 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   place, `cloudcode-pa.googleapis.com`, with a certificate made for that run alone whose key never
   enters the VM; it takes one request there (`v1internal:loadCodeAssist`), adds your sign-in, and
   sends it on to Google. Where that sign-in is one the node holds itself, it is renewed at
-  `oauth2.googleapis.com`. What else that harness asks over HTTPS passes through untouched, to port
+  `oauth2.googleapis.com`. For Cursor the node trades your API key for a session's token at
+  `api2.cursor.sh` itself, as Cursor's own SDK does, keeps that token out of the VM, and asks
+  `api.cursor.com` for your models with the key; for Devin it puts your key in the one field of a
+  request's body that holds it, as well as in its header. Devin starts no session without asking who
+  is signed in (`GetUserStatus`), so your Devin account's name and email address do reach the VM. What
+  else Antigravity on a Google account asks over HTTPS passes through untouched, to port
   443 of public addresses only, and never to this machine's own.
 - **`pill-node` for cloud sandboxes (`releases.pill.dev`).** Only once you add a sandbox provider
   that runs threads. When the hub starts a thread's cloud sandbox, wakes one whose `pill-node` is too

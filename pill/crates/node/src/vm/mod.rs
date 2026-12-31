@@ -919,8 +919,19 @@ fn beside(image: &image::Image) -> Vec<crate::harness_install::GuestPin> {
 fn launched_programs(harness: &str) -> Vec<&'static str> {
     let vars: &[&str] = match crate::harness_install::override_var(harness) {
         Some(var) => &[var],
-        None if pill_proto::api::harness_id(harness) == "antigravity" => &["ANTIGRAVITY_ACP_EXECUTABLE", zeron_harness::acp::ANTIGRAVITY_CLI_EXECUTABLE_ENV],
-        None => &[],
+        None => match pill_proto::api::harness_id(harness).as_str() {
+            "antigravity" => &["ANTIGRAVITY_ACP_EXECUTABLE", zeron_harness::acp::ANTIGRAVITY_CLI_EXECUTABLE_ENV],
+            // Those Pill does not ship, each by the variable its driver reads. No
+            // agent of the ACP registry is here: it is whatever its entry says, no
+            // build of it is pinned, and where it keeps a credential, or sends one,
+            // is not known.
+            "cursor" => &[zeron_harness::cursor::EXECUTABLE_ENV],
+            "devin" => &["DEVIN_EXECUTABLE"],
+            "fx" => &["FX_EXECUTABLE"],
+            "grok" => &["GROK_EXECUTABLE"],
+            "hermes" => &["HERMES_EXECUTABLE"],
+            _ => &[],
+        },
     };
     let programs: Vec<&'static str> = vars.iter().filter_map(|var| exec::LAUNCHED.iter().find(|(launched, _)| launched == var)).map(|(_, name)| *name).collect();
     if programs.len() == vars.len() { programs } else { Vec::new() }
@@ -4698,15 +4709,18 @@ mod capability_tests {
             assert_eq!(refused_harness(&data, harness, &all).is_none(), runs, "{harness}");
             assert!(refused_harness(&data, harness, &none).is_some(), "{harness}");
         }
-        // All there are, in the image: every harness Pill ships runs, and no
-        // other the engine has a driver for, nor an agent of the ACP registry.
+        // All there are, in the image: every harness Pill has a driver for runs, but
+        // on Windows those it does not ship; and no agent of the ACP registry.
         {
-            let programs: Vec<&str> = exec::LAUNCHED.iter().map(|(_, name)| *name).chain(["cursor-agent", "devin", "fx", "grok", "hermes"]).collect();
+            let programs: Vec<&str> = exec::LAUNCHED.iter().map(|(_, name)| *name).chain(["cursor-agent", "kimi"]).collect();
             install_an_image(&data, &programs);
             for harness in crate::harness_install::SHIPPED {
                 assert_eq!(refused_harness(&data, harness, &all), None, "{harness}");
             }
-            for harness in ["cursor", "devin", "fx", "grok", "hermes", "mock", "acp.gemini", "registry:some-agent", ""] {
+            for harness in ["cursor", "devin", "fx", "grok", "hermes"] {
+                assert_eq!(refused_harness(&data, harness, &all).is_some(), cfg!(windows), "{harness}");
+            }
+            for harness in ["mock", "kimi", "acp.kimi", "acp.gemini", "registry:some-agent", ""] {
                 assert!(refused_harness(&data, harness, &all).is_some(), "{harness} would have run outside its VM");
             }
             // Antigravity may be asked for either of its programs: with one of
@@ -4734,7 +4748,7 @@ mod capability_tests {
         let wanted = || vm.wanted(&image).into_iter().map(|pin| pin.harness).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         assert!(wanted().is_empty());
         vm.offer(&["Claude Code".to_owned(), "opencode".to_owned(), "cursor".to_owned()]).await;
-        assert_eq!(wanted(), ["claude-code", "opencode"]);
+        assert_eq!(wanted(), if cfg!(windows) { vec!["claude-code", "opencode"] } else { vec!["claude-code", "cursor", "opencode"] });
         vm.offer(&[]).await;
         assert!(wanted().is_empty());
         let _ = std::fs::remove_dir_all(&data);

@@ -536,6 +536,27 @@ async fn startup_catalog_rate_limit_retries_before_sending_but_auth_does_not() {
     }
 }
 
+/// An agent the SDK no longer has (its store went with an Isolated VM) is said
+/// to be gone in the words the engine starts a fresh session on; a resume that
+/// fails for anything else is not, and keeps its session.
+#[tokio::test]
+async fn a_resume_of_an_agent_the_sdk_has_not_says_the_session_is_gone() {
+    for (failing, said) in [
+        (None, "No conversation found with session ID: agent-gone"),
+        (Some("Model composer-9 not found"), "cursor agent failed to start: Model composer-9 not found"),
+    ] {
+        let fixture = SessionFixture::new();
+        if let Some(message) = failing {
+            let limit = serde_json::json!({"attempts":0,"failures":1,"message":message});
+            std::fs::write(fixture.dir.path().join("startup-limit.json"), limit.to_string()).unwrap();
+        }
+        let run = serde_json::json!({"op":"run","prompt":"normal","cwd":fixture.dir.path(),"resume":"agent-gone"});
+        let (mut child, stdin, mut lines) = fixture.spawn_frame(run, false).await;
+        assert_eq!(frame(&mut lines).await, serde_json::json!({"ev":"fatal","message":said}));
+        finish(&mut child, stdin).await;
+    }
+}
+
 #[tokio::test]
 async fn mcp_injection_reaches_sdk_on_create_and_resume_with_fresh_identity() {
     let fixture = SessionFixture::new();

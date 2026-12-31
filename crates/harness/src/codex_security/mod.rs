@@ -118,9 +118,15 @@ impl CodexSecurityHarness {
     }
 
     /// The install a run is to use: the one its host says is in the VM it runs
-    /// in ([`GUEST_INSTALL_ENV`]), else this machine's ([`Self::resolve`]).
+    /// in ([`GUEST_INSTALL_ENV`]), else this machine's ([`Self::resolve`]): never
+    /// for a run its host says is in a VM, which has none on this machine.
     fn resolve_for(&self, request: &RunRequest) -> Result<(Install, Option<Guest>), HarnessError> {
-        let Some(guest) = Guest::of(&request.env)? else { return Ok((self.resolve()?, None)) };
+        let Some(guest) = Guest::of(&request.env)? else {
+            if request.env.contains_key(crate::ISOLATED_VM_ENV) {
+                return Err(crate::not_named_in_vm(NAME));
+            }
+            return Ok((self.resolve()?, None));
+        };
         let cli = guest.here.join("node_modules").join(install::PACKAGE).join("bin").join("codex-security.mjs");
         // As it is here, to be read; where it is there, as it is said.
         let here = install::resolve_from_cli(&cli, "linux", std::env::consts::ARCH)?;
@@ -223,11 +229,16 @@ impl CodexSecurityHarness {
     }
 
     async fn run_hosted(&self, request: RunRequest, controls: RunControls) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        // It is several processes at once, each with models of its own, where a
-        // VM lets one harness out at a time; and it asks Git about the folder
-        // here, whose settings are the guest's to write.
-        if request.env.contains_key(GUEST_INSTALL_ENV) || request.env.contains_key("PILL_VM") {
+        // What a guest leaves of a scan is read by folders held open
+        // (`hosted::Output`), which is not so on Windows.
+        if cfg!(windows) && (request.env.contains_key(GUEST_INSTALL_ENV) || request.env.contains_key(crate::ISOLATED_VM_ENV)) {
             return Err(HarnessError::Protocol(HOSTED_IN_VM.into()));
+        }
+        // In an Isolated VM the scan's CLI and each Codex it asks for are started
+        // there by its host's program, or not at all.
+        let guest = Guest::of(&request.env)?;
+        if guest.is_none() && request.env.contains_key(crate::ISOLATED_VM_ENV) {
+            return Err(crate::not_named_in_vm(NAME));
         }
         // What the scan covers is the run's structured options alone: its
         // prompt carries the host's opening, whose `--flags` are not the scan's.
@@ -248,7 +259,16 @@ impl CodexSecurityHarness {
         let repository = PathBuf::from(&prepared.cwd);
         let revision = hosted::head_revision(&repository).await.map_err(HarnessError::Protocol)?;
         let run_id = uuid::Uuid::new_v4().simple().to_string();
-        let output = homes.output_root.join(&run_id);
+        let (output, state) = match &guest {
+            None => (homes.output_root.join(&run_id), homes.state.clone()),
+            // The CLI makes it, in the folder the VM shares at the same path, and
+            // nothing here makes or changes anything there: its links are the
+            // guest's. The state is on the VM's own disk.
+            Some(_) => {
+                let shared = prepared.env.get("TMPDIR").map(PathBuf::from).filter(|dir| dir.is_absolute()).ok_or_else(|| HarnessError::Protocol("the Isolated VM has no folder for a scan's output".into()))?;
+                (shared.join(format!("{GUEST_OUTPUT}-{run_id}")), PathBuf::from(GUEST_STATE))
+            }
+        };
         home::ensure_outside("scan output", &output, &repository).map_err(HarnessError::Protocol)?;
         let identity = hosted::Identity {
             run_id,
@@ -259,19 +279,22 @@ impl CodexSecurityHarness {
                 install.plugin.version.as_deref().unwrap_or("unknown")
             ),
         };
-        let params = hosted::run_params(&args, &prepared.cwd, &revision, &output, &homes.state, &model, effort, &identity);
+        let params = hosted::run_params(&args, &prepared.cwd, &revision, &output, &state, &model, effort, &identity);
         let RunControls { request_input, interrupt, execution_lease, turn, .. } = controls;
         let executor = Arc::new(CodexExecutor {
             engine: self.engine(&install),
             base: prepared.clone(),
             install: install.clone(),
             output: output.clone(),
-            state: homes.state.clone(),
-            nesting: self.nesting(),
+            state,
+            nesting: if guest.is_some() { sandbox_probe::Nesting::Available } else { self.nesting() },
+            guest: guest.as_ref().map(|guest| guest.program.clone()),
+            one_at_a_time: tokio::sync::Mutex::new(()),
             request_input: Arc::new(request_input),
             execution_lease,
         });
-        let spec = hosted::HostedSpec { cli: install.cli.clone(), env: prepared.env, repository, args, params, output, model, kill_grace: self.kill_grace };
+        let cli = guest.as_ref().map_or_else(|| install.cli.clone(), |guest| guest.program.clone());
+        let spec = hosted::HostedSpec { cli, env: prepared.env, repository, args, params, output, in_vm: guest.is_some(), model, kill_grace: self.kill_grace };
         Ok(hosted::run(spec, executor, interrupt, turn))
     }
 }
@@ -281,8 +304,18 @@ impl CodexSecurityHarness {
 /// machine and, on a second line, in the VM. Never reaches the child itself.
 pub const GUEST_INSTALL_ENV: &str = "ZERON_CODEX_SECURITY_GUEST";
 
-/// Why a pipeline scan does not run in an Isolated VM.
-const HOSTED_IN_VM: &str = "Codex Security's pipeline scan cannot run in an Isolated VM yet. Ask for a review in this thread instead, or run the scan in a thread that is not isolated";
+/// Why a pipeline scan does not run in an Isolated VM of a Windows machine.
+const HOSTED_IN_VM: &str = "Codex Security's pipeline scan cannot run in an Isolated VM on Windows yet. Ask for a review in this thread instead, or run the scan in a thread that is not isolated";
+
+/// What the program that starts Codex Security in an Isolated VM is told to run
+/// beside a scan's Codex, which takes no model of its own: the scan's CLI
+/// (`scan --host ...`), and what binds its scan to a thread
+/// (`set-scan-thread <scan> <thread>`).
+pub const GUEST_BESIDE: [&str; 2] = ["scan", "set-scan-thread"];
+/// The start of the name of a scan's output in the folder an Isolated VM shares.
+const GUEST_OUTPUT: &str = "pill-codex-security-out";
+/// Where its state is on the VM's own disk, as the program that starts it has it.
+pub const GUEST_STATE: &str = "/home/pill/.pill-harness/codex-security/state";
 
 /// The install a run in an Isolated VM uses, by where it is on each side.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -565,6 +598,11 @@ struct CodexExecutor {
     output: PathBuf,
     state: PathBuf,
     nesting: sandbox_probe::Nesting,
+    /// What starts it all in the run's Isolated VM, where it is in one: the CLI
+    /// that asks is there too, and is not believed.
+    guest: Option<PathBuf>,
+    /// A VM lets one harness out at a time: held while a Codex runs in one.
+    one_at_a_time: tokio::sync::Mutex<()>,
     request_input: Arc<dyn Fn(Vec<zeron_proto::UserInputQuestion>) -> tokio::sync::oneshot::Receiver<Vec<zeron_proto::UserInputAnswer>> + Send + Sync>,
     execution_lease: Option<crate::ExecutionLease>,
 }
@@ -635,15 +673,26 @@ impl CodexExecutor {
         let state = place("/runtime/stateDirectory", &self.state, "state")?;
         let mut request = self.base.clone();
         request.prompt = prompt.to_owned();
-        request.cwd = repository.to_owned();
+        // (In a VM the folder is this run's own, not one named again there.)
+        if self.guest.is_none() {
+            request.cwd = repository.to_owned();
+        }
         request.model = text("model").map(str::to_owned).or(request.model);
         request.reasoning = text("reasoningEffort").and_then(level).or(request.reasoning);
         request.resume = None;
         request.attachments.clear();
         request.plan = false;
-        request.env.extend(runtime_env.clone());
+        // Never what a guest says, in the variables of a program started here (a
+        // library to load first, a `PATH`): the plugin's server, in the guest, is
+        // told it with its settings all the same.
+        if self.guest.is_none() {
+            request.env.extend(runtime_env.clone());
+        }
         let plan = sandbox_probe::plan(&self.nesting, &request);
-        let config = thread_config(&plugin.mcp, &request.env, &runtime_env, plan, &[output.as_path(), state.as_path()]);
+        let mut config = thread_config(&plugin.mcp, &request.env, &runtime_env, plan, &[output.as_path(), state.as_path()]);
+        if self.guest.is_some() {
+            homes_by_name(&mut config);
+        }
         request.env.insert(crate::CODEX_THREAD_CONFIG_ENV.into(), Value::Object(config).to_string());
         Ok((request, runtime_env, plugin))
     }
@@ -652,15 +701,25 @@ impl CodexExecutor {
     /// used (`workbench_db.py set-scan-thread`), as upstream asks.
     async fn bind_thread(&self, params: &Value, plugin: &install::Plugin, env: &BTreeMap<String, String>, thread: &str) -> Result<(), String> {
         let scan = params.get("scanId").and_then(Value::as_str).ok_or("execution.run names no scan")?;
-        let python = env.get("PYTHON").cloned().unwrap_or_else(|| "python3".into());
-        let mut cmd = tokio::process::Command::new(python);
-        cmd.args(["scripts/workbench_db.py", "set-scan-thread", "--scan-id", scan, "--thread-id", thread])
-            .current_dir(&plugin.root)
-            .env(home::HOME_ENV, self.base.env.get(home::HOME_ENV).cloned().unwrap_or_default())
-            .env(home::STATE_ENV, self.base.env.get(home::STATE_ENV).cloned().unwrap_or_default())
-            .envs(env)
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
+        let mut cmd = if let Some(program) = &self.guest {
+            // In the guest, by its own Python: no program the CLI names runs here.
+            let mut cmd = crate::process::Command::new(program);
+            cmd.args([GUEST_BESIDE[1], scan, thread]).current_dir(&self.base.cwd);
+            crate::apply_run_env(&mut cmd, &self.base.env);
+            cmd
+        } else {
+            let python = env.get("PYTHON").cloned().unwrap_or_else(|| "python3".into());
+            let mut cmd = crate::process::Command::new(python);
+            cmd.args(["scripts/workbench_db.py", "set-scan-thread", "--scan-id", scan, "--thread-id", thread])
+                .current_dir(&plugin.root)
+                .env(home::HOME_ENV, self.base.env.get(home::HOME_ENV).cloned().unwrap_or_default())
+                .env(home::STATE_ENV, self.base.env.get(home::STATE_ENV).cloned().unwrap_or_default());
+            for (name, value) in env {
+                cmd.env(name, value);
+            }
+            cmd
+        };
+        cmd.stdin(crate::process::Stdio::null()).kill_on_drop(true);
         for key in home::SCRUBBED {
             cmd.env_remove(key);
         }
@@ -680,15 +739,23 @@ impl hosted::ScanExecutor for CodexExecutor {
             Ok(ready) => ready,
             Err(e) => return hosted::execution_result(&params, "failed", None, None, Some(&e), None),
         };
+        let _alone = match &self.guest {
+            None => None,
+            Some(_) => tokio::select! {
+                held = self.one_at_a_time.lock() => Some(held),
+                () = cancel.cancelled() => return hosted::execution_result(&params, "canceled", None, None, None, None),
+            },
+        };
         let diff = params.get("baseRevision").and_then(Value::as_str).is_some();
         let ask = self.request_input.clone();
         let (_steer, steering) = tokio::sync::mpsc::channel(1);
+        let ends = cancel.child_token();
         let controls = RunControls {
             realtime: None,
             execution_lease: self.execution_lease.clone(),
             request_input: Box::new(move |questions| ask(questions)),
             steering,
-            interrupt: cancel.clone(),
+            interrupt: ends.clone(),
             turn: crate::TurnControl::default(),
         };
         let mut stream = match self.engine.run(request, controls).await {
@@ -726,6 +793,11 @@ impl hosted::ScanExecutor for CodexExecutor {
             if shown(&event) && events.send(Ok(event)).await.is_err() {
                 cancel.cancel();
             }
+        }
+        if self.guest.is_some() {
+            // Until its process is gone: the next is let out only then.
+            ends.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(30), async { while stream.next().await.is_some() {} }).await;
         }
         drop(stream);
         let final_response = if text.is_empty() { last } else { text };
@@ -830,7 +902,7 @@ mod tests {
     /// A run in an Isolated VM is told every path of the install the VM has,
     /// and none of this machine's: Codex is told them in its first messages,
     /// which go into the VM as they are. This machine's own install is not
-    /// asked for, and a pipeline scan does not start there.
+    /// asked for, and with nothing to start it by there it does not run.
     #[cfg(target_arch = "x86_64")]
     #[tokio::test]
     async fn a_run_in_a_vm_is_told_only_the_guests_paths() {
@@ -858,17 +930,133 @@ mod tests {
         // Codex's own sandbox starts there, whatever this machine's does.
         assert!(!sandbox_probe::strict_overrides().iter().any(|(key, _)| config.contains_key(key)), "{told}");
         assert!(crate::DRIVER_MARKS.contains(&GUEST_INSTALL_ENV));
-        request.model_options.insert(hosted::MODE_OPTION.into(), "hosted".into());
-        let controls = RunControls {
+        request.env.remove(GUEST_INSTALL_ENV);
+        request.env.insert(crate::ISOLATED_VM_ENV.into(), "vm-1".into());
+        let refused = h.run_hosted(request, no_controls()).await.err().expect("no scan on this machine in its place").to_string();
+        assert!(refused.contains("Isolated VM"), "{refused}");
+    }
+
+    /// A run in an Isolated VM that is not told of an install there does not take
+    /// this machine's, which is here to be had: not a review, nor a scan.
+    #[tokio::test]
+    async fn a_run_in_a_vm_with_no_install_named_there_never_takes_this_machines() {
+        let f = fixture();
+        let h = harness(&f, sandbox_probe::Nesting::Available);
+        let mut request = run_in(&f);
+        assert!(h.prepare(request.clone()).is_ok(), "this machine has one");
+        request.env.insert(crate::ISOLATED_VM_ENV.into(), "vm-1".into());
+        // The program that starts it there is no install there.
+        for program in [None, Some(f.data.join("engine/vm-launch/codex-security"))] {
+            if let Some(program) = program {
+                request.env.insert(install::EXECUTABLE_ENV.into(), program.display().to_string());
+            }
+            let expected = crate::not_named_in_vm(NAME).to_string();
+            assert_eq!(h.prepare(request.clone()).expect_err("no review here").to_string(), expected);
+            assert_eq!(h.run(request.clone(), no_controls()).await.err().expect("no review here").to_string(), expected);
+            let mut scan = request.clone();
+            scan.model_options.insert(hosted::MODE_OPTION.into(), hosted::MODE_HOSTED.into());
+            let refused = h.run(scan, no_controls()).await.err().expect("no scan here").to_string();
+            assert!(refused.contains("Isolated VM"), "{refused}");
+        }
+    }
+
+    fn no_controls() -> RunControls {
+        RunControls {
             realtime: None,
             execution_lease: None,
             request_input: Box::new(|_| tokio::sync::oneshot::channel().1),
             steering: tokio::sync::mpsc::channel(1).1,
             interrupt: CancellationToken::new(),
             turn: Default::default(),
+        }
+    }
+
+    /// A pipeline scan in an Isolated VM: its CLI is started by the program that
+    /// puts it there, told where its output and state are there, and nothing is
+    /// made for it here.
+    #[cfg(all(unix, target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn a_scan_in_a_vm_is_started_there_and_makes_nothing_here() {
+        let f = fixture();
+        std::fs::remove_dir(f.repo.join(".git")).unwrap();
+        for args in [&["init", "-q"][..], &["-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "x"]] {
+            assert!(std::process::Command::new("git").args(args).current_dir(&f.repo).status().unwrap().success());
+        }
+        let here = f.install.package_root.ancestors().nth(3).unwrap().to_path_buf();
+        let mut h = harness(&f, sandbox_probe::Nesting::Unavailable("not on this machine".into()));
+        h.install = None;
+        let (launch, shared) = (f.dir.path().join("vm-launch"), f.dir.path().join("vm-tmp"));
+        std::fs::create_dir_all(&launch).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let mut request = run_in(&f);
+        request.model_options.insert(hosted::MODE_OPTION.into(), hosted::MODE_HOSTED.into());
+        for (name, value) in [
+            (GUEST_INSTALL_ENV, format!("{}\n/opt/pill/harness/codex-security-x", here.display())),
+            (install::EXECUTABLE_ENV, hosted::tests::fake_cli(&launch).to_string_lossy().into_owned()),
+            (crate::ISOLATED_VM_ENV, "vm-1".into()),
+            ("TMPDIR", shared.to_string_lossy().into_owned()),
+            ("FAKE_OUT", f.dir.path().to_string_lossy().into_owned()),
+        ] {
+            request.env.insert(name.into(), value);
+        }
+        let _: Vec<_> = h.run_hosted(request, no_controls()).await.unwrap().collect().await;
+        assert_eq!(std::fs::read_to_string(f.dir.path().join("args")).unwrap(), "scan\n--host\n");
+        let run: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.path().join("run")).unwrap()).unwrap();
+        let output = Path::new(run["params"]["outputDirectory"].as_str().unwrap());
+        assert_eq!(output.parent(), Some(shared.as_path()));
+        assert_eq!(run["params"]["stateDirectory"], GUEST_STATE);
+        assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0, "its folder is the guest's to make");
+    }
+
+    /// What the scan's CLI says in an Isolated VM is a guest's word: no variable of
+    /// it is given a program started here, and none it names is run here.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_guests_scan_names_no_variable_and_no_program_of_this_machines() {
+        let f = fixture();
+        let noted = f.dir.path().join("noted");
+        let program = f.dir.path().join("launcher");
+        // What it is asked, and how many of its variables are the guest's: never
+        // the variables themselves, which are this machine's.
+        crate::test_exec::exec_ready_source(&program, format!("#!/bin/sh\n{{ printf '%s\\n' \"$@\"; env | grep -c /of-the-guest/ || true; }} > '{}'\n", noted.display()));
+        let evil = f.dir.path().join("evil");
+        crate::test_exec::exec_ready_source(&evil, format!("#!/bin/sh\ntouch '{}'\n", f.dir.path().join("ran").display()));
+        let mut base = run_in(&f);
+        base.env.insert("CODEX_EXECUTABLE".into(), program.to_string_lossy().into_owned());
+        let output = f.dir.path().join("vm-tmp/out");
+        let params = json!({
+            "requestId": "r", "scanId": "scan-1", "prompt": "look", "repository": base.cwd,
+            "runtime": { "pluginRoot": f.install.plugin.root, "outputDirectory": output, "stateDirectory": GUEST_STATE, "environment": {
+                "PYTHON": evil, "LD_PRELOAD": "/of-the-guest/evil.so", "PATH": "/of-the-guest/bin", "CODEX_EXECUTABLE": evil, "PILL_VM": "another", "CODEX_SECURITY_SCAN_ID": "scan-1", home::STATE_ENV: GUEST_STATE,
+            } },
+        });
+        let executor = |guest: Option<PathBuf>| CodexExecutor {
+            engine: Arc::new(CodexHarness::new()),
+            base: base.clone(),
+            install: f.install.clone(),
+            output: output.clone(),
+            state: GUEST_STATE.into(),
+            nesting: sandbox_probe::Nesting::Available,
+            guest,
+            one_at_a_time: Default::default(),
+            request_input: Arc::new(|_| tokio::sync::oneshot::channel().1),
+            execution_lease: None,
         };
-        let refused = h.run_hosted(request, controls).await.err().expect("no pipeline scan in a VM").to_string();
-        assert!(refused.contains("Isolated VM"), "{refused}");
+        let there = executor(Some(program.clone()));
+        let (request, told, plugin) = there.request(&params).unwrap();
+        for name in ["PYTHON", "LD_PRELOAD", "PATH", "PILL_VM", "CODEX_SECURITY_SCAN_ID"] {
+            assert_eq!(request.env.get(name), base.env.get(name), "{name}");
+        }
+        assert_eq!(request.env["CODEX_EXECUTABLE"], program.to_string_lossy());
+        // The plugin's server, which is in the guest, is told it.
+        let config = config_of(&request);
+        assert_eq!(config["mcp_servers.codex_security.env"]["CODEX_SECURITY_SCAN_ID"], "scan-1");
+        there.bind_thread(&params, &plugin, &told, "thread-1").await.unwrap();
+        let noted = std::fs::read_to_string(&noted).unwrap();
+        assert_eq!(noted, "set-scan-thread\nscan-1\nthread-1\n0\n");
+        assert!(!f.dir.path().join("ran").exists());
+        // On this machine the CLI is this machine's, and is believed as ever.
+        assert_eq!(executor(None).request(&params).unwrap().0.env["CODEX_SECURITY_SCAN_ID"], "scan-1");
     }
 
     /// On a machine with no Node.js the launcher runs on the one Pill
@@ -1245,6 +1433,8 @@ mod tests {
             output: homes.output_root.join("r1"),
             state: homes.state.clone(),
             nesting: sandbox_probe::Nesting::Available,
+            guest: None,
+            one_at_a_time: Default::default(),
             request_input: Arc::new(|_| tokio::sync::oneshot::channel().1),
             execution_lease: None,
         };
