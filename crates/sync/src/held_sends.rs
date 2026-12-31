@@ -268,6 +268,7 @@ mod tests {
         let held = HeldPayload {
             body: HeldBody::Command {
                 payload: SessionCommandPayload::Interrupt {},
+                by_agent: false,
             },
             uploads: Vec::new(),
             also_peer: true,

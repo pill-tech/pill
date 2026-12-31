@@ -88,8 +88,8 @@ type EvictionHook = Box<dyn Fn(&Arc<ChatDocHandle>) + Send + Sync>;
 /// `false` just before it, `true` just after.
 #[cfg(test)]
 type TickEvictionHook = Box<dyn Fn(&DocHost, bool) + Send + Sync>;
-/// Where a Stop and the prompt it cancels can cross, for a test to have the
-/// other come just then.
+/// Where a Stop and the prompt it cancels can cross, or a row on its way and
+/// a send under its id, for a test to have the other come just then.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CancelSeam {
@@ -97,6 +97,8 @@ enum CancelSeam {
     Executed,
     /// A Stop has found a prompt pending and not yet marked it.
     FoundPending,
+    /// A row is out of the queue, and its message not yet written.
+    Delivering,
 }
 #[cfg(test)]
 type CancelSeamHook = Arc<dyn Fn(CancelSeam) + Send + Sync>;
@@ -737,18 +739,26 @@ const ID_TAKEN: &str =
     "this chat already has another message under that message id: send it under a new one";
 
 /// Whether the chat has other words than `payload`'s under the message id it
-/// is sent under: in its transcript, its queue, or a command it was sent by.
+/// is sent under: in its transcript, its queue, on its way from the one to the
+/// other, or a command it was sent by.
 /// The same words are the message sent again, and shown. `running`: the
-/// command as its host gets to it, for which those still to run come after;
-/// `None` before it is queued, behind them all.
+/// command as its host gets to it, for which those queued after it don't
+/// count; `None` before it is queued, behind them all. One still to run
+/// counts: it may wait for its files while this one passes it.
 fn id_taken(
-    doc: &SessionDoc,
+    handle: &ChatDocHandle,
     running: Option<&str>,
     payload: &SessionCommandPayload,
 ) -> Result<bool, DocError> {
     let (Some(id), Some(words)) = (payload.message_id(), payload.message_text()) else {
         return Ok(false);
     };
+    let doc = &handle.doc;
+    // Kept to the end: no row leaves the queue between the looks below.
+    let delivering = lock(&handle.delivering);
+    if delivering.as_ref().is_some_and(|row| row.id == id && row.text != words) {
+        return Ok(true);
+    }
     if doc.has_entry(id)? {
         let entries = doc.read_entries_shared()?;
         let shown = entries.iter().rev().find(|entry| entry.id == id).is_some_and(|entry| {
@@ -762,10 +772,13 @@ fn id_taken(
     if doc.read_queue()?.iter().any(|row| row.id == id && row.text != words) {
         return Ok(true);
     }
-    Ok(doc.read_commands()?.iter().any(|other| {
+    let commands = doc.read_commands()?;
+    // Relayed ahead of its row, it is behind every one here.
+    let behind = commands.iter().position(|other| running == Some(other.id.as_str())).unwrap_or(commands.len());
+    Ok(commands.iter().enumerate().any(|(at, other)| {
         let sent = match other.status {
             SessionCommandStatus::Applied => true,
-            SessionCommandStatus::Pending => running.is_none(),
+            SessionCommandStatus::Pending => at < behind,
             _ => false,
         };
         // One sent with no message id lands under its command's.
@@ -773,6 +786,27 @@ fn id_taken(
             && other.payload.message_id().unwrap_or(&other.id) == id
             && other.payload.message_text().is_some_and(|said| said != words)
     }))
+}
+
+/// A row taken from the queue ([`ChatDocHandle::take_row`]): the chat's still
+/// ([`id_taken`]) until this is dropped, its message written or it put back.
+struct TakenRow<'a> {
+    handle: &'a ChatDocHandle,
+    item: QueuedMessage,
+}
+
+impl std::ops::Deref for TakenRow<'_> {
+    type Target = QueuedMessage;
+
+    fn deref(&self) -> &QueuedMessage {
+        &self.item
+    }
+}
+
+impl Drop for TakenRow<'_> {
+    fn drop(&mut self) {
+        *lock(&self.handle.delivering) = None;
+    }
 }
 
 /// What a prompt held in the queue is applied with: it is dispatched from
@@ -1135,6 +1169,9 @@ pub struct ChatDocHandle {
     /// the turn and starting its own the chat reads Idle, and an idle chat with
     /// a queue is exactly what the flush drains.
     drain_lock: tokio::sync::Mutex<()>,
+    /// The row out of the queue and not yet in the transcript, one at a time
+    /// under `drain_lock` ([`Self::take_row`]).
+    delivering: Mutex<Option<QueuedMessage>>,
     /// Serialize prompt commands while still allowing interrupt/input controls.
     command_drain_lock: tokio::sync::Mutex<()>,
     /// One agent's send at a time ([`DocHost::queue_agent_command`]).
@@ -1526,6 +1563,17 @@ impl ChatDocHandle {
                 break;
             }
         });
+    }
+
+    /// Take a row out of the queue to hand it on or put it back elsewhere.
+    /// Under `drain_lock`, and kept until that is done ([`TakenRow`]).
+    fn take_row(&self, id: &str) -> Result<Option<TakenRow<'_>>, DocError> {
+        let mut delivering = lock(&self.delivering);
+        let Some(item) = self.doc.take_queued(id)? else {
+            return Ok(None);
+        };
+        *delivering = Some(item.clone());
+        Ok(Some(TakenRow { handle: self, item }))
     }
 
     /// Where a newly steered row goes: after the rows already steered, ahead
@@ -2805,6 +2853,7 @@ impl DocHost {
             queue_tx,
             changes: changed_rx.clone(),
             drain_lock: tokio::sync::Mutex::new(()),
+            delivering: Mutex::new(None),
             command_drain_lock: tokio::sync::Mutex::new(()),
             agent_sends: Mutex::new(()),
             steered_rows: Mutex::new(Vec::new()),
@@ -5404,13 +5453,23 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        self.queue_command_from(chat_id, payload, transfers, false)
+    }
+
+    fn queue_command_from(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        by_agent: bool,
+    ) -> Result<String, EngineError> {
         let handle = self.open(chat_id)?;
         // A chat hosted on Cloud: the bytes go to the edge's store first, and
         // the message enters the chat only once they're there.
         if matches!(
             payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
-        ) && let Some(id) = self.hold_if_needed(chat_id, &payload, &transfers)?
+        ) && let Some(id) = self.hold_if_needed(chat_id, &payload, &transfers, by_agent)?
         {
             self.unarchive_on_send(chat_id);
             return Ok(id);
@@ -5436,6 +5495,7 @@ impl DocHost {
             expires_at: Some(now + self.command_ttl(chat_id)),
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent,
         };
         handle.doc.queue_command(&entry)?;
         // Sending a message revives an archived chat: the user is acting in it
@@ -5463,10 +5523,10 @@ impl DocHost {
     ) -> Result<String, EngineError> {
         let handle = self.open(chat_id)?;
         let _one = lock(&handle.agent_sends);
-        if id_taken(&handle.doc, None, &payload)? {
+        if id_taken(&handle, None, &payload)? {
             return Err(EngineError::Other(ID_TAKEN.into()));
         }
-        self.queue_command(chat_id, payload)
+        self.queue_command_from(chat_id, payload, Vec::new(), true)
     }
 
     /// A send revives an archived chat on every device (best-effort).
@@ -5999,7 +6059,7 @@ impl DocHost {
                 "queued message is blocked for editing or review".into(),
             ));
         }
-        let Some(item) = handle.doc.take_queued(id)? else {
+        let Some(item) = handle.take_row(id)? else {
             return Ok(false);
         };
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
@@ -6063,7 +6123,7 @@ impl DocHost {
         {
             // Send next: lead the ordinary rows; the drain delivers it the
             // moment the current turn ends.
-            let Some(item) = handle.doc.take_queued(id)? else {
+            let Some(item) = handle.take_row(id)? else {
                 return Ok(false);
             };
             handle
@@ -6074,7 +6134,7 @@ impl DocHost {
             handle.publish_queue();
             return Ok(true);
         }
-        let Some(item) = handle.doc.take_queued(id)? else {
+        let Some(item) = handle.take_row(id)? else {
             return Ok(false);
         };
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
@@ -6210,7 +6270,7 @@ impl DocHost {
                 || lock(&handle.steered_rows).contains(&head.id);
             // Take it only once we know it is going out — a row that stays in
             // the queue on a failed send is recoverable; a vanished one is not.
-            let Ok(Some(item)) = handle.doc.take_queued(&head.id) else {
+            let Ok(Some(item)) = handle.take_row(&head.id) else {
                 return;
             };
             lock(&handle.steered_rows).retain(|row| row != &item.id);
@@ -6408,11 +6468,13 @@ impl DocHost {
         };
         let mut changed = false;
         for id in held {
-            let Ok(Some(row)) = handle.doc.take_queued(&id) else {
+            let Ok(Some(row)) = handle.take_row(&id) else {
                 continue;
             };
             changed = true;
             self.forget_row_mark(handle, &row.id);
+            #[cfg(test)]
+            self.at_seam(CancelSeam::Delivering);
             if let Err(err) = handle.write_user_message(&row.id, &row.text, row.issued_at) {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "cancelled held send write failed");
             }
@@ -6463,6 +6525,8 @@ impl DocHost {
         let Some(sessions) = self.sessions() else {
             return Err(EngineError::Other("sessions engine not wired".into()));
         };
+        #[cfg(test)]
+        self.at_seam(CancelSeam::Delivering);
         let chat_id = &handle.chat_id;
         // Keep the queue row's identity when it becomes a real user message.
         // The submitting viewport learns this id from QueueMessage and can
@@ -6927,6 +6991,7 @@ impl DocHost {
                 expires_at: Some(now + self.command_ttl(chat_id)),
                 status: SessionCommandStatus::Pending,
                 resolution: None,
+                by_agent: old.by_agent,
             };
             tracing::info!(chat = %chat_id, old = %old.id, new = %reissue.id,
                 "retry re-issues a dead send attempt");
@@ -7799,13 +7864,16 @@ impl DocHost {
         }
         // An agent picks its message's id, and one the chat already has other
         // words under is never written ([`ChatDocHandle::write_user_message`]):
-        // they would be acted on and shown to nobody. Told by the header its
-        // engine puts on what it sends another chat: that engine may not have
-        // had this transcript to look in. Anyone else's send may say its
-        // message anew (the pill node's does, its rules said again).
-        if entry.payload.message_text().is_some_and(|words| {
-            zeron_proto::agent_messages::agent_message_sender(&words).is_some()
-        }) && id_taken(&handle.doc, Some(&entry.id), &entry.payload)?
+        // they would be acted on and shown to nobody. The engine it asked may
+        // not have had this transcript to look in. Anyone else's send may say
+        // its message anew (the pill node's does, its rules said again).
+        // (An engine from before the mark still heads what an agent sends
+        // another chat.)
+        let by_agent = entry.by_agent
+            || entry.payload.message_text().is_some_and(|words| {
+                zeron_proto::agent_messages::agent_message_sender(&words).is_some()
+            });
+        if by_agent && id_taken(handle, Some(&entry.id), &entry.payload)?
         {
             // Never dispatched: a Stop's mark on it is not for whatever else
             // has that id, in the queue say.
@@ -7840,6 +7908,16 @@ impl DocHost {
                     }
                     None => None,
                 };
+                // Nor does an agent say where a chat runs: the engine it asked
+                // goes by its own row of the chat, which may be behind, or be
+                // one the agent made there. This host's own says.
+                if entry.by_agent
+                    && let Some(ws) = self.workspace()
+                    && let Some(chat) = ws.chat(chat_id)?
+                    && chat.device_id == self.inner.config.device_id
+                {
+                    request.cwd = ws.set_folder(&chat);
+                }
                 // Claim-on-first-command: a run for a chat with no workspace row
                 // creates the row under our device id (we are about to host it).
                 if let Some(ws) = self.workspace() {
@@ -9274,6 +9352,7 @@ mod stop_target_tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         }
     }
 
@@ -9483,6 +9562,7 @@ mod queued_message_prompt_tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         };
         let listed = format!("look\n\n{ATTACHMENT_PROMPT_HEADER}\n- pending://up-1/a.png");
         let entry = steer(&listed, vec!["pending://up-2/b.png".into(), "pending://up-1/a.png".into(), "/abs/c.png".into()]);
@@ -10103,6 +10183,7 @@ mod publication_eviction_tests {
                 expires_at: None,
                 status: SessionCommandStatus::Pending,
                 resolution: None,
+                by_agent: false,
             };
         let request: zeron_proto::RunRequest = serde_json::from_str(
             r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#,
@@ -11165,6 +11246,7 @@ mod sent_message_tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         }
     }
 
@@ -11328,6 +11410,7 @@ mod sent_message_tests {
     /// reads none, and goes down under its turn as it is told to.
     struct Told {
         prompts: Arc<Mutex<Vec<String>>>,
+        folders: Arc<Mutex<Vec<String>>>,
         dies: Option<Arc<tokio::sync::Notify>>,
     }
 
@@ -11366,6 +11449,7 @@ mod sent_message_tests {
             use futures::StreamExt;
             let hold = request.prompt.contains("hold");
             let dies = self.dies.clone();
+            lock(&self.folders).push(request.cwd);
             lock(&self.prompts).push(request.prompt);
             let working = futures::stream::iter([Ok(zeron_proto::AgentEvent::TextDelta { text: "on it".into() })]);
             let over = futures::stream::once(async move {
@@ -11396,6 +11480,7 @@ mod sent_message_tests {
         core: crate::EngineCore,
         handle: Arc<ChatDocHandle>,
         told: Arc<Mutex<Vec<String>>>,
+        folders: Arc<Mutex<Vec<String>>>,
         _dir: tempfile::TempDir,
     }
 
@@ -11406,12 +11491,12 @@ mod sent_message_tests {
 
         fn on(chat: &str, dies: Option<Arc<tokio::sync::Notify>>) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let told = Arc::new(Mutex::new(Vec::new()));
+            let (told, folders) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
             let registry = crate::registry::HarnessRegistry::new();
-            registry.register(Arc::new(Told { prompts: told.clone(), dies }));
+            registry.register(Arc::new(Told { prompts: told.clone(), folders: folders.clone(), dies }));
             let core = crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
             let handle = core.doc_host.open(chat).unwrap();
-            Self { core, handle, told, _dir: dir }
+            Self { core, handle, told, folders, _dir: dir }
         }
 
         fn host(&self) -> &DocHost {
@@ -11520,6 +11605,12 @@ mod sent_message_tests {
         rig.send(&Rig::steer("c-3", "m-1", &said("unseen")));
         assert_eq!(rig.resolved("c-3").await, refused);
         rig.host().ingest_relayed_command(CHAT, Rig::steer("c-4", "m-1", &said("unseen"))).await.unwrap();
+        // With no line to say who sent it (the chat's own agent, or one that
+        // names no chat), the sending engine's mark says it is an agent's.
+        let plain = |entry| SessionCommandEntry { by_agent: true, ..entry };
+        rig.send(&plain(Rig::run("c-10", "m-1", "unseen")));
+        assert_eq!(rig.resolved("c-10").await, refused);
+        rig.host().ingest_relayed_command(CHAT, plain(Rig::steer("c-11", "m-1", "unseen"))).await.unwrap();
 
         // Its own, again: the words are the ones shown.
         for id in ["c-5", "c-6"] {
@@ -11541,6 +11632,102 @@ mod sent_message_tests {
         assert_eq!(rig.was_told("unseen"), 0);
         let shown = rig.handle.doc.read_entries().unwrap();
         assert_eq!(shown.iter().filter(|entry| entry.id == "m-1").count(), 1);
+        rig.close().await;
+    }
+
+    /// Nor under the id of one still to run: it waits for its files, and an
+    /// agent's relayed meanwhile would pass it and be shown in its place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_words_never_pass_a_message_that_waits_under_its_id() {
+        let rig = Rig::new();
+        let mut waits = Rig::run("c-1", "m-1", "first");
+        if let SessionCommandPayload::Run { request, .. } = &mut waits.payload {
+            request.attachments = vec![crate::uploads::pending_ref("up-1", "a.png")];
+        }
+        rig.send(&waits);
+        assert!(!rig.host().missing_attachments(&waits).is_empty(), "the premise");
+        let agents = SessionCommandEntry { by_agent: true, ..Rig::run("c-2", "m-1", "unseen") };
+        let refused = rig.host().execute(&rig.core.sessions, &rig.handle, &agents).await.unwrap();
+        assert_eq!(refused, (SessionCommandStatus::Rejected, Some(ID_TAKEN.to_owned())));
+        // One sent after it doesn't count against it.
+        let mine = SessionCommandEntry { by_agent: true, ..Rig::run("c-3", "m-3", "mine") };
+        rig.send(&mine);
+        rig.send(&Rig::run("c-4", "m-3", "later"));
+        assert!(!id_taken(&rig.handle, Some("c-3"), &mine.payload).unwrap());
+        assert_eq!(rig.was_told("unseen"), 0);
+        rig.close().await;
+    }
+
+    /// Nor under the id of a row on its way: out of the queue and not yet in
+    /// the transcript, however it is taken out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_words_never_go_under_the_id_of_a_row_on_its_way() {
+        for way in ["the drain", "sent now", "steered now", "a Stop"] {
+            let rig = Rig::new();
+            rig.send(&Rig::run("c-1", "m-1", "first"));
+            assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+            rig.until("the first is over", || !rig.core.sessions.turn_in_flight(CHAT) && rig.was_told("first") == 1).await;
+            // No row is taken while this is held.
+            let held_back = rig.handle.drain_lock.lock().await;
+            rig.handle.queue_paused.store(way != "the drain", Ordering::Release);
+            let row = rig.host().queue_message(CHAT, "waits", Vec::new()).unwrap();
+            let looks = Arc::new(Mutex::new(Vec::new()));
+            let (host, handle, id, seen) = (rig.host().clone(), rig.handle.clone(), row.clone(), looks.clone());
+            *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                if seam != CancelSeam::Delivering {
+                    return;
+                }
+                let on_its_way = !handle.doc.read_queue().unwrap().iter().any(|row| row.id == id)
+                    && !handle.doc.has_entry(&id).unwrap();
+                let words = |words| Rig::steer("c-2", &id, words).payload;
+                let sent = host.queue_agent_command(CHAT, words("unseen"));
+                let refused = matches!(sent, Err(EngineError::Other(why)) if why == ID_TAKEN);
+                // As its host gets to one; and the row's own words, again.
+                let taken = |said| id_taken(&handle, Some("c-2"), &words(said)).unwrap();
+                lock(&seen).push((on_its_way, refused, taken("unseen"), taken("waits")));
+            }));
+            if way == "a Stop" {
+                lock(&rig.handle.steered_rows).push(row.clone());
+                rig.host().cancel_held_sends(&rig.handle);
+            }
+            drop(held_back);
+            match way {
+                "the drain" => rig.host().drain_queue(&rig.handle).await,
+                "sent now" => assert!(rig.host().send_queued_now(CHAT, &row).await.unwrap()),
+                "steered now" => assert!(rig.host().steer_queued_now(CHAT, &row).await.unwrap()),
+                _ => {}
+            }
+            rig.until(way, || rig.handle.doc.has_entry(&row).unwrap()).await;
+            assert_eq!(*lock(&looks), [(true, true, true, false)], "{way}");
+            rig.until("it is no longer on its way", || lock(&rig.handle.delivering).is_none()).await;
+            assert_eq!(rig.was_told("unseen"), 0, "{way}");
+            rig.close().await;
+        }
+    }
+
+    /// An agent's run goes in the folder this host has for the chat, whatever
+    /// the engine it asked took it for. Anyone else's goes where it says.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_run_goes_in_the_folder_its_host_has_for_the_chat() {
+        let rig = Rig::new();
+        let folder = |name: &str| {
+            let at = rig._dir.path().join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            at.to_string_lossy().into_owned()
+        };
+        let (set, other) = (folder("set"), folder("other"));
+        let device = rig.host().device_id().to_owned();
+        rig.core.workspace.create_chat(CHAT, None, Some(&device), None, Some(set.clone())).unwrap();
+        for (id, by_agent, runs_in) in [("agents", true, &set), ("persons", false, &other)] {
+            let mut run = SessionCommandEntry { by_agent, ..Rig::run(id, id, id) };
+            if let SessionCommandPayload::Run { request, .. } = &mut run.payload {
+                request.cwd = other.clone();
+            }
+            rig.send(&run);
+            assert_eq!(rig.resolved(id).await.0, SessionCommandStatus::Applied);
+            rig.until(id, || rig.was_told(id) == 1).await;
+            assert_eq!(lock(&rig.folders).last(), Some(runs_in), "{id}");
+        }
         rig.close().await;
     }
 
@@ -11706,7 +11893,9 @@ mod sent_message_tests {
             rig.send(&Rig::run("c-1", "m-1", "first"));
             let (host, handle) = (rig.host().clone(), rig.handle.clone());
             *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
-                assert_eq!(seam, CancelSeam::FoundPending);
+                if seam != CancelSeam::FoundPending {
+                    return;
+                }
                 if relayed {
                     // Over, its row still pending.
                     host.inner.store.mark_processed("c-1").unwrap();

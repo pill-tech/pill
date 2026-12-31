@@ -1631,7 +1631,9 @@ async fn run_reading(node: &Arc<Node>, ask: &AskHarness, job: &Active, mut stopp
     let message = format!("ask-{}", uuid::Uuid::new_v4().simple());
     // A read-only consult's run is not bare, and has no system prompt of the
     // job's: its instructions go first in its message (every turn's).
-    let prompt = format!("{}\n\n{}", ask.system.trim(), ask.prompt.trim());
+    // None of it names a file of the engine's, which reads one off a text's
+    // own lines and waits for it (as a message's: `drive::say`).
+    let prompt = zeron_engine::uploads::quote_file_refs(&format!("{}\n\n{}", ask.system.trim(), ask.prompt.trim()));
     // A warm session's later turn resumes the session the last one ran in:
     // the one it said, else the one the engine keeps for its chat.
     let resume = match warm.as_deref() {

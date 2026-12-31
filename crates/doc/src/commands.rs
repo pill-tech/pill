@@ -167,6 +167,12 @@ pub struct SessionCommandEntry {
     pub status: SessionCommandStatus,
     #[serde(default)]
     pub resolution: Option<String>,
+    /// Sent by an agent, as the engine it asked says (its gate's to say,
+    /// never the agent's), so its host can tell it from the person's. Absent
+    /// (false) on the wire for anyone else's, so older readers and writers
+    /// agree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
 }
 
 impl SessionCommandEntry {
@@ -264,6 +270,7 @@ mod tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         }
     }
 

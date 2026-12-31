@@ -2051,6 +2051,9 @@ impl SessionDoc {
                 map.insert("expiresAt", expires_at)?;
             }
             map.insert("status", status)?;
+            if entry.by_agent {
+                map.insert("byAgent", true)?;
+            }
             Ok(())
         })?;
         self.commit();
@@ -3666,6 +3669,7 @@ mod tests {
                 expires_at: None,
                 status: SessionCommandStatus::Pending,
                 resolution: None,
+                by_agent: false,
             })
             .unwrap();
             assert_eq!(check(&doc, "a command"), 0);
@@ -4937,6 +4941,7 @@ mod tests {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         };
         doc.queue_command(&entry).unwrap();
         doc.set_command_status("c1", SessionCommandStatus::Applied, None)
@@ -5377,6 +5382,7 @@ mod change_guard_tests {
             expires_at: Some(10),
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         };
         fail_point::fail_nth_fill(1);
         assert!(doc.queue_command(&command).is_err());

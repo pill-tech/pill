@@ -315,6 +315,7 @@ async fn registry_writes_per_turn_and_parked_minute() {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         })
         .expect("queue run");
     wait_for(

@@ -73,7 +73,13 @@ pub struct HeldUpload {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum HeldBody {
     /// A Run or Steer; its command id is the outbox row's id.
-    Command { payload: SessionCommandPayload },
+    #[serde(rename_all = "camelCase")]
+    Command {
+        payload: SessionCommandPayload,
+        /// As `SessionCommandEntry::by_agent`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_agent: bool,
+    },
     /// A queue row (the row's own id is the outbox row's id).
     Row { item: QueuedMessage },
 }
@@ -96,6 +102,7 @@ impl HeldPayload {
         match &self.body {
             HeldBody::Command {
                 payload: SessionCommandPayload::Run { message_id, .. },
+                ..
             } => Some(message_id),
             HeldBody::Command {
                 payload:
@@ -103,6 +110,7 @@ impl HeldPayload {
                         message_id: Some(message_id),
                         ..
                     },
+                ..
             } => Some(message_id),
             _ => None,
         }
@@ -111,7 +119,7 @@ impl HeldPayload {
     /// The prompt as the transcript shows it (with its attachment trailer).
     pub fn prompt(&self) -> std::borrow::Cow<'_, str> {
         match &self.body {
-            HeldBody::Command { payload } => payload.message_text().unwrap_or_default(),
+            HeldBody::Command { payload, .. } => payload.message_text().unwrap_or_default(),
             HeldBody::Row { item } => item.text.as_str().into(),
         }
     }
@@ -360,6 +368,7 @@ mod tests {
                     non_preemptive: false,
                     attachments: Vec::new(),
                 },
+                by_agent: true,
             },
             uploads: vec![HeldUpload {
                 upload_id: "u1".into(),

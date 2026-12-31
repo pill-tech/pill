@@ -236,6 +236,7 @@ mod tests {
             expires_at: None,
             status,
             resolution: None,
+            by_agent: false,
         }
     }
 

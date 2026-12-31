@@ -162,6 +162,9 @@ struct QueueCommandParams {
     /// durably queued — never as a gate in front of it.
     #[serde(default)]
     transfers: Vec<crate::uploads::AttachmentTransfer>,
+    /// An agent's, as the engine that sent it here says (`agent_gate`).
+    #[serde(default)]
+    by_agent: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3688,7 +3691,7 @@ impl RpcService for EngineRpc {
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
                 // An agent's carries no files (`agent_gate`).
-                let queued = if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+                let queued = if p.by_agent {
                     self.doc_host.queue_agent_command(&p.chat_id, p.command)
                 } else {
                     self.doc_host

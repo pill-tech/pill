@@ -8,7 +8,8 @@
 //!   Never `setChatConfig` (raising a chat's access) or deleting.
 //! - A run it starts in a chat runs as that chat is set (its harness,
 //!   sandbox, access and plan mode, and its folder, or its project's, or the
-//!   home folder where it has neither), whatever the request says. A chat not
+//!   home folder where it has neither), whatever the request says; its host
+//!   goes by its own row of the chat for the folder. A chat not
 //!   in this engine's list can't be run: how it is set isn't known here, and
 //!   its host takes what comes from here as said. So a run names no worktree to make (the host
 //!   would move the chat there, and run the project's setup Action in it,
@@ -37,7 +38,8 @@
 //! - The id it gives a message is a new one, or that message's sent again:
 //!   other words under an id the chat has would be acted on and never shown.
 //!   Checked where the message is queued (`DocHost::queue_agent_command`) and
-//!   as the chat's host runs it, which has the whole transcript.
+//!   as the chat's host runs it, which has the whole transcript and is told
+//!   the command is an agent's (`byAgent`).
 //!
 //! The calling chat is the one its MCP server names (`x-zeron-chat`): the
 //! engine sets that server's environment, so a sandboxed agent can't change
@@ -176,6 +178,8 @@ impl EngineRpc {
                 let target_id = params["chatId"].as_str().unwrap_or_default().to_owned();
                 let target = chats.iter().find(|c| c.id == target_id);
                 without(&mut params, &["transfers"]);
+                // The chat's host gets it from this engine, not from an agent.
+                params["byAgent"] = json!(true);
                 let command = &mut params["command"];
                 named(method, "command", command)?;
                 match command["kind"].as_str().unwrap_or_default() {
@@ -221,13 +225,7 @@ impl EngineRpc {
                                 request["access"] = json!(access);
                             }
                         }
-                        // A project's folder is one of its own device's.
-                        let project = || {
-                            let space = self.workspace.space(target.space_id.as_deref()?).ok()??;
-                            (space.device_id == target.device_id).then_some(space.path)
-                        };
-                        let cwd = target.cwd.clone().or_else(project);
-                        request["cwd"] = json!(cwd.as_deref().unwrap_or("~"));
+                        request["cwd"] = json!(self.workspace.set_folder(target));
                     }
                     "steer" => {
                         let prompt = command["prompt"].as_str().unwrap_or_default();
@@ -544,6 +542,16 @@ mod tests {
                 }
             }
         }
+        // Sent on to the chat's host, it comes as another device's: still an
+        // agent's there, whatever the agent says of that.
+        for caller in [agent("careful"), agent("other"), Caller::Agent { chat: None }] {
+            for mut call in [run("theirs", "Unseen"), steer("theirs", "Unseen")] {
+                call["byAgent"] = json!(false);
+                let forwarded = with_caller(caller.clone(), async { rpc.agent_gate(methods::QUEUE_COMMAND, call) }).await.unwrap();
+                let answer = with_caller(Caller::Peer { device: None }, rpc.handle(methods::QUEUE_COMMAND, forwarded.clone())).await;
+                assert!(taken(answer), "{caller:?} {forwarded}");
+            }
+        }
         assert_eq!(sent(), 0, "none was queued");
 
         // One not in the transcript yet holds its id as well, whichever of the
@@ -556,6 +564,7 @@ mod tests {
                 assert_eq!(sent(), before + usize::from(goes), "{call}");
             }
         }
+        assert!(handle.doc().read_commands().unwrap().iter().all(|command| command.by_agent), "its host is told");
         for caller in [Caller::Local, Caller::Peer { device: None }] {
             let answer = with_caller(caller.clone(), rpc.handle(methods::QUEUE_COMMAND, run("theirs", "Said anew"))).await;
             assert!(answer.is_ok(), "{caller:?}: {:?}", answer.err());
@@ -575,7 +584,7 @@ mod tests {
         core.workspace.create_space("away", "another-device", "/theirs", None, false).unwrap();
         chat(&core, "own", "Own", "workspace-write", "full-access").await;
         let own = core.workspace.chat("own").unwrap().unwrap();
-        for (id, cwd, space) in [("set", Some("/set"), "space"), ("project", None, "space"), ("moved", None, "away"), ("bare", None, "")] {
+        for (id, cwd, space) in [("set", Some("/set"), "space"), ("project", None, "space"), ("moved", None, "away"), ("bare", None, ""), ("blank", Some(" "), "space")] {
             core.workspace
                 .import_chat_row(&zeron_proto::Chat {
                     id: id.into(),
@@ -588,7 +597,7 @@ mod tests {
         let run = |chat: &str| json!({"chatId":chat, "command":{"kind":"run", "messageId":"m", "request":{
             "prompt":"go", "model":null, "reasoning":null, "cwd":"/of/the/agents/choosing", "sandbox":"workspace-write", "resume":null}}});
         for caller in [agent("careful"), Caller::Agent { chat: None }] {
-            for (chat, cwd) in [("own", own.cwd.as_deref().unwrap()), ("set", "/set"), ("project", "/repo"), ("moved", "~"), ("bare", "~")] {
+            for (chat, cwd) in [("own", own.cwd.as_deref().unwrap()), ("set", "/set"), ("project", "/repo"), ("moved", "~"), ("bare", "~"), ("blank", "/repo")] {
                 let gated = with_caller(caller.clone(), async { rpc.agent_gate(methods::QUEUE_COMMAND, run(chat)) }).await.unwrap();
                 assert_eq!(gated["command"]["request"]["cwd"], cwd, "{caller:?} {chat}");
             }

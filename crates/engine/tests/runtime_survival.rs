@@ -1049,6 +1049,7 @@ fn stop_aimed_at(rig: &Rig, aimed: &str) {
             expires_at: None,
             status: SessionCommandStatus::Pending,
             resolution: None,
+            by_agent: false,
         })
         .unwrap();
 }

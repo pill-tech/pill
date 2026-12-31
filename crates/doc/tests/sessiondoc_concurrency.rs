@@ -117,6 +117,7 @@ fn command(id: &str) -> SessionCommandEntry {
         expires_at: Some(10),
         status: SessionCommandStatus::Pending,
         resolution: None,
+        by_agent: false,
     }
 }
 
