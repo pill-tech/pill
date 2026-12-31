@@ -843,7 +843,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (3, "87344e4b3eb3b62c5ab833ef7903b12a48e65c865461d7a67c05408f7a8f5374");
+        const MADE_AT: (u32, &str) = (3, "d42e89f5c7687881eb2905b916e54154821c85d3085f9f8be720b12892c0cbd4");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1193,6 +1193,9 @@ mod tests {
             ("sshpass -p 'kestrel heron' ssh root@192.0.2.10", "kestrel heron"),
             ("curl -sk -u ops:kestrel https://192.0.2.10/api", "kestrel"),
             ("mysql --password Kestrel77 app", "Kestrel77"),
+            // An address as the value goes whole, its own login in it too.
+            ("DB_PASSWORD=postgres://user:P@ss#Kestrel77@db.example.com/prod", "postgres://user:P@ss#Kestrel77@db.example.com/prod"),
+            ("Password: https://user:Kestrel77!@example.com/T000/B000/Heron88x9Zq", "https://user:Kestrel77!@example.com/T000/B000/Heron88x9Zq"),
         ] {
             assert_eq!(text.matches(password).count(), 1, "one place to look: {text}");
             let safe = text.replace(password, VALUE);
@@ -1328,6 +1331,8 @@ mod tests {
             ("<b>User:</b> root <b>Kestrel77!</b>", "<b>User:</b> root <b>[redacted]</b>"),
             ("[Password]: admin, host: rack4", "[Password]: [redacted], host: rack4"),
             ("<b>User:</b> root <b>password= Kestrel77!</b>", "<b>User:</b> root <b>password= [redacted]</b>"),
+            // Two addresses: neither is a user name beside the other.
+            ("<b>Login/password</b>: https://root:Kestrel77!@192.0.2.10/Heron88x9Zq / (passphrase):redis://user:Osprey77!@localhost", "<b>Login/password</b>: [redacted] / (passphrase):[redacted]"),
         ] {
             assert_eq!(secrets(text), kept, "{text}");
             assert_eq!(secrets(kept), kept, "once redacted, left as it is");
@@ -1405,8 +1410,14 @@ mod tests {
             // Nor where nothing is between the two.
             ("<b>Login/password:[redacted] password:[redacted] Kestrel77!", "<b>Login/password:[redacted] password:[redacted] [redacted]"),
             ("<b>Login/password:[redacted] <b>Password:[redacted] Kestrel77!", "<b>Login/password:[redacted] <b>Password:[redacted] [redacted]"),
+            // Nor does a token's label, whose own value may be left as well.
+            ("<b>Token:[redacted] Kestrel77!/<b>Password:[redacted] Heron88!x9", "<b>Token:[redacted] [redacted]<b>Password:[redacted] [redacted]"),
+            ("<b>Token:[redacted] <b>Password:[redacted] Kestrel77!", "<b>Token:[redacted] <b>Password:[redacted] [redacted]"),
             // In quotes, all of it is the password.
             ("Password: \"Kestrel,password:[redacted] Heron88!\"", "Password: \"[redacted]\""),
+            ("Token: \"Kestrel77x9Qw2,password:[redacted] Heron88!\"", "Token: \"[redacted]\""),
+            // And with more right after the mark.
+            ("Password: Kestrel77!,password:[redacted]Heron88!x9", "Password: [redacted]"),
         ] {
             assert_eq!(secrets(stored), kept, "{stored}");
             assert_eq!(secrets(kept), kept, "and once");
@@ -1440,7 +1451,7 @@ mod tests {
             "pass:_*", "pass:</b>", "pass</b>*</b>*", "[pass](", "[**pass**]: a ", "(pass:)", "root\nK3a4bc,host: ", "root\nK3a4bc, host: ", "user: a _**pass**_: ",
             "pass: root / ", "[pass]: pass: ", "<b>pass</b>: <b>pass ", "<b>pass:[redacted] ", "**_pass:[redacted] ", "<b>user:</b> root <b>", "user: root (<b>pass:[redacted] ", "<b>pass:[redacted] a,", "user/pass: [redacted] / ", "pass: a/pass= ",
             // With no space, so that each value goes on past what is looked at.
-            "pass:", "pass=", "[pass]:", "user:a/pass=", "pass/", "a,<b>pass:[redacted]",
+            "pass:", "pass=", "[pass]:", "user:a/pass=", "pass/", "a,<b>pass:[redacted]", "a,<b>token:[redacted]", "<b>token:[redacted] a,",
         ] {
             let text = |bytes: usize| format!("https://192.0.2.10 {}", piece.repeat(bytes / piece.len()));
             let (small, large) = (text(8 << 10), text(32 << 10));

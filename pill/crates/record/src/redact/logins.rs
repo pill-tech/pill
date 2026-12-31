@@ -348,8 +348,11 @@ impl<'a> Scan<'a> {
                 label = true;
                 (!verb).then(|| self.password(at, end, named, paired)).flatten()
             } else if matches!(name, "token" | "secret" | "key") || name.ends_with("_token") || name.ends_with("_key") || name.ends_with("_secret") {
-                // Only as `assignments` cannot read it, and only random.
-                self.given(at, end).filter(|(by, value)| *by != By::Space && self.random(value)).map(|(_, value)| value)
+                // Only as `assignments` cannot read it, and only random. Nor
+                // does it take a label left after it, as in `password`.
+                let value = self.given(at, end).filter(|(by, _)| *by != By::Space).map(|(_, value)| value);
+                let value = value.map(|value| self.left_after(value).unwrap_or(value));
+                value.filter(|value| self.random(value))
             } else if raw == "-u" || raw == "--user" {
                 self.curl_user(at, end)
             } else {
@@ -721,9 +724,8 @@ impl<'a> Scan<'a> {
         // two or three letters may as well be the password's own.
         let cut = self.before_label(value);
         let value = if self.last_word(&value).is_some_and(|(from, to)| to - from > 3) { cut } else { value };
-        // Nor does it take one that holds `[redacted]` already, but in quotes:
-        // what they hold goes whole.
-        let left = Some(value).filter(|value| !value.quoted).and_then(|value| self.left(value));
+        // Nor does it take one that holds `[redacted]` already.
+        let left = self.left_after(value);
         if self.of(&value) == super::VALUE || left.as_ref().is_some_and(|left| left.to == left.from) {
             // `User / password: [redacted] / …`, as the rules before version
             // 3 left it, the user name taken for the password.
@@ -995,6 +997,14 @@ impl<'a> Scan<'a> {
             before = &before[..tag];
         }
         Some(Value { to: value.from + trimmed(before).len(), cut: false, ..value })
+    }
+
+    /// The same of a label's own value, where that `[redacted]` ends it. With
+    /// more right after, it goes whole: an address whose password is redacted
+    /// just now (`://user:[redacted]@host/…`) is no label left before. So does
+    /// what quotes hold.
+    fn left_after(&self, value: Value) -> Option<Value> {
+        (!value.quoted && self.of(&value).ends_with(super::VALUE)).then(|| self.left(value)).flatten()
     }
 
     /// Whether the word after a user name is the next label, not a password:
