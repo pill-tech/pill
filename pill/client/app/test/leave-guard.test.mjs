@@ -1749,17 +1749,19 @@ test("#54367: Compare picked once a way back is given up, then the file left: Ba
   const compare = P("prj_1", { kind: "deliverable", id: "del_a", view: "compare" });
   const raw = P("prj_1", { kind: "deliverable", id: "del_a", rev: "2" });
   const R = await routeAt("#/");
-  for (const [how, leave] of [
+  for (const [how, leave, refused = -1] of [
     ["the browser's Back", () => history.back()],
     ["the browser's Forward, past the file", () => history.go(2)],
     ["a go", () => R.go(thread("new"))],
+    // Pushed after the entry past the file: the file's own stays in the stack.
+    ["a go, a Forward refused", () => R.go(thread("new")), 1],
   ]) {
     reopened();
     await clocked("order", 1, async (clock) => {
       const { urls } = await fileAmong(R, clock, ["s", "t"], ["x"]);
       let yes = false;
       const off = R.beforeLeave(() => yes);
-      history.back();
+      history.go(refused);
       clock.lost = Infinity;
       await clock.run();
       R.replacePlace(compare);
@@ -1772,6 +1774,12 @@ test("#54367: Compare picked once a way back is given up, then the file left: Ba
       leave();
       await clock.run();
       agrees(R, stack.map((e) => e.url), how);
+      if (refused > 0) {
+        history.back();
+        await clock.run();
+        assert.equal(stack[at - 1].url, urls[at - 1], `${how}: beside the file's entry, as the browser holds it`);
+        agrees(R, stack.map((e) => e.url), `${how}, then Back`);
+      }
       off();
     });
   }
