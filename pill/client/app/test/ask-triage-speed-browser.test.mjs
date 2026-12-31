@@ -638,7 +638,8 @@ test("Ctrl+Z never takes back a grant whose line is under a newer one; that one 
       for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90 });
     };
     const before = access();
-    assert.equal(before, J([[false, "standard", ["read_only"]]]));
+    // One account, by name: the whole's own level is then "read_only" in the record, whatever was sent for it.
+    assert.equal(before, J([[false, "read_only", ["read_only"]]]));
     await L.openFromList(app, project, granted);
 
     step("granted, then the next denied: one line, the denial's, with the grant's held under it");
@@ -646,8 +647,11 @@ test("Ctrl+Z never takes back a grant whose line is under a newer one; that one 
     await takes(app, denied);
     await app.until(`${UP}.some((x) => x.undo && x.dock === 'bar' && x.seen)`, 5_000);
     // The pointer on the line holds the time of both, however slow the machine: the denial is by the keys and the page.
-    const over = (await app.run(UP))[0];
-    await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: over.left + 60, y: (over.top + over.bottom) / 2 });
+    const onLine = async (i, x) => {
+      const over = (await app.run(UP))[i];
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: over.left + x, y: (over.top + over.bottom) / 2 });
+    };
+    await onLine(0, 60);
     await L.waitState(app, granted, "answered");
     const given = access();
     console.log(`  ${J({ before, given })}`);
@@ -671,7 +675,10 @@ test("Ctrl+Z never takes back a grant whose line is under a newer one; that one 
     step("Clear all, over the line: the corner's two cards are counted, and they alone go");
     await app.run(`(__pill.toast({ id: "one", text: "Thread ID copied", duration: 600000 }), __pill.toast({ id: "two", text: "Link copied", duration: 600000 }), true)`);
     const clear = `document.querySelector('.u-toasts .u-toast-clear .u-toast-a')`;
-    await app.until(`${UP}.length === 4 && !!${clear}`, 5_000);
+    await app.until(`${UP}.length === 4`, 5_000);
+    // Offered while the pointer is on the toasts, the line among them.
+    await onLine((await app.run(UP)).findIndex((x) => x.dock && x.seen), 64);
+    await app.until(`!!${clear}`, 5_000);
     assert.equal(await app.run(`${clear}.textContent.trim()`), "Clear all (2)");
     await app.run(`(${clear}.click(), true)`);
     await app.until(`${UP}.length === 2`, 5_000);
