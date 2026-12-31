@@ -5839,6 +5839,210 @@ async fn a_crash_on_an_mcp_start_a_stray_cancel_aborted_confirms_no_steer() {
     assert_eq!(run.received("cancel").len(), 1, "{:?}", run.log);
 }
 
+/// An execution error of agy's own whose last letter could open a link: the
+/// banner gate holds that letter back, the watch the rest.
+const RUN_REFUSED: &str = "Agent execution error: upstream refused the auth";
+
+/// How a prompt agy never settles ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unsettled {
+    /// agy exits.
+    Exit,
+    /// It falls silent, until the turn watchdog.
+    Silence,
+    /// The turn is stopped, the stop never answered.
+    Stop,
+    /// The run is interrupted.
+    Interrupt,
+    /// A second steer preempts it, never answered.
+    Preempt,
+}
+
+/// The prompt after a stray cancel (`steer-one`'s), answered with `said` by an
+/// agy that never settles it, ended as `ends` says.
+async fn unsettled_after_stray_cancel(ends: Unsettled, said: &str) -> PreemptRun {
+    let steer_one: PreemptStage<'_> = (&first_text, StageAct::Steer(&[("steer-one", false)]));
+    let mut stages = vec![steer_one];
+    match ends {
+        Unsettled::Exit | Unsettled::Silence => {}
+        Unsettled::Stop => stages.push((&usage_frame, StageAct::Stop)),
+        Unsettled::Interrupt => stages.push((&usage_frame, StageAct::Interrupt)),
+        Unsettled::Preempt => stages.push((&usage_frame, StageAct::Steer(&[("steer-two", false)]))),
+    }
+    let mut harness = AcpHarness::antigravity()
+        .with_executable(preempt_fixture())
+        .with_preempt_timeout(Duration::from_millis(1000))
+        .with_stop_timeout(Duration::from_millis(1000))
+        .with_graces(Duration::from_millis(1000), Duration::from_millis(500));
+    if ends == Unsettled::Silence {
+        harness = harness.with_turn_silence(Some(Duration::from_millis(1500)));
+    }
+    let second = if ends == Unsettled::Exit { "cancel-then-exit" } else { "refuse-wedge" };
+    let run = staged_preempt_run(
+        harness,
+        "idle-cancel",
+        &stages,
+        &[
+            ("FAKE_PREEMPT_STRAY", "keep"),
+            ("FAKE_PREEMPT_SECOND", second),
+            ("FAKE_PREEMPT_EXIT_AT_ONCE", "1"),
+            ("FAKE_PREEMPT_EXIT_SETTLE", "none"),
+            ("FAKE_PREEMPT_EXIT_SAY", said),
+            ("FAKE_PREEMPT_REFUSAL", said),
+        ],
+    )
+    .await;
+    assert_eq!(run.prompts(), vec!["idle-cancel", "steer-one"], "{ends:?} {said:?}: {:?}", run.log);
+    run
+}
+
+const UNSETTLED: [Unsettled; 5] = [
+    Unsettled::Exit,
+    Unsettled::Silence,
+    Unsettled::Stop,
+    Unsettled::Interrupt,
+    Unsettled::Preempt,
+];
+
+/// #56225 m5: agy ends that prompt's run on the stray cancel, says only so and
+/// never settles it. However the turn then ends, the words are no reply: never
+/// shown, and they confirm no steer, so the engine sends `steer-one` again
+/// (or drops it with a stop).
+#[tokio::test]
+async fn a_run_a_stray_cancel_ended_and_never_settled_confirms_no_steer() {
+    for ends in UNSETTLED {
+        let run = unsettled_after_stray_cancel(ends, RUN_CANCELLED).await;
+        let done = dones(&run.events);
+        assert_eq!(done.len(), 1, "{ends:?}: {:?}", run.events);
+        let (status, error) = &done[0];
+        let expected = match ends {
+            Unsettled::Exit | Unsettled::Silence => DoneStatus::Errored,
+            Unsettled::Stop | Unsettled::Interrupt => DoneStatus::Interrupted,
+            Unsettled::Preempt => DoneStatus::Completed,
+        };
+        assert_eq!(*status, expected, "{ends:?}: {done:?}");
+        assert_eq!(error.is_some(), expected == DoneStatus::Errored, "{ends:?}: {done:?}");
+        if ends == Unsettled::Silence {
+            let error = error.as_deref().unwrap_or_default();
+            assert!(zeron_proto::is_turn_silence_error(error), "by the watchdog: {error}");
+        }
+        assert!(
+            !transcript_text(&run.events).contains("execution error"),
+            "{ends:?}: {:?}",
+            run.events
+        );
+        assert_eq!(run.steered(), 0, "{ends:?}: {:?}", run.events);
+    }
+}
+
+/// The contrast to the above, on the same ways out: an execution error of
+/// agy's own is shown whole, its held last letter never ahead of it. It fails
+/// a preempted turn (scrambled, it once read as a clean end), and on a stop it
+/// goes out within the message, confirming no steer.
+#[tokio::test]
+async fn an_execution_error_of_its_own_on_a_prompt_never_settled_is_shown_whole() {
+    for ends in UNSETTLED {
+        let run = unsettled_after_stray_cancel(ends, RUN_REFUSED).await;
+        let shown = transcript_text(&run.events);
+        assert!(shown.ends_with(RUN_REFUSED), "{ends:?}: {shown:?}");
+        assert_eq!(shown.matches("execution error").count(), 1, "{ends:?}: {shown:?}");
+        assert!(shown.trim_end_matches(RUN_REFUSED).ends_with("working "), "{ends:?}: {shown:?}");
+        let done = dones(&run.events);
+        assert_eq!(done.len(), 1, "{ends:?}: {:?}", run.events);
+        let stopped = matches!(ends, Unsettled::Stop | Unsettled::Interrupt);
+        let status = if stopped { DoneStatus::Interrupted } else { DoneStatus::Errored };
+        assert_eq!(done[0].0, status, "{ends:?}: {done:?}");
+        if ends == Unsettled::Preempt {
+            let error = zeron_proto::agent_execution_error("Antigravity", RUN_REFUSED);
+            assert_eq!(done[0].1.as_deref(), Some(error.as_str()));
+        }
+        assert_eq!(run.steered(), usize::from(!stopped), "{ends:?}: {:?}", run.events);
+        if ends == Unsettled::Stop {
+            let last = |pred: fn(&AgentEvent) -> bool| run.events.iter().rposition(pred);
+            let text = last(|e| matches!(e, AgentEvent::TextDelta { .. }));
+            let end = last(|e| matches!(e, AgentEvent::AssistantMessageCompleted { .. }));
+            assert!(text < end, "within its message: {:?}", run.events);
+        }
+    }
+}
+
+/// As the first of these, where a second steer preempts that prompt on an agy
+/// that restores no session, and agy settles it `cancelled` as it exits: the
+/// turn fails on the exit, the words dropped.
+#[tokio::test]
+async fn an_exit_that_cannot_be_resumed_drops_a_run_a_stray_cancel_ended() {
+    let run = staged_preempt_run(
+        AcpHarness::antigravity()
+            .with_executable(preempt_fixture())
+            .with_exit_read_first(),
+        "idle-cancel",
+        &[
+            (&first_text, StageAct::Steer(&[("steer-one", false)])),
+            (&usage_frame, StageAct::Steer(&[("steer-two", false)])),
+        ],
+        &[
+            ("FAKE_PREEMPT_NO_RESTORE", "1"),
+            ("FAKE_PREEMPT_STRAY", "keep"),
+            ("FAKE_PREEMPT_SECOND", "cancel-then-exit"),
+            ("FAKE_PREEMPT_EXIT_SETTLE", "cancelled"),
+            ("FAKE_PREEMPT_EXIT_SAY", RUN_CANCELLED),
+        ],
+    )
+    .await;
+    let done = dones(&run.events);
+    assert_eq!(done.len(), 1, "{:?}", run.events);
+    assert_eq!(done[0].0, DoneStatus::Errored, "{done:?}");
+    assert!(!transcript_text(&run.events).contains("execution error"), "{:?}", run.events);
+    assert_eq!(run.steered(), 0, "{:?}", run.events);
+    assert_eq!(run.prompts(), vec!["idle-cancel", "steer-one"], "{:?}", run.log);
+}
+
+/// The same prompt where agy says no turn is running (its response lost): a
+/// run the stray cancel ended was never answered, so the turn fails with its
+/// steer unconfirmed, never closing clean over it. An error of agy's own
+/// fails it too, shown whole, its steer left for the engine as on any refusal
+/// there.
+#[tokio::test]
+async fn a_starved_prompt_a_stray_cancel_ended_never_confirms_its_steer() {
+    for said in [RUN_CANCELLED, RUN_REFUSED] {
+        let run = staged_preempt_run(
+            AcpHarness::antigravity()
+                .with_executable(preempt_fixture())
+                .with_stop_timeout(Duration::from_millis(3000)),
+            "idle-cancel",
+            &[
+                (&first_text, StageAct::Stop),
+                (&stopped_done, StageAct::Steer(&[("steer-one", false)])),
+                (&usage_frame, StageAct::Steer(&[("steer-two", false)])),
+            ],
+            &[
+                ("FAKE_PREEMPT_EXT", "1"),
+                ("FAKE_PREEMPT_STARVED", "1"),
+                ("FAKE_PREEMPT_STRAY", "keep"),
+                ("FAKE_PREEMPT_SECOND", "refuse-wedge"),
+                ("FAKE_PREEMPT_EXIT_AT_ONCE", "1"),
+                ("FAKE_PREEMPT_REFUSAL", said),
+            ],
+        )
+        .await;
+        let done = dones(&run.events);
+        assert_eq!(done.len(), 2, "{said:?}: {:?}", run.events);
+        assert_eq!(done[0].0, DoneStatus::Interrupted, "{said:?}: {done:?}");
+        assert_eq!(done[1].0, DoneStatus::Errored, "{said:?}: {done:?}");
+        assert_eq!(run.received("steering").len(), 1, "{said:?}: {:?}", run.log);
+        let shown = transcript_text(&run.events);
+        if said == RUN_CANCELLED {
+            assert!(!shown.contains("execution error"), "{shown:?}");
+        } else {
+            assert!(shown.ends_with(RUN_REFUSED), "{shown:?}");
+            let error = zeron_proto::agent_execution_error("Antigravity", said);
+            assert_eq!(done[1].1.as_deref(), Some(error.as_str()));
+        }
+        assert_eq!(run.steered(), 0, "{said:?}: {:?}", run.events);
+        assert_eq!(run.prompts(), vec!["idle-cancel", "steer-one"], "{said:?}: {:?}", run.log);
+    }
+}
+
 /// The prompt after a stray cancel (the first turn's own end beat the steer's
 /// preempt), answered with `say` and settled `settle` by an agent that exits at
 /// once. The exit and the answer race over two channels: `exit_first` has the

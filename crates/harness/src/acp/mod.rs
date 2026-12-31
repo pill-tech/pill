@@ -13470,6 +13470,9 @@ async fn run_session(session: Session) {
                                 !ours
                             });
                             let _ = release_mcp_init!(caught, None::<String>);
+                            // Nor is what the watch still holds: the answer
+                            // to a cancel of ours.
+                            stray_watch.drop_reply();
                             break 'main;
                         }
                         let mut refusal = if harness == HarnessId::Antigravity {
@@ -13985,15 +13988,21 @@ async fn run_session(session: Session) {
                 } else {
                     banner_gate.flush_catching_mcp_init()
                 };
-                for ev in held {
+                for ev in stray_watch.pass_all(held) {
                     if !emit_seen!(ev) {
                         break 'main;
                     }
                 }
-                // The prompt is not sent again here: an execution error held
-                // as a possible answer to a stray cancel fails the turn.
-                for ev in stray_watch.release_execution_error() {
-                    if !emit_seen!(ev) {
+                // The prompt is not sent again here. A run a stray cancel
+                // of ours ended never answered it: said only as the turn's
+                // failure (below), so its steers stay unconfirmed for the
+                // engine. An execution error of the prompt's own is read
+                // below too, and confirms none itself: a stop drops them,
+                // and a turn failing on it leaves them unconfirmed.
+                let starved_spent = !stopping && stray_watch.holds_cancelled_run();
+                for ev in stray_watch.end_unsettled() {
+                    last_text.observe(&ev, &assistant_message_id);
+                    if !send(&event_tx, ev).await {
                         break 'main;
                     }
                 }
@@ -14013,6 +14022,10 @@ async fn run_session(session: Session) {
                 } else {
                     None
                 };
+                let starved_refusal = starved_refusal.or_else(|| {
+                    (starved_spent && starved_banner.is_none())
+                        .then(|| format!("{agent_name} ended the prompt on an earlier cancel, without answering it."))
+                });
                 // Caught MCP words go out as the reply text they were unless
                 // the turn fails on them, ahead of the message's end.
                 if !release_mcp_init!(mcp_caught, starved_refusal) {
@@ -14560,13 +14573,17 @@ async fn run_session(session: Session) {
                     // included), as in the turn arm. Our own preempt
                     // aborting the start (#32736 M2) then closes the turn
                     // clean; any other cause fails it.
-                    for ev in banner_gate.flush_release_catching_mcp_init() {
+                    let held = banner_gate.flush_release_catching_mcp_init();
+                    for ev in stray_watch.pass_all(held) {
                         let _ = emit_seen!(ev);
                     }
-                    // An execution error held as a possible answer to a
-                    // stray cancel is read below too: the prompt is not
-                    // sent again here.
-                    for ev in stray_watch.release_execution_error() {
+                    // An execution error of the prompt's own, held as a
+                    // possible answer to a stray cancel, is read below too:
+                    // the prompt is not sent again here. A run that cancel
+                    // ended is dropped, its steers left for the engine with
+                    // those that wait: unlike an aborted MCP start (#32736
+                    // D1, below), nothing says agy took the prompt.
+                    for ev in stray_watch.end_unsettled() {
                         let _ = emit_seen!(ev);
                     }
                     let mcp_caught = banner_gate.take_mcp_init();
@@ -14670,8 +14687,15 @@ async fn run_session(session: Session) {
                     // The turn ends stopped, its banner unread: what the
                     // gates hold goes out as text, but for an MCP start the
                     // stop aborted (`flush_stopped`).
-                    for ev in banner_gate.flush_stopped() {
+                    let held = banner_gate.flush_stopped();
+                    for ev in stray_watch.pass_all(held) {
                         let _ = emit!(ev);
+                    }
+                    // Ahead of the message's end, never after it (the loop's
+                    // end finds nothing held). It confirms no steer: a
+                    // stopped turn's go with the stop.
+                    for ev in stray_watch.end_unsettled() {
+                        let _ = send(&event_tx, ev).await;
                     }
                     let (prev, _next) = rotate(&mut assistant_message_id);
                     let _ = send(
@@ -15034,10 +15058,11 @@ async fn run_session(session: Session) {
                 send_cancel(&client, harness, &session_id, &stderr_tail, &mut subagents);
                 // The steers a silent prompt carried stay unconfirmed: the
                 // engine re-dispatches them in a fresh process.
-                for ev in flush_unanswered!() {
+                let held = flush_unanswered!();
+                for ev in stray_watch.pass_all(held) {
                     let _ = emit!(ev);
                 }
-                for ev in stray_watch.release_execution_error() {
+                for ev in stray_watch.end_unsettled() {
                     let _ = emit!(ev);
                 }
                 // A preempt's cancel went unanswered too: what the tracker
@@ -15484,9 +15509,13 @@ async fn run_session(session: Session) {
     } else {
         flush_unanswered!()
     };
-    // So does an execution error held as a possible answer to a stray cancel.
-    for event in held.into_iter().chain(stray_watch.release_execution_error()) {
-        let sent = if done_current {
+    let held = stray_watch.pass_all(held);
+    // So does an execution error of the prompt's own, held as a possible
+    // answer to a stray cancel; the answer to one is dropped. A stopped or
+    // interrupted turn's steers go with it: it confirms none.
+    let own = stray_watch.end_unsettled();
+    for (event, own) in held.into_iter().map(|ev| (ev, false)).chain(own.into_iter().map(|ev| (ev, true))) {
+        let sent = if done_current || (own && interrupted) {
             send(&event_tx, event).await
         } else {
             emit!(event)

@@ -40,7 +40,9 @@
 //!
 //! An execution error of any other cause is the prompt's own failure: it is
 //! let go ([`StrayCancelWatch::release_failure`]) before the turn's end is
-//! read for one, and the turn fails on it.
+//! read for one, and the turn fails on it. So is it where the prompt never
+//! settles ([`StrayCancelWatch::end_unsettled`]); an answer to the cancel is
+//! dropped there, its steers left for the engine to send again.
 
 use super::cancel_echo::ECHOES;
 use super::provider_error::is_our_cancel;
@@ -158,25 +160,33 @@ impl StrayCancelWatch {
         }
     }
 
-    /// The prompt settled: an execution error held that names any cause but
-    /// a cancellation (a 502, a 429 racing the cancel) is its own failure.
-    /// It goes out, so the turn's end is read as failing on it. Whatever
-    /// else is held stays, for [`Self::spent`].
+    /// The prompt settled, or ends unanswered: an execution error held that
+    /// names any cause but a cancellation (a 502, a 429 racing the cancel) is
+    /// its own failure. It goes out, so the turn's end is read as failing on
+    /// it. Whatever else is held stays, for [`Self::spent`].
     pub(crate) fn release_failure(&mut self) -> Vec<AgentEvent> {
-        if is_cancelled_run(&self.held) {
-            return Vec::new();
-        }
-        self.release_execution_error()
-    }
-
-    /// The turn ends where the prompt is not sent once more (its response
-    /// never came, or its process goes): an execution error held goes out
-    /// whatever its cause, never lost unseen.
-    pub(crate) fn release_execution_error(&mut self) -> Vec<AgentEvent> {
-        if bare_execution_error(&self.held).is_none() {
+        if bare_execution_error(&self.held).is_none() || self.holds_cancelled_run() {
             return Vec::new();
         }
         self.release()
+    }
+
+    /// The turn ends on a prompt that never settled and is not sent once
+    /// more: its agent died, fell silent, or is retired. The prompt's own
+    /// failure goes out ([`Self::release_failure`]) and the watch ends. What
+    /// else it held may be the agent's answer to the stray cancel (its run
+    /// cancelled, above all): that is no reply, so it is never shown and
+    /// confirms no steer.
+    pub(crate) fn end_unsettled(&mut self) -> Vec<AgentEvent> {
+        let own = self.release_failure();
+        self.drop_reply();
+        own
+    }
+
+    /// All the prompt in flight has said is that its run was cancelled
+    /// ([`is_cancelled_run`]): it never answered.
+    pub(crate) fn holds_cancelled_run(&self) -> bool {
+        is_cancelled_run(&self.held)
     }
 }
 
@@ -323,18 +333,45 @@ mod tests {
             let mut watch = watched();
             assert!(watch.pass_all(vec![text(said)]).is_empty(), "{said:?}");
             assert!(watch.release_failure().is_empty(), "{said:?}");
-            assert!(watch.release_execution_error().is_empty(), "{said:?}");
             assert!(watch.is_watching(), "{said:?}");
         }
     }
 
     #[test]
-    fn a_cancelled_run_goes_out_where_the_prompt_is_not_sent_again() {
-        let said = "Agent execution error: context canceled";
+    fn a_prompt_never_settled_shows_its_own_failure_and_never_a_cancelled_run() {
+        for (said, shown) in [
+            ("Agent execution error: context canceled", ""),
+            (
+                "Agent execution error: Error 502",
+                "Agent execution error: Error 502",
+            ),
+            (HERMES, ""),
+            ("Agent exec", ""),
+        ] {
+            let mut watch = watched();
+            assert!(watch.pass_all(vec![text(said)]).is_empty(), "{said:?}");
+            assert_eq!(watch.holds_cancelled_run(), said.ends_with("canceled"));
+            assert_eq!(texts(&watch.end_unsettled()), shown, "{said:?}");
+            assert!(!watch.is_watching(), "{said:?}");
+            assert!(watch.end_unsettled().is_empty(), "once: {said:?}");
+        }
+    }
+
+    /// The last characters of an error may come late, held by the banner
+    /// gate as the start of a link: joined onto what is held, never ahead.
+    #[test]
+    fn a_late_tail_joins_the_error_held() {
         let mut watch = watched();
-        assert!(watch.pass_all(vec![text(said)]).is_empty());
-        assert_eq!(texts(&watch.release_execution_error()), said);
-        assert!(watch.release_execution_error().is_empty(), "once");
+        assert!(
+            watch
+                .pass_all(vec![text("Agent execution error: refused the aut")])
+                .is_empty()
+        );
+        assert!(watch.pass_all(vec![text("h")]).is_empty());
+        assert_eq!(
+            texts(&watch.end_unsettled()),
+            "Agent execution error: refused the auth"
+        );
     }
 
     #[test]

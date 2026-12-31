@@ -126,7 +126,8 @@ sends, chosen by the first prompt of the process:
                      usage-limit banner and never settles the prompt; a
                      `_session/steering` request is answered `promptRequired`
                      with `noRunningTurn`: the turn is over, its response lost
-                     (with $FAKE_PREEMPT_EXT=1, which advertises steering)
+                     (with $FAKE_PREEMPT_EXT=1, which advertises steering).
+                     $FAKE_PREEMPT_STARVED=1 answers it so in every mode
 
 The modes that wait for a cancel (refuse-after-cancel to cancel-then-exit)
 answer it $FAKE_PREEMPT_SETTLE_MS later (default 0).
@@ -182,6 +183,7 @@ STRAY_SETTLE = os.environ.get("FAKE_PREEMPT_STRAY_SETTLE", "end_turn")
 STRAY_TIMES = int(os.environ.get("FAKE_PREEMPT_STRAY_TIMES", "1"))
 RESENT_SILENT = os.environ.get("FAKE_PREEMPT_RESENT_SILENT") == "1"
 SECOND = os.environ.get("FAKE_PREEMPT_SECOND", "")
+STARVED = os.environ.get("FAKE_PREEMPT_STARVED") == "1"
 # agy's refusal of a prompt whose inline image is over its 20 MB limit.
 MEDIA_REFUSAL = {
     "code": -32602,
@@ -493,7 +495,7 @@ for line in sys.stdin:
             state["pending"] = None
     elif method == "_session/steering":
         log("steering")
-        if state["mode"] == "starved-banner":
+        if state["mode"] == "starved-banner" or STARVED:
             emit({"id": ident, "result": {"outcome": "promptRequired", "reason": "noRunningTurn"}})
             continue
         emit({"id": ident, "error": {"code": -32601, "message": "Method not found"}})
