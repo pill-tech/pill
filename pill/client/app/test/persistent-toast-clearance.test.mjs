@@ -351,7 +351,8 @@ const BOX = `((el) => { for (let e = el; e && !e.classList.contains('app'); e = 
 /**
  * Scrolls the page's rows to `at` and follows one in the middle of the window from there, its top read on every frame:
  * `worst`, the furthest it was from where it stood; `steps`, how many places it stood in; `lost`, drawn anew meanwhile;
- * `within`, how far it moved from the page's own first row: rows between the two that changed, never the toast.
+ * `within`, how far it moved from the page's own first row: rows between the two that changed, never the toast; `rooms`,
+ * the heights the toast was said to have, frame by frame.
  */
 const follow = (r, at) => `(() => {
   const box = ${BOX}(document.querySelector(${J(r.first)}));
@@ -363,12 +364,13 @@ const follow = (r, at) => `(() => {
   if (window.__f) window.__f.on = false;
   const head = document.querySelector(${J(r.first)});
   const off = () => row.getBoundingClientRect().top - head.getBoundingClientRect().top;
-  const f = window.__f = { on: true, box, row, from: row?.getBoundingClientRect().top, apart: row ? off() : 0, within: 0, worst: 0, n: 0, places: new Set() };
-  const look = () => { if (!f.on || !row) return; f.n++; const y = row.getBoundingClientRect().top; f.within = Math.max(f.within, Math.abs(off() - f.apart)); f.worst = Math.max(f.worst, Math.abs(y - f.from)); f.places.add(Math.round(y)); requestAnimationFrame(look); };
+  const f = window.__f = { on: true, box, row, from: row?.getBoundingClientRect().top, apart: row ? off() : 0, within: 0, worst: 0, n: 0, places: new Set(), rooms: new Set() };
+  const room = () => parseFloat(document.documentElement.style.getPropertyValue('--u-toast-persistent-h')) || 0;
+  const look = () => { if (!f.on || !row) return; f.n++; const y = row.getBoundingClientRect().top; f.within = Math.max(f.within, Math.abs(off() - f.apart)); f.worst = Math.max(f.worst, Math.abs(y - f.from)); f.places.add(Math.round(y)); f.rooms.add(room()); requestAnimationFrame(look); };
   requestAnimationFrame(look);
   return { at: box.scrollTop, row: row ? row.textContent.trim().slice(0, 40) : null };
 })()`;
-const followed = `(() => { const f = window.__f; return { worst: Math.round(f.worst * 10) / 10, within: Math.round(f.within * 10) / 10, frames: f.n, steps: f.places.size, lost: !f.row?.isConnected, at: f.box.scrollTop, by: Math.round((f.row.getBoundingClientRect().top - f.from) * 10) / 10, h: parseFloat(document.documentElement.style.getPropertyValue('--u-toast-persistent-h')) || 0 }; })()`;
+const followed = `(() => { const f = window.__f; return { worst: Math.round(f.worst * 10) / 10, within: Math.round(f.within * 10) / 10, frames: f.n, steps: f.places.size, rooms: [...f.rooms].filter(Boolean), lost: !f.row?.isConnected, at: f.box.scrollTop, by: Math.round((f.row.getBoundingClientRect().top - f.from) * 10) / 10, h: parseFloat(document.documentElement.style.getPropertyValue('--u-toast-persistent-h')) || 0 }; })()`;
 
 test("a page already scrolled holds still as a toast that stays comes, grows and goes", { timeout: 20 * MINUTES }, async (t) => {
   // Quiet: rows that come and go by themselves would move what is followed, and nothing here would be the toast's.
@@ -461,6 +463,8 @@ test("a page already scrolled holds still as a toast that stays comes, grows and
     await update();
     const eased = await looked(`${what} comes at the top`, false);
     if (eased.at !== 0 || eased.by !== space || eased.steps < 4) problems.push(`${what}: at the top, scrolled ${eased.at}, moved ${eased.by} (${space}) through ${eased.steps} places`);
+    // Its own height from the first frame: never a guess, put right in the next as the page is on its way.
+    if (eased.rooms.join() !== String(eased.h)) problems.push(`${what}: at the top, its room was ${eased.rooms.join(", then ")}`);
     await down(app);
   }
 });

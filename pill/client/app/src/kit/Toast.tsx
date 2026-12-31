@@ -578,15 +578,22 @@ function raise(): void {
 let raising = false;
 /**
  * Raised once what the press changes is all on the page, still ahead of the frame: opening the host lays the page out, and
- * a toast shown first (an answer's, then the next ask drawn) had it laid out twice.
+ * a toast shown first (an answer's, then the next ask drawn) had it laid out twice. A card new on the page has it raised
+ * before it is measured (`raiseNow`).
  */
 function raiseSoon(): void {
   if (raising) return;
   raising = true;
-  queueMicrotask(() => {
-    raising = false;
-    raise();
-  });
+  queueMicrotask(raiseNow);
+}
+/**
+ * The raise still to come, now. In a host not yet open a card has no height: the page under a toast that stays was given
+ * the room of a plain one, then the card's own a frame later, and jumped where it eases.
+ */
+function raiseNow(): void {
+  if (!raising) return;
+  raising = false;
+  raise();
 }
 
 /**
@@ -1004,6 +1011,7 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
     // What is in the card, never the card: a card cut to the deck changes its own height, never this one's.
     sizes?.observe(inner);
     stopDrag = swipe(el, t);
+    raiseNow();
     layout();
     const settle = () => {
       setEntering(false);
