@@ -206,6 +206,9 @@ async fn a_claim_is_kept_alive_while_a_run_again_waits_out_a_provider_fault() {
     let first = claim_of(&mut client, &item);
     let asked = now_ms();
     run(&mut node, &wid, &again, 3, failed(RESET)).await;
+    // Its end is acknowledged before the record cuts its turn, which is
+    // activity on its claim: seen parked only once the hub says it waits.
+    wait("the run again waiting", QUICK, || hub.log_text().contains("(2 of ").then_some(()));
     assert_eq!(client.thread(&worker).0["state"], "running", "the premise: it waits to run again");
     let parked = claim_of(&mut client, &item);
     renewed(&mut client, &item, &first, &parked, asked, "the sweep");

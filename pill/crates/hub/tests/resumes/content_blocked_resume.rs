@@ -18,6 +18,8 @@ use pill_proto::ThreadId;
 use serde_json::json;
 
 const QUICK: Duration = Duration::from_secs(10);
+/// The runs again in a row a passing fault is given.
+const MOST: usize = pill_hub::runner::MAX_TRANSIENT_RESUMES as usize;
 /// Antigravity's end as its harness words it, and agy's words as streamed.
 const BLOCKED: &str = "content_blocked: Antigravity ended the turn on a provider error: The response was blocked by content safety filters.";
 const STREAMED: &str = "The response was blocked by content safety filters.";
@@ -254,7 +256,7 @@ async fn a_blocked_end_a_reconcile_reads_first_runs_again_once_and_a_blocked_pro
 
 /// A passing provider fault and a blocked reply share one count of runs
 /// again: blocked after a `502`, the turn has had its one and fails; a
-/// `502` after a blocked reply's run again has what is left of the three.
+/// `502` after a blocked reply's run again has what is left of [`MOST`].
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_passing_fault_and_a_blocked_reply_share_one_count() {
     let scratch = Scratch::new("content-blocked-mixed");
@@ -268,7 +270,7 @@ async fn a_passing_fault_and_a_blocked_reply_share_one_count() {
     let mut seq = 1;
     for (n, ends) in [
         vec![failed(STREAM_502), block(NO_REASON)],
-        vec![block(NO_REASON), failed(STREAM_502), failed(STREAM_502), failed(STREAM_502)],
+        std::iter::once(block(NO_REASON)).chain((0..MOST).map(|_| failed(STREAM_502))).collect(),
     ]
     .into_iter()
     .enumerate()
