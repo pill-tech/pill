@@ -386,6 +386,7 @@ mod imp {
     pub(crate) const RET_ERRNO: u32 = 0x0005_0000;
     pub(crate) const RET_ALLOW: u32 = 0x7fff_0000;
     const LD_W_ABS: u16 = 0x20;
+    const ALU_AND_K: u16 = 0x54;
     const JEQ_K: u16 = 0x15;
     const JSET_K: u16 = 0x45;
     const RET_K: u16 = 0x06;
@@ -393,11 +394,14 @@ mod imp {
     pub(crate) const ARCH: u32 = 0xc000_003e;
     #[cfg(target_arch = "aarch64")]
     pub(crate) const ARCH: u32 = 0xc000_00b7;
-    /// seccomp_data: nr at 0, arch at 4, args[0]'s low half at 16.
+    /// seccomp_data: nr at 0, arch at 4, each argument's low half at 16 + 8n.
     const NR: u32 = 0;
     const ARCH_AT: u32 = 4;
     const ARG0: u32 = 16;
+    const ARG1: u32 = 24;
     const CLONE_NEW: u32 = 0x7e02_0080;
+    /// `SOCK_TYPE_MASK`: a socket's type without `SOCK_NONBLOCK`/`SOCK_CLOEXEC`.
+    const SOCK_TYPE_MASK: u32 = 0xf;
 
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -499,6 +503,9 @@ mod imp {
     ///   fork, vfork                     -> EPERM (among the refused)
     ///   clone with a CLONE_NEW* flag, or not of a thread -> EPERM
     ///   socket/socketpair not AF_UNIX   -> EAFNOSUPPORT
+    ///   either, not stream or seqpacket -> EPERM (as pill-node's `vmm_filter` for
+    ///                                      cloud-hypervisor; the network device's
+    ///                                      datagram pair is made before)
     ///   anything else                   -> allowed
     pub fn filter() -> Vec<Insn> {
         let refused = refused();
@@ -509,9 +516,9 @@ mod imp {
             p.push(jump(JSET_K, 0x4000_0000, 0, 1));
             p.push(op(RET_K, RET_KILL_PROCESS));
         }
-        // After the refused list: clone3 (2), clone (5), socket (4),
-        // socketpair (4), allow, then the EPERM every refused call jumps to.
-        let tail = 2 + 5 + 4 + 4 + 1;
+        // After the refused list: clone3 (2), clone (5), the sockets (10), allow,
+        // then the EPERM every refused call jumps to.
+        let tail = 2 + 5 + 10 + 1;
         for (i, nr) in refused.iter().enumerate() {
             let left = refused.len() - i - 1;
             p.push(jump(JEQ_K, *nr as u32, (left + tail) as u8, 0));
@@ -523,14 +530,19 @@ mod imp {
         p.push(jump(JEQ_K, libc::SYS_clone as u32, 0, 4));
         p.push(op(LD_W_ABS, ARG0));
         p.push(jump(JSET_K, CLONE_NEW, 1, 0)); // to the refusal
-        p.push(jump(JSET_K, libc::CLONE_THREAD as u32, 9, 0)); // to allow
+        p.push(jump(JSET_K, libc::CLONE_THREAD as u32, 11, 0)); // to allow
         p.push(op(RET_K, RET_ERRNO | libc::EPERM as u32));
-        for nr in [libc::SYS_socket, libc::SYS_socketpair] {
-            p.push(jump(JEQ_K, nr as u32, 0, 3));
-            p.push(op(LD_W_ABS, ARG0));
-            p.push(jump(JEQ_K, libc::AF_UNIX as u32, if nr == libc::SYS_socket { 5 } else { 1 }, 0));
-            p.push(op(RET_K, RET_ERRNO | libc::EAFNOSUPPORT as u32));
-        }
+        // socket and socketpair: the family first, then the type.
+        p.push(jump(JEQ_K, libc::SYS_socket as u32, 1, 0));
+        p.push(jump(JEQ_K, libc::SYS_socketpair as u32, 0, 8)); // any other call: to allow
+        p.push(op(LD_W_ABS, ARG0));
+        p.push(jump(JEQ_K, libc::AF_UNIX as u32, 1, 0));
+        p.push(op(RET_K, RET_ERRNO | libc::EAFNOSUPPORT as u32));
+        p.push(op(LD_W_ABS, ARG1));
+        p.push(op(ALU_AND_K, SOCK_TYPE_MASK));
+        p.push(jump(JEQ_K, libc::SOCK_STREAM as u32, 2, 0)); // to allow
+        p.push(jump(JEQ_K, libc::SOCK_SEQPACKET as u32, 1, 0)); // to allow
+        p.push(op(RET_K, RET_ERRNO | libc::EPERM as u32));
         p.push(op(RET_K, RET_ALLOW));
         p.push(op(RET_K, RET_ERRNO | libc::EPERM as u32));
         p
@@ -556,7 +568,7 @@ mod imp {
     }
 
     #[cfg(test)]
-    pub(super) fn run_filter(filter: &[Insn], arch: u32, nr: u32, arg0: u32) -> u32 {
+    pub(super) fn run_filter(filter: &[Insn], arch: u32, nr: u32, args: [u32; 2]) -> u32 {
         let mut pc = 0usize;
         let mut acc = 0u32;
         loop {
@@ -566,9 +578,14 @@ mod imp {
                     acc = match i.k {
                         NR => nr,
                         ARCH_AT => arch,
-                        ARG0 => arg0,
+                        ARG0 => args[0],
+                        ARG1 => args[1],
                         k => panic!("loads {k}"),
                     };
+                    pc += 1;
+                }
+                ALU_AND_K => {
+                    acc &= i.k;
                     pc += 1;
                 }
                 JEQ_K => pc += 1 + if acc == i.k { i.jt } else { i.jf } as usize,
@@ -581,22 +598,12 @@ mod imp {
 
 }
 
-#[cfg(target_os = "macos")]
-mod imp {
+/// The macOS confinement's text, apart from applying it, so that its tests run on
+/// every Unix.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod seatbelt {
     use super::Reach;
-    use std::ffi::{CStr, CString};
-    use std::os::raw::c_char;
     use std::path::Path;
-
-    unsafe extern "C" {
-        // <sandbox.h>: with flags 0, `profile` is the profile's text.
-        fn sandbox_init(profile: *const c_char, flags: u64, errorbuf: *mut *mut c_char) -> i32;
-        fn sandbox_free_error(errorbuf: *mut c_char);
-    }
-
-    pub fn available() -> Result<(), String> {
-        Ok(())
-    }
 
     fn quoted(path: &Path) -> String {
         let text = path.to_string_lossy();
@@ -648,12 +655,60 @@ mod imp {
             // The exec socket libkrun listens on, in the instance folder.
             let sockets = reach.write_dirs.iter().map(|d| format!("(local unix-socket (subpath {}))", quoted(d))).collect::<Vec<_>>().join(" ");
             p.push_str(&format!("(allow network-bind network-inbound {sockets})\n"));
+            for own in reach.write_dirs.iter().filter(|dir| !reach.shares.contains(dir)) {
+                p.push_str(&held_to_files(own, &reach.shares));
+            }
         }
         p
     }
 
+    /// What it never does in a folder of the VM's own, `own`, as `NEVER_IN_ITS_OWN`
+    /// on Linux: put anything there but a plain file or a socket (no link, folder or
+    /// pipe, made, moved or cloned there), or move or take away a folder, itself among
+    /// them. A share in it (`tmp`) is the guest's to change, but not to move away.
+    ///
+    /// The shares are left out of what is refused: a later rule that allows
+    /// `file-write*` does not undo one that refuses `file-write-create`.
+    /// A plain file it may still move, or link to, from one folder in there to another,
+    /// which Landlock refuses: it may write either.
+    ///
+    /// What that leaves (tried on macOS 27.0): two names exchanged in one step
+    /// (`renamex_np` with `RENAME_SWAP`) are judged by what each held, so a link in the
+    /// share can still take the place of a plain file here, though not of a folder.
+    /// The call cannot be refused, for it is how the guest exchanges two of its own.
+    /// So pill-node believes no name in here, on any system (`driver::nothing_swapped`,
+    /// and what it opens it opens through no link).
+    fn held_to_files(own: &Path, shares: &[std::path::PathBuf]) -> String {
+        let shares: Vec<String> = shares.iter().filter(|share| share.starts_with(own)).map(|share| quoted(share)).collect();
+        let own = quoted(own);
+        let beside: String = shares.iter().map(|share| format!(" (require-not (subpath {share}))")).collect();
+        let mut p = format!("(deny file-write-create (require-all (subpath {own}){beside} (require-not (require-any (vnode-type REGULAR-FILE) (vnode-type SOCKET)))))\n");
+        p.push_str(&format!("(deny file-write-unlink (require-all (subpath {own}){beside} (vnode-type DIRECTORY)))\n"));
+        for share in shares {
+            p.push_str(&format!("(deny file-write-unlink (literal {share}))\n"));
+        }
+        p
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::Reach;
+    use std::ffi::{CStr, CString};
+    use std::os::raw::c_char;
+
+    unsafe extern "C" {
+        // <sandbox.h>: with flags 0, `profile` is the profile's text.
+        fn sandbox_init(profile: *const c_char, flags: u64, errorbuf: *mut *mut c_char) -> i32;
+        fn sandbox_free_error(errorbuf: *mut c_char);
+    }
+
+    pub fn available() -> Result<(), String> {
+        Ok(())
+    }
+
     pub fn apply(reach: &Reach) -> Result<(), String> {
-        let text = CString::new(profile(reach)).map_err(|_| "the sandbox profile has a NUL in it".to_owned())?;
+        let text = CString::new(super::seatbelt::profile(reach)).map_err(|_| "the sandbox profile has a NUL in it".to_owned())?;
         let mut error: *mut c_char = std::ptr::null_mut();
         // SAFETY: a NUL-terminated profile; the error, when set, is freed below.
         let rc = unsafe { sandbox_init(text.as_ptr(), 0, &mut error) };
@@ -3292,8 +3347,8 @@ mod tests {
         let f = filter();
         assert!(f.len() < 255, "jumps are a byte");
         let eperm = RET_ERRNO | libc::EPERM as u32;
-        let run = |nr: libc::c_long, arg0: u32| run_filter(&f, ARCH, nr as u32, arg0);
-        assert_eq!(run_filter(&f, 0x4000_0003, libc::SYS_read as u32, 0), RET_KILL_PROCESS);
+        let run = |nr: libc::c_long, arg0: u32| run_filter(&f, ARCH, nr as u32, [arg0, libc::SOCK_STREAM as u32]);
+        assert_eq!(run_filter(&f, 0x4000_0003, libc::SYS_read as u32, [0, 0]), RET_KILL_PROCESS);
         for nr in [libc::SYS_execve, libc::SYS_execveat, libc::SYS_ptrace, libc::SYS_mount, libc::SYS_unshare, libc::SYS_setns, libc::SYS_bpf, libc::SYS_io_uring_setup, libc::SYS_personality] {
             assert_eq!(run(nr, 0), eperm, "syscall {nr}");
         }
@@ -3314,8 +3369,23 @@ mod tests {
         for nr in [libc::SYS_fork, libc::SYS_vfork] {
             assert_eq!(run(nr, 0), eperm, "syscall {nr}");
         }
-        assert_eq!(run(libc::SYS_socket, libc::AF_UNIX as u32), RET_ALLOW);
-        assert_eq!(run(libc::SYS_socketpair, libc::AF_UNIX as u32), RET_ALLOW);
+        // What tells a call apart from the next jumps over what is between: the calls
+        // nearest a refusal, and one of the refused at each end of their list.
+        for nr in [libc::SYS_bind, libc::SYS_listen, libc::SYS_sendmsg, libc::SYS_getpid] {
+            assert_eq!(run(nr, libc::AF_INET as u32), RET_ALLOW, "syscall {nr}");
+        }
+        for nr in [libc::SYS_socket, libc::SYS_socketpair] {
+            let made = |kind: libc::c_int| run_filter(&f, ARCH, nr as u32, [libc::AF_UNIX as u32, kind as u32]);
+            for flags in [0, libc::SOCK_CLOEXEC, libc::SOCK_NONBLOCK, libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK] {
+                for kind in [libc::SOCK_STREAM, libc::SOCK_SEQPACKET] {
+                    assert_eq!(made(kind | flags), RET_ALLOW, "{nr}: {kind} {flags:#x}");
+                }
+                // (`SOCK_RAW` is a datagram one of `AF_UNIX`.)
+                for kind in [libc::SOCK_DGRAM, libc::SOCK_RAW, 0] {
+                    assert_eq!(made(kind | flags), eperm, "{nr}: {kind} {flags:#x}");
+                }
+            }
+        }
         for family in [libc::AF_INET, libc::AF_INET6, libc::AF_NETLINK, libc::AF_PACKET, libc::AF_VSOCK] {
             assert_eq!(run(libc::SYS_socket, family as u32), RET_ERRNO | libc::EAFNOSUPPORT as u32);
             assert_eq!(run(libc::SYS_socketpair, family as u32), RET_ERRNO | libc::EAFNOSUPPORT as u32);
@@ -3324,15 +3394,44 @@ mod tests {
         assert_eq!(run(libc::SYS_read | 0x4000_0000, 0), RET_KILL_PROCESS);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     #[test]
     fn the_profile_names_only_what_it_is_given_and_quotes_it() {
-        let reach = super::Reach { read_files: vec!["/a/k\"ernel".into()], write_files: vec![], read_dirs: vec![], write_dirs: vec!["/i n\\st".into()], given: vec![], sockets: vec![] };
-        let p = super::imp::profile(&reach);
+        let reach = super::Reach { read_files: vec!["/a/k\"ernel".into()], write_dirs: vec!["/i n\\st".into()], ..super::Reach::default() };
+        let p = super::seatbelt::profile(&reach);
         assert!(p.contains("(deny default)"));
         assert!(p.contains(r#"(literal "/a/k\"ernel")"#), "{p}");
         assert!(p.contains(r#"(subpath "/i n\\st")"#), "{p}");
         assert!(!p.contains("process-exec"));
         assert!(!p.contains("network-outbound"));
+    }
+
+    /// The VM's own folder is held to plain files and sockets, but for the share in it,
+    /// which is not to be moved away; a share elsewhere, and one only named alike, are
+    /// left as they are. No rule follows that allows a write again.
+    #[cfg(unix)]
+    #[test]
+    fn the_profile_holds_the_vms_own_folder_to_plain_files() {
+        let reach = super::Reach {
+            write_dirs: ["/vm", "/vm/tmp", "/work", "/vm2"].map(Into::into).to_vec(),
+            read_dirs: vec!["/read".into()],
+            shares: ["/vm/tmp", "/work", "/vm2", "/read"].map(Into::into).to_vec(),
+            ..super::Reach::default()
+        };
+        let p = super::seatbelt::profile(&reach);
+        let refused: Vec<&str> = p.lines().skip_while(|line| !line.starts_with("(deny file-write")).collect();
+        assert_eq!(
+            refused,
+            [
+                r#"(deny file-write-create (require-all (subpath "/vm") (require-not (subpath "/vm/tmp")) (require-not (require-any (vnode-type REGULAR-FILE) (vnode-type SOCKET)))))"#,
+                r#"(deny file-write-unlink (require-all (subpath "/vm") (require-not (subpath "/vm/tmp")) (vnode-type DIRECTORY)))"#,
+                r#"(deny file-write-unlink (literal "/vm/tmp"))"#,
+            ],
+            "{p}"
+        );
+        // For a look at what the system makes of it, on a Mac.
+        if let Some(at) = std::env::var_os("PILL_SEATBELT_OUT") {
+            std::fs::write(at, &p).unwrap();
+        }
     }
 }
