@@ -406,7 +406,13 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::verification::VERIFICATION_REQUIRED_FEATURE,
     HELPER_IN_VM_FEATURE,
     HELD_RETURN_FEATURE,
+    ANTIGRAVITY_TOKEN_ONLY_FEATURE,
 ];
+
+/// `antigravity_token_only`: the node runs Antigravity on a Google sign-in of
+/// the hub's that comes without its refresh token, as on a lease. A sandbox
+/// or an Agent-Managed server is given no other, and none without this.
+pub const ANTIGRAVITY_TOKEN_ONLY_FEATURE: &str = "antigravity_token_only";
 
 /// `helper_in_vm`: the node says in [`HelperFrame::in_vm`] whether the thread
 /// that asks for a run is in one of its Isolated VMs, and the hub reads it. A

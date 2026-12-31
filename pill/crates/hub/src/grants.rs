@@ -1016,6 +1016,8 @@ pub struct Grants {
     /// [`Grants::node_down`]): only their leases are leased again ahead of
     /// a lapse. One away is sent its lease when it is back.
     connected: Mutex<HashSet<NodeId>>,
+    /// What each node welcomed is given of the hub's Google sign-in.
+    google: Mutex<HashMap<NodeId, GoogleGrant>>,
     /// Whether a node is connected now, asked of the hub's own connections
     /// where it is wired ([`Grants::set_connected`]): a connection the hub
     /// cut itself (a sandbox forgotten, a node unpaired) says no runner
@@ -2388,6 +2390,15 @@ impl Grants {
         }
     }
 
+    /// What `node`, welcomed, is given of the hub's Google sign-in.
+    pub fn note_google(&self, node: &NodeId, google: GoogleGrant) {
+        lock(&self.google).insert(node.clone(), google);
+    }
+
+    pub fn google_of(&self, node: &NodeId) -> GoogleGrant {
+        lock(&self.google).get(node).copied().unwrap_or(GoogleGrant::TokenOnly)
+    }
+
     /// `node` said a turn ran on `grant` (at its end, or with its failure):
     /// a leased one says the node tells the grant of each turn it can vouch
     /// for, so a failed turn it says none for is never blamed on what its
@@ -2508,6 +2519,7 @@ impl Grants {
         lock(&self.rehydrate_backoff).remove(node);
         lock(&self.revoking).remove(node);
         lock(&self.reports_grants).remove(node);
+        lock(&self.google).remove(node);
         lock(&self.connected).remove(node);
     }
 
@@ -2901,11 +2913,15 @@ impl Grants {
             let why = format!("{}'s sign-in `{}` needs signing in again in Settings → Harnesses", harness_display_name(&id), view.name);
             return (Err(why), self.take_back_once(&key, Some(&name)));
         }
+        let google = self.google_of(node);
+        if id == "antigravity" && google == GoogleGrant::TooOld {
+            return (Err(TOO_OLD_FOR_TOKEN_ONLY.to_owned()), self.take_back_once(&key, Some(&name)));
+        }
         // A key the hub mints, none of which is usable (the sign-in lapsed,
         // or no key could be minted): refused, and what the node holds taken
         // back. Never run on the node's own sign-in in its stead.
         if runs_on_minted_key(&id) && grant_of(&id, &view.name, &held, version, now).is_none() {
-            let grant = fresh(feed, &id, &view, now).await;
+            let grant = fresh(feed, &id, &view, google, now).await;
             match grant {
                 Some(grant) => {
                     lock(&self.out).insert(key, Sent { account: name, version: grant.version, last_turn: now, leased: None });
@@ -2917,7 +2933,7 @@ impl Grants {
                 }
             }
         }
-        let grant = match grant_of(&id, &view.name, &held, version, now) {
+        let grant = match grant_for(google, &id, &view.name, &held, version, now) {
             Some(grant) => {
                 // Good now but lapsing soon: renewed in the background, the
                 // next grant sent when it is.
@@ -2929,7 +2945,7 @@ impl Grants {
             None => {
                 #[cfg(test)]
                 self.renewed_inline.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                fresh(feed, &id, &view, now).await
+                fresh(feed, &id, &view, google, now).await
             }
         };
         let mut out = self.out.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3056,13 +3072,19 @@ impl Grants {
                 back(&key, &mut frames);
                 continue;
             }
+            // One that cannot renew the token itself and is away is sent it
+            // once it is back.
+            let google = self.google_of(&key.0);
+            if google != GoogleGrant::Renewing && key.1 == "antigravity" && !self.is_connected(&key.0) {
+                continue;
+            }
             // Up to date, or taken back or granted anew while it was
             // renewed: nothing sent. Held but not usable now (a renewal
             // failed): left as it is, and the member is told by the
             // account's state. A minted key with none usable now (its
             // sign-in lapsed, or no new key could be had) is taken back: no
             // stale key stays on a node.
-            match fresh(feed, &key.1, &view, now).await {
+            match fresh(feed, &key.1, &view, google, now).await {
                 Some(grant) => {
                     if let Some(grant) = self.renewed(&key, grant) {
                         frames.push((key.0.clone(), HubFrame::Grant(grant)));
@@ -3470,14 +3492,55 @@ fn no_provider(harness: &str) -> String {
     format!("{} has no API provider it can run on; choose one or switch it to Account in Settings → Harnesses", harness_display_name(harness))
 }
 
+/// How long a Google access token lasts, where the sign-in does not say.
+const GOOGLE_TOKEN_MS: Millis = 60 * 60_000;
+
+/// What a node is given of the Google sign-in the hub keeps for Antigravity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoogleGrant {
+    /// The workspace's own machine: the refresh token too.
+    Renewing,
+    /// A sandbox or an Agent-Managed server: the access token alone.
+    TokenOnly,
+    /// One of those on a Pill that cannot run on that: nothing.
+    TooOld,
+}
+
+impl GoogleGrant {
+    /// `own`: a machine of the workspace's own ([`pill_proto::Node::is_machine`]).
+    pub fn of(own: bool, features: &[String]) -> GoogleGrant {
+        match own {
+            true => GoogleGrant::Renewing,
+            false if features.iter().any(|f| f == pill_proto::wire::ANTIGRAVITY_TOKEN_ONLY_FEATURE) => GoogleGrant::TokenOnly,
+            false => GoogleGrant::TooOld,
+        }
+    }
+}
+
+const TOO_OLD_FOR_TOKEN_ONLY: &str = "This sandbox or server runs a version of pill that cannot run Antigravity on your Google sign-in: update it there";
+
+/// [`grant_of`], with no refresh token of Antigravity's but for a machine of
+/// the workspace's own: the hub renews it, as it does Claude Code's.
+fn grant_for(google: GoogleGrant, harness: &str, account: &str, held: &Held, version: u64, now: Millis) -> Option<HarnessGrant> {
+    if google == GoogleGrant::Renewing || harness_id(harness) != "antigravity" {
+        return grant_of(harness, account, held, version, now);
+    }
+    let mut token = held.clone();
+    token.refresh = None;
+    token.client_id = Some(String::new());
+    token.client_secret = Some(String::new());
+    token.expires_at = held.expires_at.or(Some(now + GOOGLE_TOKEN_MS));
+    grant_of(harness, account, &token, version, now)
+}
+
 /// The account's sign-in, renewed first where it lapses within
-/// [`RENEW_AHEAD_MS`], as a grant for `harness`.
-async fn fresh(feed: &Feed, harness: &str, view: &AccountView, now: Millis) -> Option<HarnessGrant> {
+/// [`RENEW_AHEAD_MS`], as a grant for `harness` ([`grant_for`]).
+async fn fresh(feed: &Feed, harness: &str, view: &AccountView, google: GoogleGrant, now: Millis) -> Option<HarnessGrant> {
     if let Err(err) = feed.renew_ahead(view, RENEW_AHEAD_MS).await {
         eprintln!("pill-hub: the sign-in of `{}` was not renewed ahead of a grant: {err}", view.name);
     }
     let (held, version) = feed.held_of(view)?;
-    grant_of(harness, &view.name, &held, version, now)
+    grant_for(google, harness, &view.name, &held, version, now)
 }
 
 #[cfg(test)]
@@ -3647,6 +3710,61 @@ pub(crate) mod tests {
         }
         // The same `iat`, beside an `exp` that reads, is the one stamped.
         assert_eq!(codex_last_refresh(&held(&codex_jwt(r#"{"iat":1799990000,"exp":1800003600}"#)), NOW), 1_799_990_000_000);
+    }
+
+    /// Google's refresh token and client go to the workspace's own machine
+    /// alone. A sandbox or an Agent-Managed server, and a node nothing is
+    /// known of, get the access token, renewed by the hub while they are
+    /// connected. One whose Pill cannot run on that is refused, and what it
+    /// holds taken back.
+    #[tokio::test]
+    async fn only_the_workspaces_own_machine_is_given_googles_refresh_token() {
+        let ag = account("Antigravity", AccountKind::SignIn, "google-antigravity");
+        let (accounts, routing) = (std::slice::from_ref(&ag), Routing::default());
+        let (_dir, keys, feed) = feed_of(&[&ag], &[("account:Antigravity", held("ya29.one"))]);
+        let grants = Grants::default();
+        let node = |n: u32| NodeId::parse(&format!("nod_01JD000000000000000000000{n}")).unwrap();
+        let (own, cloud, unknown) = (node(1), node(2), node(3));
+        let token_only = vec![pill_proto::wire::ANTIGRAVITY_TOKEN_ONLY_FEATURE.to_owned()];
+        grants.note_google(&own, GoogleGrant::of(true, &[]));
+        grants.note_google(&cloud, GoogleGrant::of(false, &token_only));
+        let given = |grant: &HarnessGrant| {
+            let token = token_file(grant);
+            ["token", "refresh_token", "client_id", "client_secret"].map(|key| token[key].as_str().unwrap_or("none").to_owned())
+        };
+        for (node, renews) in [(&own, true), (&cloud, false), (&unknown, false)] {
+            let (auth, back) = grants.for_turn(Some(&feed), node, "antigravity", &routing, accounts, TurnOf::default(), NOW).await;
+            let Ok(TurnAuth::Account { grant: Some(grant) }) = auth else { panic!("{auth:?}") };
+            assert_eq!((grant.account.as_str(), grant.expires_at, back), ("Antigravity", Some(NOW + 3_600_000), None));
+            assert_eq!(given(&grant), if renews { ["ya29.one", "1//refresh-secret", "client", "client-secret"] } else { ["ya29.one", "", "", ""] }, "{node}");
+        }
+
+        // Renewed: sent to each while it is connected, one away once it is back.
+        keys.put_secret("account:Antigravity", &held("ya29.two").to_secret(), NOW).unwrap();
+        grants.node_up(&own, NOW);
+        let sent = |frames: Vec<(NodeId, HubFrame)>| frames.into_iter().map(|(node, frame)| match frame { HubFrame::Grant(grant) => (node, given(&grant)), other => panic!("{other:?}") }).collect::<Vec<_>>();
+        let two = |refresh: &str, client: &str, secret: &str| ["ya29.two", refresh, client, secret].map(str::to_owned);
+        assert_eq!(sent(grants.keep_up(Some(&feed), &routing, accounts, NOW).await), [(own.clone(), two("1//refresh-secret", "client", "client-secret"))]);
+        grants.node_up(&cloud, NOW);
+        assert_eq!(sent(grants.keep_up(Some(&feed), &routing, accounts, NOW).await), [(cloud.clone(), two("", "", ""))]);
+
+        // On an older Pill: refused, told once, and no other harness is.
+        grants.note_google(&cloud, GoogleGrant::of(false, &[]));
+        let (auth, back) = grants.for_turn(Some(&feed), &cloud, "antigravity", &routing, accounts, TurnOf::default(), NOW).await;
+        assert_eq!(auth, Err(TOO_OLD_FOR_TOKEN_ONLY.to_owned()));
+        assert!(back.is_some_and(|back| back.revoked && back.account == "Antigravity"));
+        let (auth, _) = grants.for_turn(Some(&feed), &cloud, "claude-code", &routing, accounts, TurnOf::default(), NOW).await;
+        assert!(auth.is_ok(), "{auth:?}");
+    }
+
+    /// A sign-in that does not say when it lapses is given for an hour.
+    #[test]
+    fn a_google_token_with_no_expiry_is_given_for_an_hour() {
+        let mut unsaid = held("ya29.one");
+        unsaid.expires_at = None;
+        let grant = grant_for(GoogleGrant::TokenOnly, "agy", "Antigravity", &unsaid, 2, NOW).unwrap();
+        assert_eq!((grant.expires_at, token_file(&grant)["expiry"].as_str()), (Some(NOW + 3_600_000), Some(rfc3339(NOW + 3_600_000).as_str())));
+        assert_eq!(grant_for(GoogleGrant::Renewing, "agy", "Antigravity", &unsaid, 2, NOW).unwrap().expires_at, None);
     }
 
     #[test]
@@ -4637,7 +4755,7 @@ pub(crate) mod tests {
             async move {
                 let version = keys.put_secret("account:Claude Max", &not_renewable(access, far).to_secret(), NOW).unwrap();
                 let view = feed.accounts_now().iter().find(|v| v.name == "Claude Max").cloned().unwrap();
-                let grant = fresh(feed, "claude-code", &view, NOW).await.expect("renewed");
+                let grant = fresh(feed, "claude-code", &view, GoogleGrant::Renewing, NOW).await.expect("renewed");
                 assert_eq!(grant.version, version);
                 grant
             }

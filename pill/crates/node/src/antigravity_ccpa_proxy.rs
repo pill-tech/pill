@@ -17,6 +17,8 @@
 //! the server never thinks its token lapsed, and never tries to refresh
 //! it. Each call it makes here is passed on to Cloud Code with the newest
 //! token of the same account ([`publish`]) in place of the one it sent.
+//! The hub's own Google sign-in is served the same way where it comes with
+//! no refresh token: in a cloud sandbox or on an Agent-Managed server.
 //!
 //! - It listens on `127.0.0.1` only, at a path of its own
 //!   (`/r/<secret>`, 32 random bytes): a request without it is refused, and
@@ -540,8 +542,7 @@ pub(crate) fn accepts_draining(paths: &Paths, token: &str) -> bool {
 }
 
 /// The lease the folder's proxy holds: its account, its newest token's
-/// digest, its expiry and version (a test's look).
-#[cfg(test)]
+/// digest, its expiry and version.
 pub(crate) fn lease_of(paths: &Paths) -> Option<(String, String, i64, u64)> {
     let proxy = proxy_of(paths)?;
     let state = proxy.lease.lock().unwrap_or_else(PoisonError::into_inner);

@@ -2001,12 +2001,12 @@ struct ProxiedLease {
 }
 
 /// `grant` as a lease Antigravity's Cloud Code proxy serves, where it is
-/// one: a leased account's ([`is_leased_account`]), the node's proxy
+/// one: a leased account's or the hub's own sign-in, the node's proxy
 /// running, its `acp_token.json` written whole with an access token and no
-/// refresh token. None for any other (a sign-in the hub keeps, with its
-/// refresh token, is renewed by Antigravity itself).
+/// refresh token. None for any other (one with its refresh token is renewed
+/// by Antigravity itself).
 fn proxied_lease(paths: &Paths, harness: &str, grant: &HarnessGrant) -> Option<ProxiedLease> {
-    if !is_leased_account(&grant.account) || !antigravity_ccpa_proxy::is_active(paths) {
+    if !antigravity_ccpa_proxy::is_active(paths) {
         return None;
     }
     let wanted = paths.harness_home(harness).ok()?.join(ANTIGRAVITY_SIGN_IN);
@@ -2350,7 +2350,7 @@ pub fn rehydrate_antigravity_proxy(paths: &Paths) {
     };
     for harness in held.into_iter().filter(|harness| is_antigravity(harness)) {
         let Ok(Some(mut held)) = read_held(paths, &harness) else { continue };
-        if !is_leased_account(&held.account) || is_put_back_pending(paths, &harness, &held) {
+        if is_put_back_pending(paths, &harness, &held) {
             continue;
         }
         let Ok(home) = paths.harness_home(&harness) else { continue };
@@ -2844,7 +2844,6 @@ fn held_sign_in(paths: &Paths, name: &str, file: &SignInFile) -> SignedIn {
     // Antigravity's lease as its proxy serves it: written with the proxy's
     // expiry, the proxy running.
     let proxied = file.path == ANTIGRAVITY_SIGN_IN
-        && is_leased_account(&held.account)
         && token.get("expiry").and_then(Value::as_str) == Some(antigravity_ccpa_proxy::SENTINEL_EXPIRY)
         && antigravity_ccpa_proxy::is_active(paths);
     SignedIn::Leased { account: held.account, token: digest_of(&access), proxied }
@@ -3133,9 +3132,18 @@ fn note_doubt(chat: &str, doubted: bool) {
 /// one the hub granted and only the hub renews, a lease among them: its
 /// note says so, cannot be read, or was only part written
 /// ([`holds_non_renewable_grant`]), or one taken back may be left there
-/// ([`copies_left`]). Read under [`WRITING`].
+/// ([`copies_left`]). Not the person's own ([`holds_own_proxied`]). Read
+/// under [`WRITING`].
 fn may_hold_the_hubs(paths: &Paths, harness: &str) -> bool {
-    holds_non_renewable_grant(paths, harness) || copies_left(paths, harness)
+    (holds_non_renewable_grant(paths, harness) && !holds_own_proxied(paths, harness)) || copies_left(paths, harness)
+}
+
+/// Whether Antigravity's sign-in here is the person's own with no refresh
+/// token: its note, its file and its proxy all name the same one.
+fn holds_own_proxied(paths: &Paths, harness: &str) -> bool {
+    let Some(file) = sign_in_file(harness) else { return false };
+    let SignedIn::Leased { account, token, proxied: true } = held_sign_in(paths, harness, &file) else { return false };
+    !is_leased_account(&account) && antigravity_ccpa_proxy::lease_of(paths).is_some_and(|(of, digest, ..)| of == account && digest == token)
 }
 
 /// The key of the hub's grant each thread's next turn runs on, by the
@@ -3353,7 +3361,7 @@ fn proxied_token(paths: &Paths, chat: &str, harness: &str) -> Option<String> {
     }
     // Read out: the proxy's lease is never locked under STARTED_ON.
     match STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat) {
-        Some(SignedIn::Leased { account, token, .. }) if is_leased_account(account) => Some(token.clone()),
+        Some(SignedIn::Leased { token, .. }) => Some(token.clone()),
         _ => None,
     }
 }
@@ -7179,6 +7187,56 @@ mod proxied_tests {
         forget_started(&chat);
     }
 
+    /// The hub's own Google sign-in with no refresh token (in a sandbox, on an
+    /// Agent-Managed server) is served as a lease is: a renewal keeps its
+    /// process, whose calls go out on the newest token, and a restart serves
+    /// it again. It stays the person's own account, never a lease the hub is
+    /// told of. One given with its refresh token before is written over.
+    #[test]
+    fn the_hubs_sign_in_with_no_refresh_token_is_served_by_the_proxy() {
+        let (_dir, paths) = scratch();
+        let settings = Settings::default();
+        let (proxy, bearers) = proxied_to_upstream(&paths);
+        let ag = format!("Antigravity {}", uuid::Uuid::new_v4());
+        let chat = chat();
+        apply(&paths, &settings, &renewable(1, &ag, "ya29.one")).unwrap();
+        assert!(!holds_leased_grant(&paths, "antigravity"));
+        assert_eq!(apply(&paths, &settings, &lease(1, &ag, "ya29.one", Some(lasting()))), Ok(true), "the same version, without its refresh token");
+        let token = token_on_disk(&paths);
+        assert_eq!((token["refresh_token"].as_str(), token["client_secret"].as_str(), token["expiry"].as_str()), (Some(""), Some(""), Some(antigravity_ccpa_proxy::SENTINEL_EXPIRY)));
+
+        started_mode(&chat, RunAuth::Account);
+        assert_eq!(bind_run_grant(&paths, &settings, &chat, "antigravity", RunAuth::Account, JournalAt::default()), None, "no lease of a broker's");
+        assert!(settle_run_grant(&chat, JournalAt { era: 0, seq: 1 }));
+        assert_eq!(started_as(&chat), Some(SignedIn::Leased { account: ag.clone(), token: digest_of("ya29.one"), proxied: true }));
+        assert!(runs_on_own_account(&chat) && active_turn_grant(&chat).is_none());
+
+        let until = lasting();
+        apply(&paths, &settings, &lease(2, &ag, "ya29.two", Some(until))).unwrap();
+        assert_eq!(stale_process(&paths, &settings, &chat, "antigravity", RunAuth::Account, || panic!("nothing to end")), Stale::Kept);
+        assert!(!dead_proxied_lease(&paths, &chat, "antigravity") && !spent_proxied_lease(&paths, &chat, "antigravity"));
+        assert_eq!(call_through(&proxy, &paths, "ya29.one"), 200);
+        assert_eq!(bearers.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "Bearer ya29.two");
+
+        drop(proxy);
+        let _proxy = proxied(&paths);
+        rehydrate_antigravity_proxy(&paths);
+        assert_eq!(antigravity_ccpa_proxy::lease_of(&paths), Some((ag.clone(), digest_of("ya29.two"), until, 2)));
+        // Another token in its file than the proxy serves: nobody's own.
+        let was = std::fs::read_to_string(sign_in(&paths)).unwrap();
+        std::fs::write(sign_in(&paths), was.replace("ya29.two", "ya29.other")).unwrap();
+        let unsure = self::chat();
+        started_mode(&unsure, RunAuth::Account);
+        bind_run_grant(&paths, &settings, &unsure, "antigravity", RunAuth::Account, JournalAt::default());
+        assert!(!runs_on_own_account(&unsure));
+        forget_started(&unsure);
+        std::fs::write(sign_in(&paths), was).unwrap();
+        // Taken back: served no more.
+        apply(&paths, &settings, &taken_back(&ag)).unwrap();
+        assert!(dead_proxied_lease(&paths, &chat, "antigravity") && antigravity_ccpa_proxy::lease_of(&paths).is_none());
+        forget_started(&chat);
+    }
+
     /// An hour from now: a lease the proxy keeps draining once rotated out.
     fn lasting() -> i64 {
         crate::node::now_ms() + 3_600_000
@@ -7955,9 +8013,14 @@ mod proxied_tests {
         assert_eq!(apply(&paths, &settings, &taken_back(&b)), Ok(true));
         assert!(dead_proxied_lease(&paths, &on_b, "antigravity"));
 
-        // Never for a sign-in not leased, one not known, nothing noted, or an
-        // account not a grant broker's.
-        let others = [SignedIn::Own, SignedIn::Renewable { account: a.clone() }, SignedIn::Unknown, SignedIn::Leased { account: "Antigravity".into(), token: digest_of("tok-x"), proxied: false }];
+        // So is one on the hub's own sign-in with no refresh token.
+        let on_own = chat();
+        started_on(&on_own, SignedIn::Leased { account: "Antigravity".into(), token: digest_of("tok-x"), proxied: false });
+        assert!(dead_proxied_lease(&paths, &on_own, "antigravity"));
+        forget_started(&on_own);
+
+        // Never for a sign-in not leased, one not known, or nothing noted.
+        let others = [SignedIn::Own, SignedIn::Renewable { account: a.clone() }, SignedIn::Unknown];
         for signed_in in others {
             let other = chat();
             started_on(&other, signed_in.clone());

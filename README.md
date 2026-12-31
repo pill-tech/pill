@@ -404,9 +404,10 @@ Four properties shape everything built on that split:
   OpenCode (its console sign-in) and Muse Code (its Meta sign-in). Claude Code, Codex, Codex
   Security and OpenCode get a short-lived access token for the turn they are running, never the
   refresh token. Muse Code gets only an API key the hub mints from its sign-in, so Meta's token
-  never leaves the hub. Antigravity's client renews its token mid-turn, so its node also gets the
-  refresh token and the OAuth client it needs, unless the hub leases Antigravity accounts from a
-  grant broker, in which case the node gets only the leased token. Pi runs only on an API provider.
+  never leaves the hub. Antigravity's client renews its token mid-turn, so your own machines also get
+  the refresh token and the OAuth client it needs. A cloud Sandbox or an Agent-Managed server gets
+  only the short-lived token, and so does every node when the hub leases Antigravity accounts from
+  a grant broker. Pi runs only on an API provider.
   A harness on an API provider sends its requests through the gateway, which holds the key.
 - **Run work anywhere.** Connect laptops, build servers or cloud Sandboxes: nine built-in
   providers (boat.dev, instabox.sh, daytona.io, e2b.dev, boxd.sh, sprites.dev, modal.com, blaxel.ai

@@ -783,7 +783,10 @@ router of their own (9router, cliproxyapi) and adds it as a custom API provider.
   ten minutes before it lapses (`StartTurn.auth`, `HubFrame::Grant`, `crates/hub/src/grants.rs`):
   Claude Code's `claudeAiOauth` in `$CLAUDE_CONFIG_DIR/.credentials.json` and Codex's
   `$CODEX_HOME/auth.json`, each with the access token alone and an empty refresh token;
-  Antigravity's `$GEMINI_HOME/antigravity-acp/acp_token.json` and `settings.json`. The node
+  Antigravity's `$GEMINI_HOME/antigravity-acp/acp_token.json` and `settings.json`, with the
+  refresh token only on a machine of the workspace's own (`Node::is_machine`). A cloud sandbox or
+  an Agent-Managed server gets the access token alone, and its node's Cloud Code proxy
+  (`crates/node/src/antigravity_ccpa_proxy.rs`) puts the newest one on each call. The node
   writes them 0600 and atomically, keeps aside whatever sign-in of its own it held, and puts it
   back when a grant is revoked (`crates/node/src/grants.rs`). Its settings drop the gateway's
   variables and files (`HarnessSettings.account`).

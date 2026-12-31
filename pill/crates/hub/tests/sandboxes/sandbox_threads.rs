@@ -4047,6 +4047,7 @@ async fn wake_clears_taken_back_via_node_welcomed() {
     s.member.at_rest(thread.as_str(), last - 1, WITHIN);
     let link = s.hub.sandbox_links.binding(&thread).unwrap().link;
     let grants = s.hub.nodes.grants().expect("the hub has its grants");
+    assert_ne!(grants.google_of(&link), pill_hub::grants::GoogleGrant::Renewing, "never Google's refresh token");
     lease_out(&grants, &link, s.clock.now());
     // A refused turn takes back once per welcome.
     assert!(refused_turn(&grants, &link, s.clock.now()).await.is_some_and(|g| g.revoked));

@@ -6428,6 +6428,10 @@ mod tests {
         crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Account { grant: Some(agy_grant("ya29.own", "1//r", 3)) })).unwrap();
         assert!(!crate::grants::holds_leased_grant(&paths, "antigravity"));
         assert!(!env(&agy, RunAuth::Account).contains_key(var));
+        // The hub's own sign-in with no refresh token: the proxy.
+        let token_only = pill_proto::wire::HarnessGrant { account: "Antigravity".into(), ..agy_lease("ya29.short", 1) };
+        crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Account { grant: Some(token_only) })).unwrap();
+        assert_eq!(env(&agy, RunAuth::Account).get(var), Some(&url));
 
         // A bare system job on the lease keeps it beside its own home's variables.
         crate::grants::take_turn(&paths, &settings, "antigravity", Some(&pill_proto::wire::TurnAuth::Account { grant: Some(agy_lease("ya29.lease-2", 4)) })).unwrap();
