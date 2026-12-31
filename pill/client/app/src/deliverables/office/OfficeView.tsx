@@ -13,6 +13,7 @@ import { Portal } from "@solidjs/web";
 import { Ic } from "../../ui";
 import type { DeliverableAdapterProps } from "../adapterContract";
 import { keptWords } from "../adapterContract";
+import { sentences } from "../around";
 import { ChromeTools, IconTool, ToolGroup, ToolSep } from "../ChromeTools";
 import { hasFeature } from "../../features";
 import { confirmDiscard, useDeliverableHost } from "../hostContext";
@@ -181,7 +182,8 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   const canEdit = () => mayEdit() && !conflict() && !held();
   const dirty = () => state()?.dirty ?? false;
 
-  const say = (text: string) => setNotice(text);
+  /** Said in the notice line. While a failed save stands its words stay after it (an edit refused): Retry there is the save's. */
+  const say = (text: string) => setNotice(saveFailed && failMessage && text !== failMessage ? sentences(text, failMessage) : text);
 
   /** A Word file's tracked changes and comments are reviewed here: the hub offers it, and the file is one. */
   const redline = createMemo(() => hasFeature("docx_track_changes_ui") && inspection()?.kind === "docx");
@@ -198,7 +200,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
     const open = draftOpen ? { openDraft: true } : {};
     if (flow.saving) {
       if (s.dirty) report("saving", { pendingEdits: s.ops, ...open });
-    } else if (s.dirty) report("unsaved", { pendingEdits: s.ops, ...open, ...(saveFailed ? { failed: true, message: untrack(notice) ?? SESSION_WORDS.saveFailed } : {}) });
+    } else if (s.dirty) report("unsaved", { pendingEdits: s.ops, ...open, ...(saveFailed ? { failed: true, message: failMessage ?? SESSION_WORDS.saveFailed } : {}) });
     else if (draftOpen) report("unsaved", { pendingEdits: 0, openDraft: true });
     else report(untrack(canEdit) || untrack(writable) ? "saved" : "readonly", { reset: true });
   };
@@ -215,6 +217,10 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   };
   /** A change of the session: said, and saved by itself a beat after the last one (`saveFlow.ts`). */
   const changed = (s: SessionState) => {
+    // A change that stands after a failed save tries again (by itself, a beat after it). Cleared here and nowhere sooner:
+    // an edit, Undo or Redo refused, or with no step to take, changes nothing, so the failure and its Retry stay; and
+    // before `schedule`, which saves nothing by itself while a failure stands.
+    if (saveFailed) markFailed(false);
     reportStaged(s);
     if (s.dirty) flow.schedule();
     else flow.cancel();
@@ -370,8 +376,6 @@ export default function OfficeView(props: DeliverableAdapterProps) {
       if (at !== undefined) empty += 1;
       return false;
     }
-    // A new edit after a failed save tries again (by itself, a beat after it).
-    if (saveFailed) markFailed(false);
     setInFlight((n) => n + 1);
     const turn = ++asks;
     try {
@@ -428,7 +432,6 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   /** One step back or forward, now. */
   const step = async (s: OfficeEditSession, redo: boolean) => {
     if (disposed || live !== s || !untrack(canEdit)) return;
-    if (saveFailed) markFailed(false);
     // An Undo or Redo in flight is an edit in flight: `busy()` holds every editor's edits back until it has run.
     setInFlight((n) => n + 1);
     try {
@@ -505,7 +508,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
       if (r.version) expectHead = r.version;
       expectSha256 = r.sha256 ?? null;
       savedSha256 = r.sha256 ?? null;
-      if (failMessage !== null && untrack(notice) === failMessage) setNotice(null);
+      if (failMessage !== null && untrack(notice)?.includes(failMessage)) setNotice(null);
       failMessage = null;
       markFailed(false);
       // The revision it made is this mount's own (the surface takes it in place); edits made while it uploaded wait

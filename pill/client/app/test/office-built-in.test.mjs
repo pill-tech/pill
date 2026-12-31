@@ -21,7 +21,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
 const OFFICE = resolve(APP, "src/deliverables/office");
 
-const [W, J, G, S, O, R, D, H, F, AC, M] = await loadMany([
+const [W, J, G, S, O, R, D, H, F, AC, M, AR] = await loadMany([
   "deliverables/office/wasmClient",
   "deliverables/office/opJournal",
   "deliverables/office/workerGuard",
@@ -33,6 +33,7 @@ const [W, J, G, S, O, R, D, H, F, AC, M] = await loadMany([
   "deliverables/office/saveFlow",
   "deliverables/adapterContract",
   "deliverables/office/sheetEditorModel",
+  "deliverables/around",
 ]);
 
 const code = (rel) =>
@@ -2030,6 +2031,144 @@ describe("instant auto-save Step 4 (#43660): leaving flushes drafts, a failed sa
   test("M2: a failed save offers Retry and no dead-end Dismiss; other notices are dismissed", () => {
     const view = code("OfficeView.tsx");
     assert.match(view, /<Show\s+when=\{failed\(\)\}\s+fallback=\{\s*<button type="button" class="dlv-link" onClick=\{\(\) => setNotice\(null\)\}>\s*\{OFFICE_WORDS\.dismiss\}\s*<\/button>\s*\}\s*>\s*<button type="button" class="dlv-retry" onClick=\{retry\}>/);
+  });
+});
+
+describe("a failed save is let go only by a change that stands (itm_01MAVEKNYF)", () => {
+  const FAILED = "disk full. Your edits are kept here.";
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const refuseZ9 = { refuse: (b) => (b.ops.some((o) => o.cell === "Z9") ? { code: "unsupported", op_index: 0, op: "xlsx_set_cell_value", message: "patch 0: unsupported: the cell holds tracked changes" } : null) };
+  /** The view's own failure, words, editing and saving over a real session, whose sink fails while `sink.fail`; A1 staged and its save failed. */
+  const failedView = async () => {
+    const fake = fakeEngine(refuseZ9);
+    const { session } = await S.OfficeEditSession.open(fake.enc([]), fake.engine, new J.OpJournal(KEY, memoryStorage()));
+    const sink = {
+      fail: true,
+      tries: [],
+      async save(blob) {
+        sink.tries.push(await blob.text());
+        if (sink.fail) throw new Error("disk full");
+        return { version: `rev_${3 + sink.tries.length}`, sha256: null };
+      },
+    };
+    const reports = [];
+    const env = {
+      live: session,
+      disposed: false,
+      draftOpen: false,
+      inConflict: false,
+      inFlight: 0,
+      expectHead: "rev_3",
+      expectSha256: null,
+      savedSha256: null,
+      shown: null,
+      failed: false,
+      host: { saveSink: sink },
+      props: { deliverable: { name: "a.xlsx", media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" } },
+      SESSION_WORDS: R.SESSION_WORDS,
+      keptWords: AC.keptWords,
+      sentences: AR.sentences,
+      OfficeSaveFlow: class extends F.OfficeSaveFlow {
+        constructor(host) {
+          super({ ...host, autosaveMs: 20 });
+        }
+      },
+      untrack: (f) => f(),
+      canEdit: () => true,
+      mayEdit: () => true,
+      writable: () => true,
+      setFailed: (on) => (env.failed = on),
+      setInFlight: (f) => (env.inFlight = f(env.inFlight)),
+      notice: () => env.shown,
+      setNotice: (words) => (env.shown = words),
+      report: (word, detail) => reports.push({ word, ...detail }),
+      redline: () => false,
+    };
+    const view = closureOfAll(
+      "OfficeView.tsx",
+      [
+        ["let saveFailed = false;", "/**\n   * The revision the next save expects"],
+        ["const say = (text: string)", "/** A Word file's tracked changes"],
+        ["const reportStaged = ", "/** Each editor's way to stage its open box"],
+        ["const changed = (s: SessionState)", "// ----"],
+        ["let asks = 0;", "// The surface hands this mount its own save's revision"],
+        ["const retry = () => {", "/**\n   * Held edits, tried again"],
+      ],
+      env,
+      ["stage", "history", "changed", "retry", "flushNow", "reportStaged"],
+    );
+    session.subscribe((next) => view.changed(next));
+    const put = (cell) => view.stage(`Edit ${cell}`, [setOp(cell)]);
+    assert.equal(await put("A1"), true);
+    await wait(60);
+    assert.deepEqual(sink.tries, [JSON.stringify(["A1"])]);
+    assert.equal(env.failed, true);
+    assert.equal(env.shown, FAILED);
+    return { ...view, env, session, sink, reports, put };
+  };
+
+  test("an edit refused keeps the failure and its Retry, says both, and Retry saves what was left", async () => {
+    const v = await failedView();
+    assert.equal(await v.put("Z9"), false);
+    assert.equal(v.env.failed, true, "Retry, never a Dismiss over edits not saved");
+    assert.ok(v.env.shown.endsWith(` ${FAILED}`) && v.env.shown.length > FAILED.length + 1, v.env.shown);
+    // Refused again: the failure is said once.
+    await v.put("Z9");
+    assert.equal(v.env.shown.split(FAILED).length, 2);
+    // What the bar is told is the save's own failure, not the edit's.
+    v.reportStaged(v.session.state);
+    assert.deepEqual(v.reports.at(-1), { word: "unsaved", pendingEdits: 1, failed: true, message: FAILED });
+    await wait(60);
+    assert.equal(v.sink.tries.length, 1, "nothing changed: nothing saved by itself");
+    v.sink.fail = false;
+    v.retry();
+    await wait(60);
+    assert.equal(v.sink.tries.length, 2);
+    assert.equal(v.session.dirty, false);
+    assert.equal(v.env.failed, false);
+    assert.equal(v.env.shown, null);
+  });
+
+  test("Cmd/Ctrl+S after an edit refused: once saved, no word of the failure is left", async () => {
+    const v = await failedView();
+    await v.put("Z9");
+    v.sink.fail = false;
+    assert.equal(await v.flushNow(), true);
+    assert.equal(v.env.failed, false);
+    assert.equal(v.env.shown, null);
+  });
+
+  test("an edit that stands lets the failure go before it is scheduled, so it saves by itself with those before it", async () => {
+    const v = await failedView();
+    v.sink.fail = false;
+    assert.equal(await v.put("A2"), true);
+    assert.equal(v.env.failed, false);
+    await wait(60);
+    assert.deepEqual(v.sink.tries, [JSON.stringify(["A1"]), JSON.stringify(["A1", "A2"])]);
+    assert.equal(v.session.dirty, false);
+    assert.equal(v.env.shown, null);
+  });
+
+  test("Redo with no step to take, or an Undo that fails, keeps the failure; an Undo that stands lets it go", async () => {
+    const v = await failedView();
+    await v.history(true);
+    assert.equal(v.env.failed, true, "no step to take");
+    assert.equal(v.env.shown, FAILED);
+    const undo = v.session.undo;
+    v.session.undo = async () => ({ ok: false, message: "Not undone." });
+    await v.history(false);
+    assert.equal(v.env.failed, true, "an Undo that fails");
+    assert.equal(v.env.shown, `Not undone. ${FAILED}`);
+    v.session.undo = undo;
+    await v.history(false);
+    assert.equal(v.session.dirty, false);
+    assert.equal(v.env.failed, false, "an Undo that stands");
+    // Redo brings the edit back, and it saves by itself.
+    v.sink.fail = false;
+    await v.history(true);
+    await wait(60);
+    assert.deepEqual(v.sink.tries, [JSON.stringify(["A1"]), JSON.stringify(["A1"])]);
+    assert.equal(v.session.dirty, false);
   });
 });
 
