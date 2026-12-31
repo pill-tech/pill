@@ -84,6 +84,7 @@ import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttac
 import { dayClock, fullTime, isoTime } from "../times";
 import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
 import "./ask-view.css";
+import "./askFoot";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
 import "./ask-expand.css";

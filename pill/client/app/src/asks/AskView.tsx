@@ -117,6 +117,7 @@ import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from
 import type { About } from "./askToast";
 import { AccessRequestPage, isAccessRequestId } from "../settings/integrations/AccessRequestCard";
 import "./ask-view.css";
+import "./askFoot";
 import "./ask-expand.css";
 import "../design/asks-focus.css";
 import "./ask-stage.css";

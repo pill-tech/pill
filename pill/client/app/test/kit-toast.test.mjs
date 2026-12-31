@@ -455,7 +455,9 @@ test("owner's amendment: Details above the footer, full width, one recessed pane
 test("a held card is whole: opaque, over every other card, a deeper shadow; the phone's come from the top edge and go back over it", () => {
   assert.match(rules(".u-toast-item[data-dragging]"), /z-index: 60;\s*transition: none;\s*cursor: grabbing;/);
   assert.match(rules(".u-toast-item[data-dragging] .u-toast-card"), /box-shadow: var\(--u-toast-shadow-held\);/);
-  assert.doesNotMatch(read("kit/toastSwipe.ts"), /setProperty\("--u-toast-o"/, "a drag never fades it");
+  // The line at an ask's foot is the one that fades as it goes (`low`, driven in toast-swipe.test.mjs): never a card.
+  const fades = read("kit/toastSwipe.ts").split("\n").filter((l) => l.includes('setProperty("--u-toast-o"'));
+  assert.deepEqual(fades.filter((l) => !/^\s*if \(out > 0\) /.test(l)), [], "a drag never fades it");
   // `rules` reads a selector list by its commas, so this one (with `:is(...)`) is read from the sheet itself.
   assert.match(css, /\.u-toast-stack\[data-expanded="0"\] \.u-toast-item:not\(\[data-index="0"\]\):not\(\[data-leaving\]\):not\(\[data-dragging\]\) :is\(\.u-toast-main, \.u-toast-details, \.u-toast-foot\) \{\s*opacity: 0;\s*\}/, "at rest a card behind is blank: a lifted front card never shows half its words");
   assert.match(rules('html[data-u-at="phone"] .u-toast-item[data-entering]'), /transform: translate3d\(0, calc\(var\(--u-toast-y, 0px\) - 32px\), 0\) scale\(0\.98\);/);

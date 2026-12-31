@@ -38,7 +38,6 @@ import type { SwipeEl } from "./toastSwipe";
 import type { Box, ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone } from "./toastModel";
 import "./frame";
 import "./toast-rich.css";
-import "./toast-foot.css";
 import { lessMotion } from "../appearance/motion";
 
 export type { ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone };

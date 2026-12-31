@@ -22,14 +22,12 @@ import { send } from "../sync";
 import { go, place } from "../route";
 import { dismissToast, followToasts, isToastOpen, toast } from "../kit/Toast";
 import type { ToastAction } from "../kit/Toast";
-import { setToastFoot } from "../kit/toastFoot";
 import { NO_CONNECTION, faultKindOf, takeBackWords } from "./refusalWords";
 import { currentToast, dropToast, movedAll, showToast, toastText, watchToastHold } from "./focusQueue";
 import type { Taken, Toast } from "./focusQueue";
 import { planAskToast, recallableTaken } from "./askToast";
 import type { About, Here, PlannedAct } from "./askToast";
 import { openAsk } from "./openAsk";
-import { ASK_FOOT } from "./askFoot";
 import { handOff } from "../kit/handoff";
 import { answerInFlight, markUndone } from "./sendRow";
 
@@ -85,7 +83,6 @@ function hereNow(): Here {
 export function UndoToast(): JSX.Element {
   // The run's end waits while the card is up: held by the pointer or the focus, its Undo still stands (P2-5).
   watchToastHold(() => isToastOpen(ASKS_TOAST));
-  onCleanup(setToastFoot(ASK_FOOT));
   // The next ask, or the list after the last: the toast stands where that has room for it.
   createEffect(
     () => place().screen,

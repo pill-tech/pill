@@ -111,8 +111,6 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     name: "kit",
     sheets: [
       "kit/toast-rich.css",
-      // A toast's line at an open ask's foot, over the card's own rules above.
-      "kit/toast-foot.css",
       "design/pillpal.css",
       "shell/sync.css",
       "kit/model-picker.css",
@@ -167,7 +165,8 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
   },
   { name: "deliverables", sheets: ["deliverables/notes/refused.css", "deliverables/notes/notes-rail.css", "deliverables/deliverables.css"] },
   { name: "origin", sheets: ["asks/ask-origin.css"] },
-  { name: "ask", sheets: ["asks/ask-view.css", "deliverables/pullRequest/pr-card.css"] },
+  // First a toast's line at an open ask's foot, which only an ask's or a notice's page has: over the card's own rules (`kit`).
+  { name: "ask", sheets: ["kit/toast-foot.css", "asks/ask-view.css", "deliverables/pullRequest/pr-card.css"] },
   { name: "integrations", sheets: ["design/integrations.css"] },
   {
     name: "asks",

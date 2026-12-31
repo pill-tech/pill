@@ -96,7 +96,7 @@ export interface FootHost {
 }
 
 let host: FootHost | null = null;
-/** Says where toasts about an answer stand (`asks/UndoToast.tsx`, once for the app); what it returns takes it back. */
+/** Says where toasts about an answer stand (`asks/askFoot.ts`, once, with the first ask opened); what it returns takes it back. */
 export function setToastFoot(h: FootHost): () => void {
   host = h;
   return () => {

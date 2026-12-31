@@ -4,8 +4,12 @@
 // A desktop's and an iPad's bar is docked at the pane's foot whatever the ask's length. A phone's ends the ask: it holds
 // the toast while it is in view, kept at the foot for as long (it makes room upward, so its buttons never move), and a
 // longer ask's, still below the fold, leaves it to a pill over the page.
+//
+// It comes with the two pages such a toast stands on, an ask's and a notice's, and so does the sheet the line is drawn by:
+// with neither on screen there is no foot to stand at, and the app's first screen waits on none of it (boot-budget.test.mjs).
 
-import { FOOT_GAP } from "../kit/toastFoot";
+import "../kit/toast-foot.css";
+import { FOOT_GAP, setToastFoot } from "../kit/toastFoot";
 import type { FootHost, FootPage } from "../kit/toastFoot";
 
 /** The ask, or the notice, on screen: never one kept or made ready out of sight. */
@@ -149,3 +153,4 @@ function follow(moved: () => void): () => void {
 }
 
 export const ASK_FOOT: FootHost = { up: () => !!pane(), ready, read, room, follow };
+setToastFoot(ASK_FOOT);

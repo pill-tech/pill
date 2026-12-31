@@ -59,7 +59,7 @@ const trail = (file) => {
 
 /** Screens, sheets and data the first screen never draws: a helper one of them holds belongs in a module of its own. */
 const LATER = [
-  "asks/AskCard.tsx", "asks/askMedia.ts", "asks/DismissAsk.tsx", "asks/NoticeView.tsx", "asks/cardApproval.ts", "asks/outwardDraft.ts", "asks/prPreflight.ts", "asks/preflightApproval.ts",
+  "asks/AskCard.tsx", "asks/askFoot.ts", "asks/askMedia.ts", "asks/DismissAsk.tsx", "asks/NoticeView.tsx", "asks/cardApproval.ts", "asks/outwardDraft.ts", "asks/prPreflight.ts", "asks/preflightApproval.ts",
   "asks/refusal.ts", "asks/secretLease.ts", "asks/secretNames.ts", "asks/secretWords.ts", "assistant/data.ts", "assistant/logic.ts", "attach/EntityHover.tsx", "attach/RefPicker.tsx", "attach/Sent.tsx", "chat/files.ts", "chat/group.ts", "craft/LaunchLayer.tsx", "craft/ReviewBar.tsx", "deliverables/library/bounds.ts", "deliverables/notes/noteAttachRegistry.tsx",
   "craft/ShipLayer.tsx", "deliverables/DeliverableOverlay.tsx", "deliverables/DeliverablePage.tsx", "deliverables/DeliverableView.tsx", "deliverables/adapters/index.ts",
   "deliverables/boot.ts", "deliverables/pullRequest/prTypes.ts", "deliverables/sharedSurface.tsx", "files/GoTo.tsx", "files/explorer.ts", "files/filesReads.ts",
