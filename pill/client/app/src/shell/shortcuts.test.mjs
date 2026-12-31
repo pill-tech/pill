@@ -61,6 +61,10 @@ test("⌘, Settings; ⌘⇧H Home, ⌘⇧I Inbox, ⌘⇧F Files (the letter, or 
   // Dvorak's H sits elsewhere: the letter decides. So does an accented Latin one.
   assert.equal(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "D", code: "KeyH" }), true), null);
   for (const code of ["KeyH", "KeyI", "KeyF"]) assert.equal(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "É", code }), true), null, code);
+  // A Mac's Turkish Q types ı for ⌘⇧ and the key marked I, and i for the İ key: both are Inbox, and ı is no other letter.
+  assert.deepEqual(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "ı", code: "KeyI" }), true), { action: "inbox" }, "Turkish Q's I");
+  assert.deepEqual(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "i", code: "Quote" }), true), { action: "inbox" }, "Turkish Q's İ");
+  assert.equal(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "ı", code: "KeyR" }), true), null, "ı on another key");
   // Another script's layout has vowel signs and marks over its letters: by the key's place still.
   assert.deepEqual(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "็", code: "KeyH" }), true), { action: "home" }, "Thai");
   assert.deepEqual(S.shortcutOf(press({ metaKey: true, shiftKey: true, key: "÷", code: "KeyI" }), true), { action: "inbox" }, "Arabic");
