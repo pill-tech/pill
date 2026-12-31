@@ -28474,7 +28474,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let second = fetch_on_the_machine(&mut w, &jobs, &two, "prj_a", Some(&b), None, |_| {}).await;
         assert_eq!(second.got.clone().unwrap(), Some(git.clone()), "{}", second.said);
         assert_eq!(machine.pieces.load(Ordering::Relaxed), before, "nothing is read");
-        assert_eq!(second.said, "sandbox: packing the folder on its machine\nsandbox: clean tree cached; skipped upload\nsandbox: packing its folder said: 1 secret-named file was not sent: .npmrc\n");
+        assert_eq!(second.said, "sandbox: packing the folder on its machine\nsandbox: clean tree cached; skipped upload\nsandbox: packing its folder said: 1 file named as a secret or startup item was not sent: .npmrc\n");
         assert_eq!(second.tree(), first.tree());
         assert!(names_in(&w.machine_packs(&two)).is_empty(), "nothing was packed");
 
