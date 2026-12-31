@@ -42,8 +42,8 @@ const openAppWithRoom = async (opts) => telling(await openDemoWithRoom(opts));
  * its row is taken off the page with the finger on it (the swipe is never heard again). So no seeded turn is left to
  * start or end while a row is measured and swiped.
  */
-const openAtRest = async (opts) => {
-  const app = await openAppWithRoom({ ...opts, quiet: true });
+const openAtRest = async ({ signal, ...opts }) => {
+  const app = await openAppWithRoom({ ...opts, quiet: true, signal });
   try {
     await demoAtRest(app);
     return app;
