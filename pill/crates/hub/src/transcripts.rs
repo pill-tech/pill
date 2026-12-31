@@ -128,6 +128,18 @@ pub struct ThreadView {
     pub last_line_at: Option<Millis>,
     /// A turn has started on the node and has not ended.
     pub turn_open: bool,
+    /// The open turn's start is taken and not yet written: the record is
+    /// still to be asked whether that turn may do anything
+    /// (`mcp_proxy::Ahead`). [`Transcripts::turn_view`]'s alone: never in
+    /// what [`Transcripts::view`] says.
+    #[serde(skip)]
+    pub ahead: Option<StartAhead>,
+    /// The start of a turn the hub had ended before that start was written,
+    /// closed as it was written: its node may run it still, and the runner is
+    /// yet to say whether the record lets it in ([`Transcripts::let_in`]) or
+    /// it is stopped. 0: none. In memory only.
+    #[serde(skip)]
+    pub shut_seq: u64,
     /// The piece that marks the start of the last turn.
     pub started_seq: u64,
     /// The piece that marks the end of the last turn that ended.
@@ -545,6 +557,8 @@ pub enum Meta {
     /// The hub itself says how the turn ended: its node went away, or the
     /// node refused to start it.
     Outcome { outcome: TurnOutcome, error: Option<String> },
+    /// [`Transcripts::let_in`]: the turn begun at this piece is open again.
+    LetIn(u64),
     Gap(u64),
     Context { used: Option<u64>, limit: Option<u64> },
     /// The messages the node holds for a running turn, by their ids.
@@ -734,6 +748,11 @@ struct Mem {
     /// The marks of turns taken and not yet written, in order: what
     /// [`Transcripts::turn_view`] lays over `view`.
     unwritten: Vec<UnwrittenMark>,
+    /// The last piece taken as the hub last ended a turn of the thread
+    /// itself ([`Meta::Outcome`]): a start up to there opens nothing,
+    /// whether that word or the start is written first, unless the record
+    /// lets its turn in after all ([`Transcripts::let_in`]).
+    over_through: u64,
     /// Whoever listens to the thread's pieces as they arrive.
     listeners: Vec<mpsc::Sender<Arc<EntryFrame>>>,
     /// How often pieces of it were written over in place: whoever listens
@@ -744,34 +763,41 @@ struct Mem {
 /// A turn's start or end taken from its node and not yet written.
 struct UnwrittenMark {
     seq: u64,
-    /// The end's turn, by name; None for a start.
-    ended: Option<Option<TurnId>>,
-    /// The hub ended the turn itself since the mark was taken
-    /// ([`Meta::Outcome`]): a start so marked opens nothing.
-    over: bool,
+    /// A start; else an end.
+    starts: bool,
+    /// The turn it names.
+    turn: Option<TurnId>,
+}
+
+/// The start of a turn, taken and not yet written ([`ThreadView::ahead`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartAhead {
+    /// The record's turn it names ([`ThreadView::record_turn`]): None for a
+    /// turn its node began by itself, or from a node that names none.
+    pub turn: Option<TurnId>,
 }
 
 impl ThreadView {
     /// Moves where the thread's turns stand on by a mark, as its write will
     /// ([`Writer::put`]): which turn is open, and what tells one from the
     /// next. How the turn ended, and what is told of it, stay as written.
-    fn move_on(&mut self, mark: &UnwrittenMark) {
+    /// `over_through`: [`Mem::over_through`].
+    fn move_on(&mut self, mark: &UnwrittenMark, over_through: u64) {
         let after_cut = self.cut_seq != 0 && mark.seq > self.cut_seq;
-        match &mark.ended {
-            None => {
-                self.starts += 1;
-                self.turn_open = !mark.over;
-                self.started_seq = mark.seq;
-            }
-            Some(turn) => {
-                self.ends += 1;
-                self.ended_started_seq = self.started_seq;
-                self.turn_open = false;
-                self.ended_seq = mark.seq;
-                self.ended_turn_id = turn.clone();
-                if after_cut {
-                    self.cut_ended_seq = mark.seq;
-                }
+        if mark.starts {
+            self.starts += 1;
+            self.turn_open = mark.seq > over_through;
+            self.started_seq = mark.seq;
+            self.ahead = self.turn_open.then(|| StartAhead { turn: self.record_turn(mark.turn.as_ref()).cloned() });
+        } else {
+            self.ends += 1;
+            self.ended_started_seq = self.started_seq;
+            self.turn_open = false;
+            self.ended_seq = mark.seq;
+            self.ended_turn_id = mark.turn.clone();
+            self.ahead = None;
+            if after_cut {
+                self.cut_ended_seq = mark.seq;
             }
         }
         if after_cut {
@@ -3470,6 +3496,8 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     last_at: row.get(6)?,
                     last_line_at: row.get(31)?,
                     turn_open: row.get::<_, i64>(7)? != 0,
+                    ahead: None,
+                    shut_seq: 0,
                     started_seq: row.get::<_, i64>(8)? as u64,
                     ended_seq: ended_seq as u64,
                     told_seq: row.get::<_, i64>(23)? as u64,
@@ -4064,10 +4092,14 @@ impl Transcripts {
         if piece.seq == mem.taken + 1 {
             mem.taken = piece.seq;
             mem.gaps = 0;
-            match &piece.turn {
-                Some(TurnMark::Started { .. }) => mem.unwritten.push(UnwrittenMark { seq: piece.seq, ended: None, over: false }),
-                Some(TurnMark::Ended { turn_id, .. }) => mem.unwritten.push(UnwrittenMark { seq: piece.seq, ended: Some(turn_id.clone()), over: false }),
-                None => {}
+            // In place of the same piece, kept from a write that failed.
+            let at = mem.unwritten.partition_point(|mark| mark.seq < piece.seq);
+            if mem.unwritten.get(at).is_some_and(|mark| mark.seq == piece.seq) {
+                mem.unwritten.remove(at);
+            }
+            if let Some(TurnMark::Started { turn_id, .. } | TurnMark::Ended { turn_id, .. }) = &piece.turn {
+                let starts = matches!(piece.turn, Some(TurnMark::Started { .. }));
+                mem.unwritten.insert(at, UnwrittenMark { seq: piece.seq, starts, turn: turn_id.clone() });
             }
             counts.taken.fetch_add(1, Ordering::Relaxed);
             // Whoever listens to the thread hears the piece now, before it
@@ -4270,6 +4302,11 @@ impl Transcripts {
                 view.outcome = Some(*outcome);
                 view.error = error.clone();
                 view.turn_open = false;
+                view.shut_seq = 0;
+            }
+            Meta::LetIn(_) => {
+                view.turn_open = true;
+                view.shut_seq = 0;
             }
             Meta::Gap(at) => view.gap_at = *at,
             Meta::Context { used, limit } => {
@@ -4368,11 +4405,23 @@ impl Transcripts {
         Self::apply(&mut mem.view, change);
         // The turn is over as far as the hub goes, its start written or not.
         if matches!(change, Meta::Outcome { .. }) {
-            for mark in &mut mem.unwritten {
-                mark.over = true;
-            }
+            mem.over_through = mem.over_through.max(mem.taken);
         }
         true
+    }
+
+    /// The record runs the turn that began at piece `started` after all, the
+    /// hub having ended it while that start was still to be written: closed
+    /// as it was written ([`ThreadView::shut_seq`]), it is open again.
+    /// Nothing for any other turn, or once it ended.
+    pub(crate) fn let_in(&self, thread: &ThreadId, started: u64) {
+        let shut = |view: &ThreadView| started != 0 && view.shut_seq == started && view.started_seq == started && view.ended_seq < started;
+        {
+            let mut threads = self.inner.shared.threads();
+            let Some(mem) = threads.get_mut(thread).filter(|mem| shut(&mem.view)) else { return };
+            Self::apply(&mut mem.view, &Meta::LetIn(started));
+        }
+        let _ = self.inner.tx.send(Write::Meta { thread: thread.clone(), change: Meta::LetIn(started), done: None });
     }
 
     /// Returns once everything handed in before it has been written.
@@ -4931,13 +4980,15 @@ impl Transcripts {
     /// now. A node sends a turn's start ahead of what its harness then asks,
     /// but the store writes every thread's pieces one write after another, so
     /// one that takes long leaves the start taken and unwritten for as long,
-    /// with the turn running. Everything but its turns is as written, and a
-    /// mark whose write fails is let go of with it, to be sent again.
+    /// with the turn running. The runner has not heard of that start yet, so
+    /// whoever goes by it asks the record too ([`ThreadView::ahead`]).
+    /// Everything but its turns is as written. A start whose write fails is
+    /// let go of with it, to be sent again; an end closes its turn still.
     pub fn turn_view(&self, thread: &ThreadId) -> Option<ThreadView> {
         self.inner.shared.threads().get(thread).map(|mem| {
             let mut view = mem.view.clone();
             for mark in &mem.unwritten {
-                view.move_on(mark);
+                view.move_on(mark, mem.over_through);
             }
             view
         })
@@ -7446,7 +7497,9 @@ impl Writer {
                     }
                     match &piece.turn {
                         Some(TurnMark::Started { .. }) => {
-                            derived.turn_open = true;
+                            // One the hub ended before it is written opens
+                            // nothing, on disk either.
+                            derived.turn_open = piece.seq > self.shared.threads().get(&piece.thread).map_or(0, |mem| mem.over_through);
                             derived.started_seq = piece.seq;
                             // The node went on to another turn: the cut one
                             // has no end still to come.
@@ -7609,6 +7662,15 @@ impl Writer {
                                 derived.outcome = Some(*outcome);
                                 derived.error = error.clone();
                                 derived.turn_open = false;
+                            }
+                            continue;
+                        }
+                        Meta::LetIn(started) => {
+                            self.conn
+                                .prepare_cached("UPDATE thread SET turn_open = 1 WHERE id = ?1 AND started_seq = ?2 AND ended_seq < ?2")?
+                                .execute(params![id, *started as i64])?;
+                            if let Some(derived) = wrote.derived.get_mut(thread).filter(|derived| derived.started_seq == *started && derived.ended_seq < *started) {
+                                derived.turn_open = true;
                             }
                             continue;
                         }
@@ -8814,7 +8876,16 @@ impl Writer {
                         view.last_at = derived.last_at;
                         view.last_line_at = derived.last_line_at;
                         view.idle_turn = derived.idle_turn;
-                        view.turn_open = derived.turn_open;
+                        // Whether a turn is open is this write's to say only
+                        // where it held a start or an end: what the hub said
+                        // of it while the write was under way stands, and a
+                        // turn it ended then is not opened by its start.
+                        let ended = derived.ended_seq != view.ended_seq;
+                        if ended || derived.started_seq != view.started_seq {
+                            let over = derived.started_seq > derived.ended_seq && derived.started_seq <= mem.over_through;
+                            view.turn_open = derived.turn_open && !over;
+                            view.shut_seq = if over { derived.started_seq } else { 0 };
+                        }
                         view.started_seq = derived.started_seq;
                         view.ended_seq = derived.ended_seq;
                         view.told_seq = view.told_seq.max(derived.told_seq);
@@ -8822,8 +8893,10 @@ impl Writer {
                         view.starts = derived.starts;
                         view.ends = derived.ends;
                         view.ended_started_seq = derived.ended_started_seq;
-                        view.outcome = derived.outcome;
-                        view.error = derived.error.clone();
+                        if ended {
+                            view.outcome = derived.outcome;
+                            view.error = derived.error.clone();
+                        }
                         view.ended_how = derived.ended_how;
                         view.ended_turn_id = derived.ended_turn_id.clone();
                         view.reply_block = derived.reply_block;
@@ -8939,7 +9012,13 @@ impl Writer {
                         if let Write::Piece { node, piece, .. } = write {
                             if let Some(mem) = threads.get_mut(&piece.thread) {
                                 mem.taken = mem.view.last_seq;
-                                mem.unwritten.clear();
+                                // A turn that ended is over all the same, for
+                                // calls under way as its node is dropped: the
+                                // marks up to the last end stay until each is
+                                // taken again. A start after it opens nothing
+                                // until then.
+                                let ends = mem.unwritten.iter().rposition(|mark| !mark.starts).map_or(0, |at| at + 1);
+                                mem.unwritten.truncate(ends);
                             }
                             if !nodes.contains(node) {
                                 nodes.push(node.clone());
@@ -14770,6 +14849,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Whether `thread`'s turn is open on disk.
+    fn open_on_disk(dir: &Path, thread: &ThreadId) -> bool {
+        Connection::open(dir.join("transcripts.db")).unwrap().query_row("SELECT turn_open FROM thread WHERE thread = ?1", [thread.as_str()], |row| row.get::<_, i64>(0)).unwrap() != 0
+    }
+
     /// What of a view says where its thread's turns stand.
     fn turns_of(view: &ThreadView) -> impl PartialEq + std::fmt::Debug {
         (view.turn_open, (view.started_seq, view.ended_seq, view.ended_started_seq), view.ended_turn_id.clone(), (view.starts, view.ends), (view.cut_seq, view.cut_ended_seq))
@@ -14778,8 +14862,9 @@ mod tests {
     /// `itm_01MB6B5Y74TTF7F15HCNPNF222`: a turn's marks count for
     /// [`Transcripts::turn_view`] as soon as they are taken, and leave its
     /// turns just as their write does: whatever the marks, a turn the hub cut
-    /// among them, and however many wait for one write. The view itself still
-    /// says only what is on disk.
+    /// or ended among them, before they are taken or between that and their
+    /// write, and however many wait for one write. The view itself still says
+    /// only what is on disk.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_turns_marks_count_as_taken_and_stand_as_their_write_leaves_them() {
         let dir = scratch("turn-view");
@@ -14789,35 +14874,66 @@ mod tests {
         assert!(store.turn_view(&thread).is_none(), "nothing is held of it");
         let turn: TurnId = ids.id(1);
         let ended = |of: Option<&TurnId>| TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: of.cloned() };
-        // Each a write's worth, the hub having cut the turn open before it
-        // where it says so.
-        let writes: Vec<(bool, Vec<TurnMark>)> = vec![
-            (false, vec![started()]),
-            (false, vec![ended(Some(&turn))]),
-            (false, vec![started(), ended(None), started()]),
+        #[derive(Clone, Copy, PartialEq)]
+        enum Hub {
+            /// Says nothing.
+            Quiet,
+            /// Cuts the turn open, before the marks are taken.
+            Cuts,
+            /// Cuts it once they are taken, before they are written.
+            CutsTaken,
+            /// Ends the thread's turn then, none being open as it knows.
+            EndsTaken,
+        }
+        let cut = || {
+            let open = store.view(&thread).unwrap();
+            assert!(open.turn_open, "the premise");
+            store.set(&thread, Meta::Cut(open.started_seq));
+        };
+        let end = || store.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: None });
+        // Each a write's worth.
+        let writes: Vec<(Hub, Vec<TurnMark>)> = vec![
+            (Hub::Quiet, vec![started()]),
+            (Hub::Quiet, vec![ended(Some(&turn))]),
+            (Hub::Quiet, vec![started(), ended(None), started()]),
             // Its end late, then the next turn whole.
-            (true, vec![ended(Some(&turn)), started(), ended(None)]),
+            (Hub::Cuts, vec![ended(Some(&turn)), started(), ended(None)]),
             // An end with no start before it.
-            (false, vec![ended(None), started()]),
+            (Hub::Quiet, vec![ended(None), started()]),
             // Never ended: the next begins.
-            (true, vec![started(), ended(Some(&turn))]),
+            (Hub::Cuts, vec![started(), ended(Some(&turn))]),
+            (Hub::Quiet, vec![started()]),
+            // Its end on its way as it is cut, and the next begun.
+            (Hub::CutsTaken, vec![ended(Some(&turn)), started()]),
+            (Hub::Quiet, vec![ended(None), started()]),
+            // Its end never to come, the next begun.
+            (Hub::CutsTaken, vec![started()]),
+            (Hub::Quiet, vec![ended(None)]),
+            (Hub::EndsTaken, vec![started()]),
+            (Hub::EndsTaken, vec![ended(None), started(), ended(Some(&turn)), started()]),
+            (Hub::Quiet, vec![started()]),
         ];
         let mut seq = 0;
-        for (n, (cut, marks)) in writes.into_iter().enumerate() {
-            if cut {
-                let open = store.view(&thread).unwrap();
-                assert!(open.turn_open, "the premise");
-                store.set_durable(&thread, Meta::Cut(open.started_seq)).await;
-                store.set_durable(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: None }).await;
+        for (n, (hub, marks)) in writes.into_iter().enumerate() {
+            if hub == Hub::Cuts {
+                cut();
+                end();
             }
             let before = store.view(&thread).unwrap_or_default();
             let pieces: Vec<EntryFrame> = marks.into_iter().map(|turn| { seq += 1; mark(&thread, seq, turn) }).collect();
             for piece in &pieces {
                 assert_eq!(store.take(&node, piece), Taken::Next);
             }
-            let taken = store.turn_view(&thread).unwrap();
             let unwritten = store.view(&thread).unwrap();
             assert_eq!((turns_of(&unwritten), unwritten.last_seq), (turns_of(&before), before.last_seq), "write {n}: not on disk");
+            if hub == Hub::CutsTaken {
+                cut();
+            }
+            if matches!(hub, Hub::CutsTaken | Hub::EndsTaken) {
+                end();
+            }
+            let taken = store.turn_view(&thread).unwrap();
+            assert_eq!(taken.ahead.is_some(), taken.turn_open && taken.started_seq > before.last_seq, "write {n}: said of a start not written alone");
             assert_eq!(taken.last_seq, before.last_seq, "write {n}: only its turns run ahead");
             for piece in pieces {
                 store.write(&node, piece).await;
@@ -14825,7 +14941,9 @@ mod tests {
             store.flush().await;
             let written = store.view(&thread).unwrap();
             assert_eq!(turns_of(&taken), turns_of(&written), "write {n}: as it was said ahead");
-            assert_eq!(turns_of(&store.turn_view(&thread).unwrap()), turns_of(&written), "write {n}: nothing is counted twice");
+            let after = store.turn_view(&thread).unwrap();
+            assert_eq!((turns_of(&after), &after.ahead), (turns_of(&written), &None), "write {n}: nothing is counted twice");
+            assert_eq!(open_on_disk(&dir, &thread), written.turn_open, "write {n}: and on disk");
         }
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
@@ -14852,8 +14970,96 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Marks whose write failed are let go of with it: their node sends them
-    /// again, and they count again as they are taken.
+    /// Nor is it opened as that start is written after all: the hub's word is
+    /// written first (the start waited for room, its writer behind), after it,
+    /// or comes while the start is being written. In memory and on disk, and
+    /// across a restart, it stays as the hub ended it, until the record lets
+    /// that very turn in again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_the_hub_ended_stays_closed_as_its_start_is_written() {
+        for when in ["before", "after", "while"] {
+            for lets_in in [false, true] {
+                let what = format!("said {when} it is written, let in: {lets_in}");
+                let dir = scratch("turn-over-written");
+                let mut ids = IdGen::new();
+                let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+                let (mut store, _out, _marks) = store(&dir, &node);
+                hand(&store, &node, vec![mark(&thread, 1, started()), mark(&thread, 2, ended())]).await;
+                store.flush().await;
+                let start = mark(&thread, 3, started());
+                assert_eq!(store.take(&node, &start), Taken::Next);
+                assert!(store.turn_view(&thread).unwrap().turn_open, "the premise");
+                let end = || store.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("it was stopped".into()) });
+                match when {
+                    "before" => {
+                        end();
+                        store.flush().await;
+                        store.write(&node, start).await;
+                    }
+                    "after" => {
+                        store.write(&node, start).await;
+                        end();
+                    }
+                    _ => {
+                        // The last step of the start's write takes a while,
+                        // past its look at what the hub said.
+                        let raw = Connection::open(dir.join("transcripts.db")).unwrap();
+                        raw.busy_timeout(Duration::ZERO).unwrap();
+                        raw.execute_batch("CREATE TRIGGER slow AFTER UPDATE OF last_seq ON thread BEGIN SELECT (WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3000000) SELECT max(n) FROM c); END;").unwrap();
+                        store.write(&node, start).await;
+                        while raw.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").is_ok() {
+                            assert_eq!(store.view(&thread).unwrap().started_seq, 1, "the premise: it is not written yet");
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        end();
+                        assert_eq!(store.view(&thread).unwrap().started_seq, 1, "the premise: said while it is written");
+                    }
+                }
+                store.flush().await;
+                Connection::open(dir.join("transcripts.db")).unwrap().execute_batch("DROP TRIGGER IF EXISTS slow;").unwrap();
+                let ended_by_hub = |view: &ThreadView| (view.turn_open, view.outcome, view.error.clone()) == (false, Some(TurnOutcome::Interrupted), Some("it was stopped".into()));
+                let view = store.view(&thread).unwrap();
+                assert!(ended_by_hub(&view), "{what}: {view:?}");
+                assert_eq!((view.started_seq, view.starts, view.shut_seq), (3, 2, 3), "{what}: begun, and counted");
+                assert!(!store.turn_view(&thread).unwrap().turn_open && !open_on_disk(&dir, &thread), "{what}");
+
+                if lets_in {
+                    store.let_in(&thread, 1);
+                    assert!(!store.view(&thread).unwrap().turn_open, "{what}: another turn's");
+                    store.let_in(&thread, 3);
+                    assert!(store.view(&thread).unwrap().turn_open && store.turn_view(&thread).unwrap().turn_open, "{what}");
+                    store.flush().await;
+                    assert!(store.view(&thread).unwrap().turn_open && open_on_disk(&dir, &thread), "{what}");
+                    // Its text goes on in it, and its end ends it.
+                    hand(&store, &node, vec![text(&thread, 4, 1, false, "going on")]).await;
+                    store.flush().await;
+                    assert!(store.view(&thread).unwrap().turn_open && open_on_disk(&dir, &thread), "{what}");
+                    hand(&store, &node, vec![mark(&thread, 5, ended())]).await;
+                    store.flush().await;
+                    store.let_in(&thread, 3);
+                    assert!(!store.view(&thread).unwrap().turn_open && !open_on_disk(&dir, &thread), "{what}: over");
+                } else {
+                    // Its node may write on: that opens nothing either.
+                    hand(&store, &node, vec![text(&thread, 4, 1, false, "going on")]).await;
+                    store.flush().await;
+                    assert!(ended_by_hub(&store.view(&thread).unwrap()) && !open_on_disk(&dir, &thread), "{what}");
+                    drop(store);
+                    store = self::store(&dir, &node).0;
+                    assert!(ended_by_hub(&store.view(&thread).unwrap()), "{what}: across a restart");
+                    // The next turn is another.
+                    hand(&store, &node, vec![mark(&thread, 5, started())]).await;
+                    store.flush().await;
+                    assert!(store.view(&thread).unwrap().turn_open && open_on_disk(&dir, &thread), "{what}");
+                }
+                drop(store);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// A start whose write failed is let go of with it: its node sends it
+    /// again, and it counts again as it is taken. A turn whose end was in the
+    /// write is over all the same, all through what its node then sends again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn marks_whose_write_failed_count_no_more() {
         let dir = scratch("turn-view-failed");
@@ -14874,6 +15080,31 @@ mod tests {
         assert!(store.turn_view(&thread).unwrap().turn_open, "sent again");
         store.flush().await;
         assert_eq!((store.view(&thread).unwrap().started_seq, store.view(&thread).unwrap().starts), (3, 2));
+
+        // Its end, and the next's start behind it.
+        let over = |what: &str| {
+            let view = store.turn_view(&thread).unwrap();
+            assert_eq!((view.turn_open, view.started_seq, view.ended_seq), (false, 3, 5), "{what}");
+        };
+        raw.execute_batch("CREATE TRIGGER refused BEFORE INSERT ON piece BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
+        for piece in [text(&thread, 4, 1, false, "done"), mark(&thread, 5, ended()), mark(&thread, 6, started())] {
+            assert_eq!(store.take(&node, &piece), Taken::Next);
+            store.write(&node, piece).await;
+        }
+        store.flush().await;
+        assert!(store.tally().failed_writes > 1 && store.view(&thread).unwrap().turn_open, "the premise: not written");
+        over("its end came");
+        raw.execute_batch("DROP TRIGGER refused;").unwrap();
+        hand(&store, &node, vec![text(&thread, 4, 1, false, "done")]).await;
+        store.flush().await;
+        over("what was before its end, sent again");
+        hand(&store, &node, vec![mark(&thread, 5, ended())]).await;
+        over("sent again");
+        store.flush().await;
+        over("written");
+        assert_eq!((store.turn_view(&thread).unwrap().ends, store.view(&thread).unwrap().ends), (2, 2), "counted once");
+        hand(&store, &node, vec![mark(&thread, 6, started())]).await;
+        assert!(store.turn_view(&thread).unwrap().turn_open, "the next");
         drop((store, raw));
         let _ = std::fs::remove_dir_all(&dir);
     }

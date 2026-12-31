@@ -776,9 +776,10 @@ pub(super) fn refused_turn_end_deferred(started: u64, ended: u64, view: &ThreadV
 /// Whether the refused turn begun at piece `started` is the last its node
 /// began, has no end here, and its node does not say it runs one: it shows
 /// open still, or the hub cut it (`cut_seq`: its node came back without it,
-/// say), which closes it here before any end of it came.
+/// say) or ended it before its start was written (`shut_seq`), which closes
+/// it here before any end of it came.
 fn refused_turn_left_unended(started: u64, view: &ThreadView) -> bool {
-    (view.turn_open || view.cut_seq == started) && view.started_seq == started && view.live != Some(wire::LiveState::Running)
+    (view.turn_open || view.cut_seq == started || view.shut_seq == started) && view.started_seq == started && view.live != Some(wire::LiveState::Running)
 }
 
 /// Whether its node's word that it runs none (warm or asleep) says the turn
@@ -1263,6 +1264,9 @@ impl Runner {
                 // The record's running turn began on its node: it never
                 // ends as a message its node never began (#26999).
                 if row.state == ThreadState::Running {
+                    // Ended by the hub before its start was written, and
+                    // running again since: open, as the record has it.
+                    self.transcripts.let_in(&thread, seq);
                     if let Some(turn) = row.turn.clone() {
                         let sent = self.transcripts.view(&thread).map(|view| view.sent).unwrap_or_default();
                         self.started_turn.insert(thread.clone(), (turn, seq, sent));
@@ -1340,6 +1344,7 @@ impl Runner {
                     };
                     match placed {
                         Ok(()) => {
+                            self.transcripts.let_in(&thread, seq);
                             // Let in, it is the record's turn now, and its
                             // requests name it: noted by its id. This start
                             // is the record's running turn's (#26999).

@@ -5923,6 +5923,10 @@ impl Inner {
                     }
                     self.transcripts.take_claiming(node, &piece, by_link, may_claim)
                 };
+                // As the end is taken: its write may wait for long.
+                if let Some(thread) = closed {
+                    self.remote_cua_turn_closed(&thread);
+                }
                 match taken {
                     Taken::Next => {
                         // Before it is written, so whoever reads it knows.
@@ -5980,9 +5984,6 @@ impl Inner {
                         self.outbox.ack(node, piece.thread, piece.seq);
                     }
                     Taken::Foreign => {}
-                }
-                if let Some(thread) = closed {
-                    self.remote_cua_turn_closed(&thread);
                 }
             }
             NodeFrame::State(frame) => {

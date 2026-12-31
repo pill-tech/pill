@@ -551,15 +551,8 @@ async fn a_call_goes_by_its_turns_marks_as_taken_while_the_store_is_held_up() {
     marks(&mut s.studio, &t, 2, ended(TurnOutcome::Completed)).await;
     wait("its turn ended", QUICK, || s.client.thread(&thread).0["turn"].is_null().then_some(()));
 
-    // Another connection writes: the hub's own waits for it, for less than
-    // the 5 s after which it would give up.
-    let store = rusqlite::Connection::open(s.hub.data.join("transcripts.db")).unwrap();
-    store.busy_timeout(Duration::from_secs(5)).unwrap();
-    let held_up = |store: &rusqlite::Connection| {
-        store.execute_batch("BEGIN IMMEDIATE").unwrap();
-        std::time::Instant::now()
-    };
-    let written = |store: &rusqlite::Connection| -> i64 { store.query_row("SELECT last_seq FROM thread WHERE thread = ?1", [t.as_str()], |row| row.get(0)).unwrap() };
+    let store = s.store();
+    let written = |store: &rusqlite::Connection| written(store, &t);
 
     let since = held_up(&store);
     s.studio.send(&NodeFrame::Entry(mark_piece(&t, 3, started()))).await;
@@ -584,6 +577,85 @@ async fn a_call_goes_by_its_turns_marks_as_taken_while_the_store_is_held_up() {
     s.studio.send(&call("r3", &t, None)).await;
     assert!(reply(&mut s.studio, "r3").await.error.as_deref().unwrap().contains("turn has ended"));
     assert_eq!(written(&store), 3, "the premise: its end is not written");
+    assert!(since.elapsed() < Duration::from_secs(4), "the premise: the store was held up all the while");
+    store.execute_batch("COMMIT").unwrap();
+}
+
+/// Holds the hub's transcript store up from here to the `COMMIT`: another
+/// connection writes, and the hub's own waits for it, for less than the 5 s
+/// after which it would give up.
+fn held_up(store: &rusqlite::Connection) -> std::time::Instant {
+    store.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::time::Instant::now()
+}
+
+/// The last piece of `thread` on disk.
+fn written(store: &rusqlite::Connection, thread: &ThreadId) -> i64 {
+    store.query_row("SELECT last_seq FROM thread WHERE thread = ?1", [thread.as_str()], |row| row.get(0)).unwrap()
+}
+
+/// A turn the record ended before its node began it drives nothing, though
+/// its node's start of it comes and waits to be written: the hub has not
+/// said yet whether that turn is let in again or stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_ended_before_it_began_calls_nothing_by_its_unwritten_start() {
+    let mut s = stops("remote-cua-ended-unwritten").await;
+    let (thread, t) = running(&mut s.client, &mut s.studio, &s.studio_id, "Begins too late", json!({})).await;
+    marks(&mut s.studio, &t, 2, ended(TurnOutcome::Completed)).await;
+    wait("its turn ended", QUICK, || s.client.thread(&thread).0["turn"].is_null().then_some(()));
+    let turn = handed(&mut s.client, &mut s.studio, &thread, false).await;
+    s.client.done("thread.interrupt", json!({ "thread": thread }));
+    let id = t.clone();
+    let stop = s
+        .studio
+        .until("the stop", move |f| match f {
+            HubFrame::Interrupt(order) if order.thread == id => Some(order.id.clone()),
+            _ => None,
+        })
+        .await;
+    s.studio.send(&NodeFrame::Applied(pill_proto::wire::Applied { id: turn.id.clone(), ok: false, error: Some("stopped before it began".into()), stopped: true, rotated: false })).await;
+    s.studio.applied(&stop).await;
+    wait("its turn over in the record", QUICK, || s.client.thread(&thread).0["turn"].is_null().then_some(()));
+
+    let store = s.store();
+    let since = held_up(&store);
+    let mut start = started();
+    if let pill_proto::wire::TurnMark::Started { turn_id, .. } = &mut start {
+        *turn_id = turn.turn_id();
+        assert!(turn_id.is_some(), "the premise: it names its turn");
+    }
+    s.studio.send(&NodeFrame::Entry(mark_piece(&t, 3, start))).await;
+    s.studio.send(&call("r1", &t, None)).await;
+    let r = reply(&mut s.studio, "r1").await;
+    assert!(!r.ok && r.error.as_deref().unwrap().contains("turn has ended"), "{r:?}");
+    assert_eq!(written(&store, &t), 2, "the premise: its start is not written");
+    assert!(since.elapsed() < Duration::from_secs(4), "the premise: the store was held up all the while");
+    store.execute_batch("COMMIT").unwrap();
+}
+
+/// A turn its node began by itself calls while its start waits to be
+/// written, but not once its thread may start no new work (its project
+/// paused): the call under way ends, the machine lets go, and none follows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_its_node_began_lets_go_as_its_thread_is_held_before_its_start_is_written() {
+    let mut s = stops("remote-cua-held-unwritten").await;
+    let project = s.client.created("project.create", json!({ "name": "Paused soon" }));
+    let (thread, t) = running(&mut s.client, &mut s.studio, &s.studio_id, "Wakes in a paused project", json!({ "project": project })).await;
+    marks(&mut s.studio, &t, 2, ended(TurnOutcome::Completed)).await;
+    wait("its turn ended", QUICK, || s.client.thread(&thread).0["turn"].is_null().then_some(()));
+
+    let store = s.store();
+    let since = held_up(&store);
+    s.studio.send(&NodeFrame::Entry(mark_piece(&t, 3, started()))).await;
+    s.studio.send(&call("r1", &t, None)).await;
+    assert_eq!(asked(&mut s.mac).await.turn_mark, Some(3), "nothing holds it");
+    s.client.done("project.pause", json!({ "project": project, "reason": "Holiday" }));
+    let r = reply(&mut s.studio, "r1").await;
+    assert!(!r.ok && r.error.as_deref().unwrap().contains("turn has ended"), "{r:?}");
+    let_go(&mut s.mac, &t).await;
+    s.studio.send(&call("r2", &t, None)).await;
+    assert!(reply(&mut s.studio, "r2").await.error.as_deref().unwrap().contains("turn has ended"));
+    assert_eq!(written(&store, &t), 2, "the premise: its start is not written");
     assert!(since.elapsed() < Duration::from_secs(4), "the premise: the store was held up all the while");
     store.execute_batch("COMMIT").unwrap();
 }
@@ -813,6 +885,13 @@ async fn stops(name: &str) -> Stops {
 }
 
 impl Stops {
+    /// A connection of the test's own to the hub's transcript store.
+    fn store(&self) -> rusqlite::Connection {
+        let store = rusqlite::Connection::open(self.hub.data.join("transcripts.db")).unwrap();
+        store.busy_timeout(Duration::from_secs(5)).unwrap();
+        store
+    }
+
     /// The watcher asks to stop `thread`'s computer use (on `node`, when
     /// named): the member is asked. The ask and its one part.
     fn asked(&mut self, thread: &str, node: Option<&str>) -> (String, String) {

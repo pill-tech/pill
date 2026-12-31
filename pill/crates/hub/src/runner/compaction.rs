@@ -570,6 +570,9 @@ impl Runner {
         }
         match mark {
             TurnMark::Started { .. } => {
+                // Held still, whatever the hub ended before this start was
+                // written.
+                self.transcripts.let_in(thread, seq);
                 self.handed_over.remove(thread);
                 if let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) {
                     self.busy.insert(thread.clone(), node);

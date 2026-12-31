@@ -19,8 +19,10 @@
 //!   given, and where it runs, is noted for the node or link it went to.
 //! - **Every call checked.** A message for a server hosted elsewhere comes
 //!   from the place that runs the thread ([`McpProxyReq`]); the hub takes it
-//!   only from the link that holds the thread's open turn, or (before that
-//!   turn's start is written: a harness's first `initialize`) the link the
+//!   only from the link that holds the thread's open turn (that turn's start
+//!   taken and not yet written, only while the record has it run too:
+//!   [`Ahead`]), or (before that
+//!   turn's start is taken: a harness's first `initialize`) the link the
 //!   record's running turn was dispatched to; for a server that turn was
 //!   given (worked out again from the record when the hub forgot it: a
 //!   restart); and only while the record says now that the thread may use
@@ -615,9 +617,10 @@ impl GivenTurn {
 /// says that message's turn is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CallMark {
-    /// Taken in this open turn, by its start's piece.
+    /// Taken in this open turn, by its start's piece, written or not
+    /// ([`ThreadView::ahead`]).
     Open(i64),
-    /// Taken with no turn open: before its turn's start was written (a
+    /// Taken with no turn open: before its turn's start was taken (a
     /// harness's first `initialize`), or between turns. The pieces of the
     /// thread's last start and last end then (0, none), so a turn that both
     /// started and ended between two looks is seen all the same, and how many
@@ -695,6 +698,41 @@ impl TurnHeld {
     }
 }
 
+/// What the record is asked of a turn it may not have heard of: its start is
+/// not taken from its node yet, or taken and not written. The transcript alone
+/// cannot say then that the hub ended or stopped that turn before it began, or
+/// would not let it in, and the runner says so only once the start is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ahead {
+    /// The turn the hub sent: the record must run that very one.
+    Turn(TurnId),
+    /// One its node began by itself, that no turn is known for: held to what
+    /// a request with the thread's own token is while its node says it works
+    /// ([`crate::tokens::Tokens`], `Seats::open`).
+    Own,
+}
+
+impl Ahead {
+    /// What is asked of the turn `view` shows open: None once its start is
+    /// written, when the transcript says it all. `sent`: the turn sent there
+    /// that may be yet to start, for a start that names none (a node older
+    /// than that names no turn, one it was sent included).
+    fn of(view: &ThreadView, sent: Option<&TurnId>) -> Option<Ahead> {
+        let start = view.ahead.as_ref().filter(|_| view.turn_open)?;
+        Some(start.turn.as_ref().or(sent).map_or(Ahead::Own, |turn| Ahead::Turn(turn.clone())))
+    }
+
+    /// Whether the record has it run, by its thread's `row` there.
+    pub fn runs(&self, store: &SqliteStore, row: &Thread) -> Result<bool, StoreError> {
+        let running = row.state == ThreadState::Running;
+        match self {
+            Ahead::Turn(turn) => Ok(running && row.turn.as_ref() == Some(turn)),
+            Ahead::Own if matches!(row.state, ThreadState::Archived | ThreadState::Parked) => Ok(false),
+            Ahead::Own => Ok(running || !crate::reach::Holds::held_thread(store, row)?),
+        }
+    }
+}
+
 /// A thread's turn as the place that runs it holds it, from when it was
 /// dispatched there to its end ([`McpHub::turn_held`]), for what the hub
 /// passes on in that turn beside MCP calls (`remote_cua`). A node sends what
@@ -707,25 +745,30 @@ pub struct HeldTurn {
     /// The turn dispatched there that it is, where that is known: none for
     /// one its node began by itself.
     id: Option<TurnId>,
+    /// Its start is taken and not yet written ([`ThreadView::ahead`]).
+    unwritten: bool,
 }
 
 impl HeldTurn {
     /// The turn `view` shows open at `caller`, if one is.
     pub fn open(view: &ThreadView, caller: &NodeId) -> Option<HeldTurn> {
         let mark = CallMark::of(Some(view), caller);
-        matches!(mark, CallMark::Open(_)).then(|| HeldTurn { caller: caller.clone(), held: TurnHeld { mark, turn: None }, id: None })
+        let id = view.ahead.as_ref().and_then(|start| start.turn.clone());
+        matches!(mark, CallMark::Open(_)).then(|| HeldTurn { caller: caller.clone(), held: TurnHeld { mark, turn: None }, id, unwritten: view.ahead.is_some() })
     }
 
     /// Brings it up to `view`: false once it is over there. Open, its start
     /// alone says so, whatever its place's link does meanwhile.
     pub fn stands(&mut self, view: Option<&ThreadView>) -> bool {
-        match self.held.mark {
+        let stands = match self.held.mark {
             CallMark::Open(seq) => view.is_some_and(|view| view.turn_open && view.started_seq as i64 == seq),
             CallMark::Before { .. } => self.held.stands(view, &self.caller),
-        }
+        };
+        self.unwritten = self.started().is_some() && view.is_some_and(|view| view.ahead.is_some());
+        stands
     }
 
-    /// The piece that started it, once that is written.
+    /// The piece that started it, once that is taken.
     pub fn started(&self) -> Option<i64> {
         match self.held.mark {
             CallMark::Open(seq) => Some(seq),
@@ -733,11 +776,10 @@ impl HeldTurn {
         }
     }
 
-    /// The turn it is, while its start is not written: the transcript alone
-    /// cannot say then that it was ended or stopped before it began, so the
-    /// record is asked whether it runs that very turn.
-    pub fn ahead(&self) -> Option<&TurnId> {
-        self.id.as_ref().filter(|_| self.started().is_none())
+    /// What the record is asked of it while its start is not written, taken
+    /// or not: None once it is.
+    pub fn ahead(&self) -> Option<Ahead> {
+        (self.unwritten || self.started().is_none()).then(|| self.id.clone().map_or(Ahead::Own, Ahead::Turn))
     }
 
     /// Whether `other` is the same turn, both brought up to the same view.
@@ -3083,10 +3125,10 @@ impl McpHub {
     }
 
     /// The turn of `thread` that `caller` runs, by `view`: the one open there,
-    /// or the one sent there whose start is not written yet (as a message of
+    /// or the one sent there whose start is not taken yet (as a message of
     /// its harness for a server is let through, [`McpHub::forward`]). None
     /// between turns, for a place that does not run it, or for a turn the hub
-    /// forgot it sent (a restart) until its start is written.
+    /// forgot it sent (a restart) until its start is taken.
     pub fn turn_held(&self, view: &ThreadView, caller: &NodeId, thread: &ThreadId) -> Option<HeldTurn> {
         if !view.held_by(caller) {
             return None;
@@ -3094,10 +3136,10 @@ impl McpHub {
         let sent = self.state().dispatched.get(&(caller.clone(), thread.clone())).filter(|turn| turn.may_start(Some(view), caller)).cloned();
         let id = sent.as_ref().map(|turn| turn.id.clone());
         if let Some(open) = HeldTurn::open(view, caller) {
-            return Some(HeldTurn { id, ..open });
+            return Some(HeldTurn { id: open.id.clone().or(id), ..open });
         }
         let turn = sent?;
-        Some(HeldTurn { caller: caller.clone(), held: TurnHeld { mark: CallMark::dispatched(Some(view)), turn: Some(turn) }, id })
+        Some(HeldTurn { caller: caller.clone(), held: TurnHeld { mark: CallMark::dispatched(Some(view)), turn: Some(turn) }, id, unwritten: false })
     }
 
     /// What the last turn of `thread` sent to `node` was given.
@@ -3199,9 +3241,10 @@ impl McpHub {
             (state.given.get(&(caller.clone(), req.thread.clone())).cloned(), state.nothing_given)
         };
         // The turn it was given for may be yet to start, its start not
-        // written: never one that came and went, though the record, told of
+        // taken: never one that came and went, though the record, told of
         // its end after the transcript, may say it runs still.
         let to_start = given.as_ref().and_then(|given| given.turn.as_ref()).filter(|turn| turn.may_start(view.as_ref(), caller)).cloned();
+        let ahead = view.as_ref().filter(|_| open).and_then(|view| Ahead::of(view, to_start.as_ref().map(|turn| &turn.id)));
         let runner = view.and_then(|view| view.runner());
         // Another place holds the thread: never this caller's.
         if !open && runner.as_ref().is_some_and(|runner| runner != caller) {
@@ -3220,7 +3263,7 @@ impl McpHub {
         // (a restart): never on every call.
         let link_provider = if sandbox_link && given.is_none() { self.link_provider.get().and_then(|of| of(caller)) } else { None };
         let (thread, server) = (req.thread.clone(), req.server.clone());
-        let at = Calling { caller: caller.clone(), sandbox_link, link_provider, taken: TurnHeld { mark, turn: to_start.filter(|_| !open) }, open, between };
+        let at = Calling { caller: caller.clone(), sandbox_link, link_provider, taken: TurnHeld { mark, turn: to_start.filter(|_| !open) }, open, ahead, between };
         let mut checked_as = at.clone();
         let bridge = self.bridge();
         // What the thread may use there, worked out a moment ago for the
@@ -3735,7 +3778,9 @@ impl McpHub {
     async fn readmit(&self, caller: &NodeId, req: &McpProxyReq, at: &Calling, host: &NodeId) -> Result<(Admit, TurnHeld), Refusal> {
         let held = self.still(&at.taken, caller, &req.thread)?;
         let (bridge, given) = (self.bridge(), self.given(caller, &req.thread));
-        let (thread, server, at) = (req.thread.clone(), req.server.clone(), at.clone());
+        let (thread, server, mut at) = (req.thread.clone(), req.server.clone(), at.clone());
+        // Its start written since, the transcript says it all.
+        at.ahead = at.ahead.filter(|_| self.transcripts.turn_view(&thread).is_some_and(|view| view.ahead.is_some()));
         let (checked, _) = self.record.read(move |store| admit(store, Some(&bridge), None, &thread, &server, &at, given.as_ref())).await.map_err(|_| (MCP_HOST_OFFLINE, NOT_READY))?;
         #[cfg(test)]
         self.outbox.paused(READMITTED).await;
@@ -4413,7 +4458,7 @@ impl McpHub {
             let ids: Vec<String> = state.pending.keys().cloned().collect();
             for id in ids {
                 let Some(p) = state.pending.get_mut(&id) else { continue };
-                // Taken before the turn's start was written: its turn is
+                // Taken before the turn's start was: its turn is
                 // the first open one seen with no end since but one owed
                 // before, or one that came and went since the last look,
                 // whether or not the next is open by now.
@@ -8856,8 +8901,11 @@ struct Calling {
     link_provider: Option<pill_proto::SandboxProviderId>,
     /// How it held the thread's turn as it was taken in.
     taken: TurnHeld,
-    /// The transcript's open turn is held at `caller`.
+    /// The transcript's open turn is held at `caller`, its start written or
+    /// taken.
     open: bool,
+    /// What the record is asked of that open turn, its start not written.
+    ahead: Option<Ahead>,
     /// No turn open, and the message needs none ([`needs_a_turn`]): from
     /// the place that ran the thread's last turn.
     between: bool,
@@ -9030,7 +9078,8 @@ pub fn retention_tool(message: &serde_json::Value) -> Option<&str> {
 }
 
 /// Holds a call of `thread` to `server` to the record now: the turn it runs
-/// in (the transcript's open turn at the caller; otherwise the record's
+/// in (the transcript's open turn at the caller, asked of the record too
+/// while its start is not written ([`Ahead`]); otherwise the record's
 /// running turn, the one `given` was dispatched for; or, for a message that
 /// needs no turn, none), the server among what it was given (worked out
 /// again from the record when the hub forgot, [`caller_runtime`]), and
@@ -9044,7 +9093,13 @@ fn admit(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<Bridged>, t
     if row.state == ThreadState::Archived {
         return Ok((Admitted::NotGiven, None));
     }
-    // Before its start is written, only the place the record's running
+    // Its start taken and not written: only while the record has it run.
+    if let Some(ahead) = &at.ahead {
+        if !ahead.runs(store, &row)? {
+            return Ok((Admitted::TurnOver, None));
+        }
+    }
+    // Before its start is taken, only the place the record's running
     // turn was dispatched to, while that turn runs: the very turn the call
     // was taken for, never one dispatched since.
     if !at.open && !at.between {
@@ -11149,7 +11204,7 @@ mod tests {
         }
 
         fn calling(caller: &NodeId, sandbox_link: bool, link_provider: Option<SandboxProviderId>) -> Calling {
-            Calling { caller: caller.clone(), sandbox_link, link_provider, taken: super::by_mark(CallMark::Open(1)), open: true, between: false }
+            Calling { caller: caller.clone(), sandbox_link, link_provider, taken: super::by_mark(CallMark::Open(1)), open: true, ahead: None, between: false }
         }
 
         fn regiven_runtime(admitted: Admitted) -> Option<EffectiveRuntime> {
@@ -23317,7 +23372,7 @@ mod tests {
         let (turn, runtime, _) = at.run_a_turn().await;
         at.give(at.judged(), &turn, &runtime, &[]);
         let mut first = held(&at.caller).expect("sent there, given nothing");
-        assert_eq!((first.ahead(), first.started()), (Some(&turn), None));
+        assert_eq!((first.ahead(), first.started()), (Some(Ahead::Turn(turn.clone())), None));
         assert!(held(&at.host).is_none(), "another place's");
 
         written(&at.hub, &at.caller, &at.thread, 1, vec![turn_started()]).await;
@@ -23390,6 +23445,94 @@ mod tests {
         at.ask_alone("c-after", "resources/read");
         assert_eq!(at.told("c-after").await, (Some(MCP_ACCESS_DENIED), Some(TURN_ENDED.to_owned())));
         let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// `mark` of `at`'s thread taken from its caller as piece `seq`, and never
+    /// handed on to be written: the store is held up.
+    fn taken(at: &AwayHost, seq: u64, mark: pill_proto::wire::TurnMark) {
+        let piece = pill_proto::wire::EntryFrame { thread: at.thread.clone(), seq, at: 1_000, block: 0, open: false, entry: None, detail: None, turn: Some(mark), ask: None, retract: false };
+        assert_eq!(at.hub.transcripts.take(&at.caller, &piece), crate::transcripts::Taken::Next);
+    }
+
+    /// A turn the record ended before its node's start of it was taken is
+    /// over, though that start then shows it open: until it is written the
+    /// runner has not heard of it, to let it in or stop it. So it is whether
+    /// the start names it or not (an older node's), and after a restart, as
+    /// the hub forgot what it sent. While the record runs it, it goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_the_record_ended_calls_nothing_by_its_unwritten_start() {
+        for (named, forgot) in [(true, false), (false, false), (true, true)] {
+            let what = format!("named: {named}, forgot: {forgot}");
+            let mut at = AwayHost::new(&format!("unwritten-over-{named}-{forgot}")).await;
+            let mut at_host = at.raise_host(2).await;
+            let (turn, runtime, servers) = at.run_a_turn().await;
+            if forgot {
+                let mut state = at.hub.state();
+                state.given.clear();
+                state.dispatched.clear();
+            } else {
+                at.give(at.judged(), &turn, &runtime, &servers);
+            }
+            let start = pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: named.then(|| turn.clone()) };
+            taken(&at, 1, start);
+            at.ask_alone("c-runs", "resources/read");
+            assert_eq!(went(until_asked(&mut at_host, 1).await).as_deref(), Some("c-runs"), "{what}: the record runs it");
+            let mut held = at.hub.turn_held(&at.hub.transcripts.turn_view(&at.thread).unwrap(), &at.caller, &at.thread).expect("held there");
+            // Unnamed, and forgotten or not, only what the hub sent tells.
+            assert_eq!((held.started(), held.ahead()), (Some(1), Some(Ahead::Turn(turn.clone()))), "{what}");
+
+            at.record.hub("ended", pill_proto::Command::HubTurnEnded(pill_proto::command::OnThread { thread: at.thread.clone() })).await.unwrap();
+            assert!(at.hub.transcripts.turn_view(&at.thread).unwrap().turn_open, "{what}: the premise: it shows open");
+            at.ask_alone("c-over", "resources/read");
+            assert_eq!(at.told("c-over").await, (Some(MCP_ACCESS_DENIED), Some(TURN_ENDED.to_owned())), "{what}");
+            assert!(held.stands(at.hub.transcripts.turn_view(&at.thread).as_ref()) && held.ahead().is_some(), "{what}: the record is asked still");
+        }
+    }
+
+    /// A turn its node began by itself, its start not written, calls as the
+    /// thread's own token is served meanwhile: not once its thread is held
+    /// from new work (its project paused), and again as it goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_its_node_began_is_held_with_its_thread_until_its_start_is_written() {
+        use pill_proto::command::{OnProject, ProjectPause};
+        let mut at = AwayHost::new("unwritten-own").await;
+        let mut at_host = at.raise_host(2).await;
+        let (turn, runtime, servers) = at.run_a_turn().await;
+        at.give(at.judged(), &turn, &runtime, &servers);
+        written(&at.hub, &at.caller, &at.thread, 1, vec![turn_started(), turn_ended_of(&turn)]).await;
+        at.record.hub("ended", pill_proto::Command::HubTurnEnded(pill_proto::command::OnThread { thread: at.thread.clone() })).await.unwrap();
+        let project = thread_row(&at.record, &at.thread).await.project.expect("in a project");
+        let by_me = async |id: &str, command: pill_proto::Command| {
+            at.record.apply(pill_proto::Envelope::new(id.to_owned(), at.me.clone(), command)).await.unwrap();
+        };
+        taken(&at, 3, turn_started());
+        at.ask_alone("c-own", "resources/read");
+        assert_eq!(went(until_asked(&mut at_host, 1).await).as_deref(), Some("c-own"), "nothing holds it");
+        by_me("pause", pill_proto::Command::ProjectPause(ProjectPause { project: project.clone(), reason: "A break".into(), keep: pill_proto::Keep::default() })).await;
+        at.ask_alone("c-held", "resources/read");
+        let refused = (Some(MCP_ACCESS_DENIED), Some(TURN_ENDED.to_owned()));
+        let reply = reply_to(&mut at.at_caller, "c-held").await;
+        assert_eq!((reply.message.as_ref().and_then(|m| m.pointer("/error/code")).and_then(Value::as_i64), reply.error), refused, "its project is paused");
+        by_me("resume", pill_proto::Command::ProjectResume(OnProject { project })).await;
+        at.ask_alone("c-again", "resources/read");
+        assert_eq!(went(until_asked(&mut at_host, 1).await).as_deref(), Some("c-again"));
+
+        // What the record is asked, by its thread's row.
+        let idle = thread_row(&at.record, &at.thread).await;
+        let other: TurnId = id("trn_", 9);
+        let asked = at
+            .record
+            .read(move |store| {
+                let mut said = Vec::new();
+                for (state, turn) in [(idle.state, None), (ThreadState::Running, Some(&other)), (ThreadState::Queued, None), (ThreadState::Parked, None), (ThreadState::Archived, None)] {
+                    let row = Thread { state, turn: turn.cloned(), ..idle.clone() };
+                    said.push((Ahead::Own.runs(store, &row)?, Ahead::Turn(other.clone()).runs(store, &row)?));
+                }
+                Ok(said)
+            })
+            .await
+            .unwrap();
+        assert_eq!(asked, [(true, false), (true, true), (true, false), (false, false), (false, false)]);
     }
 
     /// `itm_01MB3N7YVCMDQZ7TJBFKA3WF7W`: a call taken for a turn, waiting for

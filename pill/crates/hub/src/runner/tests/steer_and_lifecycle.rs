@@ -5147,6 +5147,7 @@ fn a_nodes_word_that_it_rests_weighs_the_queue_only_for_a_refused_turn_with_no_e
     let open = ThreadView { started_seq: 1, last_seq: 1, turn_open: true, live: Some(pill_proto::wire::LiveState::Warm), ..ThreadView::default() };
     assert!(refused_turn_at_rest(1, &open, true, false));
     assert!(!refused_turn_at_rest(1, &ThreadView { turn_open: false, ended_seq: 2, last_seq: 2, ..open.clone() }, true, false), "ended: left to its end mark");
+    assert!(refused_turn_at_rest(1, &ThreadView { turn_open: false, shut_seq: 1, ..open.clone() }, true, false), "ended before its start was written");
     assert!(!refused_turn_at_rest(1, &open, false, false), "read ahead of the end it gave");
     assert!(!refused_turn_at_rest(1, &open, true, true), "a piece taken, not yet written");
     assert!(!refused_turn_at_rest(1, &ThreadView { started_seq: 3, last_seq: 3, ..open.clone() }, true, false), "a newer turn begun");

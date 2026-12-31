@@ -6550,6 +6550,45 @@ async fn a_cut_turn_that_begins_late_is_let_in_again_and_a_stopped_one_is_stoppe
     stopped(hub, dir).await;
 }
 
+/// A turn the hub ended with its start taken and not yet written, which so
+/// opens nothing as it is written: let in again, it is open as any turn that
+/// runs is, and its end ends it. Stopped by a member, it is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_ended_before_its_start_was_written_is_open_only_once_let_in_again() {
+    let (hub, owner, dir) = hub_that_runs("late-write-cut").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for by_member in [false, true] {
+        let title = format!("Stopped by a member: {by_member}");
+        let (thread, _, handed) = taken_second(&hub, &owner, &node, &title).await;
+        if by_member {
+            stop(&hub, &owner, &thread).await;
+            node.stop_of(&thread).await;
+        }
+        let piece = wire::EntryFrame { thread: thread.clone(), seq: 1, at: hub.record.now(), block: 1, open: false, entry: None, detail: None, turn: Some(begun_of(&handed)), ask: None, retract: false };
+        assert!(matches!(hub.transcripts.take(&node.node, &piece), crate::transcripts::Taken::Next));
+        hub.transcripts.set_durable(&thread, crate::transcripts::Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("for the test".into()) }).await;
+        end_turn(&hub, &thread, HowEnded::Interrupted).await;
+        node.caught_up(&hub).await;
+        assert!(row_of(&hub, &thread).await.turn.is_none() && !hub.transcripts.turn_view(&thread).unwrap().turn_open, "the premise: {title}");
+
+        hub.transcripts.write(&node.node, piece).await;
+        hub.transcripts.flush().await;
+        if by_member {
+            node.caught_up(&hub).await;
+            let view = hub.transcripts.view(&thread).unwrap();
+            assert!(row_of(&hub, &thread).await.turn.is_none() && !view.turn_open && view.started_seq == 1, "{title}");
+            continue;
+        }
+        let runs = within("it is let in", || async { row_of(&hub, &thread).await.turn }).await;
+        within("it is open again", || async { hub.transcripts.view(&thread).unwrap().turn_open.then_some(()) }).await;
+        marks(&hub, &node, &thread, 2, ended_of(Some(&handed), None)).await;
+        let last = within("its end ends it", || async { row_of(&hub, &thread).await.last_turn.filter(|last| last.turn != handed) }).await;
+        assert_eq!((last.turn, last.how), (runs, HowEnded::Completed), "{title}");
+        assert!(!hub.transcripts.view(&thread).unwrap().turn_open, "{title}");
+    }
+    stopped(hub, dir).await;
+}
+
 /// The same marks where the thread runs nothing: no turn is begun for them,
 /// told as they come or found open by a reconcile. A turn asked for while
 /// one of them shows open is held back, and handed as that one's end comes.
