@@ -402,12 +402,12 @@ pub(crate) fn normalize(item: &ExternalItem) -> Result<Normal, &'static str> {
 }
 
 /// [`normalize`] for a pull in `mode`: a `jit_metadata` one keeps a login
-/// or a TOTP key with no value read (VS-1R3 X1), as its metadata alone
-/// (its username, urls and whether it has a TOTP key): never a stand-in
-/// value. Its values are fetched when used.
+/// or a TOTP key as its metadata alone (its username, urls and whether it
+/// has a TOTP key), whether or not its values were read (VS-1R3 X1), so its
+/// fingerprint is never the one a mirror of it has. Its values are fetched
+/// when used.
 pub(crate) fn normalize_for(item: &ExternalItem, mode: SyncMode) -> Result<Normal, &'static str> {
-    let has_totp = item.totp_uri.as_deref().is_some_and(|uri| !uri.trim().is_empty());
-    if mode == SyncMode::JitMetadata && item.password.is_empty() && !has_totp {
+    if mode == SyncMode::JitMetadata {
         return metadata_alone(item);
     }
     let label = label_of(item);
@@ -462,11 +462,29 @@ pub(crate) fn login_with_unshown_kept(sealed: &str, kept: &str) -> Result<Option
     crate::vault::login_checked(&merged, true).map(Some)
 }
 
-/// A `jit_metadata` item with no value read, kept as its metadata alone: a
-/// login (its username and urls) or a TOTP key told by its kind; anything
-/// else is skipped.
+/// A `jit_metadata` item kept as its metadata alone: a login (its username,
+/// urls and whether it has a TOTP key) or a TOTP key told by its kind;
+/// anything else is skipped. Any value it came with is left out.
 fn metadata_alone(item: &ExternalItem) -> Result<Normal, &'static str> {
+    let mut bare = item.clone();
+    vs::values_left_out(&mut bare);
+    let item = &bare;
     let label = label_of(item);
+    if !item.password.is_empty() {
+        let mut given = crate::vault::PasswordIn::default();
+        given.username = item.username.clone();
+        given.password = item.password.clone();
+        given.urls = item.urls.clone();
+        let (stand_in, mut meta) = crate::vault::login_checked(&given, true).map_err(|_| "unreadable")?;
+        let mut typed = Typed { kind: SecretKind::Password, label: Some(label), meta: None };
+        let mut kept = item_of(&stand_in, &item.external_id, &typed).ok_or("unreadable")?;
+        if item.totp_uri.is_some() {
+            meta["has_totp"] = serde_json::Value::Bool(true);
+            kept.totp_uri.clone_from(&item.totp_uri);
+        }
+        typed.meta = Some(meta);
+        return Ok(Normal { sealed: Zeroizing::new(JIT_SEALED.to_owned()), typed, item: kept });
+    }
     let username: String = item.username.trim().chars().filter(|c| !c.is_control()).take(200).collect();
     match item.kind {
         SecretKind::Password => {
@@ -1093,6 +1111,9 @@ fn adopt_moved_proton_items(keys: &Keys, source: &VaultSource, pulled: &PulledIt
     let here = kept_of(keys, source)?;
     let (rows, kept) = (&here.items, ids_kept(&here));
     let ids: HashSet<&str> = pulled.items.iter().map(|item| item.external_id.as_str()).collect();
+    // Fetched live, the fingerprint kept is of its metadata alone, which two
+    // logins may share: its revision there, of all it holds, tells instead.
+    let live = source.mode == SyncMode::JitMetadata;
     let mut vanished: HashMap<&str, Vec<&(String, Provenance)>> = HashMap::new();
     for row in rows {
         let prov = &row.1;
@@ -1100,7 +1121,7 @@ fn adopt_moved_proton_items(keys: &Keys, source: &VaultSource, pulled: &PulledIt
         if prov.tombstoned() || gone_in_conflict(prov) || ids.contains(prov.external_id.as_str()) || !from_read {
             continue;
         }
-        if let Some(hash) = prov.synced_hash.as_deref() {
+        if let Some(hash) = if live { prov.external_hash.as_deref() } else { prov.synced_hash.as_deref() } {
             vanished.entry(hash).or_default().push(row);
         }
     }
@@ -1113,7 +1134,8 @@ fn adopt_moved_proton_items(keys: &Keys, source: &VaultSource, pulled: &PulledIt
             continue;
         }
         if let Ok(normal) = normalize_for(item, source.mode) {
-            new.entry(vs::item_hash(pulled.salt, &normal.item)).or_default().push(item);
+            let hash = vs::item_hash(pulled.salt, &normal.item);
+            new.entry(if live { revision_of(item, &hash) } else { hash }).or_default().push(item);
         }
     }
     for (hash, rows) in vanished {
@@ -1134,6 +1156,52 @@ fn adopt_moved_proton_items(keys: &Keys, source: &VaultSource, pulled: &PulledIt
         }
     }
     Ok(())
+}
+
+/// An upstream item's revision: its manager's, else its fingerprint (`hash`).
+fn revision_of(upstream: &ExternalItem, hash: &str) -> String {
+    if upstream.external_hash.is_empty() { hash.to_owned() } else { upstream.external_hash.clone() }
+}
+
+/// Whether what is kept as `name` is not what a source of `mode` keeps: a
+/// value where it is fetched live, or no value where it is mirrored. One that
+/// cannot be opened is not said to be.
+fn kept_otherwise(keys: &Keys, name: &str, mode: SyncMode, key: Option<&VaultSecretKey>) -> bool {
+    matches!(keys.secret_for_upkeep(name, key), Ok(Some(text)) if crate::vault::is_jit(&text) != (mode == SyncMode::JitMetadata))
+}
+
+/// Seals the JIT marker over the value kept as `name`, which its source
+/// fetches live from now on. What it was last synced as goes with the value:
+/// mirrored again, the next pull takes it as changed and keeps its value.
+fn value_let_go(keys: &Keys, name: &str, prov: &Provenance, now: Millis) -> Result<(), String> {
+    let typed = keys.try_secret_typed(name)?.unwrap_or_default();
+    let kept = Provenance { synced_hash: None, field_hashes: None, ..prov.clone() };
+    keys.put_synced_secret(name, JIT_SEALED, now, &typed, &kept).map(|_| ())
+}
+
+/// Lets go of every value still kept here of `source`, which is fetched live,
+/// those gone upstream too. Never one its manager is owed, or its owner is to
+/// settle: that value is a change made here alone, and goes once it is sent
+/// or settled. `switched`: it was mirrored until now, so one the Vault
+/// password locks, which cannot say what it is, is a value.
+fn values_let_go(keys: &Keys, source: &VaultSource, switched: bool, key: Option<&VaultSecretKey>, now: Millis) {
+    let mut let_go = false;
+    for (name, prov) in keys.synced_items(&source.id) {
+        if owes_upstream(&prov) {
+            continue;
+        }
+        let locked = || keys.secret_for_upkeep(&name, key).is_err_and(|why| is_vault_locked_err(&why));
+        if !kept_otherwise(keys, &name, SyncMode::JitMetadata, key) && !(switched && locked()) {
+            continue;
+        }
+        match value_let_go(keys, &name, &prov, now) {
+            Ok(()) => let_go = true,
+            Err(why) => eprintln!("pill-hub: the value kept of `{name}`, which source `{}` fetches live now, was not let go: {why}", source.id),
+        }
+    }
+    if let_go {
+        let _ = keys.written_over_scrubbed();
+    }
 }
 
 /// One pulled batch reconciled into the vault (see the module's notes).
@@ -1179,7 +1247,7 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
         };
         let upstream_hash = vs::item_hash(salt, &normal.item);
         let upstream_fields = field_hashes(salt, &normal.item);
-        let revision = Some(upstream.external_hash.clone()).filter(|rev| !rev.is_empty()).unwrap_or_else(|| upstream_hash.clone());
+        let revision = revision_of(upstream, &upstream_hash);
         let fresh = |state: SyncState| Provenance {
             source_id: source.id.clone(),
             external_id: upstream.external_id.clone(),
@@ -1228,8 +1296,13 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
             continue;
         }
         let was_gone = prov.tombstoned();
-        let upstream_changed = prov.synced_hash.as_deref() != Some(upstream_hash.as_str());
-        let local_changed = matches!(prov.sync_state, SyncState::Pending | SyncState::Failed | SyncState::Conflict);
+        let local_changed = owes_upstream(&prov);
+        // Changed here while it was mirrored, and fetched live since: the two
+        // fingerprints are of different things, and its revision tells.
+        let same_there = source.mode == SyncMode::JitMetadata && matches!(prov.sync_state, SyncState::Pending | SyncState::Failed) && prov.external_hash.as_deref() == Some(revision.as_str());
+        // Never "as synced" with a value kept that is fetched live, nor with
+        // none that is mirrored, whatever the fingerprints say.
+        let upstream_changed = (prov.synced_hash.as_deref() != Some(upstream_hash.as_str()) && !same_there) || (!local_changed && kept_otherwise(keys, &name, source.mode, key));
         match (upstream_changed, local_changed) {
             (false, false) => {
                 // Unchanged in what Pill keeps; upstream's revision may have
@@ -1906,8 +1979,11 @@ impl WayIn {
         // it or its delete, from before it is written until it stands or is
         // put back: what is put back is then what the record has, and none
         // is kept for a source let go meanwhile.
+        // One changed to live fetch lets its values go beside no run either,
+        // which would seal them again.
+        let to_live = update.mode == Some(SyncMode::JitMetadata);
         let mut held = None;
-        if credential.is_some() {
+        if credential.is_some() || to_live {
             held = Some(Running::wait(&source.id).await?);
             source = self.vault_source(&source.id).await?;
         }
@@ -1960,7 +2036,8 @@ impl WayIn {
         // Before a run of it is waited for, which writes too.
         drop(sealed);
         let applied = applied?;
-        if direction.is_some() {
+        if direction.is_some() || to_live {
+            let was = source.mode;
             let _held = match held {
                 Some(held) => held,
                 None => Running::wait(&source.id).await?,
@@ -1971,12 +2048,21 @@ impl WayIn {
             // The change is the record's by now: where a move began since,
             // the next pull says it of each item.
             if let Ok(_writing) = self.vault_writing().await {
-                for (name, mut prov) in self.keys.synced_items(&source.id) {
-                    prov.read_only = source.direction == SyncDirection::PullOnly || reads_alone(&source);
-                    let _ = self.keys.set_provenance(&name, &prov);
+                if direction.is_some() {
+                    for (name, mut prov) in self.keys.synced_items(&source.id) {
+                        prov.read_only = source.direction == SyncDirection::PullOnly || reads_alone(&source);
+                        let _ = self.keys.set_provenance(&name, &prov);
+                    }
+                }
+                // At once, not at its next pull, which may be long in coming
+                // (a manual source, a machine away).
+                if source.mode == SyncMode::JitMetadata {
+                    values_let_go(&self.keys, &source, was != SyncMode::JitMetadata, None, self.clock.now());
                 }
             }
-            let _ = self.let_stale_writebacks_go(&source).await;
+            if direction.is_some() {
+                let _ = self.let_stale_writebacks_go(&source).await;
+            }
         }
         Ok(applied)
     }
@@ -2464,6 +2550,11 @@ impl WayIn {
         // unchanged (VS-1R2). Read under the lock, so a pull's newer ones are
         // the ones kept, never written over upstream with older ones.
         let kept_raw = self.keys.secret_for_upkeep(&name, key).map_err(|error| if is_vault_locked_err(&error) { Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED) } else { Rejected::Failed { error } })?;
+        // Mirrored again and not pulled since: its notes and TOTP key are not
+        // here to be kept, and would be blanked upstream.
+        if kept_raw.as_deref().is_some_and(|text| crate::vault::is_jit(text)) {
+            return Err(Rejected::invalid(format!("no value of `{name}` is kept here yet: sync {} first, then change it", source.provider.label())));
+        }
         if let Some(kept_raw) = kept_raw.as_deref() {
             if let Some((value, meta)) = login_with_unshown_kept(&parsed.value, kept_raw).map_err(Rejected::invalid)? {
                 parsed.value = value;
@@ -2648,6 +2739,13 @@ impl WayIn {
             report.error = Some("already_running".into());
             return report;
         };
+        // As it is set now: fetched live since it was read, no value of it is
+        // to be kept.
+        let mut source = source.clone();
+        if let Ok(now) = self.vault_source(&source.id).await {
+            source.mode = now.mode;
+        }
+        let source = &source;
         // Held for each step that writes what is kept, never while a manager
         // or a machine is waited for, which a move would wait for too. A step
         // refused ends the run, as the hub stopping there would.
@@ -2668,8 +2766,13 @@ impl WayIn {
             }
         };
         mark_given_up(&self.keys, &source.id);
-        drop(writing);
         let now = self.clock.now();
+        // Whether or not its manager answers: those kept from before a change
+        // to live fetch let them go, or that a move or a stop cut short.
+        if source.mode == SyncMode::JitMetadata {
+            values_let_go(&self.keys, source, false, key, now);
+        }
+        drop(writing);
         let pulls = matches!(mode, v::SyncRunMode::Pull | v::SyncRunMode::Both);
         // Never to a manager that writes nothing back, whose node may be an
         // older one that would still try.
@@ -3261,6 +3364,12 @@ impl WayIn {
                             upstream_meta: None,
                         };
                         let _ = self.keys.set_provenance(&queued.name, &kept);
+                        // Sent, it is its manager's alone again.
+                        if done && source.mode == SyncMode::JitMetadata {
+                            if let Err(why) = value_let_go(&self.keys, &queued.name, &kept, now).and_then(|()| self.keys.written_over_scrubbed()) {
+                                eprintln!("pill-hub: the value sent of `{}`, which source `{}` fetches live, was not let go: {why}", queued.name, source.id);
+                            }
+                        }
                     }
                     Ok(vs::PushOutcome::Conflict { upstream }) => {
                         // Never written over: the owner settles it.

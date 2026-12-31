@@ -727,6 +727,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_fetch_pull_carries_no_value() {
+        let mock = Arc::new(MockCommandRunner::new().installed(DCLI));
+        let req = pull_req(Some(MODE_SERVICE_DEVICE), Some(KEYS));
+        mock.push_ok(vault_json());
+        let mirrored = adapter(&mock).pull(&req).await.unwrap();
+        mock.push_ok(vault_json());
+        assert_live_pull_carries_no_value(adapter(&mock), req, &mirrored, &[PASSWORD, "pw2", "pw3", "JBSWY3DPEHPK3PXP", "GEZDGNBV", "recovery codes in safe"]).await;
+    }
+
+    #[tokio::test]
     async fn a_service_device_pull_is_one_run_and_normalizes() {
         let mock = Arc::new(MockCommandRunner::new().installed(DCLI));
         mock.push_ok(vault_json());

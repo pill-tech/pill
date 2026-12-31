@@ -1337,6 +1337,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_fetch_pull_carries_no_value() {
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        let one = Login { totp: "jbsw y3dp ehpk 3pxp", note: "recovery: none", ..Default::default() };
+        // Read whole in one run, and by an agent token, login by login.
+        for agent in [false, true] {
+            let answers = || {
+                mock.push_ok("Successfully logged in");
+                mock.push_ok(json!({"vaults": [{"name": "Work", "vault_id": "vWork", "share_id": WORK}]}).to_string());
+                if agent {
+                    mock.push(failed(AGENT_REFUSED));
+                    mock.push_ok(list_json(WORK, &["itemA"]));
+                    mock.push_ok(view_json(&one));
+                } else {
+                    mock.push_ok(whole_json(vec![item_value(&one)]));
+                }
+                mock.push_ok("Successfully logged out");
+            };
+            let req = pull_req(VaultSourceScope::default(), &[]);
+            answers();
+            let mirrored = adapter(&mock).pull(&req).await.unwrap();
+            answers();
+            assert_live_pull_carries_no_value(adapter(&mock), req, &mirrored, &[PASSWORD, "JBSWY3DPEHPK3PXP", "recovery: none"]).await;
+        }
+        assert_hygiene(&mock);
+    }
+
+    #[tokio::test]
     async fn a_pull_reads_each_vaults_logins_whole_in_one_run() {
         let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
         mock.push_ok("Successfully logged in");

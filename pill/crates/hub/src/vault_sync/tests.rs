@@ -6524,6 +6524,240 @@ async fn a_login_fetched_live_is_never_pushed_over_its_managers() {
     assert_eq!((there.password.as_str(), there.username.as_str()), ("upstream-three", "alice@example.com"));
 }
 
+/// The managers that fetch live, as a source names each, with their stand-ins.
+fn live_managers() -> [(&'static str, VaultProvider, &'static pill_vault_sync::memory::MemoryAdapter); 5] {
+    let made = adapters();
+    [
+        ("onepassword", VaultProvider::OnePassword, &made.onepassword),
+        ("bitwarden", VaultProvider::Bitwarden, &made.bitwarden),
+        ("dashlane", VaultProvider::Dashlane, &made.dashlane),
+        ("keeper", VaultProvider::Keeper, &made.keeper),
+        ("proton_pass", VaultProvider::ProtonPass, &made.proton),
+    ]
+}
+
+/// A login with all three values, one with a password alone, and a TOTP key.
+fn valued(vault: &str) -> [ExternalItem; 3] {
+    let totp = || Some(format!("otpauth://totp/Whole:alice?secret={SEED}"));
+    [
+        in_vault(vault, &format!("v{vault}:whole"), "Whole", "whole-secret").with(|i| {
+            i.totp_uri = totp();
+            i.notes = Some("a private note".into());
+        }),
+        in_vault(vault, &format!("v{vault}:plain"), "Plain", "plain-secret"),
+        in_vault(vault, &format!("v{vault}:code"), "Code", "").with(|i| i.totp_uri = totp()),
+    ]
+}
+
+/// Each item of source `id`: its name, and whether no value of it is kept.
+fn kept_live(keys: &Keys, id: &str, key: Option<&VaultSecretKey>) -> Vec<(String, bool)> {
+    keys.synced_items(id).into_iter().map(|(name, _)| (name.clone(), crate::vault::is_jit(&keys.secret_for_upkeep(&name, key).unwrap().unwrap()))).collect()
+}
+
+/// A source of `provider` over `vault` alone, mirrored, never synced by itself.
+async fn mirrored(h: &Hub, provider: &str, vault: &str, direction: &str) -> String {
+    let add = json!({ "provider": provider, "label": vault, "locality": "hub", "direction": direction, "schedule": { "every": "manual" }, "scope": { "vaults": [vault] }, "credential": "a-credential-0123" });
+    let Output::VaultSourceKept { id } = h.owner("vault.source_add", add).await.unwrap().output else { panic!() };
+    id
+}
+
+/// The record's word alone that `id` is fetched live now, as a hub from before
+/// its values went with the change left one.
+async fn live_unsaid(h: &Hub, id: &str) {
+    let update = v::VaultSourceUpdate { id: id.to_owned(), mode: Some(SyncMode::JitMetadata), ..Default::default() };
+    h.hub.way.apply_now(Envelope::new(format!("live-{id}"), h.member.clone(), Command::VaultSourceUpdate(update))).await.unwrap();
+}
+
+/// A pull of a source changed to live fetch seals over each value it kept,
+/// though nothing changed upstream, and though its manager's adapter (or a
+/// machine from before this) sent the values all the same; again, it changes
+/// nothing. Mirrored again, the values are back.
+#[test]
+fn a_pull_fetched_live_lets_go_of_each_value_kept_whatever_its_manager_sent() {
+    for (name, provider, _) in live_managers() {
+        let keys = keys_at(&format!("live-pull-{name}"));
+        let mirror = VaultSource { provider, ..source(SyncDirection::PullOnly) };
+        let live = VaultSource { mode: SyncMode::JitMetadata, ..mirror.clone() };
+        let items = valued("Live").map(|item| item.with(|i| i.external_hash = format!("rev-of-{}", i.external_id)));
+        assert_eq!(reconcile(&keys, &mirror, SALT, &items, true, false, 1_000).unwrap().added, 3, "{name}");
+        assert!(kept_live(&keys, "vs_test", None).iter().all(|(_, live)| !live), "{name}: the premise");
+        let typed = || keys.synced_items("vs_test").into_iter().map(|(name, _)| keys.secret_typed(&name).unwrap()).map(|typed| (typed.kind, typed.label.clone(), typed.meta.as_ref().map(|meta| meta["has_totp"].clone()))).collect::<Vec<_>>();
+        let before = typed();
+        let done = reconcile(&keys, &live, SALT, &items, true, false, 2_000).unwrap();
+        assert_eq!((done.changed, done.unchanged, done.conflicts), (3, 0, 0), "{name}: {done:?}");
+        assert!(kept_live(&keys, "vs_test", None).iter().all(|(_, live)| *live), "{name}");
+        assert_eq!(typed(), before, "{name}: what is told of each stays");
+        let done = reconcile(&keys, &live, SALT, &items, true, false, 3_000).unwrap();
+        assert_eq!((done.changed, done.unchanged), (0, 3), "{name}: {done:?}");
+        let done = reconcile(&keys, &mirror, SALT, &items, true, false, 4_000).unwrap();
+        assert_eq!(done.changed, 3, "{name}: {done:?}");
+        assert!(kept_live(&keys, "vs_test", None).iter().all(|(_, live)| !live), "{name}: mirrored again");
+    }
+}
+
+/// Whatever the fingerprints say: a value is not left where it is fetched live,
+/// nor a marker where it is mirrored.
+#[test]
+fn a_fingerprint_that_matches_leaves_no_value_kept_the_other_way() {
+    let keys = keys_at("live-same-hash");
+    let mirror = source(SyncDirection::PullOnly);
+    let live = VaultSource { mode: SyncMode::JitMetadata, ..mirror.clone() };
+    let items = [login("a", "Mail", "one")];
+    reconcile(&keys, &mirror, SALT, &items, true, false, 1_000).unwrap();
+    let name = keys.synced_name_of("vs_test", "a").unwrap();
+    let raw = || keys.try_secret_raw(&name).unwrap().unwrap().0;
+    let (value, typed, noted) = (raw(), keys.secret_typed(&name).unwrap(), keys.provenance(&name).unwrap());
+    // As a hub from before left it: the marker, its fingerprint the value's.
+    keys.put_synced_secret(&name, JIT_SEALED, 1_500, &typed, &noted).unwrap();
+    assert_eq!(reconcile(&keys, &mirror, SALT, &items, true, false, 2_000).unwrap().changed, 1);
+    assert_eq!(raw(), value);
+    // And the other way about.
+    reconcile(&keys, &live, SALT, &items, true, false, 3_000).unwrap();
+    let noted = keys.provenance(&name).unwrap();
+    keys.put_synced_secret(&name, &value, 3_500, &typed, &noted).unwrap();
+    assert_eq!(reconcile(&keys, &live, SALT, &items, true, false, 4_000).unwrap().changed, 1);
+    assert!(crate::vault::is_jit(&raw()));
+}
+
+/// On a hub, of each manager that fetches live: the owner's change to it lets
+/// every value go at once, before any pull, one gone upstream included; what
+/// is told of each stays, and a pull brings none back. Mirrored again, no edit
+/// is taken until its values are here, which the next pull brings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_changed_to_live_fetch_keeps_no_value_from_then_on() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let h = Hub::start_with("live-switch", Some("vault_sync_ui,vault_sync_dashlane")).await;
+    let keys = &h.hub.way.keys;
+    for (provider, _, manager) in live_managers() {
+        let vault = format!("Switch{provider}");
+        let id = mirrored(&h, provider, &vault, "pull_only").await;
+        let salt = open_source(keys, &id).unwrap().salt;
+        for item in valued(&vault).into_iter().chain([in_vault(&vault, &format!("v{vault}:gone"), "Gone", "gone-secret")]) {
+            manager.put_upstream(&salt, item);
+        }
+        sync(&h, &id, "pull").await;
+        manager.remove_upstream(&format!("v{vault}:gone"));
+        sync(&h, &id, "pull").await;
+        let items = kept_live(keys, &id, None);
+        assert_eq!((items.len(), items.iter().filter(|(_, live)| *live).count()), (4, 0), "{provider}: the premise");
+        let told = || items.iter().map(|(name, _)| keys.secret_typed(name).unwrap()).map(|typed| (typed.kind, typed.label, typed.meta)).collect::<Vec<_>>();
+        let (before, pulls) = (told(), manager.vault.lock().unwrap().pulls);
+
+        h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
+        assert!(kept_live(keys, &id, None).iter().all(|(_, live)| *live), "{provider}: gone with the change");
+        assert_eq!(told(), before, "{provider}");
+        assert_eq!(manager.vault.lock().unwrap().pulls, pulls, "{provider}: with no pull");
+
+        for _ in 0..2 {
+            let ran = sync(&h, &id, "pull").await;
+            assert_eq!((ran["error"].is_null(), ran["conflicts"].as_u64()), (true, Some(0)), "{provider}: {ran}");
+            assert!(kept_live(keys, &id, None).iter().all(|(_, live)| *live), "{provider}");
+        }
+        let whole = keys.synced_name_of(&id, &format!("v{vault}:whole")).unwrap();
+        h.owner("secret.totp_code", json!({ "name": whole })).await.unwrap_or_else(|why| panic!("{provider}: still fetched when used: {why:?}"));
+
+        h.owner("vault.source_update", json!({ "id": id, "mode": "mirror" })).await.unwrap();
+        sync(&h, &id, "pull").await;
+        assert!(keys.try_secret_raw(&whole).unwrap().unwrap().0.contains("whole-secret"), "{provider}: mirrored again");
+    }
+}
+
+/// Mirrored again and not pulled yet, a login has no notes or TOTP key here to
+/// be kept beside an edit: it is refused, never blanked upstream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_mirrored_again_takes_no_edit_before_its_pull() {
+    let h = Hub::start("live-mirror-edit").await;
+    let (id, names) = synced_vault(&h, "MirrorAgain", &["One"]).await;
+    for mode in ["jit_metadata", "mirror"] {
+        h.owner("vault.source_update", json!({ "id": id, "mode": mode })).await.unwrap();
+    }
+    let refused = edit(&h, &names[0], "mine").await.expect_err("no value here yet");
+    assert!(format!("{refused:?}").contains("sync 1Password first"), "{refused:?}");
+    assert!(owed(&h, &id).is_empty());
+    sync(&h, &id, "pull").await;
+    edit(&h, &names[0], "mine").await.expect("its value is here");
+}
+
+/// One changed to live fetch by a hub from before this lets its values go at
+/// its next run, though its manager does not answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn values_left_by_an_earlier_change_to_live_fetch_go_though_no_pull_does() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let h = Hub::start("live-left").await;
+    let keys = &h.hub.way.keys;
+    let id = synced_proton(&h, "LiveLeft", valued("LiveLeft").into()).await;
+    live_unsaid(&h, &id).await;
+    assert!(kept_live(keys, &id, None).iter().all(|(_, live)| !live), "the premise");
+    adapters().proton.vault.lock().unwrap().fail_with = Some(vs::SyncError::Provider("down".into()));
+    let ran = h.owner("vault.source_sync", json!({ "id": id, "mode": "pull" })).await;
+    adapters().proton.vault.lock().unwrap().fail_with = None;
+    assert!(ran.is_err() || !serde_json::to_value(&ran.unwrap().output).unwrap()["error"].is_null(), "the premise: no pull");
+    let kept = kept_live(keys, &id, None);
+    assert!(kept.len() == 3 && kept.iter().all(|(_, live)| *live), "{kept:?}");
+}
+
+/// A change made here and not sent yet is no copy of its manager's: it stays
+/// through the change to live fetch, is sent with no conflict made of it, and
+/// goes then. One in conflict goes once the owner settles it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_owed_as_its_source_is_fetched_live_is_sent_and_then_let_go() {
+    let h = Hub::start("live-owed").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "LiveOwed", &["Owed", "Settled", "Still"]).await;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    edit(&h, &names[1], "mine").await.unwrap();
+    adapters().onepassword.put_upstream(&salt, in_vault("LiveOwed", "LiveOwed-Settled", "Settled", "theirs"));
+    sync(&h, &id, "pull").await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    let state = |name: &str| keys.provenance(name).unwrap().sync_state;
+    let live = |name: &str| crate::vault::is_jit(&keys.try_secret_raw(name).unwrap().unwrap().0);
+    assert_eq!((state(&names[0]), state(&names[1])), (SyncState::Pending, SyncState::Conflict), "the premise");
+
+    h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
+    assert_eq!([live(&names[0]), live(&names[1]), live(&names[2])], [false, false, true]);
+    sync(&h, &id, "pull").await;
+    assert_eq!((state(&names[0]), live(&names[0])), (SyncState::Pending, false), "a pull alone makes no conflict of it");
+    let ran = sync(&h, &id, "both").await;
+    assert_eq!((ran["pushed"].as_u64(), ran["conflicts"].as_u64()), (Some(1), Some(0)), "{ran}");
+    assert_eq!(there_now("LiveOwed-Owed").password, "local-edit");
+    assert_eq!((state(&names[0]), live(&names[0])), (SyncState::Synced, true), "sent, it goes");
+
+    assert_eq!((state(&names[1]), live(&names[1])), (SyncState::Conflict, false), "the owner's to settle");
+    h.owner("vault.conflict_resolve", json!({ "name": names[1], "resolution": "keep_upstream" })).await.unwrap();
+    assert_eq!((state(&names[1]), live(&names[1])), (SyncState::Synced, true));
+    assert_eq!(there_now("LiveOwed-Settled").password, "theirs");
+}
+
+/// Locked by the Vault password, a value is let go all the same: sealing over
+/// it opens nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_value_is_let_go_as_its_source_is_fetched_live() {
+    let h = Hub::start("live-locked").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "LiveLocked", &["One", "Two"]).await;
+    let (lock, key, _) = crate::keys::vault_lock::LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    assert!(names.iter().all(|name| keys.vault_sealed(name)), "the premise");
+    assert!(kept_live(keys, &id, Some(&key)).iter().all(|(_, live)| !live), "the premise");
+    h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
+    assert!(kept_live(keys, &id, Some(&key)).iter().all(|(_, live)| *live));
+    assert!(names.iter().all(|name| keys.vault_sealed(name)), "still under the Vault password");
+}
+
+/// A run asked for before the change, and begun after it, goes by the source as
+/// it is now: it seals no value again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_begun_on_the_source_as_it_was_brings_no_value_back() {
+    let h = Hub::start("live-stale-run").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "LiveStale", &["One"]).await;
+    let was = h.hub.way.vault_source(&id).await.unwrap();
+    h.owner("vault.source_update", json!({ "id": id, "mode": "jit_metadata" })).await.unwrap();
+    assert_eq!(was.mode, SyncMode::Mirror, "the premise");
+    h.hub.way.run_source(&was, v::SyncRunMode::Pull, Asked::Owner { allow_mass: false }, None).await;
+    assert!(kept_live(keys, &id, None).iter().all(|(_, live)| *live));
+}
+
 /// What `onepassword` has of `external_id` now.
 fn there_now(external_id: &str) -> ExternalItem {
     adapters().onepassword.vault.lock().unwrap().items[external_id].clone()

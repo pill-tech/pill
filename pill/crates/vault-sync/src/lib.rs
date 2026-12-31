@@ -774,6 +774,35 @@ pub fn bounded(batch: PullBatch) -> PullBatch {
     bounded_for(batch, SyncMode::Mirror)
 }
 
+/// What a `jit_metadata` pull puts where a password, or a login's TOTP key,
+/// would be: never a value, only that there is one. The hub seals its JIT
+/// marker in its place, and the value is fetched when used
+/// ([`VaultSyncAdapter::jit_fetch`]).
+pub const JIT_PLACEHOLDER: &str = "pill:jit-metadata";
+
+/// Wipes an item's values (its password, TOTP key and notes), leaving its
+/// metadata and that it has them ([`JIT_PLACEHOLDER`]); one with a TOTP key
+/// alone is told by its kind. Its revision stays: a write-back is checked
+/// against it. Done twice, the same.
+pub fn values_left_out(item: &mut ExternalItem) {
+    use zeroize::Zeroize as _;
+    let has_password = !item.password.is_empty();
+    let has_totp = item.totp_uri.as_deref().is_some_and(|uri| !uri.trim().is_empty());
+    item.password.zeroize();
+    if let Some(mut uri) = item.totp_uri.take() {
+        uri.zeroize();
+    }
+    if let Some(mut notes) = item.notes.take() {
+        notes.zeroize();
+    }
+    if has_password {
+        item.password = JIT_PLACEHOLDER.to_owned();
+        item.totp_uri = has_totp.then(|| JIT_PLACEHOLDER.to_owned());
+    } else if has_totp {
+        item.kind = pill_proto::vault::SecretKind::Totp;
+    }
+}
+
 /// Whether a pulled item is one the vault keeps: one with a password or a
 /// TOTP key; for a `jit_metadata` pull (which reads no value), also a login
 /// or a TOTP key told by its kind alone, its values fetched when used.
@@ -786,7 +815,10 @@ pub fn keeps(item: &ExternalItem, mode: SyncMode) -> bool {
 }
 
 /// [`bounded`] for a pull in `mode`: a `jit_metadata` one keeps a login or
-/// a TOTP key with no value read ([`keeps`]).
+/// a TOTP key with no value read ([`keeps`]), and carries no value on: most
+/// managers' tools list a login's values beside its username and urls or not
+/// at all, so those are wiped here, where every pull passes on the machine
+/// that ran it, and again on the hub, for a machine from before this.
 pub fn bounded_for(mut batch: PullBatch, mode: SyncMode) -> PullBatch {
     let items = std::mem::take(&mut batch.items);
     let mut kept = Vec::with_capacity(items.len().min(PULL_ITEMS_MOST));
@@ -804,6 +836,9 @@ pub fn bounded_for(mut batch: PullBatch, mode: SyncMode) -> PullBatch {
         item.urls.truncate(URLS_MOST);
         if let Some(notes) = item.notes.as_mut() {
             cut(notes, NOTES_BYTES_MOST);
+        }
+        if mode == SyncMode::JitMetadata {
+            values_left_out(&mut item);
         }
         // Counted as it goes on the wire, so no escaping takes a batch past
         // a line's frame (VS-1R).
@@ -831,6 +866,26 @@ pub fn scope_takes(scope: &VaultSourceScope, item: &ExternalItem) -> bool {
     }
     let hosts: Vec<String> = item.urls.iter().filter_map(|url| host_of(url)).collect();
     scope.takes_hosts(hosts.iter().map(String::as_str))
+}
+
+/// A live-fetch pull of `adapter`, through the registry as the hub and the
+/// machines run one, carries none of `values`, and says of each item all
+/// else that a mirror's pull of the same (`mirrored`) does.
+#[cfg(test)]
+pub(crate) async fn assert_live_pull_carries_no_value(adapter: impl VaultSyncAdapter + 'static, req: PullRequest, mirrored: &PullBatch, values: &[&str]) {
+    let provider = adapter.provider();
+    let mut registry = ProviderRegistry::empty();
+    registry.register(Box::new(adapter));
+    let live = registry.pull(SyncLocality::Hub, provider, &PullRequest { mode: SyncMode::JitMetadata, ..req }).await.unwrap();
+    let said = |batch: &PullBatch| serde_json::to_string(&batch.items).unwrap();
+    for value in values {
+        assert!(said(mirrored).contains(value), "the premise: a mirror has `{value}`");
+        assert!(!said(&live).contains(value), "{provider:?}: `{value}` in a live-fetch pull");
+    }
+    let metadata = |item: &ExternalItem| (item.external_id.clone(), item.label.clone(), item.username.clone(), item.urls.clone(), item.vault.clone(), item.external_hash.clone(), item.external_updated_at, item.totp_uri.is_some());
+    assert_eq!(live.items.iter().map(metadata).collect::<Vec<_>>(), mirrored.items.iter().map(metadata).collect::<Vec<_>>(), "{provider:?}");
+    assert!(live.items.iter().all(|item| item.password == JIT_PLACEHOLDER && item.notes.is_none()), "{provider:?}");
+    assert_eq!(live.complete, mirrored.complete);
 }
 
 #[cfg(test)]
@@ -915,6 +970,35 @@ mod tests {
         // A JIT pull that read a TOTP key still keeps it (its `has_totp`).
         let with_totp = listed("t2", pill_proto::vault::SecretKind::Password).with(|i| i.totp_uri = Some("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".into()));
         assert!(keeps(&with_totp, SyncMode::JitMetadata) && keeps(&with_totp, SyncMode::Mirror));
+    }
+
+    /// What was read all the same goes no further, whichever values an item
+    /// has, and done again (on the hub, of a machine's pull) changes nothing.
+    #[test]
+    fn a_jit_pull_carries_no_value_that_was_read() {
+        use pill_proto::vault::SecretKind;
+        const TOTP: &str = "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP";
+        let item = |id: &str, password: &str, totp: Option<&str>| {
+            ExternalItem::new(id, "Read").with(|i| {
+                i.kind = SecretKind::Password;
+                i.password = password.into();
+                i.totp_uri = totp.map(str::to_owned);
+                i.notes = Some("a private note".into());
+                i.external_hash = "rev-1".into();
+            })
+        };
+        let batch = |items| PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None };
+        let once = bounded_for(batch(vec![item("both", "hunter2", Some(TOTP)), item("password", "hunter2", None), item("code", "", Some(TOTP))]), SyncMode::JitMetadata);
+        let seen = |batch: &PullBatch| batch.items.iter().map(|i| (i.external_id.clone(), i.kind, i.password.clone(), i.totp_uri.clone(), i.notes.clone(), i.external_hash.clone())).collect::<Vec<_>>();
+        let there = JIT_PLACEHOLDER.to_owned();
+        let expected = vec![
+            ("both".to_owned(), SecretKind::Password, there.clone(), Some(there.clone()), None, "rev-1".to_owned()),
+            ("password".to_owned(), SecretKind::Password, there, None, None, "rev-1".to_owned()),
+            ("code".to_owned(), SecretKind::Totp, String::new(), None, None, "rev-1".to_owned()),
+        ];
+        assert_eq!(seen(&once), expected);
+        assert_eq!(seen(&bounded_for(once.clone(), SyncMode::JitMetadata)), expected);
+        assert_eq!(bounded(batch(vec![item("both", "hunter2", Some(TOTP))])).items[0].password, "hunter2", "a mirror's are kept");
     }
 
     #[test]

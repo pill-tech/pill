@@ -78,12 +78,6 @@ const ID_MOST: usize = 64;
 /// and would wipe it.
 pub const EDIT_UNSAFE: &str = "op_edit_unsafe_passkeys";
 
-/// What a `jit_metadata` pull puts where a password would be: never a
-/// value, only so the item is kept as a login (the hub's bounds keep only
-/// items with a password or a TOTP key) while the hub seals its JIT marker
-/// in its place. The value is fetched when used ([`VaultSyncAdapter::jit_fetch`]).
-pub const JIT_PLACEHOLDER: &str = "pill:jit-metadata";
-
 /// 1Password's adapter: its CLI run by `runner`.
 #[derive(Clone)]
 pub struct OnePasswordAdapter {

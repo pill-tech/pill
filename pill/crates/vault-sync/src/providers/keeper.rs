@@ -599,6 +599,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_fetch_pull_carries_no_value() {
+        let (mock, adapter) = setup();
+        let answers = || {
+            mock.push_ok(list_of(&[("REC_1", "login")]));
+            mock.push_ok(serde_json::to_vec(&json!([record("REC_1", "GitHub", PASSWORD, "https://github.com/login")])).unwrap());
+        };
+        let req = pull_req(&config_b64());
+        answers();
+        let mirrored = adapter.pull(&req).await.unwrap();
+        answers();
+        assert_live_pull_carries_no_value(adapter, req, &mirrored, &[PASSWORD, SEED, "a note"]).await;
+        assert_clean(&mock);
+    }
+
+    #[tokio::test]
     async fn pull_lists_then_reads_logins_whole() {
         let (mock, adapter) = setup();
         mock.push_ok(list_of(&[("REC_1", "login"), ("REC_card", "bankCard"), ("REC_2", "login")]));

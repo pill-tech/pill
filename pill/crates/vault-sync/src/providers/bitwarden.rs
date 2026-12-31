@@ -1321,6 +1321,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_fetch_pull_carries_no_value() {
+        let dir = root("live-pull");
+        let mock = Arc::new(MockCommandRunner::new().installed("bw").installed("bws"));
+        let req = PullRequest { source_id: "vs_a".into(), secrets: api_key(), ..Default::default() };
+        queue_pull(&mock);
+        let mirrored = adapter(&mock, &dir).pull(&req).await.unwrap();
+        queue_pull(&mock);
+        assert_live_pull_carries_no_value(adapter(&mock, &dir), req, &mirrored, &[ITEM_PW, "ops-pw", "JBSWY3DPEHPK3PXP", "ABCDEF", "recovery codes in the safe"]).await;
+
+        // Secrets Manager's too.
+        let answers = || {
+            mock.push_ok(json!([{ "id": "aaaa0001-0000-4000-8000-000000000001", "projectId": "p-1", "key": "DB_PASSWORD", "value": ITEM_PW, "note": "rotated by hand", "revisionDate": "2026-12-05T00:00:00Z" }]).to_string());
+            mock.push_ok(json!([{ "id": "p-1", "name": "Backend" }]).to_string());
+        };
+        let req = PullRequest { source_id: "vs_b".into(), secrets: token(TOKEN.into()), ..Default::default() };
+        answers();
+        let mirrored = adapter(&mock, &dir).pull(&req).await.unwrap();
+        answers();
+        assert_live_pull_carries_no_value(adapter(&mock, &dir), req, &mirrored, &[ITEM_PW, "rotated by hand"]).await;
+        assert_wiped(&dir);
+    }
+
+    #[tokio::test]
     async fn bws_pulls_and_fetches_but_never_writes_back() {
         let dir = root("bws");
         let secret = |id: &str, value: &str| json!({ "object": "secret", "id": id, "organizationId": "o-1", "projectId": "p-1", "key": "DB_PASSWORD", "value": value, "note": "", "creationDate": "2026-12-01T00:00:00Z", "revisionDate": "2026-12-05T00:00:00Z" });

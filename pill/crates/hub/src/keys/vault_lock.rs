@@ -990,6 +990,12 @@ impl Keys {
         Ok(names.len() as u32)
     }
 
+    /// Leaves nothing in the file of values just written over ([`scrub`]).
+    pub(crate) fn written_over_scrubbed(&self) -> Result<(), String> {
+        scrub(&*self.conn_to_write()?);
+        Ok(())
+    }
+
     /// The notices of the password still owed the owner (each its key and
     /// its words), oldest first.
     pub(crate) fn vault_notices_owed(&self) -> Result<Vec<(String, String)>, String> {
