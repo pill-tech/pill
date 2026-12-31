@@ -41,40 +41,142 @@ fn the_guides_are_the_whole_folder_and_of_the_version_the_manifest_pins() {
 #[test]
 fn only_a_skills_command_of_that_version_is_given_them() {
     let run = |id: &str| IntegrationRunSpec { integration_id: id.into(), program: AGENT_BROWSER.into(), ..IntegrationRunSpec::default() };
-    let given = |id: &str, line: &str, installed: Option<&str>| applies(&run(id), &line.split(' ').map(str::to_owned).collect::<Vec<_>>(), installed);
+    let given = |id: &str, line: &str, installed: Option<&str>| applies(&run(id), &line.split(' ').map(str::to_owned).collect::<Vec<_>>(), installed.map(Path::new));
+    const OURS: Option<&str> = Some("/data/integrations/installs/dev.pill.agent-browser/0.45.0");
+    assert!(OURS.unwrap().ends_with(VERSION));
     for line in ["skills", "skills list", "skills get core --full", "--json skills path core", "--session a skills get core"] {
-        assert!(given(AGENT_BROWSER, line, Some(VERSION)), "{line}");
-        assert!(!given(AGENT_BROWSER, line, Some("0.46.0")), "{line}: another version's");
+        assert!(given(AGENT_BROWSER, line, OURS), "{line}");
+        for other in ["dev.pill.agent-browser/0.46.0", "dev.pill.uber/0.45.0", "my.dev.pill.agent-browser/0.45.0", "dev.pill.agent-browser/0.45.0/0.45.0", "0.45.0"] {
+            assert!(!given(AGENT_BROWSER, line, Some(&format!("/data/integrations/installs/{other}"))), "{line}: {other}, another version's or plugin's");
+        }
         assert!(!given(AGENT_BROWSER, line, None), "{line}: the member's own");
-        assert!(!given("example", line, Some(VERSION)), "{line}: another integration");
+        assert!(!given("example", line, OURS), "{line}: another integration");
     }
     for line in ["open skills", "snapshot", "--version", "batch skills"] {
-        assert!(!given(AGENT_BROWSER, line, Some(VERSION)), "{line}");
+        assert!(!given(AGENT_BROWSER, line, OURS), "{line}");
     }
+}
+
+#[test]
+fn a_step_that_fails_for_a_moment_is_tried_again_and_no_more_than_that() {
+    let after = |failures: usize| {
+        let mut tries = 0;
+        let made = tried(|| {
+            tries += 1;
+            if tries > failures { Ok(tries) } else { Err(format!("in use {tries}")) }
+        });
+        (made, tries)
+    };
+    assert_eq!(after(0), (Ok(1), 1));
+    assert_eq!(after(3), (Ok(4), 4));
+    assert_eq!(after(9), (Err("in use 4".to_owned()), 4));
+}
+
+/// A folder of a test's own, gone as it ends.
+#[cfg(unix)]
+struct Scratch(PathBuf);
+
+#[cfg(unix)]
+impl Scratch {
+    fn new() -> Scratch {
+        let dir = std::env::temp_dir().join(format!("pill-guides-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Scratch(std::fs::canonicalize(dir).unwrap())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `skills get core --full` prints every file it finds, so what a node killed
+/// as it wrote left there would be printed for good.
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_no_guide_is_removed_and_a_folder_that_is_none_refused() {
+    let data = Scratch::new();
+    let folder = materialize(&data.0).unwrap();
+    let outside = data.0.join("outside.md");
+    std::fs::write(&outside, "the member's").unwrap();
+    for stray in ["core/references/.commands.md.0123.tmp", "core/references/more.md", "stray.md", "slack/templates/x"] {
+        std::fs::write(folder.join(stray), "half a gui").unwrap();
+    }
+    std::os::unix::fs::symlink(&outside, folder.join("core/linked.md")).unwrap();
+    assert_eq!(materialize(&data.0).unwrap(), folder);
+    assert_eq!(files_in(&folder), shipped());
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "the member's", "the link went, not what it led to");
+
+    // A guide's folder that is a link is refused before anything is looked for in it.
+    let elsewhere = data.0.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("kept"), "").unwrap();
+    std::fs::remove_dir_all(folder.join("vercel")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, folder.join("vercel")).unwrap();
+    assert!(materialize(&data.0).unwrap_err().contains("is a link"));
+    assert!(elsewhere.join("kept").exists());
+    std::fs::remove_file(folder.join("vercel")).unwrap();
+
+    std::fs::create_dir(folder.join("planted")).unwrap();
+    std::fs::write(folder.join("planted/SKILL.md"), "").unwrap();
+    assert!(materialize(&data.0).unwrap_err().contains("holds a folder (planted)"));
+    assert!(folder.join("planted/SKILL.md").exists(), "never emptied");
+}
+
+/// One run never takes another's file, half written, for a stray.
+#[cfg(unix)]
+#[test]
+fn first_runs_at_once_all_get_every_guide() {
+    let data = Scratch::new();
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    materialize(&data.0)
+                })
+            })
+            .collect();
+        for run in runs {
+            assert_eq!(files_in(&run.join().unwrap().unwrap()), shipped());
+        }
+    });
+    let runtime = data.0.join(super::super::DIR).join(RUNTIME);
+    assert_eq!(std::fs::read_dir(runtime).unwrap().count(), 1, "no temporary file is left");
 }
 
 /// A runner with `program` installed as Pill installs Agent Browser, at
 /// `version`. Its folder goes as it is dropped.
 #[cfg(unix)]
 struct Installed {
-    dir: PathBuf,
     runner: Runner,
+    /// Gone after `drop` has ended what runs in it.
+    _dir: Scratch,
 }
 
 #[cfg(unix)]
 impl Installed {
     fn new(version: &str, program: impl AsRef<[u8]>) -> Installed {
-        let dir = std::env::temp_dir().join(format!("pill-guides-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = std::fs::canonicalize(dir).unwrap();
-        let runner = Runner { data: dir.join("data"), path: "/usr/bin:/bin".into(), clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
-        let install = runner.install_dir("dev.pill.agent-browser", version).unwrap();
+        let dir = Scratch::new();
+        let runner = Runner { data: dir.0.join("data"), path: "/usr/bin:/bin".into(), clipboard: crate::integrations::Clipboard::Unavailable, mcp: None };
+        let install = runner.install_dir(PLUGIN, version).unwrap();
         for folder in [&install, &runner.bin()] {
             std::fs::create_dir_all(folder).unwrap();
         }
         crate::test_files::write_executable(&install.join(AGENT_BROWSER), program);
         std::os::unix::fs::symlink(install.join(AGENT_BROWSER), runner.bin().join(AGENT_BROWSER)).unwrap();
-        Installed { dir, runner }
+        Installed { runner, _dir: dir }
+    }
+
+    /// Puts a browser where its own `install` does, for a held call to find.
+    fn with_browser(self) -> Installed {
+        let chrome = self.runner.profile_dir(AGENT_BROWSER, "work").unwrap().join("home/.agent-browser/browsers/chrome-1.0");
+        std::fs::create_dir_all(&chrome).unwrap();
+        crate::test_files::write_executable(&chrome.join("chrome"), "#!/bin/sh\n");
+        self
     }
 
     fn folder(&self) -> PathBuf {
@@ -96,7 +198,6 @@ impl Drop for Installed {
         let profile = self.runner.profile_dir(AGENT_BROWSER, "work").unwrap();
         let _ = remote_browser::end_profile(&self.runner.data, AGENT_BROWSER, "work", &profile);
         let _ = short_dirs::remove(&self.runner.data, AGENT_BROWSER, "work");
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -153,6 +254,29 @@ fn a_run_is_told_of_the_guides_and_may_read_but_never_write_them() {
     assert!(!prepared(&newer, &call("skills get core", false)).env.contains_key(SKILLS_ENV) && !newer.folder().exists());
 }
 
+/// A held browser's call is given variables and folders of its own in place of
+/// what was there: the guides are named and let through after that, or
+/// `--session a skills get core` finds none.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_held_browsers_call_is_told_of_the_guides_and_may_read_them() {
+    if !crate::integration_egress::net().is_some_and(remote_browser::held) {
+        assert!(std::env::var_os("PILL_REMOTE_BROWSER_REQUIRED").is_none(), "this machine was to hold a browser, and cannot");
+        eprintln!("SKIPPED: this machine cannot hold a browser for a call from elsewhere");
+        return;
+    }
+    let here = Installed::new(VERSION, "#!/bin/sh\n").with_browser();
+    let folder = here.folder();
+    let run = IntegrationRunSpec { remote_browser: true, env_defaults: [(SKILLS_ENV.to_owned(), "/elsewhere".to_owned())].into(), ..call("--session a skills get core", true) };
+    let prepared = here.runner.prepare(&run, &run.argv, false, false).unwrap();
+    let confine = prepared.confine.as_ref().unwrap();
+    assert!(confine.browser.is_some(), "held as a browser");
+    assert_eq!(prepared.env.get(SKILLS_ENV).map(String::as_str), folder.to_str());
+    assert!(confine.read.contains(&folder), "{:?}", confine.read);
+    assert!(!confine.write.iter().any(|dir| folder.starts_with(dir) || dir.starts_with(&folder)), "{:?}", confine.write);
+    assert_eq!(files_in(&folder), shipped());
+}
+
 /// In the sandbox of a call from elsewhere, whose `HOME` holds nothing.
 #[cfg(unix)]
 #[tokio::test]
@@ -177,14 +301,11 @@ async fn a_call_from_elsewhere_reads_a_guide_and_changes_none() {
 async fn live_real_agent_browser_prints_its_guides() {
     let program = std::fs::read(std::env::var_os("PILL_REAL_AGENT_BROWSER").expect("PILL_REAL_AGENT_BROWSER")).unwrap();
     assert!(confines(), "this machine holds a call from elsewhere");
-    let here = Installed::new(VERSION, &program);
+    let here = Installed::new(VERSION, &program).with_browser();
     // (Off macOS a run's `HOME` is its profile's, so this machine's own run is
     // as a new install's is.)
     let mut runs = vec![("own", call("", false)), ("elsewhere", call("", true))];
     if crate::integration_egress::net().is_some_and(remote_browser::held) {
-        let chrome = here.runner.profile_dir(AGENT_BROWSER, "work").unwrap().join("home/.agent-browser/browsers/chrome-1.0");
-        std::fs::create_dir_all(&chrome).unwrap();
-        crate::test_files::write_executable(&chrome.join("chrome"), "#!/bin/sh\n");
         runs.push(("held", IntegrationRunSpec { remote_browser: true, ..call("", true) }));
     }
     for (whose, run) in runs {

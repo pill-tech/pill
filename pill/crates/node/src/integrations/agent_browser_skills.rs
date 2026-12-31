@@ -17,20 +17,24 @@
 //!   `<data>/integrations/runtime/agent-browser-skills-<version>-<sha>/`, as
 //!   the node's other runtime files are ([`materialize_source_in`]), named in
 //!   [`SKILLS_ENV`] over whatever else says it, and that one folder is read,
-//!   never written, in a confined run's sandbox.
+//!   never written, in a confined run's sandbox. Its CLI prints every file it
+//!   finds there, so one that is no guide is removed before each use.
 //! - **For `skills` alone.** No other command reads them.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use pill_proto::agent_browser::{AGENT_BROWSER, AgentBrowserCall};
 use pill_proto::integrations_exec::IntegrationRunSpec;
 use sha2::{Digest, Sha256};
 
 use super::Confine;
-use super::uber_guard::{RUNTIME, materialize_source_in};
+use super::uber_guard::{RUNTIME, materialize_source_in, remove_strays};
 
+/// The built-in plugin whose install the guides are for.
+const PLUGIN: &str = "dev.pill.agent-browser";
 /// The version of Agent Browser the guides are of.
 const VERSION: &str = "0.45.0";
 /// The variable its CLI is told of their folder by.
@@ -88,25 +92,55 @@ static FOLDER: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// Whether a run is one that prints the guides: a `skills` command of Pill's
-/// own install of the version they are of (`installed`, the version of the
-/// install its program is in).
-fn applies(run: &IntegrationRunSpec, argv: &[String], installed: Option<&str>) -> bool {
-    run.integration_id == AGENT_BROWSER && run.program == AGENT_BROWSER && installed == Some(VERSION) && AgentBrowserCall::read(argv).command == Some("skills")
+/// own install of the version they are of (`installed`, the folder of the
+/// install its program is in: `<installs>/<plugin>/<version>`).
+fn applies(run: &IntegrationRunSpec, argv: &[String], installed: Option<&Path>) -> bool {
+    let theirs = || installed.is_some_and(|dir| dir.ends_with(Path::new(PLUGIN).join(VERSION)));
+    run.integration_id == AGENT_BROWSER && run.program == AGENT_BROWSER && theirs() && AgentBrowserCall::read(argv).command == Some("skills")
 }
 
-/// The guides on disk, made or checked: their folder.
+/// How long before a step that failed is tried again ([`tried`]).
+const AGAIN: Duration = Duration::from_millis(20);
+
+/// `step`, tried up to four times. On Windows a file that another first run
+/// has open, or is replacing, can for a moment be neither read nor replaced;
+/// each try takes what the other made if it is as shipped.
+fn tried<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    for _ in 0..3 {
+        if let Ok(done) = step() {
+            return Ok(done);
+        }
+        std::thread::sleep(AGAIN);
+    }
+    step()
+}
+
+/// The guides on disk, made or checked, and nothing beside them: their folder.
 fn materialize(data: &Path) -> Result<PathBuf, String> {
+    const WHAT: &str = "Agent Browser's guides";
+    let root = data.join(super::DIR).join(RUNTIME).join(FOLDER.as_str());
+    // What each folder holds, by name.
+    let mut held: BTreeMap<PathBuf, Vec<&str>> = BTreeMap::new();
     for (path, text) in GUIDES {
         let mut folders: Vec<&str> = std::iter::once(FOLDER.as_str()).chain(path.split('/')).collect();
         let name = folders.pop().unwrap_or_default();
-        materialize_source_in(data, &folders, name, text, "Agent Browser's guides")?;
+        tried(|| materialize_source_in(data, &folders, name, text, WHAT))?;
+        let mut folder = root.clone();
+        for name in path.split('/') {
+            held.entry(folder.clone()).or_default().push(name);
+            folder.push(name);
+        }
     }
-    Ok(data.join(super::DIR).join(RUNTIME).join(FOLDER.as_str()))
+    // Only now: each of these folders was made, or checked to be no link.
+    for (folder, names) in &held {
+        tried(|| remove_strays(folder, names, WHAT))?;
+    }
+    Ok(root)
 }
 
 /// Points a run that prints the guides ([`applies`]) at them, and lets a
 /// confined one read them. Any other run is left as it is.
-pub(super) fn offer(data: &Path, run: &IntegrationRunSpec, argv: &[String], installed: Option<&str>, env: &mut BTreeMap<String, String>, confine: Option<&mut Confine>) -> Result<(), String> {
+pub(super) fn offer(data: &Path, run: &IntegrationRunSpec, argv: &[String], installed: Option<&Path>, env: &mut BTreeMap<String, String>, confine: Option<&mut Confine>) -> Result<(), String> {
     if !applies(run, argv, installed) {
         return Ok(());
     }

@@ -3906,9 +3906,10 @@ impl Runner {
         // Agent Browser's `skills` prints guides its release leaves out: the
         // node's own copy, named last and read in its sandbox
         // ([`agent_browser_skills`]).
+        // After a held browser's own variables and folders are set, which take
+        // the place of what was there.
         let installed = self.install_of(&program);
-        let installed = installed.as_deref().and_then(Path::file_name).and_then(|version| version.to_str());
-        agent_browser_skills::offer(&self.data, run, argv, installed, &mut env, confine.as_mut())?;
+        agent_browser_skills::offer(&self.data, run, argv, installed.as_deref(), &mut env, confine.as_mut())?;
         // Uber's CLI on macOS starts as its own Node with the node's
         // Keychain guard imported first ([`uber_guard`]): never through
         // `NODE_OPTIONS`, and never for another program. Fails closed.

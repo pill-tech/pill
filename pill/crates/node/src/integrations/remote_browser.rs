@@ -27,8 +27,10 @@
 //!   holds nothing else, on macOS to a port of the node's own (`macos`).
 //! - **Its own files alone.** It writes in its room's temporary and socket
 //!   folders, beside the profile's for calls from elsewhere
-//!   ([`short_dirs::For::Elsewhere`]), and reads its own program and the
-//!   browser's folder. Not the profile's folder,
+//!   ([`short_dirs::For::Elsewhere`]), and reads its own program, the
+//!   browser's folder and its settings; a `skills` call also the node's own
+//!   copy of Agent Browser's guides ([`agent_browser_skills`]), which it never
+//!   writes. Not the profile's folder,
 //!   which a browser of this machine's own runs is installed in and keeps its
 //!   sign-ins in: a call that could write there could change the program this
 //!   machine then runs unconfined.
