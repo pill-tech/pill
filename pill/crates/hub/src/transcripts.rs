@@ -1617,7 +1617,7 @@ enum RetentionWrite {
     /// `names`: those it was called by, its tool's and its server's
     /// ([`SEEN_SERVER`]), kept for the transcript (never cleared with the
     /// session: its actions name it until redacted).
-    Taint { thread: ThreadId, integration: String, profile: String, names: Vec<String>, at: Millis },
+    Taint { thread: ThreadId, integration: String, profile: String, names: Vec<String>, from: Millis, to: Millis },
     /// Its session was purged, or started fresh with no brief: what it
     /// called up to `as_of` is no longer in its context, and it owes no
     /// purge owed by then; with `reset_opening`, its node has no opening.
@@ -3525,6 +3525,13 @@ impl Transcripts {
         }
     }
 
+    /// Every taint held as it is until this is let go: whoever would taint a
+    /// thread, or read its taints, waits.
+    #[cfg(test)]
+    pub(crate) fn hold_taints(&self) -> impl Sized + '_ {
+        self.inner.shared.retention()
+    }
+
     /// How many handles hold this store open now ([`Record::holders`](crate::record::Record::holders)).
     #[cfg(test)]
     pub(crate) fn holders(&self) -> Box<dyn Fn() -> usize> {
@@ -4207,6 +4214,18 @@ impl Transcripts {
     /// profile is gone or has another slug and that name can be worked out
     /// from nothing the record holds.
     pub fn taint_by(&self, thread: &ThreadId, integration: &str, profile: Option<&IntegrationProfileId>, tool: Option<&str>, server: Option<&str>, at: Millis) {
+        self.taint_between(thread, integration, profile, tool, server, at, at);
+    }
+
+    /// [`Self::taint_by`], for a call known to taint only once answered: from
+    /// when it was asked (`from`), so a purge held to a time in between
+    /// reaches it, to when it was answered (`to`), so a session cleared in
+    /// between ([`Self::session_cleared`]) keeps the taint. Both at once,
+    /// never one without the other.
+    #[allow(clippy::too_many_arguments)]
+    pub fn taint_between(&self, thread: &ThreadId, integration: &str, profile: Option<&IntegrationProfileId>, tool: Option<&str>, server: Option<&str>, from: Millis, to: Millis) {
+        // A clock set back meanwhile never ends it before it began.
+        let to = to.max(from);
         if self.inner.shared.is_forgotten(thread) {
             return;
         }
@@ -4216,17 +4235,17 @@ impl Transcripts {
             let taints = retention.taints.entry(thread.clone()).or_default();
             match taints.iter_mut().find(|t| t.integration == integration && t.profile == profile) {
                 Some(kept) => {
-                    kept.first_at = kept.first_at.min(at);
-                    kept.last_at = kept.last_at.max(at);
+                    kept.first_at = kept.first_at.min(from);
+                    kept.last_at = kept.last_at.max(to);
                 }
-                None => taints.push(Taint { integration: integration.to_owned(), profile: profile.clone(), first_at: at, last_at: at }),
+                None => taints.push(Taint { integration: integration.to_owned(), profile: profile.clone(), first_at: from, last_at: to }),
             }
         }
         // A tool named as a server is kept would stand for that server.
         let tool = tool.map(str::trim).filter(|tool| !tool.is_empty() && !tool.starts_with(SEEN_SERVER)).map(str::to_owned);
         let server = server.map(str::trim).filter(|server| !server.is_empty()).map(|server| format!("{SEEN_SERVER}{server}"));
         let names = tool.into_iter().chain(server).collect();
-        let _ = self.inner.tx.send(Write::Retention(RetentionWrite::Taint { thread: thread.clone(), integration: integration.to_owned(), profile, names, at }));
+        let _ = self.inner.tx.send(Write::Retention(RetentionWrite::Taint { thread: thread.clone(), integration: integration.to_owned(), profile, names, from, to }));
     }
 
     /// Whether `thread` called any retention-bound integration in its
@@ -6992,20 +7011,20 @@ impl Writer {
 
     fn retention_write(&mut self, change: &RetentionWrite) -> rusqlite::Result<()> {
         match change {
-            RetentionWrite::Taint { thread, integration, profile, names, at } => {
+            RetentionWrite::Taint { thread, integration, profile, names, from, to } => {
                 self.conn
                     .prepare_cached(
-                        "INSERT INTO thread_retention (thread, integration_id, profile_id, first_at, last_at) VALUES (?1, ?2, ?3, ?4, ?4) \
+                        "INSERT INTO thread_retention (thread, integration_id, profile_id, first_at, last_at) VALUES (?1, ?2, ?3, ?4, ?5) \
                          ON CONFLICT (thread, integration_id, profile_id) DO UPDATE SET first_at = MIN(first_at, excluded.first_at), last_at = MAX(last_at, excluded.last_at)",
                     )?
-                    .execute(params![thread.as_str(), integration, profile, at])?;
+                    .execute(params![thread.as_str(), integration, profile, from, to])?;
                 for name in names {
                     self.conn
                         .prepare_cached(
                             "INSERT INTO thread_retention_tool (thread, integration_id, profile_id, tool_name, at) VALUES (?1, ?2, ?3, ?4, ?5) \
                              ON CONFLICT (thread, integration_id, profile_id, tool_name) DO UPDATE SET at = MIN(at, excluded.at)",
                         )?
-                        .execute(params![thread.as_str(), integration, profile, name, at])?;
+                        .execute(params![thread.as_str(), integration, profile, name, from])?;
                 }
             }
             RetentionWrite::Clear { thread, as_of, reset_opening } => {
@@ -19696,6 +19715,40 @@ mod tests {
                 assert_eq!(left(), [false, false, true, true], "{tool}: the whole integration's");
                 let _ = std::fs::remove_dir_all(&dir);
             }
+        }
+
+        /// itm_01MB6CK7GAVQEF4QR5VPX2FJSE: a call that taints only once it is
+        /// answered does from when it was asked to when it was answered: a
+        /// session cleared in between keeps the taint, and a purge held to a
+        /// time in between reaches it; across a restart. It is let go of once
+        /// the session is cleared after the answer, and never ends before it
+        /// began.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_taint_between_two_times_is_held_from_the_first_to_the_last() {
+            let dir = scratch("retention-between");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (thread, back): (ThreadId, ThreadId) = (ids.id(1), ids.id(2));
+            let scope = RetentionScope { integration_id: "gws".into(), profile_id: None, include_bare: true };
+            let held = |thread: &ThreadId, first_at: Millis| RetentionThread { thread: thread.clone(), first_at, last_at: None };
+            {
+                let (store, _out, _marks) = store(&dir, &node);
+                store.taint_between(&thread, "gws", None, None, Some("gws_drive"), 1_000, 5_000);
+                store.session_cleared(&thread, 3_000, false);
+                assert_eq!(store.tainted_threads(&scope, Some(2_000)), vec![held(&thread, 1_000)], "cleared before it was answered: kept whole");
+                assert!(store.tainted_threads(&scope, Some(999)).is_empty(), "asked after");
+                store.taint_between(&back, "gws", None, None, None, 4_000, 2_000);
+                store.session_cleared(&back, 3_999, false);
+                assert_eq!(store.tainted_threads(&scope, Some(4_000)), vec![held(&thread, 1_000), held(&back, 4_000)], "a clock set back");
+                store.flush().await;
+            }
+            let (again, _out, _marks) = super::store(&dir, &node);
+            assert_eq!(again.tainted_threads(&scope, Some(4_000)), vec![held(&thread, 1_000), held(&back, 4_000)], "kept across a restart");
+            again.session_cleared(&thread, 4_999, false);
+            assert!(again.tainted(&thread), "answered after");
+            again.session_cleared(&thread, 5_000, false);
+            assert!(!again.tainted(&thread), "cleared with all of it");
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// P2-4: a taint cleared with its session is kept as history: a
