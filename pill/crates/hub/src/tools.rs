@@ -7967,7 +7967,13 @@ impl Tools {
     /// node holds the thread, as a node's own call is.
     #[doc(hidden)]
     pub async fn call_as_thread(&self, thread: &ThreadId, call: &str, tool: &str, arguments: Value) -> (String, Option<String>) {
-        let frame = ToolCallFrame { call: call.to_owned(), thread: thread.clone(), tool: tool.to_owned(), arguments, at: self.way.clock.now() };
+        Box::pin(self.call_as_thread_at(thread, call, self.way.clock.now(), tool, arguments)).await
+    }
+
+    /// [`Tools::call_as_thread`], of a call its node made `at`, by its own
+    /// clock.
+    pub(crate) async fn call_as_thread_at(&self, thread: &ThreadId, call: &str, at: pill_proto::Millis, tool: &str, arguments: Value) -> (String, Option<String>) {
+        let frame = ToolCallFrame { call: call.to_owned(), thread: thread.clone(), tool: tool.to_owned(), arguments, at };
         // A `tool_run` call is the tool it names, as a node's is (one of
         // today's, which reads every shape).
         let (frame, via) = unwrapped(frame, &|name: &str| self.known_tool(name), &|name: &str| name != TOOL_FIND && self.stoppable(name), NodeReads::EveryShape);

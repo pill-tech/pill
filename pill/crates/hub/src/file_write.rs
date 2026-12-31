@@ -70,7 +70,7 @@ pub(crate) const STAGE_WAIT: Duration = Duration::from_secs(60);
 /// dropped again ([`Writes::drop_late_stages`]): about as long as a node
 /// keeps one left idle (its `file_write::STAGE_IDLE`), which then drops it
 /// itself.
-const LATE_DROPS_MOST: usize = 30;
+pub(crate) const LATE_DROPS_MOST: usize = 30;
 /// How long a node has to commit or restore (it may copy a version aside).
 const COMMIT_WAIT: Duration = Duration::from_secs(300);
 /// How long the member's lease may be used after it was minted.
@@ -1355,12 +1355,15 @@ impl Writes<'_> {
     /// or being written there: a node leaves a save it is writing to finish,
     /// so it is asked at once and again [`STAGE_WAIT`] later, when that
     /// chunk is in. A node that is away, or says nothing, is asked again
-    /// every [`STAGE_WAIT`], up to [`LATE_DROPS_MOST`] times.
+    /// every [`STAGE_WAIT`], up to [`LATE_DROPS_MOST`] times: counted from
+    /// one ask to the next, the wait for its answer within it.
     pub(crate) async fn drop_late_stages(&self, node: &NodeId, actor: &Actor, session: &str) {
         let Ok(Some(key)) = session_actor_key(actor, Some(session)) else { return };
+        let mut pace = tokio::time::interval(STAGE_WAIT);
+        pace.tick().await;
         let mut dropped = self.release_on(node, &key, None).await;
         for _ in 0..LATE_DROPS_MOST {
-            tokio::time::sleep(STAGE_WAIT).await;
+            pace.tick().await;
             dropped = self.release_on(node, &key, None).await;
             if dropped.is_ok() {
                 return;
