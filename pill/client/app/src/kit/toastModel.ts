@@ -99,6 +99,8 @@ export interface ToastOptions {
   heard?: string;
   /** Not a live region: its caller says it already (`[data-announcer]`). */
   silent?: boolean;
+  /** About an answer: one line at the open ask's foot while one is on screen, never over its head (`toastFoot.ts`). */
+  foot?: boolean;
 }
 
 export interface ToastItem {
@@ -121,6 +123,7 @@ export interface ToastItem {
   data?: Record<string, string>;
   focusAction: boolean;
   silent: boolean;
+  foot: boolean;
   /** Up: drawn, said, and its actions live. Down, it is leaving and is gone after `exitMs`. */
   on: boolean;
   /** Its Details drawer is open. */
@@ -286,6 +289,7 @@ export function createToastModel(
       data: o.data,
       focusAction: !!o.focusAction,
       silent: !!o.silent,
+      foot: !!o.foot,
       on: true,
       open,
       n: ++morphs,

@@ -36,9 +36,9 @@
   .bd .akv-tr>.akv-acts>.btn{justify-content:center;width:var(--u-tap);min-width:var(--u-tap);padding:0;background:none;color:var(--u-text-2)}
   .bd .akv-tr .akv-al{display:none}
 }
-.bd :is(.pgh,.akv-m)>.akv-acts{gap:0}
-.bd :is(.pgh,.akv-m)>.akv-acts>.btn{justify-content:center;width:44px;min-width:44px;min-height:44px;padding:0;background:none;color:var(--u-text-2)}
-.bd :is(.pgh,.akv-m)>.akv-acts .akv-al{display:none}
+.bd .pgh>.akv-acts{gap:0}
+.bd .pgh>.akv-acts>.btn{justify-content:center;width:44px;min-width:44px;min-height:44px;padding:0;background:none;color:var(--u-text-2)}
+.bd .pgh>.akv-acts .akv-al{display:none}
 /* A phone's bar has room for one: where there is a More, Copy ID is in it, and the title takes the room. */
 .bd .pgh>.akv-acts:has(.akd-more,.akn-ways)>.cpi{display:none}
 .bd .akv-acts>.cpi{flex:none;color:var(--u-text-2)}
@@ -47,7 +47,7 @@
    one of them where it is an icon too. */
 .bd .akv-acts>.akv-sz{justify-content:center;width:var(--u-tap);padding:0;background:none;color:var(--u-text-2)}
 .bd .akv-acts>.akv-sz:is(:hover,[aria-expanded=true]){background:var(--u-step);color:var(--u-text)}
-.bd .akv-acts>.akv-sz .ic.s,.bd :is(.pgh,.akv-m)>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}
+.bd .akv-acts>.akv-sz .ic.s,.bd .pgh>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}
 @container (max-width:599.98px){.bd .akv-tr>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}}
 .bd .akv-acts :is(.akd-more .ic.s,.akv-pop .ic.s,.akn-ways .u-ic){width:18px;height:18px;stroke-width:var(--ic-w,2)}
 .bd .akv-acts .akn-ways .u-ib:not(:hover,[aria-expanded=true]){color:var(--u-text-2)}
@@ -75,7 +75,7 @@
 .bd .akv-from :is(.ask-from-w,.akp-n){unicode-bidi:plaintext}
 .bd .akv-from>.ask-from-note{flex:0 1 auto;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .akv-m>.akv-fact{color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap}
-.bd .akv-m>:is(.akv-sp,.akv-acts){margin-inline-start:auto}
+.bd .akv-m>.akv-sp{margin-inline-start:auto}
 /* A View's ask says more (via its View, about its task): one run of words, cut once at the line's end. */
 .bd .akv-m>.akv-from.ask-from-view{display:block;flex:1 1 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .akv-from.ask-from-view :is(.ask-from-t,.ask-from-v,.ask-from-l,.ask-from-i){display:inline;max-width:none;overflow:visible}
@@ -97,9 +97,6 @@
 .phn .akv-m:has(>.ask-from){flex-wrap:wrap}
 .phn .akn-h>.akv-m{flex-wrap:wrap;row-gap:8px}
 .phn .akv-m>.akv-from.ask-from{order:-1;flex-basis:100%}
-/* An access request in a Quick review has Open thread alone beside where it came from: one icon never takes a line. */
-.phn .um-int-rqp .akv-m:has(>.ask-from:first-child+.akv-acts:last-child){flex-wrap:nowrap}
-.phn .um-int-rqp .akv-m>.akv-from.ask-from:first-child:has(+.akv-acts:last-child){flex:1 1 0}
 .phn .akv-from:has(.ask-from-l~:is(.ask-from-l,.ask-from-i))>.akp{max-width:30cqi}
 
 /* Answered or withdrawn: a quiet mark, the app's step and its text, never a colour of its own. */
@@ -231,6 +228,19 @@
    panel. In Light the tray is a step past the panel, all but the control's own tone, so its field and buttons are the
    ground: the one place the page's colour fills a control. */
 :is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv :is(.akb,.akn-foot){background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-ground)}
+
+/* ---- Room for the toast of the answer before (askFoot.ts, kit/toastFoot.ts) ----
+   A line of its own over the bar's rows, as tall as the toast (`--akb-said`), which stands in it: so an answer is said, with
+   its Undo, and nothing of the next ask is under it. The bar is on the pane's foot and grows upward: its buttons never
+   move. The room comes with the ask, in its first frame, and eases away once the toast has gone. */
+.bd .akv :is(.akb,.akn-foot)[data-said]::before{content:"";display:block;flex:0 0 100%;height:var(--akb-said,32px)}
+.bd .akv .akn-foot[data-said]::before{margin-bottom:8px}
+.bd .akv :is(.akb,.akn-foot)[data-said=out]::before{height:0;margin-bottom:-8px;transition:height var(--u-move) var(--u-ease),margin-bottom var(--u-move) var(--u-ease)}
+.bd .akv .akn-foot[data-said=out]::before{margin-bottom:0}
+/* A phone's bar ends the ask, docked nowhere (asks-focus.css): for as long as it holds the toast it keeps to the foot, so
+   it too makes its room upward. */
+.bd .phn .akv .akb[data-said]{position:sticky;bottom:-16px}
+@media (prefers-reduced-motion:reduce){.bd .akv :is(.akb,.akn-foot)[data-said=out]::before{transition:none}}
 
 /* ---- The script approval card (N4): every program readable word for word, 28px between sections ---- */
 .bd .akv-sc{display:grid;gap:28px;min-width:0}

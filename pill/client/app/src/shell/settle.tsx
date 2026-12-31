@@ -481,6 +481,7 @@ export function snoozeSaid(threads: string[], until: number, name?: string): voi
   const inside = at.kind === "thread" && at.id === one.id;
   toast({
     id,
+    foot: true,
     text: t("shell.settle.snoozed.until", { time: wakeLabel(until) }),
     subtitle: settledTitle(name || titleOf(one.id)),
     actions: [...(inside ? [] : [{ label: t("shell.settle.openThread"), phoneLabel: t("common.thread"), run: () => openThread(one.id, one.project, { under: null }) }]), undo],

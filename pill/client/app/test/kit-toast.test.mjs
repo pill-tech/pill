@@ -346,7 +346,7 @@ test("a card behind taller than the front one never rises over the stack's top: 
   assert.match(src, /sizes\?\.unobserve\(inner\);/);
   assert.doesNotMatch(src, /sizes\?\.observe\(el\)/, "never the card's own box");
   const card = src.slice(src.indexOf("function Card("), src.indexOf("function ToastHost("));
-  assert.match(card, /<div ref=\{card\} class="u-toast-card" data-tone=\{t\(\)\.tone\}>\s*<div ref=\{inner\} class="u-toast-in">\s*<div class="u-toast-main">/);
+  assert.match(card, /<div ref=\{card\} class="u-toast-card" data-tone=\{t\(\)\.tone\}>\s*<div ref=\{inner\} class="u-toast-in">\s*<Show when=\{!line\(\)\} fallback=\{<Line t=\{t\} \/>\}>\s*<div class="u-toast-main">/);
   assert.ok(card.indexOf('class="u-toast-foot"') > card.indexOf('class="u-toast-in"'), "the footer in it too");
   assert.match(rules(".u-toast-in"), /display: flex;\s*flex: none;\s*flex-direction: column;\s*width: 100%;/);
   assert.match(rules(".u-toast-item[data-capped] .u-toast-card"), /justify-content: flex-end;\s*max-height: var\(--u-toast-cap\);\s*overflow: hidden;/, "cut from above: its foot shows");
@@ -710,7 +710,7 @@ test("a toast that stays says so on the page's root, its deck's height at rest; 
   assert.doesNotMatch(lay, /syncToastRoot\([^)]*\by\b/, "never the fanned-out height");
   // The host gone leaves nothing on <html>, and no relayout queued after it finds the stack to mark it again (M1).
   const hostFn = src.slice(src.indexOf("function ToastHost("), src.indexOf("export function mountToasts("));
-  assert.match(hostFn, /onCleanup\(\(\) => \{\s*stack = null;\s*syncToastRoot\(false, false\);\s*\}\);/);
+  assert.match(hostFn, /onCleanup\(\(\) => \{\s*leaveFoot\(\);\s*stack = null;\s*syncToastRoot\(false, false\);\s*\}\);/);
 
   const setup = read("assistant/setup/setup.css").replace(/\/\*[\s\S]*?\*\//g, "");
   const ruleOf = (text, sel) => [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].split(",").map((s) => s.trim()).includes(sel)).map((m) => m[2]).join("\n");
@@ -813,9 +813,9 @@ test("a toast that goes stays top right on every page, an open ask's too: nothin
 test("#24074: on the phone a toast with an action marks the root apart from one that stays; elsewhere it marks nothing", () => {
   const src = read("kit/Toast.tsx");
   const lay = src.slice(src.indexOf("function layout("), src.indexOf("let queued"));
-  // The stack's `act` counts leaving cards until gone, and the phone is read on every layout (a resize relayouts), so
+  // The stack's `act` counts leaving cards until gone, never one at an ask's foot (toastFoot.ts), and the phone is read on every layout (a resize relayouts), so
   // the mark comes with the toast, stays while it leaves, and goes with it or with the phone frame.
-  assert.match(lay, /if \(items\(\)\.some\(\(t\) => t\.actions\.length > 0\)\) stack\.dataset\.act = "1";\s*else delete stack\.dataset\.act;/);
+  assert.match(lay, /if \(items\(\)\.some\(\(t\) => t\.actions\.length > 0 && !atFoot\(t\)\)\) stack\.dataset\.act = "1";\s*else delete stack\.dataset\.act;/);
   assert.match(lay, /const phoneAct = stack\.dataset\.act === "1" && document\.documentElement\.dataset\.uAt === "phone";/);
   assert.match(src, /window\.addEventListener\("resize", relayout\);/);
   // `data-u-toast-persistent` stays a toast that stays: never set for one with an action.
@@ -827,7 +827,7 @@ test("#24074: on the phone a toast with an action marks the root apart from one 
 test("#24074 M1: the last card leaving keeps its own height on the page while it still holds the mark, never 52", () => {
   const src = read("kit/Toast.tsx");
   const lay = src.slice(src.indexOf("function layout("), src.indexOf("let queued"));
-  assert.match(lay, /const lead = up\[0\] \?\? items\(\)\.find\(\(t\) => !t\.on && heights\.has\(t\.key\)\);\s*const front = heights\.get\(lead\?\.key \?\? ""\) \?\? 52;/);
+  assert.match(lay, /const lead = up\[0\] \?\? items\(\)\.find\(\(t\) => !t\.on && !atFoot\(t\) && heights\.has\(t\.key\)\);\s*const front = heights\.get\(lead\?\.key \?\? ""\) \?\? 52;/);
   assert.doesNotMatch(lay, /const front = heights\.get\(up\[0\]/, "never the live front alone");
   // A leaving card keeps its height until it is off the page: only its cleanup forgets it.
   const card = src.slice(src.indexOf("function Card("), src.indexOf("function ToastHost("));
@@ -950,7 +950,7 @@ test("Option C drawn: footer for rich cards (ring, parts too), left then right, 
   assert.match(src, /const crowded = \(\) => acts\(\)\.length \+ \(t\(\)\.details \? 1 : 0\) >= 3;/, "three items or more");
   assert.match(src, /props\.a\.kbd \?\? \(props\.a\.undo \? undoKey\(\) : undefined\)/, "Undo shows its key on the desktop");
   assert.match(src, /stroke-dashoffset=\{\(DIAL_LEN \* \(1 - props\.r\.done \/ props\.r\.total\)\)\.toFixed\(2\)\}/, "the arc is what is answered");
-  assert.match(src, /aria-label=\{`\$\{r\(\)\.done\} of \$\{r\(\)\.total\} answered`\}/);
+  assert.match(src, /aria-label=\{`\$\{props\.r\.done\} of \$\{props\.r\.total\} answered`\}/);
   assert.match(src, /model\.pressDetail\(props\.t\(\)\.id, r\(\), i\(\)\)/);
   // Never a timer: the arc moves only with `done`, and nothing in the sheet runs down.
   assert.doesNotMatch(rich, /@keyframes|animation:/, "nothing animates on its own");

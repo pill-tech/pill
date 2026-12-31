@@ -2388,16 +2388,17 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         }
       >
         <header class="pgh u-trail-h">
-          {/* In a Quick review its bar has the first row to itself, before the title in the page as on the screen. */}
+          {/* In a Quick review its bar has the first row in the trail's place, with what is done with the ask at its end as
+              ever, before the title in the page as on the screen. */}
           <Show when={rqRow()} fallback={<ScreenTrail shape="stacked" onGo={goUp} />}>
             {queueBar()}
             <SyncChromeStatus />
+            <Show when={ask()}>{actions()}</Show>
           </Show>
           <h1 class="tt who one akv-t u-trail-who" id={phone() && ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
             <bdi>{headed()}</bdi>
           </h1>
-          {/* While the queue runs what else is done with the ask goes to the line under the title. Expanded, the row is as
-              ever: the trail is the way out. */}
+          {/* Expanded, the row is as ever: the trail is the way out. */}
           <Show when={!rqRow()}>
             <SyncChromeStatus />
             <Show when={ask()}>
@@ -2428,8 +2429,6 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     {/* The record's own asks: a quiet word for what it is about. */}
                     <Show when={categoryOf(a())}>{(c) => <span class="ntc">{c()}</span>}</Show>
                     <AskOrigin ask={a()} thread={src.thread()} role={src.role()} item={src.item()} inThread={underThread()} class="q akv-from" tag={<ProjectTag project={project()} />} />
-                    {/* While the queue runs its bar has a phone's top row, so what is done with the ask is here. */}
-                    <Show when={phone() && rqRow()}>{actions()}</Show>
                   </div>
                   {/* An update its asker made while it was open here: one line, and nothing moves until it is looked at. */}
                   <Show when={waiting()}>

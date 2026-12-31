@@ -6,7 +6,8 @@
 //
 //   CHROME=/path/to/chrome node test/ask-triage-shots.mjs <folder> [--frames desktop,tablet,phone]
 //
-// What each picture shows goes to manifest.json, checked as it is taken; exits 1 on a failed check.
+// What each picture shows goes to manifest.json, checked as it is taken (the last answer's toast on nothing of the ask it is
+// shown with: its title, where it came from, its steps, keys, actions and answers); exits 1 on a failed check.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -39,7 +40,28 @@ const FACTS = `(() => {
     hints: kh ? [...kh.children].filter((s) => s.getBoundingClientRect().top < line.bottom - 0.5).map((s) => s.textContent.replace(/\\s+/g, ' ').trim()) : null,
     cut: kh ? [...kh.children].map((s) => s.getBoundingClientRect()).filter((s) => s.top < line.bottom - 0.5 && (s.left < line.left - 0.5 || s.right > line.right + 0.5)).length : 0,
     small, dimmed: v ? [...v.querySelectorAll('.akv-h, .akv-b, .akb')].filter((e) => Number(getComputedStyle(e).opacity) < 1).length : 0,
+    // What is done with the ask stands on its head's one row of tools, each beside the next.
+    loose: (() => {
+      const mid = (e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
+      const acts = v ? [...v.querySelectorAll('.akv-acts > *')].filter(vis) : [], bar = v && [...v.querySelectorAll('.pgh > :is(.rq-bar, .akv-sp)')].find(vis);
+      const on = bar ?? acts[0];
+      return acts.filter((e) => Math.abs(mid(e) - mid(on)) > 2).map((e) => e.getAttribute('aria-label') ?? e.textContent.trim());
+    })(),
+    // The line's ends are the bar's own column's, clear of a scrollbar.
+    past: (() => {
+      const line = document.querySelector('.u-toast-item[data-dock=bar]:not([data-leaving], [data-tucked]) .u-toast-card')?.getBoundingClientRect(), head = v && [...v.querySelectorAll('.akv-h')].find(vis)?.getBoundingClientRect();
+      return line && head ? Math.round(Math.max(Math.abs(line.left - head.left), Math.abs(line.right - head.right)) * 10) / 10 : 0;
+    })(),
     toast: !!document.querySelector('.u-toast-item:not([data-leaving]) .u-toast-card'),
+    ...(() => {
+      const item = document.querySelector('.u-toast-item:not([data-leaving], [data-tucked])'), c = item?.querySelector('.u-toast-card').getBoundingClientRect();
+      if (!v || !c) return { dock: null, covers: [] };
+      const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); return [...r.getClientRects()]; };
+      const meets = (r) => r.width > 0 && r.height > 0 && r.left < c.right && c.left < r.right && r.top < c.bottom && c.top < r.bottom;
+      const parts = { title: '.akv-t', from: '.akv-m', stepper: '.akv-sp, .rq-bar', keys: '.rq-kh', actions: '.akv-acts', trail: '.u-cr', close: '.akv-x', answers: '.akb-acts > *, .akf-r', inline: '.abn-acts' };
+      const covers = Object.entries(parts).filter(([k, sel]) => [...v.querySelectorAll(sel)].filter(vis).some((e) => (k === 'title' ? words(e) : [e.getBoundingClientRect()]).some(meets))).map(([k]) => k);
+      return { dock: item.dataset.dock ?? null, covers };
+    })(),
   };
 })()`;
 
@@ -57,6 +79,8 @@ for (const f of FRAMES) {
     let connected = false;
     for (const [mode, theme] of MODES) {
       const shot = async (scene, check = () => []) => {
+        // Every frame is pressed with a mouse (`clickAt`): it rests on nothing, so no button is pictured hovered.
+        await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: f.phone ? 2 : 200, y: 700 });
         await app.run(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`);
         await sleep(500);
         const file = `${scene}--${f.name}--${theme}.png`;
@@ -71,6 +95,10 @@ for (const f of FRAMES) {
           ...(at.parked.some(Boolean) ? ["an ask drawn ahead can be seen"] : []),
           ...(at.foot > 1 ? [`the ask ends ${at.foot}px above the frame's foot`] : []),
           ...(at.dimmed ? ["the ask is dimmed"] : []),
+          ...(at.covers.length ? [`the toast stands on: ${J(at.covers)}`] : []),
+          ...(at.toast && at.ask && !at.dock ? ["the toast is over the ask's head, not at its foot"] : []),
+          ...(at.loose.length ? [`actions off the head's row of tools: ${J(at.loose)}`] : []),
+          ...(at.past > 1 ? [`the toast's line ends ${at.past}px off the ask's column`] : []),
           ...(at.small.length ? [`under 44px: ${J(at.small)}`] : []),
           ...check(at),
         ];

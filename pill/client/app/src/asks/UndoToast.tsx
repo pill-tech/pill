@@ -6,6 +6,9 @@
 // before what brought it. Taken down by the member (×, a swipe, Escape), it is dropped here too. Mounted once, in
 // `App`; it draws nothing of its own.
 //
+// While an ask is open it is one line at that ask's foot, in the answer bar's own room, never over the head of the ask it
+// brought (`askFoot.ts`, kit/toastFoot.ts); anywhere else it is a card in the stack's corner.
+//
 // What the card says and which buttons it offers is planned in `askToast.ts` (Option C, #19748): Open thread, a quiet
 // View and Undo at the right for one ask; the arc and checklist of a multi-part ask answered in part, with Continue;
 // Undo all and Details with each ask's Thread and View for several; a fault's own buttons for a failure. Where the
@@ -15,14 +18,16 @@ import { createEffect, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { send } from "../sync";
 import { go, place } from "../route";
-import { dismissToast, isToastOpen, toast } from "../kit/Toast";
+import { dismissToast, followToasts, isToastOpen, toast } from "../kit/Toast";
 import type { ToastAction } from "../kit/Toast";
+import { setToastFoot } from "../kit/toastFoot";
 import { NO_CONNECTION, faultKindOf, takeBackWords } from "./refusalWords";
 import { currentToast, dropToast, movedAll, showToast, toastText, watchToastHold } from "./focusQueue";
 import type { Taken, Toast } from "./focusQueue";
 import { planAskToast, recallableTaken } from "./askToast";
 import type { About, Here, PlannedAct } from "./askToast";
 import { openAsk } from "./openAsk";
+import { ASK_FOOT } from "./askFoot";
 import { handOff } from "../kit/handoff";
 import { answerInFlight, markUndone } from "./sendRow";
 
@@ -78,6 +83,12 @@ function hereNow(): Here {
 export function UndoToast(): JSX.Element {
   // The run's end waits while the card is up: held by the pointer or the focus, its Undo still stands (P2-5).
   watchToastHold(() => isToastOpen(ASKS_TOAST));
+  onCleanup(setToastFoot(ASK_FOOT));
+  // The next ask, or the list after the last: the toast stands where that has room for it.
+  createEffect(
+    () => place().screen,
+    () => followToasts(),
+  );
   /** A planned button, as the kit draws it: where it goes, or what it takes back. */
   const actionOf = (t: Toast, a: PlannedAct): ToastAction => {
     const base = { label: a.label, primary: a.primary, quiet: a.quiet, phoneLabel: a.phoneLabel };
@@ -99,6 +110,7 @@ export function UndoToast(): JSX.Element {
     const rows = plan.rows?.map((r) => ({ label: r.label, actions: r.actions.map((a) => ({ label: a.label, primary: a.primary, run: actionOf(t, a).run as () => void })) }));
     toast({
       id: ASKS_TOAST,
+      foot: true,
       text: plan.text,
       subtitle: plan.subtitle,
       tone: plan.tone,

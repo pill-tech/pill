@@ -122,7 +122,7 @@ test("2: a sheet's lines are its cells' own, its heads over all a scrolled cell 
 
 test("3: on the phone a toast with an action drops below the bar, as one that stays does", () => {
   const src = source("kit/Toast.tsx");
-  assert.match(src, /if \(items\(\)\.some\(\(t\) => t\.actions\.length > 0\)\) stack\.dataset\.act = "1";\s*else delete stack\.dataset\.act;/);
+  assert.match(src, /if \(items\(\)\.some\(\(t\) => t\.actions\.length > 0 && !atFoot\(t\)\)\) stack\.dataset\.act = "1";\s*else delete stack\.dataset\.act;/);
   const css = source("design/unified.css");
   const below = ruleOf(css, 'html[data-u-at="phone"] .u-toast-stack[data-act="1"]');
   assert.ok(below, "the phone's rule names an action's stack");

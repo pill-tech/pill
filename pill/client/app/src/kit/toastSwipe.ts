@@ -1,4 +1,5 @@
-// A toast card's swipe (`Toast.tsx`): drag right to dismiss (left gives a little); on the phone, up too. Its own module,
+// A toast card's swipe (`Toast.tsx`): drag right to dismiss (left gives a little); on the phone, up too, or down
+// where it stands at the foot. Its own module,
 // with what it moves and holds handed in, so it is run with no page (`test/toast-swipe.test.mjs`).
 //
 // A touch's pointer is captured, from its `pointerdown`, by the element under the finger: often the card's words, not
@@ -36,6 +37,8 @@ export interface SwipeDeps {
   on(): boolean;
   /** Whether the window is a phone's: there a toast is swiped up too. */
   phone(): boolean;
+  /** Whether it stands at the page's foot: there the way off the screen is down. */
+  low?(): boolean;
   /** Holds every toast's time while a drag is under way, and lets go of it. */
   hold(): void;
   release(): void;
@@ -55,6 +58,8 @@ export function wireSwipe(el: SwipeEl, d: SwipeDeps): () => void {
   let dx = 0;
   let dy = 0;
   let axis: "x" | "y" | null = null;
+  /** The way off the screen, up or down: up (-1), or down (1) at the page's foot. */
+  let out = -1;
   let tracking = false;
   let pointer: number | null = null;
   const RELEASES = ["pointerup", "pointercancel"] as const;
@@ -112,7 +117,8 @@ export function wireSwipe(el: SwipeEl, d: SwipeDeps): () => void {
     const my = e.clientY - y0;
     if (!axis) {
       if (Math.abs(mx) < 6 && Math.abs(my) < 6) return;
-      axis = d.phone() && my < -8 && Math.abs(my) > Math.abs(mx) ? "y" : Math.abs(mx) >= Math.abs(my) ? "x" : null;
+      out = d.low?.() ? 1 : -1;
+      axis = d.phone() && my * out > 8 && Math.abs(my) > Math.abs(mx) ? "y" : Math.abs(mx) >= Math.abs(my) ? "x" : null;
       if (!axis) {
         untrack();
         return;
@@ -126,9 +132,9 @@ export function wireSwipe(el: SwipeEl, d: SwipeDeps): () => void {
       el.style.setProperty("--u-toast-dx", `${dx}px`);
       el.style.setProperty("--u-toast-o", Math.max(0.2, 1 - Math.max(0, dx) / 220).toFixed(3));
     } else {
-      dy = my > 0 ? my * 0.2 : my;
+      dy = my * out > 0 ? my : my * 0.2;
       el.style.setProperty("--u-toast-dy", `${dy}px`);
-      el.style.setProperty("--u-toast-o", Math.max(0.2, 1 - Math.max(0, -dy) / 120).toFixed(3));
+      el.style.setProperty("--u-toast-o", Math.max(0.2, 1 - Math.max(0, dy * out) / 120).toFixed(3));
     }
   });
   const end = (e: PointerEvent) => {
@@ -141,9 +147,9 @@ export function wireSwipe(el: SwipeEl, d: SwipeDeps): () => void {
     if (axis === "x" && (dx > 76 || dx / dt > 0.45)) {
       el.style.setProperty("--u-toast-exit-x", `${Math.max(140, dx + 80)}px`);
       d.dismiss();
-    } else if (axis === "y" && (dy < -42 || -dy / dt > 0.35)) {
+    } else if (axis === "y" && (dy * out > 42 || (dy * out) / dt > 0.35)) {
       el.style.setProperty("--u-toast-exit-x", "0px");
-      el.style.setProperty("--u-toast-exit-y", "-48px");
+      el.style.setProperty("--u-toast-exit-y", `${48 * out}px`);
       d.dismiss();
     } else {
       el.style.setProperty("--u-toast-dx", "0px");

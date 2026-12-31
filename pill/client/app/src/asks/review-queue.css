@@ -34,13 +34,18 @@
   .bd .rq-bar>.rq-snz{margin-inline-start:0}
 }
 .bd .phn .rq-bar .ib{width:44px;height:44px;min-width:44px;min-height:44px}
-/* A phone: the bar has the head's first row, Snooze at its end, and the title the next one whole, its 44px press reaching
+/* A phone: the bar has the head's first row, Snooze and the ask's own actions at its end, and the title the next one whole, its 44px press reaching
    down into the room under the head: laid out as a trail over a title is (trail-heads.css, kit/crumbs.css), whose rules
    need a trail. */
 html[data-u-at="phone"] .bd .app.r27.phn>.main.akv[data-review-queue]>.pgh{flex-wrap:wrap;row-gap:0;padding-block-start:0;padding-inline:var(--pgx,16px) 6px}
 .bd .phn .pgh>.rq-bar{flex:1 1 0;margin-inline:0}
 .bd .phn .pgh>.rq-bar>.rq-exit{margin-inline-start:-14px}
 .bd .phn .pgh>.rq-bar>.rq-snz{margin-inline-start:auto}
+/* What is done with the ask ends the row after Snooze, as it ends the trail's on an ask opened from the list. Where the row
+   is short of room (the narrowest phone, or the sync's words in it) Open thread gives way to More: the line under the title
+   links to the same thread. */
+.bd .phn .main.akv[data-review-queue]>.pgh>.sy-st:not([hidden])~.akv-acts:has(.akd-more)>.ask-src{display:none}
+@media (max-width:339.98px){.bd .phn .main.akv[data-review-queue]>.pgh>.akv-acts:has(.akd-more)>.ask-src{display:none}}
 html[data-u-at="phone"] .bd .app.r27.phn>.main.akv[data-review-queue]>.pgh>h1.akv-t{flex:1 0 calc(100% - 10px);margin-block:0 -10px;margin-inline:0 10px;padding-block:4px 0}
 
 /* ---- The keys it takes: a desktop's mouse and a column wider than 560px only (a 592px pane), at the row's end

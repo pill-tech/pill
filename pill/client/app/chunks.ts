@@ -109,6 +109,8 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     name: "kit",
     sheets: [
       "kit/toast-rich.css",
+      // A toast's line at an open ask's foot, over the card's own rules above.
+      "kit/toast-foot.css",
       "design/pillpal.css",
       "shell/sync.css",
       "kit/model-picker.css",

@@ -332,7 +332,7 @@ function answeredToast(q: Told, d: AccessDecision, was: () => AccessPolicyRow | 
   const profiles = q.profiles();
   const failed = (a: { ok: boolean }) => void (a.ok || toast({ text: UNDO_FAILED(), tone: "fault" }));
   if (d === "deny") {
-    return toast({ text: t("settingsInline.accessRequestCard.accessDenied", { name: q.name() }), actions: thread ? [{ label: t("settingsInline.agentManagedSandboxes.openThread"), phoneLabel: t("settingsInline.sandboxes.thread"), run: () => openThread(thread, project, { under: null }) }] : [] });
+    return toast({ foot: true, text: t("settingsInline.accessRequestCard.accessDenied", { name: q.name() }), actions: thread ? [{ label: t("settingsInline.agentManagedSandboxes.openThread"), phoneLabel: t("settingsInline.sandboxes.thread"), run: () => openThread(thread, project, { under: null }) }] : [] });
   }
   const undo =
     d === "grant_to_project"
@@ -344,6 +344,7 @@ function answeredToast(q: Told, d: AccessDecision, was: () => AccessPolicyRow | 
           failed(grant ? await revokeOnce(grant) : { ok: false });
         };
   return toast({
+    foot: true,
     text: d === "allow_once" ? t("settingsInline.accessRequestCard.allowedOnce", { name: q.name() }) : t("settingsInline.accessRequestCard.granted", { name: q.name(), place: q.place() }),
     subtitle: d === "allow_once" ? t("settingsInline.accessRequestCard.threadOnly2") : levelWord(r.requested_tier) || undefined,
     actions: [
@@ -675,6 +676,7 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
       if (back.some((a) => !a.ok)) toast({ text: UNDO_FAILED(), tone: "fault" });
     };
     toast({
+      foot: true,
       text: one ? t("settingsInline.accessRequestCard.granted", { name: one.name(), place: one.place() }) : t("settingsInline.accessRequestCard.grantedAccessRequests", { n: granted.length }),
       subtitle: one ? levelWord(one.row()!.requested_tier) || undefined : grantedNames(granted.map((q) => q.name())),
       details: {
@@ -1141,9 +1143,11 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
         }
       >
         <header class="pgh u-trail-h">
-          {/* In a Quick review its bar has the first row to itself, before the title in the page as on the screen. */}
+          {/* In a Quick review its bar has the first row in the trail's place, with Open thread at its end as ever, before the
+              title in the page as on the screen. */}
           <Show when={rqRow()} fallback={<ScreenTrail shape="stacked" onGo={goUp} />}>
             {nav()}
+            {actions()}
           </Show>
           {/* Whole, on as many lines as it takes: it names the profile asked for at its end, which a cut would hide. */}
           <h1 class="tt who one akv-t u-trail-who" id={q.row() ? `${group}-t` : undefined} tabindex="-1" title={q.row() ? q.title() : undefined} data-whole="">
@@ -1184,7 +1188,6 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                   </span>
                 </Show>
                 <AskOrigin ask={{ thread: r().thread, project: q.projectId() } as Row} thread={q.thread()} role={q.role()} inThread={!!r().thread && trailThread() === str(r().thread)} class="q akv-from" tag={<ProjectTag project={q.projectId() || null} />} />
-                <Show when={phone() && rqRow()}>{actions()}</Show>
               </div>
             </header>
             <div class="akv-b">
