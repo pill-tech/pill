@@ -12525,7 +12525,8 @@ esac
         let rev_b: Vec<String> = (0..151).map(|n| format!("pill/pill/e2e/f{n:03}.mjs")).chain(["README.md".to_owned()]).collect();
         let rev_b: Vec<&str> = rev_b.iter().map(String::as_str).collect();
         let mut run = kept_job(&plugin, "", Some(tgz(&dir.0.join("b.tgz"), &rev_b)));
-        run.command = format!("rm -rf {}; sleep 5", sh_quote(&run.dir()));
+        // Seen to have started first: only then is its folder gone.
+        run.command = format!("sleep 1; rm -rf {}; sleep 5", sh_quote(&run.dir()));
         let (end, seen) = run_seen(&run, no_stop(), Some(&ledger)).await;
         assert_eq!(end.state, JobState::Failed, "{}", seen.all());
         assert!(seen.text(Stderr).contains("sandbox: warning: this folder lacks 150 of the 151 file(s)"), "{}", seen.all());
