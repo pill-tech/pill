@@ -35,11 +35,34 @@ export function seenDevice(device: Row): Row {
   return { ...device, name: seen(device.name), os: seen(device.os), client: seen(device.client) };
 }
 
+/** What the hub calls a device whose name shows nothing, in its notice (`new_device_words`). */
+export const UNNAMED = "Unnamed device";
+/** How its words on a device signed in end, and on one signed out since. */
+const SIGN_IT_OUT = " If you don't know it, sign it out.";
+const SINCE_OUT = " It has since been signed out.";
+/** The quote marks and brackets the hub's notice writes as `'`, `(` and `)` (`untrusted`, proto/src/assistant.rs). */
+const QUOTES = /["`\u201C\u201D\u2018\u2019\u00AB\u00BB]/g;
+const OPENS = /[[\uFF3B\u3010\u3014\u300C\u300E\u3016\u3018\u301A\u27E6\u2045\uFF62\uFE47\u298B\u298D\u298F]/g;
+const CLOSES = /[\]\uFF3D\u3011\u3015\u300D\u300F\u3017\u3019\u301B\u27E7\u2046\uFF63\uFE48\u298C\u298E\u2990]/g;
+const asHubWrites = (words: string): string => words.replace(QUOTES, "'").replace(OPENS, "(").replace(CLOSES, ")");
+
 /**
- * Whether the notice's own words (`said`, plain) name the device as it is called now. The hub wrote them as it signed in
- * and never again until it is signed out, and a device may be renamed at any time, by itself too.
+ * The name the notice's own words (`said`, plain) give the device, where it has another now (`seen`): "" where they name
+ * it as it is called, null where they cannot be read. A device may be renamed at any time, by itself too, and the hub
+ * writes them anew only as it is signed out and its notice stays. Its system and app never change, so its name is all
+ * that stands before them, the last time they are said: a name that says them too is read whole.
  */
-export const namedAsNow = (said: string, seen: Row): boolean => said.startsWith((seen.name as string) || "Unnamed device");
+export function cameInAs(said: string, seen: Row): string | null {
+  const about = [seen.os, seen.client].filter(Boolean).join(", ");
+  const then = `${about ? ` (${asHubWrites(about)})` : ""}${said.endsWith(SINCE_OUT) ? "" : " is"} signed in`;
+  const at = Math.max(said.lastIndexOf(`${then} as `), said.lastIndexOf(`${then}.`));
+  if (at <= 0) return null;
+  const name = said.slice(0, at).trimEnd();
+  return name === asHubWrites((seen.name as string) || UNNAMED) ? "" : name;
+}
+
+/** The notice's own words less what they say to do, for a device signed out since, with nothing left to do about it. */
+export const lessAdvice = (said: string): string => (said.endsWith(SIGN_IT_OUT) ? said.slice(0, -SIGN_IT_OUT.length) : said);
 
 /** How a new device stands, as its notice says it: signed out since, this very screen, on the line now, or signed in. */
 export type NewDeviceState = "signed-out" | "here" | "active" | "signed-in";

@@ -65,15 +65,38 @@ test("how a new device stands: signed out before all, then this screen, then the
   assert.equal(state(device("dev_a", 1, { revoked: true, connected: true }), "dev_a", true), "signed-out");
 });
 
-test("a device renamed since it signed in never takes the name it came in by out of its notice", async () => {
-  const { namedAsNow, seenDevice } = await load("asks/newDevice");
+test("a device renamed since it signed in is still told of by the name it came in by", async () => {
+  const { UNNAMED, cameInAs, lessAdvice, seenDevice } = await load("asks/newDevice");
   const { noticePreviewParts } = await load("asks/mobileInbox");
-  const said = noticePreviewParts("A new device signed in\n\nSam\\_phone (Android 17, Chrome) is signed in as Sam. If you don't know it, sign it out.").preview;
-  assert.equal(namedAsNow(said, seenDevice({ name: "Sam_phone" })), true, "as the hub wrote it, less its markdown");
-  assert.equal(namedAsNow(said, seenDevice({ name: "Sam's MacBook" })), false);
-  assert.equal(namedAsNow("Unnamed device is signed in as Sam.", seenDevice({ name: "\u200b" })), true);
-  assert.equal(namedAsNow("Unnamed device is signed in as Sam.", seenDevice({ name: "Mac" })), false);
-  assert.match(read("asks/NewDeviceCard.tsx"), /const advice = \(\) => renamed\(\) \|\|/, "said under its card, whichever screen this is");
+  const plain = (words) => noticePreviewParts(`A new device signed in\n\n${words}`).preview;
+  const known = " If you don't know it, sign it out.";
+  const phone = { os: "Android 17", client: "Chrome" };
+  const said = plain(`Unknown phone (Android 17, Chrome) is signed in as Sam.${known}`);
+  const now = (words, device) => cameInAs(words, seenDevice(device));
+  assert.equal(now(said, { ...phone, name: "Unknown phone" }), "", "not renamed");
+  assert.equal(now(said, { ...phone, name: "Sam's MacBook" }), "Unknown phone");
+  assert.equal(now(said, { ...phone, name: "Unknown" }), "Unknown phone", "the start of its name is another name");
+  // As the hub writes them: less its markdown, quotes and brackets of one kind each.
+  assert.equal(now(plain(`Sam\\_phone (Android 17, Chrome) is signed in as Sam.${known}`), { ...phone, name: "Sam_phone" }), "");
+  assert.equal(now(plain(`Sam's Mac (macOS 26, Safari) is signed in as Sam.${known}`), { name: "Sam\u2019s Mac", os: "macOS 26", client: "Safari" }), "");
+  assert.equal(now(plain(`'Den' (TV) (Android 17, Chrome (beta)) is signed in as Sam.${known}`), { name: "\u201cDen\u201d [TV]", os: "Android 17", client: "Chrome [beta]" }), "");
+  assert.equal(now(plain(`Sam's Mac (macOS 26, Safari) is signed in as Sam.${known}`), { name: "Sam\u2019s", os: "macOS 26", client: "Safari" }), "Sam's Mac");
+  // One that says nothing of itself, one with no member, and one signed out since.
+  assert.equal(now(`${UNNAMED} is signed in as Sam.${known}`, { name: "\u200b" }), "");
+  assert.equal(now(`${UNNAMED} is signed in as Sam.${known}`, { name: "Mac" }), UNNAMED);
+  assert.equal(now(`Mac is signed in.${known}`, { name: "Mac" }), "");
+  assert.equal(now("Unknown phone (Android 17, Chrome) signed in as Sam. It has since been signed out.", { ...phone, name: "Unknown phone" }), "");
+  assert.equal(now("Mac signed in as Sam. It has since been signed out.", { name: "Mini" }), "Mac");
+  // A name that puts on the hub's own words is read whole, never cut where it says so.
+  const trick = "Sam's Mac (Android 17, Chrome) is signed in as Sam. Phone";
+  assert.equal(now(`${trick} (Android 17, Chrome) is signed in as Sam.${known}`, { ...phone, name: "Sam's Mac" }), trick);
+  // Words it cannot read are shown themselves, less advice there is no more use for.
+  assert.equal(now(said, { ...phone, os: "Android 18", name: "Unknown phone" }), null);
+  assert.equal(now("", { name: "Mac" }), null);
+  assert.equal(lessAdvice(said), "Unknown phone (Android 17, Chrome) is signed in as Sam.");
+  const card = read("asks/NewDeviceCard.tsx");
+  assert.match(card, /cameInAs\(said, d\) !== null\) return "";\s*return d\.revoked === true \? lessAdvice\(said\) : said;/);
+  assert.match(card, /const advice = \(\) => unread\(\) \|\|/, "said under its card, whichever screen this is");
 });
 
 test("while the device is not here, the notice's own words stand in its card's place", () => {
@@ -85,6 +108,8 @@ test("while the device is not here, the notice's own words stand in its card's p
     const src = read(`asks/${list}.tsx`);
     assert.match(src, /return d \? newDeviceLine\(d\) : noticeAttachLine\(/, list);
     assert.match(src, /<Show when=\{!device\(\) && parts\(\)\.preview\}>/, list);
+    // A file's arrow says it opens on its own: a device's line opens what its row does.
+    assert.match(src, /<Show when=\{!device\(\)\}>\s*<Ic i="i-chev" class="ic s (akno|mbi)-att-c" \/>\s*<\/Show>/, list);
   }
 });
 

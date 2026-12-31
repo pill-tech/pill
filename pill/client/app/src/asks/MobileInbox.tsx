@@ -732,8 +732,8 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
       <Show when={att()}>
         {(a) => (
           // A file opens Notice Focus, named by the file; links alone open the notice's sheet, named by the notice; a new
-          // device its sheet too, named by the device.
-          <button type="button" class="mbi-att" data-device={device() ? "" : undefined} aria-label={pin() || device() ? t("asks.openWhat", { name: a().name }) : noticeTitleWords() ? t("asks.openNotice", { notice: noticeTitleWords() }) : t("asks.openNoticeName")} onClick={open}>
+          // device its sheet too, named by the device and what its line says of it, as a larger screen's row reads.
+          <button type="button" class="mbi-att" data-device={device() ? "" : undefined} aria-label={device() ? t("asks.openWhat", { name: [a().name, a().meta].filter(Boolean).join(t("asks.listComma")) }) : pin() ? t("asks.openWhat", { name: a().name }) : noticeTitleWords() ? t("asks.openNotice", { notice: noticeTitleWords() }) : t("asks.openNoticeName")} onClick={open}>
             <Ic i={a().icon} class="ic s mbi-att-i" />
             <span class="mbi-att-n">{a().name}</span>
             <Show when={a().meta}>
@@ -741,7 +741,10 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
                 <bdi>{a().meta}</bdi>
               </span>
             </Show>
-            <Ic i="i-chev" class="ic s mbi-att-c" />
+            {/* A new device's opens what the row's own words do, never a page of its own: no arrow. */}
+            <Show when={!device()}>
+              <Ic i="i-chev" class="ic s mbi-att-c" />
+            </Show>
           </button>
         )}
       </Show>

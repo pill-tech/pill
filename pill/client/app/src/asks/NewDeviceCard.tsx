@@ -1,5 +1,5 @@
 // The hub's notice of a new device, drawn as the device rather than a sentence about it: what it is called and what it
-// runs, how it stands, who paired it and since when, and the way to Settings' Devices. One card for both of a notice's
+// runs, how it stands, whom it is signed in as and since when, and the way to Settings' Devices. One card for both of a notice's
 // screens (Notice Focus, its sheet), and one line for its row in either list, as a notice's file has. All of it is read
 // off the device's own row, kept live, through `seenDevice`: whoever paired it chose its name, its system and what it runs
 // in. While that row is not here, the notice's own words stand in its place.
@@ -19,7 +19,7 @@ import type { Fact } from "../kit/Row";
 import { Ic, str } from "../ui";
 import { canSignOut, dismissBlockWords } from "./SignOutNewDevice";
 import { noticePreviewParts } from "./mobileInbox";
-import { namedAsNow, newDeviceOf, newDeviceState, seenDevice, seenName } from "./newDevice";
+import { UNNAMED, cameInAs, lessAdvice, newDeviceOf, newDeviceState, seenDevice, seenName } from "./newDevice";
 import type { NewDeviceBlock } from "./newDevice";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/fleet";
@@ -38,6 +38,9 @@ export function useNewDevice(notice: () => Row | null | undefined): () => Row | 
     return d && str(d.id) === id() ? seenDevice(d) : null;
   });
 }
+
+/** The notice's own words on its device, as plain text. */
+const saidOf = (notice: Row): string => noticePreviewParts(str(notice.text)).preview;
 
 /** What a device is called: "Unnamed device" where nothing of its name would be seen. */
 const calledOf = (d: Row): string => str(d.name) || t("inbox.notice.unnamedDevice");
@@ -65,17 +68,20 @@ export function NewDeviceCard(props: { notice: Row; device: Row; on: "page" | "s
     return s === "active" ? t("fleet.deviceState.activeNow") : t("inbox.notice.deviceSignedIn");
   };
   const member = useRow("member", () => str(d().member) || null);
-  const pairedBy = () => seenName(str(member()?.name));
+  const signedInAs = () => seenName(str(member()?.name));
   const at = () => Number(props.notice.at ?? 0) || null;
   // How many are signed in, as Settings counts them: known once every device is here.
   const { rows: devices, loaded } = useRowsIn("device", () => ({ kind: "device" }));
   const signedIn = () => devices().filter((x) => x.revoked !== true).length;
   const facts = createMemo((): Fact[] => {
     const all: Fact[] = [];
-    const who = pairedBy();
+    // Renamed since it signed in, by itself perhaps: what it was called then too, first of all.
+    const was = cameInAs(saidOf(props.notice), d());
+    if (was) all.push({ k: t("inbox.notice.originalName"), v: <bdi>{was === UNNAMED ? t("inbox.notice.unnamedDevice") : seenName(was)}</bdi> });
+    const who = signedInAs();
     if (who)
       all.push({
-        k: t("inbox.notice.pairedBy"),
+        k: t("inbox.notice.signedInAs"),
         v: (
           <span class="ndv-who">
             <span class="ndv-av" aria-hidden="true">
@@ -146,16 +152,18 @@ export function NewDeviceCard(props: { notice: Row; device: Row; on: "page" | "s
 /**
  * Under the card, or the notice's own words: why this screen may not dismiss it (`block`), told apart by a surface of its
  * own; else, where the device can be signed out from here, what to do about one that is not known. `device`: null while the
- * card is not drawn, whose place the notice's words hold, that among them. Renamed since it signed in, it is said by the
- * notice's own words, which name it as it was: a device never takes the name it came in by out of its notice.
+ * card is not drawn, whose place the notice's words hold, that among them. Where the card cannot tell from those words what
+ * the device was called as it signed in (`cameInAs`), they stand here themselves. They say it for as long as the hub keeps
+ * them: one that renames itself and then signs itself out is told of by its new name alone, for the hub writes them anew.
  */
 export function NewDeviceNote(props: { notice: Row; device: Row | null; block: NewDeviceBlock | null; past: boolean }): JSX.Element {
-  const renamed = () => {
+  const unread = () => {
     const d = props.device;
-    const said = noticePreviewParts(str(props.notice.text)).preview;
-    return d && said && !namedAsNow(said, d) ? said : "";
+    const said = saidOf(props.notice);
+    if (!d || !said || cameInAs(said, d) !== null) return "";
+    return d.revoked === true ? lessAdvice(said) : said;
   };
-  const advice = () => renamed() || (!props.past && !props.block && canSignOut(props.device) ? t("inbox.notice.unknownDevice") : "");
+  const advice = () => unread() || (!props.past && !props.block && canSignOut(props.device) ? t("inbox.notice.unknownDevice") : "");
   return (
     <>
       <Show when={advice()}>

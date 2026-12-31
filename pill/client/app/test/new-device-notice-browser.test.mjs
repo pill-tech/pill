@@ -133,16 +133,44 @@ const CARD = `(() => {
     facts: Object.fromEntries([...c.querySelectorAll(".u-facts > div")].map((f) => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])),
   };
 })()`;
-/** The card's look: a surface of its own, soft, with no outline and no shadow, and its state a capsule. */
+/**
+ * The card's look: a surface of its own, soft, with no outline and no shadow, and its state a capsule that can be told from
+ * it in Dark and in Light alike: each is put on, read and taken off again before the page is next drawn.
+ */
 const LOOK = `(() => {
   const c = document.querySelector(${J(`${OPEN} .ndv`)}), s = getComputedStyle(c), st = getComputedStyle(c.querySelector(".ndv-st"));
-  return { radius: s.borderTopLeftRadius, border: s.borderTopWidth, shadow: s.boxShadow, stands: s.backgroundColor !== "rgba(0, 0, 0, 0)", capsule: parseFloat(st.borderTopLeftRadius) >= 12 };
+  const lum = (rgb) => rgb.match(/[\\d.]+/g).slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const wears = [...document.querySelectorAll("html, .pd[data-mode]")].map((el) => [el, el.dataset.mode]);
+  const told = ["ink", "paper"].filter((mode) => {
+    for (const [el] of wears) el.dataset.mode = mode;
+    const [dark, light] = [lum(s.backgroundColor), lum(st.backgroundColor)].sort((x, y) => x - y);
+    return (light + 0.05) / (dark + 0.05) >= 1.12;
+  });
+  for (const [el, mode] of wears) mode === undefined ? delete el.dataset.mode : (el.dataset.mode = mode);
+  return { radius: s.borderTopLeftRadius, border: s.borderTopWidth, shadow: s.boxShadow, stands: s.backgroundColor !== "rgba(0, 0, 0, 0)", capsule: parseFloat(st.borderTopLeftRadius) >= 12, told };
 })()`;
+/**
+ * The card's two lines and its one step: how far each row's name starts from the device's name (on a phone, whose rows take
+ * the whole width, from its mark), how far each value ends from its state's capsule, and how tall each row is. The last
+ * row's value ends with an arrow, whose own ink ends there: its box is 4px past it.
+ */
+const lines = (size) => `(() => {
+  const c = document.querySelector(${J(`${OPEN} .ndv`)}), box = (el) => el.getBoundingClientRect();
+  const words = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
+  const start = box(c.querySelector(${J(size.phone ? ".ndv-i" : ".ndv-n")})).left, end = box(c.querySelector(".ndv-st")).right;
+  const rows = [...c.querySelectorAll(".u-facts > div")], all = c.querySelector(".ndv-all");
+  return {
+    starts: [...rows.map((r) => r.querySelector("dt")), all.querySelector(".u-row-n")].map((el) => Math.round(words(el).left - start)),
+    ends: [...rows.map((r) => words(r.querySelector("dd")).right), box(all.querySelector(".u-row-c")).right - 4].map((x) => Math.round(x - end)),
+    tall: [...new Set([...rows, all].map((el) => Math.round(box(el).height)))],
+  };
+})()`;
+const inLine = (size, rows) => ({ starts: Array(rows).fill(0), ends: Array(rows).fill(0), tall: [size.finger ? 44 : 36] });
 const WHEN = /^\d{1,2} \w{3} \d{4}, \d\d:\d\d$/;
 
 const button = (within, word) => `[...document.querySelectorAll(${J(`${within} button`)})].find((b) => b.textContent.trim() === ${J(word)} && b.getClientRects().length > 0)`;
-/** What a row says of its device, on the one line a notice's file has. */
-const rowLine = (notice) => `(() => { const a = document.querySelector(${J(`[data-notice-id="${notice}"] :is(.akno-att, .mbi-att)[data-device]`)}); return a && [a.querySelector(".akno-att-n, .mbi-att-n").textContent, a.querySelector(".akno-att-s, .mbi-att-s")?.textContent ?? ""]; })()`;
+/** What a row says of its device, on the one line a notice's file has; never with a file's arrow, for it opens nothing of its own. */
+const rowLine = (notice) => `(() => { const a = document.querySelector(${J(`[data-notice-id="${notice}"] :is(.akno-att, .mbi-att)[data-device]`)}); return a && [a.querySelector(".akno-att-n, .mbi-att-n").textContent, a.querySelector(".akno-att-s, .mbi-att-s")?.textContent ?? "", ...(a.querySelector(".akno-att-c, .mbi-att-c") ? ["an arrow"] : [])]; })()`;
 const faceOf = (size, notice) => `document.querySelector(${J(size.phone ? `li.mbi-no[data-notice-id="${notice}"] > .mbi-face` : `li.akno[data-notice-id="${notice}"] > .akno-face`)})`;
 const crossOf = (notice) => `document.querySelector(${J(`[data-k="x-${notice}"]`)})`;
 
@@ -206,16 +234,18 @@ test("a new device is signed out from its notice, at every size", { timeout: 480
         await app.until(`!!${face} && !!${crossOf(notice)}`, 20_000);
         assert.deepEqual(await app.run(rowLine(notice)), [name, `${said.os}, ${said.client}`], `${as}: its row says the device, not a sentence`);
         await shot(`${as}-1-list`);
+        if (size.phone) assert.equal(await app.run(`document.querySelector(${J(`[data-notice-id="${notice}"] .mbi-att`)}).getAttribute("aria-label")`), `Open ${name}, ${said.os}, ${said.client}`, `${as}: read out whole`);
         await app.run(`(${face}.click(), true)`);
         await app.until(`!!${button(OPEN, "Sign out device")} && !!${button(OPEN, "Dismiss")}`, 10_000);
         await app.until(`${CARD}?.state === "Active now" && /signed in/.test(${CARD}.devices)`, 10_000);
         const { facts, devices, ...card } = await app.run(CARD);
         assert.deepEqual(card, { name, runs: `${said.os}, ${said.client}`, state: "Active now", icon }, `${as}: the device`);
-        assert.deepEqual(Object.keys(facts), ["Paired by", "First signed in"], `${as}: on the line now, so not when it last was`);
-        assert.match(facts["Paired by"], /^SSam$/, "its member, with their letter");
+        assert.deepEqual(Object.keys(facts), ["Signed in as", "First signed in"], `${as}: on the line now, so not when it last was`);
+        assert.match(facts["Signed in as"], /^SSam$/, "its member, with their letter");
         assert.match(facts["First signed in"], WHEN);
         assert.equal(devices, `Devices${rows(app.hub, "device").filter((d) => !d.revoked).length} signed in`);
-        assert.deepEqual(await app.run(LOOK), { radius: "16px", border: "0px", shadow: "none", stands: true, capsule: true }, `${as}: a soft card`);
+        assert.deepEqual(await app.run(lines(size)), inLine(size, 3), `${as}: one line down its start, one down its end`);
+        assert.deepEqual(await app.run(LOOK), { radius: "16px", border: "0px", shadow: "none", stands: true, capsule: true, told: ["ink", "paper"] }, `${as}: a soft card, its state told from it`);
         const text = await app.run(`document.querySelector(${J(OPEN)}).textContent`);
         assert.match(text, /A new device signed in/);
         assert.ok(text.includes(UNKNOWN) && !text.includes("is signed in as"), `${as}: the card in place of the sentence`);
@@ -278,7 +308,8 @@ test("a new device that signed itself out is still told of, with nothing left bu
         await app.until(`${CARD}?.state === "Signed out"`, 10_000);
         const { facts, devices: _, ...card } = await app.run(CARD);
         assert.deepEqual(card, { name, runs: `${said.os}, ${said.client}`, state: "Signed out", icon }, `${as}: the device`);
-        assert.deepEqual(Object.keys(facts), ["Paired by", "First signed in", "Last active"], `${as}: when it was last on the line`);
+        assert.deepEqual(Object.keys(facts), ["Signed in as", "First signed in", "Last active"], `${as}: when it was last on the line`);
+        assert.deepEqual(await app.run(lines(size)), inLine(size, 4), `${as}: its state's bare words end where the values do`);
         assert.equal(await app.run(`!!${button(OPEN, "Sign out device")} || !!document.querySelector(${J(`${OPEN} ${NOTE}`)})`), false, "nothing left to sign out, and no reason it cannot be dismissed");
         await fits(`${as}: the notice of a device signed out`);
         await shot(`${as}-9-signed-out-notice`);
@@ -369,7 +400,7 @@ test("whatever a device says of itself, or nothing, its card holds it", { timeou
   t.after(() => void (hubEnv === undefined ? delete process.env.PILL_DEMO_HUB_ENV : (process.env.PILL_DEMO_HUB_ENV = hubEnv)));
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "i18n_chinese" });
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
-  const { shot, fits } = hands(app);
+  const { press, shot, fits } = hands(app);
   const open = async (size, mode, notice) => {
     await at(app, size, mode);
     const face = faceOf(size, notice);
@@ -398,19 +429,34 @@ test("whatever a device says of itself, or nothing, its card holds it", { timeou
       await fits(`${size.name}: a device with a long name`);
       await shot(`${size.name}-dark-11-long-notice`);
 
-      // Renamed since: its card says what it is called now, and the notice's own words what it came in as.
+      // Renamed since: its card says what it is called now, and what it came in as.
       await open(size, "ink", renamed.notice);
-      assert.equal((await app.run(CARD)).name, "Sam's MacBook");
-      const note = await app.run(`document.querySelector(${J(`${OPEN} ${NOTE}`)}).textContent.trim()`);
-      assert.match(note, /^Unknown phone \(Android 17, Chrome\) is signed in as Sam\. If you don't know it, sign it out\.$/);
+      const card = await app.run(CARD);
+      assert.equal(card.name, "Sam's MacBook");
+      assert.deepEqual([Object.keys(card.facts)[0], card.facts["Original name"]], ["Original name", "Unknown phone"], `${size.name}: the name it came in by`);
+      assert.equal(await app.run(`document.querySelector(${J(`${OPEN} ${NOTE}`)}).textContent.trim()`), UNKNOWN);
+      assert.deepEqual(await app.run(lines(size)), inLine(size, 4), `${size.name}: a line of its own among the others`);
       await fits(`${size.name}: a device renamed since`);
       await shot(`${size.name}-dark-12-renamed-notice`);
     }
+    // Signed out from here, its notice is put away: read again, it keeps both names and asks for nothing.
+    const gone = await pairByLink(app.hub, { name: "Lost phone", os: "Android 17", client: "Chrome" });
+    cmd(app.hub, "device.rename", { device: gone.device, name: "Sam's iPad" });
+    await open(SIZES[0], "ink", gone.notice);
+    await press(OPEN, "Sign out device");
+    await press(CONFIRM, "Sign out");
+    await app.until(`!document.querySelector(${J(OPEN)}) && !${faceOf(SIZES[0], gone.notice)}`, 15_000);
+    await app.run(`(window.__pill.go({ project: null, screen: { kind: "needs", notice: ${J(gone.notice)} } }), true)`);
+    await app.until(`${CARD}?.state === "Signed out"`, 15_000);
+    const past = await app.run(CARD);
+    assert.deepEqual([past.name, past.facts["Original name"]], ["Sam's iPad", "Lost phone"], "read again, by both its names");
+    assert.equal(await app.run(`!!document.querySelector(${J(`${OPEN} ${NOTE}`)}) || document.querySelector(${J(OPEN)}).textContent.includes("sign it out")`), false, "nothing is asked of a device signed out");
+    await shot("desktop-dark-14-past-renamed-notice");
     // In each Chinese, every word of the card is its own: only the device's name, its app and its member stay as they are.
     // The space after the number is the app's own, put between Chinese and a digit as a placeholder is filled (i18n/spacing.ts).
     for (const [locale, lang, want] of [
-      ["zh-CN", "zh-Hans", { state: "已登录", facts: ["配对者", "首次登录"], devices: "设备4 台已登录", note: "如果不认识此设备，请让它退出登录。" }],
-      ["zh-TW", "zh-Hant", { state: "已登入", facts: ["配對者", "首次登入"], devices: "裝置4 台已登入", note: "如果不認識此裝置，請將它登出。" }],
+      ["zh-CN", "zh-Hans", { state: "已登录", facts: ["登录身份", "首次登录"], devices: "设备4 台已登录", note: "如果不认识此设备，请让它退出登录。" }],
+      ["zh-TW", "zh-Hant", { state: "已登入", facts: ["登入身分", "首次登入"], devices: "裝置4 台已登入", note: "如果不認識此裝置，請將它登出。" }],
     ]) {
       cmd(app.hub, "member.set_ui_prefs", { locale });
       for (const size of SIZES) {

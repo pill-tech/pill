@@ -547,7 +547,10 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
                     <bdi>{a().meta}</bdi>
                   </span>
                 </Show>
-                <Ic i="i-chev" class="ic s akno-att-c" />
+                {/* A file opens on its own; the device is only what the row itself opens, so no arrow of its own. */}
+                <Show when={!device()}>
+                  <Ic i="i-chev" class="ic s akno-att-c" />
+                </Show>
               </span>
             )}
           </Show>

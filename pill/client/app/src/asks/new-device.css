@@ -1,10 +1,12 @@
 /* The device a new device's notice tells of (`NewDeviceCard.tsx`): a card a step of tone off the page or the sheet it is
-   on (`u-on-panel`, `u-on-float`), no outline and no shadow. One line down its start: its mark, then all it says from
-   where its name starts; on a phone the facts take the whole width, as the kit's do. Tokens only. */
+   on (`u-on-panel`, `u-on-float`), no outline and no shadow. Two lines run down it: all it says starts where its name
+   does, and all that says ends where its state's capsule does, each fact a row as its way to Settings is. On a phone the
+   rows take the whole width. Tokens only. */
 .ndv {
   --_ndv-x: 12px;
   --_ndv-i: 40px;
   --_ndv-in: calc(var(--_ndv-x) + var(--_ndv-i) + 12px);
+  --_ndv-r: max(36px, var(--u-row));
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -13,6 +15,11 @@
   background: var(--u-surf);
   color: var(--u-text);
   text-align: start;
+}
+/* In Light the kit's step past a panel all but meets it (1.09:1), so what stands on the card takes the page's own tone, as
+   the buttons on the notice's foot do (ask-view.css): paper on the card, in the pane and on a sheet alike. */
+:is(html[data-mode="paper"], .pd[data-mode="paper"]) .ndv {
+  --u-step: var(--u-ground);
 }
 .ndv-h {
   display: grid;
@@ -52,28 +59,48 @@
   color: var(--u-text-2);
   font: var(--u-t-ui);
 }
-/* On the line now is in the first colour, as Settings' Devices has it: told by its words, never by a colour or a dot. */
+/* How it stands is told by its words and their weight, never by a colour or a dot: on the line now, the one to act on, in
+   the first colour and bold; signed out, over with, in bare words with no capsule, as an answered ask's are. */
 .ndv[data-state="active"] .ndv-st {
   color: var(--u-text);
+  font-weight: 600;
+}
+.ndv[data-state="signed-out"] .ndv-st {
+  padding: 0;
+  background: none;
 }
 .ndv[data-state="signed-out"] .ndv-i > .u-ic {
   color: var(--u-text-2);
 }
-.ndv > .u-facts {
-  --u-facts-k: 120px;
-  padding: 4px var(--_ndv-x) 8px var(--_ndv-in);
+/* The facts are the kit's phone rows at every size: what it is at the start in the first colour, its value at the end in
+   the second. Named twice, over the kit's own two columns off a phone and its taller rows on one. */
+.ndv > .u-facts.u-facts {
+  gap: 0;
+  padding-inline: var(--_ndv-in) var(--_ndv-x);
 }
 .ndv > .u-facts:empty {
   display: none;
 }
+.ndv > .u-facts.u-facts > div {
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+  min-height: var(--_ndv-r);
+  padding-block: 6px;
+}
+.ndv > .u-facts.u-facts dt {
+  color: var(--u-text);
+}
+.ndv > .u-facts.u-facts dd {
+  color: var(--u-text-2);
+  font: var(--u-t-val);
+  text-align: end;
+}
 .ndv-who {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   min-width: 0;
-}
-html[data-u-at="phone"] .ndv-who {
-  justify-content: flex-end;
 }
 .ndv-who > bdi {
   min-width: 0;
@@ -90,30 +117,19 @@ html[data-u-at="phone"] .ndv-who {
   font: 600 11px/20px var(--u-sans);
 }
 .ndv > .u-row.ndv-all {
-  min-height: 40px;
+  min-height: var(--_ndv-r);
   padding-inline: var(--_ndv-in) var(--_ndv-x);
   border-radius: var(--u-r-panel);
+}
+.ndv-all > .u-row-e {
+  font: var(--u-t-val);
 }
 /* The arrow's own ink ends where the state's capsule does, not the clear edge of its box. */
 .ndv-all > .u-row-e > .u-row-c {
   margin-inline-end: -4px;
 }
-html[data-u-at="phone"] .ndv > .u-facts {
-  padding: 0 var(--_ndv-x);
-}
-html[data-u-at="phone"] .ndv > .u-facts > div {
-  align-items: center;
-  min-height: 40px;
-  padding-block: 8px;
-}
-html[data-u-at="phone"] .ndv > .u-row.ndv-all {
-  min-height: 44px;
+html[data-u-at="phone"] .ndv > :is(.u-facts.u-facts, .u-row.ndv-all) {
   padding-inline: var(--_ndv-x);
-}
-@media (pointer: coarse) {
-  .ndv > .u-row.ndv-all {
-    min-height: 44px;
-  }
 }
 
 /* Under the card: a line of advice, or why there is no Dismiss here, on a surface as the card's. Its mark is under the
