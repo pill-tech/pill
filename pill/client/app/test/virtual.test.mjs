@@ -3477,6 +3477,173 @@ test("scrolled up, a turn streaming below the top of the screen is measured in t
   }
 });
 
+/** Turn `k` out of its place, 16 below the pane's top, by this much (px). */
+const outBy = (el) => (turn) => turn.offsetTop - el.scrollTop - 16;
+/** The screen covered by the turns drawn, no spacer on it. */
+const covered = (el) => {
+  const nodes = el.querySelectorAll(":scope > [data-k]");
+  const last = nodes.at(-1);
+  return nodes[0].offsetTop <= el.scrollTop && last.offsetTop + last.offsetHeight >= Math.min(el.scrollTop + el.clientHeight, el.scrollHeight - 2 * BETWEEN);
+};
+
+test("a turn far from the screen, never measured, brought to it is in its place at once, no frame waited for, and stays there; a jump after a jump is no fling", async () => {
+  const el = paneFor(mixed(240));
+  const l = await openedAtEnd(el);
+  // Up, up again, far down, up over turns measured by then: one straight after another, as the keys are held.
+  for (const i of [120, 20, 200, 120, 119]) {
+    const turn = l.v.bring(i, outBy(el));
+    assert.equal(turn?.dataset.k, `t${i}`);
+    assert.ok(Math.abs(el.at(`t${i}`) - 16) <= 1, `t${i} in its place before any frame: ${el.at(`t${i}`)}`);
+    assert.ok(covered(el), `no spacer on screen at t${i}: ${J(l.v.span())}`);
+    assert.equal(l.v.flinging(), false, "never taken for the reader's fling");
+    const { start, end } = l.v.span();
+    assert.ok(end - start < 40, `only the turns near it drawn: ${J(l.v.span())}`);
+  }
+  await settle();
+  assert.ok(Math.abs(el.at("t119") - 16) <= 1, `and there at rest: ${el.at("t119")}`);
+  const writes = el.writes;
+  await settle();
+  assert.equal(el.writes, writes, "at rest nothing is written");
+  l.dispose();
+});
+
+test("a turn brought to the screen holds it while the turns drawn with it grow, the one across the top too; a scroll of the reader's ends that", async () => {
+  const el = paneFor(mixed(240));
+  const l = await openedAtEnd(el);
+  // Landed 200 down, so the turn before it is across the top of the screen.
+  const turn = l.v.bring(120, (n) => n.offsetTop - el.scrollTop - 200);
+  assert.equal(turn?.dataset.k, "t120");
+  assert.equal(el.read(), "t119", "the turn before it is across the top");
+  const grow = (k, by) => (el.turns.find((t) => t.k === k).h += by);
+  // Told by the resize watch, before the frame is drawn; then found by a landing's own look, no watch having told it.
+  grow("t119", 152);
+  grow("t118", 40);
+  l.v.resized();
+  assert.ok(Math.abs(el.at("t120") - 200) <= 1, `held before the frame: ${el.at("t120")}`);
+  grow("t119", -60);
+  l.v.landed();
+  assert.ok(Math.abs(el.at("t120") - 200) <= 1, `held by the look: ${el.at("t120")}`);
+  await settle();
+  assert.ok(Math.abs(el.at("t120") - 200) <= 1, `and at rest: ${el.at("t120")}`);
+  // The reader scrolls: from then on the turn across the top is what holds, as ever.
+  el.scrollBy(-60);
+  l.v.scrolled();
+  await settle();
+  const k = el.read();
+  const at = el.at(k);
+  grow(k, 80);
+  l.v.resized();
+  await settle();
+  assert.ok(Math.abs(el.at(k) - at) <= 1, `the turn read holds: ${J({ k, at, now: el.at(k) })}`);
+  l.dispose();
+});
+
+/** Turn `k`, drawn already, put 16 below the pane's top as a landing does (`landOn`): named, moved, drawn for. */
+const landAt = (el, v, k) => {
+  v.landed(k);
+  for (let n = 0; n < 8 && Math.abs(el.at(k) - 16) > 1; n++) {
+    el.scrollTop += el.at(k) - 16;
+    v.landed(k);
+  }
+};
+
+test("a second jump, to a turn drawn already, takes the screen over from the first: what grows in it, or between the two, pushes neither", async () => {
+  // The turn above, and two turns up; the turn landed on grows, or the one between. At once, and a moment on.
+  for (const [to, grows, wait] of [["t119", "t119", 0], ["t118", "t119", 0], ["t119", "t119", 600], ["t121", "t121", 0]]) {
+    const el = paneFor(mixed(240));
+    const l = await openedAtEnd(el);
+    assert.equal(l.v.bring(120, outBy(el))?.dataset.k, "t120");
+    await settle();
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    assert.notEqual(el.at(to), undefined, `${to} is drawn already`);
+    landAt(el, l.v, to);
+    assert.ok(Math.abs(el.at(to) - 16) <= 1, `${to} landed on: ${el.at(to)}`);
+    if (to !== "t121") assert.ok(el.at("t120") < el.clientHeight, "the first jump's turn still on screen");
+    el.turns.find((t) => t.k === grows).h += 300;
+    l.v.resized();
+    assert.ok(Math.abs(el.at(to) - 16) <= 1, `${to} held as ${grows} grew (${wait} ms on): ${el.at(to)}`);
+    await settle();
+    assert.ok(Math.abs(el.at(to) - 16) <= 1, `and at rest: ${el.at(to)}`);
+    l.dispose();
+  }
+});
+
+test("a second jump that moves nothing, its turn in its place already, takes the screen over too", async () => {
+  const el = paneFor(mixed(240));
+  const l = await openedAtEnd(el);
+  // The first jump's turn put lower down, so the one above it stands where a landing would put it.
+  const under = 16 + el.turns[119].h;
+  assert.equal(l.v.bring(120, (n) => n.offsetTop - el.scrollTop - under)?.dataset.k, "t120");
+  await settle();
+  const at = el.at("t119");
+  assert.ok(at >= 0 && at < 40 && el.at("t120") < el.clientHeight, `both on screen: ${J({ at, first: el.at("t120") })}`);
+  const { writes } = el;
+  l.v.landed("t119");
+  assert.equal(el.writes, writes, "nothing moved");
+  el.turns[119].h += 300;
+  l.v.resized();
+  await settle();
+  assert.ok(Math.abs(el.at("t119") - at) <= 1, `held where it stood: ${J({ at, now: el.at("t119") })}`);
+  l.dispose();
+});
+
+test("a landing outside the turns: the last jump's turn lets go, and the one across the top holds the screen again", async () => {
+  const el = paneFor(mixed(240));
+  const l = await openedAtEnd(el);
+  assert.equal(l.v.bring(120, (n) => n.offsetTop - el.scrollTop - 200)?.dataset.k, "t120");
+  await settle();
+  // The same landing still (`landed()`): its turn holds. None (`landed(null)`): the turn across the top does.
+  l.v.landed();
+  el.turns[119].h += 80;
+  l.v.resized();
+  assert.ok(Math.abs(el.at("t120") - 200) <= 1, `held by its turn: ${el.at("t120")}`);
+  l.v.landed(null);
+  const k = el.read();
+  const at = el.at(k);
+  assert.notEqual(k, "t120");
+  el.turns.find((t) => t.k === k).h += 80;
+  l.v.resized();
+  await settle();
+  assert.ok(Math.abs(el.at(k) - at) <= 1, `held by the turn across the top: ${J({ k, at, now: el.at(k) })}`);
+  l.dispose();
+});
+
+test("the first turn and the last brought to the screen: as near as the thread's ends let them; held at the end, nothing is brought", async () => {
+  const el = paneFor(mixed(240));
+  const l = await openedAtEnd(el);
+  assert.equal(l.v.bring(0, outBy(el))?.dataset.k, "t0");
+  assert.equal(el.scrollTop, 0, "the thread's top");
+  assert.equal(l.v.bring(239, outBy(el))?.dataset.k, "t239");
+  assert.ok(Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1, "its end");
+  assert.ok(covered(el));
+  assert.equal(l.v.bring(240, outBy(el)), null, "no such turn");
+  l.end.set(true);
+  const { writes, scrollTop } = el;
+  assert.equal(l.v.bring(20, outBy(el)), null, "following the end");
+  assert.equal(el.writes, writes);
+  assert.equal(el.scrollTop, scrollTop);
+  l.dispose();
+});
+
+test("the scroll put somewhere by the page itself is drawn for at once, and the reader's own scroll after it is read as before", async () => {
+  const el = paneFor(mixed(240));
+  const l = await openedAtEnd(el);
+  // Two far writes a moment apart, as a landing corrects itself: read as the reader's they would be a fling.
+  for (const by of [-20_000, -3_000]) {
+    el.scrollTop = el.scrollTop + by;
+    l.v.landed();
+    assert.ok(covered(el), `drawn for before the frame: ${J(l.v.span())}`);
+    assert.equal(l.v.flinging(), false);
+  }
+  const k = el.read();
+  const at = el.at(k);
+  el.scrollBy(-100);
+  l.v.scrolled();
+  await settle();
+  assert.ok(Math.abs(el.at(k) - (at + 100)) <= 1, `the turn read moved by the reader's scroll alone: ${J({ at, now: el.at(k) })}`);
+  l.dispose();
+});
+
 test("reading above a live reply: a turn added at the tail as it streams waits for the look too, and the line read stays", async () => {
   const el = paneFor([{ k: "ask", h: 180 }, { k: "reply", h: 2400 }]);
   const l = await listOn(el, { streaming: () => true });

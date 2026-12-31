@@ -5145,8 +5145,35 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     }
     return done();
   };
-  /** Walks the virtual list to turn `at`, as a card is shown from the group, until its node is drawn. */
-  const walkTo = (at: number, key: string, live: () => boolean) =>
+  /** How far under where a landing puts it (`under`, from the pane's top) an element is, on screen now. */
+  const offOf = (el: Element, under: number) => el.getBoundingClientRect().top - (scroller?.getBoundingClientRect().top ?? 0) - under;
+  /**
+   * A landing held for this frame: what grew since is first made up for by the list (`landed`), and only what is still
+   * out is written to the scroll. The other way round both made up for the same growth, and the pane swung past its place
+   * and back. False: the scroll was moved.
+   */
+  const holdAt = (find: () => Element | null, under: () => number) => {
+    if (!scroller) return true;
+    const before = scroller.scrollTop;
+    list.landed();
+    for (let n = 0; n < 4; n++) {
+      const el = find();
+      const off = el ? offOf(el, under()) : 0;
+      if (Math.abs(off) <= 1) break;
+      const was = scroller.scrollTop;
+      scroller.scrollTop = was + off;
+      // An end of the thread: as near as it goes.
+      if (Math.abs(scroller.scrollTop - was) < 1) break;
+      follow.noteTop(scroller.scrollTop);
+      list.landed();
+    }
+    return Math.abs(scroller.scrollTop - before) < 1;
+  };
+  /**
+   * Brings turn `at` to the screen and gives its node: the list draws it there and puts it in its place before the frame
+   * is drawn (`list.bring`), so no turn on the way is ever seen. `under`: how far below the pane's top its own is to be.
+   */
+  const walkTo = (at: number, key: string, live: () => boolean, under: () => number = () => findTop() + 16) =>
     new Promise<HTMLElement | null>((res) => {
       // Already on screen (the newest match, as the query is typed): nothing moves, and a live thread stays held at
       // its end (Review 1 P2-4).
@@ -5154,7 +5181,11 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       if (shown && scroller) {
         const r = shown.getBoundingClientRect();
         const box = scroller.getBoundingClientRect();
-        if (r.bottom > box.top && r.top < box.bottom) return res(shown);
+        if (r.bottom > box.top && r.top < box.bottom) {
+          // The turn an earlier jump landed on no longer holds the screen: this is where the reader went since.
+          if (!follow.stuck) list.landed(null);
+          return res(shown);
+        }
       }
       follow.stuck = false;
       follow.upAt = performance.now();
@@ -5165,13 +5196,12 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
         if (!live() || !scroller) return res(null);
         const el = scroller.querySelector<HTMLElement>(`[data-k="${CSS.escape(key)}"]`);
         if (el) return res(el);
+        // Turns read in above meanwhile move it along the list: found by its key again.
+        const i = turns()[at]?.key === key ? at : turns().findIndex((t) => t.key === key);
+        const to = i < 0 ? null : list.bring(i, (turn) => offOf(turn, under()));
+        if (to) return res(to);
+        // The pane not laid out yet, or the turn not there: the next frame.
         if (++tries > 60) return res(null);
-        const { start, end, above, below, spacer } = list.span();
-        const n = turns().length;
-        // Past what the spacer holds before the first turn (the room made for older history, what it took up).
-        if (at < start) scroller.scrollTop = Math.max(0, Math.max(0, spacer - above) + (above * at) / Math.max(1, start));
-        else if (at >= end) scroller.scrollTop = scroller.scrollHeight - below + (below * (at - end)) / Math.max(1, n - end) - scroller.clientHeight / 2;
-        list.scrolled();
         requestAnimationFrame(step);
       };
       step();
@@ -5225,21 +5255,15 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     el0.scrollTop = r.top;
     follow.noteTop(el0.scrollTop);
     list.scrolled();
-    if (!(await walkTo(i, r.key, live))) return;
+    if (!(await walkTo(i, r.key, live, () => r.offset))) return;
     // Put back, and held there while the turns around it are measured and drawn (a narrower pane, an iPad, wraps them
     // taller than guessed): frame by frame until it has held still a moment, the reader takes it, or it is let be.
     const until0 = performance.now() + READING_SETTLE_MS;
     let still = 0;
     while (live() && !follow.stuck && !own() && performance.now() < until0 && still < READING_STILL_FRAMES) {
-      const at = scroller!.querySelector<HTMLElement>(`[data-k="${CSS.escape(r.key)}"]`);
-      if (!at) break;
-      const off = at.getBoundingClientRect().top - scroller!.getBoundingClientRect().top - r.offset;
-      if (Math.abs(off) > 1) {
-        scroller!.scrollTop += off;
-        follow.noteTop(scroller!.scrollTop);
-        list.scrolled();
-        still = 0;
-      } else still++;
+      const at = () => scroller!.querySelector<HTMLElement>(`[data-k="${CSS.escape(r.key)}"]`);
+      if (!at()) break;
+      still = holdAt(at, () => r.offset) ? still + 1 : 0;
       await frame();
     }
   };
@@ -5860,14 +5884,23 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   let jumpGen = 0;
   /** Under the dock for what is no question (its own question docks over it); at the top for a question, which undocks. */
   let landUnder = 0;
-  const landOn = async (first: HTMLElement, find: () => HTMLElement | null, live: () => boolean) => {
+  /** How far below the pane's top a landing puts it. */
+  const landingUnder = () => findTop() + landUnder + 16;
+  /**
+   * `turn`: the turn landed on, what holds the screen from here (null: none of them, the brief or an ask above them).
+   * `walked`: the list brought it here, so it is held as any landing that moved the pane.
+   */
+  const landOn = async (first: HTMLElement, find: () => HTMLElement | null, live: () => boolean, turn: string | null, walked: boolean) => {
     let el: HTMLElement | null = first;
     let letGo = false;
-    let moved = false;
+    let moved = walked;
+    // Said though nothing moves: a turn drawn already was not brought here (`walkTo`), and the last jump's still held.
+    if (!follow.stuck) list.landed(turn);
+    // All before the frame is drawn: each write drawn for at once (`list.landed`), so what is seen first is the landing.
     for (let n = 0; n < 8 && live() && scroller; n++) {
       if (!el?.isConnected) el = find();
       if (!el) return null;
-      const off = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (findTop() + landUnder + 16);
+      const off = offOf(el, landingUnder());
       if (Math.abs(off) <= 1) break;
       const before = scroller.scrollTop;
       scroller.scrollTop = before + off;
@@ -5884,8 +5917,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
         follow.watchEnd();
       }
       follow.noteTop(scroller.scrollTop);
-      list.scrolled();
-      await frame();
+      list.landed(turn);
     }
     // Held there while the turns around it are measured and drawn (taller or shorter than guessed), frame by frame until
     // it has held still a moment, the reader scrolls, or it is let be: as the way back from Expanded does (`toReading`).
@@ -5894,16 +5926,12 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     let still = 0;
     while (moved && !follow.stuck && live() && scroller && !own() && performance.now() < until0 && still < READING_STILL_FRAMES) {
       await frame();
-      if (!el?.isConnected) el = find();
+      // The reader's hand on it in that frame: theirs from here, never put back (nor taken for the page's own scroll).
+      if (follow.stuck || !live() || own()) break;
+      // Looked for again: a card in the turn may be drawn a frame after it (until then, the turn stands for it).
+      el = find();
       if (!el) break;
-      const off = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (findTop() + landUnder + 16);
-      const before = scroller.scrollTop;
-      if (Math.abs(off) > 1) {
-        scroller.scrollTop = before + off;
-        follow.noteTop(scroller.scrollTop);
-        list.scrolled();
-      }
-      still = Math.abs(scroller.scrollTop - before) < 1 ? still + 1 : 0;
+      still = holdAt(find, landingUnder) ? still + 1 : 0;
     }
     if (!el?.isConnected) el = find();
     if (el) {
@@ -5940,17 +5968,21 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const walkAndLand = async (gen: number, key: string | null, place: "turn" | "top" | "bottom", find: () => HTMLElement | null, said: string, mark: string | null) => {
     const live = () => gen === jumpGen && !!scroller?.isConnected;
     if (!scroller) return;
+    const stood = scroller.scrollTop;
     if (key) {
       const i = turns().findIndex((t) => t.key === key);
-      if (i < 0 || !(await walkTo(i, key, live))) return;
-      await frame();
+      if (i < 0 || !(await walkTo(i, key, live, landingUnder))) return;
     } else if (place === "top" && list.span().start > 0) {
       const first = turns()[0];
-      if (first && !(await walkTo(0, first.key, live))) return;
-      await frame();
+      if (first && !(await walkTo(0, first.key, live, landingUnder))) return;
     }
-    const el = live() ? find() : null;
-    if (!el || !(await landOn(el, find, live)) || !live()) return;
+    let el = live() ? find() : null;
+    // What stands outside the turns (the brief, an ask above them) may come a frame after the list reaches it.
+    if (!el && !key && live()) {
+      await frame();
+      el = live() ? find() : null;
+    }
+    if (!el || !(await landOn(el, find, live, key, Math.abs(scroller.scrollTop - stood) >= 1)) || !live()) return;
     if (mark) {
       markHold = { id: mark, top: scroller!.scrollTop };
       setActiveMark(mark);
