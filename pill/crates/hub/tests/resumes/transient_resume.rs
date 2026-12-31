@@ -389,7 +389,7 @@ async fn a_silent_turn_whose_unread_message_is_lost_is_never_told_to_carry_on() 
     hub.stop();
     // As a hub from before it kept the message on disk left it.
     let db = rusqlite::Connection::open(hub.data.join("transcripts.db")).unwrap();
-    assert_eq!(db.execute("UPDATE thread SET in_flight = '' WHERE id = ?1 AND in_flight != ''", [tid.as_str()]).unwrap(), 1);
+    assert_eq!(db.execute("UPDATE thread SET in_flight = '' WHERE thread = ?1 AND in_flight != ''", [tid.as_str()]).unwrap(), 1);
     drop(db);
     hub.start_again();
     let mut client = hub.client();

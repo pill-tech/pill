@@ -2714,14 +2714,14 @@ fn a_turns_steers_are_read_from_the_record() {
         pill_proto::Event { seq: 1, rev: pill_proto::Revision(1), at: 0, actor: Actor::Hub, cause: Cause::Tick, kind, row: pill_proto::RowRef::new(pill_proto::RowKind::Thread, "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV"), detail }
     };
     let events = [
-        event(EventKind::ThreadSteered, json!({ "turn": turn, "text": "Skip the docs", "ephemeral": false })),
-        event(EventKind::ThreadSteered, json!({ "turn": turn, "text": "Register", "ephemeral": true })),
+        event(EventKind::ThreadSteered, serde_json::json!({ "turn": turn, "text": "Skip the docs", "ephemeral": false })),
+        event(EventKind::ThreadSteered, serde_json::json!({ "turn": turn, "text": "Register", "ephemeral": true })),
         // From before the record said so: the reminder alone is only for it.
-        event(EventKind::ThreadSteered, json!({ "turn": turn, "text": "Old reminder", "kind": "registry_nudge" })),
-        event(EventKind::ThreadSteered, json!({ "turn": turn, "text": "Old steer" })),
-        event(EventKind::ThreadPeerAsked, json!({ "turn": turn, "text": "Which port?", "queued": false })),
-        event(EventKind::ThreadPeerAsked, json!({ "turn": null, "text": "Queued", "queued": true })),
-        event(EventKind::ThreadSteered, json!({ "turn": "trn_01ARZ3NDEKTSV4RRFFQ69G5FAW", "text": "Another turn's", "ephemeral": false })),
+        event(EventKind::ThreadSteered, serde_json::json!({ "turn": turn, "text": "Old reminder", "kind": "registry_nudge" })),
+        event(EventKind::ThreadSteered, serde_json::json!({ "turn": turn, "text": "Old steer" })),
+        event(EventKind::ThreadPeerAsked, serde_json::json!({ "turn": turn, "text": "Which port?", "queued": false })),
+        event(EventKind::ThreadPeerAsked, serde_json::json!({ "turn": null, "text": "Queued", "queued": true })),
+        event(EventKind::ThreadSteered, serde_json::json!({ "turn": "trn_01ARZ3NDEKTSV4RRFFQ69G5FAW", "text": "Another turn's", "ephemeral": false })),
     ];
     let steers = TurnSteers::of(&events, &turn, "Say where things stand");
     assert_eq!(steers.durable, ["Skip the docs", "Old steer"]);
