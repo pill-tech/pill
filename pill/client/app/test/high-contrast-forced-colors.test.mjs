@@ -1443,6 +1443,22 @@ const poppedOut = (tabs, phone) => ({ ...tabs, name: "assistant-popout", hash: "
 /** Pre-approve where the Assistant shows one thing at a time: its plus alone, at the bar's end. */
 const PLUS = ".asx.astk .amh>button.ib.apreb";
 
+/**
+ * The stop the keyboard is on, come to again: a step back, then on to it. A thread that hears something goes to its list's
+ * top, and a row the keyboard was already on is moved down with the rest, past the column's end (the demo's threads do, some
+ * 16 s in). Come to again it is scrolled to whole, where a ring that its list cuts is cut each time. Null: not found again.
+ */
+async function comeBack(app) {
+  await app.run(`(window.__stop = document.activeElement, true)`);
+  await key(app, "Tab", 8);
+  for (let i = 0; i < 6; i++) {
+    await wait(20);
+    await key(app, "Tab");
+    if (await app.run(`document.activeElement === window.__stop`)) return (await wait(400), app.run(STOP));
+  }
+  return null;
+}
+
 const PRESSES = "High Contrast shows where the keyboard is, and nowhere a mouse or a finger pressed";
 const WALK = "High Contrast shows where the keyboard is at every stop of a walk, whole";
 for (const { v, name, modes, what } of [
@@ -1473,6 +1489,7 @@ for (const { v, name, modes, what } of [
               let s = await app.run(STOP);
               // Read again once whatever moved under it (a list scrolled to it, a picture come in) stands still.
               if (s?.fault) (await wait(400), (s = await app.run(STOP)));
+              if (s?.fault) s = (await comeBack(app)) ?? s;
               if (!s) continue;
               met[s.by] = (met[s.by] ?? 0) + 1;
               if (scene === popped && (await app.run(`document.activeElement.matches(${J(ROOT_CRUMB)})`))) atCrumb ??= s;
