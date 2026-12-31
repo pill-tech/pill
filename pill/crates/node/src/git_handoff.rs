@@ -1081,7 +1081,7 @@ fn apply_with(git: &Git, dir: &Path, reads_only: bool, order: &GitBundleApply, l
         let checked = request(order, dir, &bundle, bridge.clone(), reads_only).precheck()?;
         let folder = landed.insert(landing()?).folder.clone();
         let applied = git.apply_prechecked(&request(order, &folder, &bundle, bridge, reads_only), &checked)?;
-        Ok(GitBundleApplied { id: order.id.clone(), target_ref: applied.target_ref, commit: applied.commit, checked_out: applied.checked_out, bridged: applied.bridged, root_dir: applied.root_dir, error: None })
+        Ok(GitBundleApplied { id: order.id.clone(), target_ref: applied.target_ref, commit: applied.commit, checked_out: applied.checked_out, bridged: applied.bridged, root_dir: applied.root_dir, shallow: applied.shallow, error: None })
     })();
     for path in made {
         let _ = std::fs::remove_file(path);

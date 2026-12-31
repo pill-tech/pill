@@ -2429,7 +2429,7 @@ impl EngineNode {
                 };
                 let base = pill_proto::wire::GitBundleApplied { id: o.id.clone(), ..Default::default() };
                 NodeFrame::GitBundleApplied(match git.apply(&request) {
-                    Ok(a) => pill_proto::wire::GitBundleApplied { target_ref: a.target_ref, commit: a.commit, checked_out: a.checked_out, bridged: a.bridged, root_dir: a.root_dir, ..base },
+                    Ok(a) => pill_proto::wire::GitBundleApplied { target_ref: a.target_ref, commit: a.commit, checked_out: a.checked_out, bridged: a.bridged, root_dir: a.root_dir, shallow: a.shallow, ..base },
                     Err(why) => pill_proto::wire::GitBundleApplied { error: Some(why), ..base },
                 })
             }
@@ -3086,7 +3086,8 @@ async fn a_keyless_bridge_fetch_that_fails_says_why_it_had_no_key() {
 // ------------------------------------- a bundle needing more than its base
 
 /// A node from before prerequisites were asked: it checks the base alone,
-/// and says nothing of the rest.
+/// and says nothing of the rest; nor (from before that too) whether a
+/// shallow boundary is left once a handoff is applied.
 struct LegacyNode<'n>(&'n EngineNode);
 
 impl NodeLink for LegacyNode<'_> {
@@ -3099,6 +3100,10 @@ impl NodeLink for LegacyNode<'_> {
                     other => other,
                 })
             }
+            HubFrame::GitBundleApply(o) => self.0.answer(HubFrame::GitBundleApply(o)).map(|frame| match frame {
+                NodeFrame::GitBundleApplied(a) => NodeFrame::GitBundleApplied(pill_proto::wire::GitBundleApplied { shallow: None, ..a }),
+                other => other,
+            }),
             other => self.0.answer(other),
         };
         Box::pin(async move { answer })
@@ -7545,6 +7550,98 @@ async fn git_fetch_unshallows_a_history_past_one_bridge_a_window_at_a_time() {
     assert!(!repo.join(".git/shallow").exists());
     assert_eq!(rev_count(&repo, "HEAD"), 6);
     assert_eq!(rev_count(&repo, "refs/remotes/origin/main"), 6);
+}
+
+/// `git_fetch` with `unshallow` whose window's new root (C3) the machine
+/// leaves out, a branch of its own holding C2 whole: no boundary is left
+/// after one fetch, so it says it is unshallowed and never to fetch again,
+/// though the hub's plan was a window.
+#[tokio::test]
+async fn git_fetch_unshallow_says_what_the_machine_left_not_the_plan() {
+    let tmp = Tmp::new();
+    let work = tmp.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let bare = tmp.0.join("origin.git");
+    init_bare(&bare);
+    let dev = tmp.0.join("dev");
+    sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
+    sh(&dev, &["checkout", "-q", "-b", "main"]);
+    let line: Vec<String> = (0..6).map(|n| commit(&dev, "lib.txt", &format!("{n}\n"), &format!("C{n}"))).collect();
+    sh(&dev, &["push", "-q", "origin", "main", &format!("{}:refs/heads/old", line[2])]);
+    let url = file_url(&bare);
+    unshallow_at_most(&url, 2, GIT_HANDOFF_BRIDGE_MOST);
+    let repo = work.join("held");
+    sh(&work, &["clone", "-q", "--depth=1", &url, repo.to_str().unwrap()]);
+    // `old` fetched whole beside the one-deep main: C2, C1 and C0.
+    sh(&repo, &["fetch", "-q", "origin", "old:refs/heads/old"]);
+    assert_eq!((shallow_lines(&repo), rev_count(&repo, "old")), (vec![line[5].clone()], 3));
+
+    let thread = thread_n(98);
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let node = EngineNode { repos: HashMap::from([(thread.clone(), repo.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let flow = Flow { takes_bridge_multipack: true, store: store.clone(), project, thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 1, node: &node, remotes: &origin };
+
+    let got = git_fetch_with(&flow, &json!({ "unshallow": true }), false, true).await.unwrap();
+    assert_eq!((got["unshallowed"].as_bool(), got["bridged"].as_bool(), got["bridged_commits"].as_u64()), (Some(true), Some(true), Some(2)), "a window of C4 and C3: {got}");
+    assert!(got.get("warning").is_none(), "never told to fetch again: {got}");
+    assert!(!is_shallow_repo(&repo) && !repo.join(".git/shallow").exists());
+    assert_eq!(rev_count(&repo, "HEAD"), 6);
+    sh(&repo, &["fsck", "--full", "--no-progress"]);
+}
+
+/// A node that says a shallow boundary is left after every apply, whatever
+/// its repository holds: one keeping roots the hub's plan never named.
+struct KeepsBoundary<'n>(&'n EngineNode);
+
+impl NodeLink for KeepsBoundary<'_> {
+    fn ask<'a>(&'a self, order: HubFrame) -> Pin<Box<dyn Future<Output = Result<NodeFrame, String>> + Send + 'a>> {
+        let answer = self.0.answer(order).map(|frame| match frame {
+            NodeFrame::GitBundleApplied(a) if a.error.is_none() => NodeFrame::GitBundleApplied(pill_proto::wire::GitBundleApplied { shallow: Some(true), ..a }),
+            other => other,
+        });
+        Box::pin(async move { answer })
+    }
+}
+
+/// `git_fetch` with `unshallow` whose plan was whole (every root dropped,
+/// none put in) but whose machine says a boundary is left: never said to
+/// be unshallowed, and said that `.git/shallow` remains, not left silent.
+#[tokio::test]
+async fn git_fetch_unshallow_says_a_boundary_the_plan_never_left_remains() {
+    let tmp = Tmp::new();
+    let work = tmp.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let bare = tmp.0.join("origin.git");
+    init_bare(&bare);
+    let dev = tmp.0.join("dev");
+    sh(&tmp.0, &["clone", "-q", &file_url(&bare), dev.to_str().unwrap()]);
+    sh(&dev, &["checkout", "-q", "-b", "main"]);
+    for n in 0..3 {
+        commit(&dev, "lib.txt", &format!("{n}\n"), &format!("C{n}"));
+    }
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let repo = work.join("kept");
+    sh(&work, &["clone", "-q", "--depth=1", &file_url(&bare), repo.to_str().unwrap()]);
+
+    let thread = thread_n(99);
+    let scratch = tmp.0.join("node");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let engine = EngineNode { repos: HashMap::from([(thread.clone(), repo.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
+    let node = KeepsBoundary(&engine);
+    let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
+    let origin = LocalOrigin(bare.clone());
+    let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
+    let flow = Flow { takes_bridge_multipack: true, store: store.clone(), project, thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 1, node: &node, remotes: &origin };
+
+    let got = git_fetch_with(&flow, &json!({ "unshallow": true }), false, true).await.unwrap();
+    assert_eq!((got.get("unshallowed"), got["bridged"].as_bool()), (None, Some(true)), "{got}");
+    let warning = got["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("a shallow boundary is left that this fetch could not deepen: .git/shallow remains"), "{got}");
+    assert!(!warning.contains("run git_fetch with unshallow: true again"), "the plan was whole: {got}");
 }
 
 /// A bare `origin` whose `main` ends in a merge (B-root, A1, S1 off A1, A2

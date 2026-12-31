@@ -921,6 +921,11 @@ pub struct Applied {
     pub checked_out: bool,
     pub bridged: bool,
     pub root_dir: String,
+    /// Whether a shallow boundary is left once it is done (`.git/shallow`
+    /// names a root): what the repository holds, never a bridge's plan
+    /// (its new roots a ref already reaches are left out). False for a
+    /// full checkout, never asked; none when it could not be read.
+    pub shallow: Option<bool>,
 }
 
 /// How a push went.
@@ -3021,7 +3026,9 @@ impl Git {
             }
             checked_out = true;
         }
-        Ok(Applied { target_ref: req.target_ref.to_owned(), commit: landed, checked_out, bridged, root_dir: root.to_string_lossy().into_owned() })
+        // A full checkout is never made shallow: not asked again.
+        let shallow = if can_shallow { self.shallow_roots(root).ok().map(|roots| !roots.is_empty()) } else { Some(false) };
+        Ok(Applied { target_ref: req.target_ref.to_owned(), commit: landed, checked_out, bridged, root_dir: root.to_string_lossy().into_owned(), shallow })
     }
 
     /// Fetches `refspec` from a bundle (a file, which git fetches from only
@@ -3104,18 +3111,36 @@ impl Git {
     /// `skip`: the roots just cut for its hidden parents) is taken out of
     /// the boundary when the bundle carries the history under it, so
     /// `git merge-base` and `git log` walk past it. Those that the bundle's
-    /// commits connect to its prerequisites, or to commits `root` holds
-    /// connected, are dropped, and so is any lower root met on the way that
-    /// is connected likewise; a commit on the way whose parent neither the
-    /// bundle nor `root` holds (its shallow publisher's own cut) becomes a
-    /// new shallow root in its place. When `root` lacks any commit or tree
-    /// of that way, or of a root on it that stays (a fetch skips the pack
-    /// when its tip is held already), the bundle's pack is indexed into
-    /// `root` first; the boundary moves only after, at once, and is left as
-    /// it was when anything fails.
+    /// commits connect to its prerequisites, or to commits a ref or HEAD of
+    /// `root` reaches, are dropped, and so is any lower root met on the way
+    /// that is connected likewise; a commit on the way with a parent
+    /// neither the bundle nor `root` holds so (its shallow publisher's own
+    /// cut, or one `root` holds only off every ref, on a history that may
+    /// be missing) becomes a new shallow root in its place. When `root` lacks any
+    /// commit or tree of that way, or of a root on it that stays (a fetch
+    /// skips the pack when its tip is held already), the bundle's pack is
+    /// indexed into `root` first; the boundary moves only after, at once,
+    /// and is left as it was when anything fails.
     ///
     /// Trusts the bundle's prerequisites as connected: only after
-    /// `git bundle verify` found them in `root` ([`Git::apply`]).
+    /// `git bundle verify` found them in `root` ([`Git::apply`]). Any other
+    /// parent outside the bundle counts only when a ref or HEAD reaches it
+    /// ([`Git::reached_from_refs`]), as for a bridge's new roots: a commit
+    /// off every ref can stand on a missing history however many commits
+    /// down. Run after the fetch, so the handoff's own ref is among them:
+    /// what it reaches above the boundary the fetch's connectivity check
+    /// found whole.
+    ///
+    /// What is reached is judged once, before the boundary moves, and
+    /// still holds after: (a) under every root dropped, the way down to
+    /// those parents is walked and found held, commits and trees; (b) a new
+    /// root lands only on a commit no ref reached before the move (a
+    /// reached commit above the boundary has every parent outside the
+    /// bundle reached too, so connected), so no walk that reached a parent
+    /// before is cut short of it after. A parent outside the bundle can
+    /// itself lie over one of the bundle's commits (a publisher cut at two
+    /// commits, one over the other's descendant): neither of these needs
+    /// it not to.
     ///
     /// Cheap when there is nothing to do: no boundary (a full checkout), or
     /// no root among the commits `tip` reaches past the prerequisites (one
@@ -3141,10 +3166,14 @@ impl Git {
         let no_parents: Vec<String> = Vec::new();
         let parents_of = |c: &str| parents.get(c).unwrap_or(&no_parents);
         // Parents outside the bundle that `root` holds walkable: its
-        // prerequisites (`git bundle verify` found them), or any commit
-        // `root` holds connected. A disconnected object is never counted on.
+        // prerequisites (`git bundle verify` found them), or any commit a
+        // ref or HEAD reaches (one `cat-file`, one walk). A commit off every
+        // ref is never counted on, however many commits under it are held;
+        // nor any when git cannot say which it holds.
         let outside: BTreeSet<&str> = parents.values().flatten().map(String::as_str).filter(|p| !commits.contains(*p)).collect();
-        let connected: HashSet<&str> = outside.into_iter().filter(|p| prerequisites.contains(*p) || self.has_connected_commit(root, p)).collect();
+        let (trusted, others): (BTreeSet<&str>, BTreeSet<&str>) = outside.into_iter().partition(|p| prerequisites.contains(*p));
+        let mut connected: HashSet<&str> = self.reached_from_refs(root, &self.commits_held(root, &others).unwrap_or_default());
+        connected.extend(trusted);
         // A bundle commit whose every parent the bundle or `root` holds.
         let droppable = |c: &str| !parents_of(c).is_empty() && parents_of(c).iter().all(|p| commits.contains(p) || connected.contains(p.as_str()));
         let mut to_drop: Vec<&str> = candidates.into_iter().filter(|s| commits.contains(*s) && droppable(s)).collect();
@@ -3161,8 +3190,8 @@ impl Git {
         let mut to_add: Vec<String> = Vec::new();
         while let Some(c) = queue.pop_front() {
             if !to_drop.contains(&c) && parents_of(c).iter().any(|p| !commits.contains(p) && !connected.contains(p.as_str())) {
-                // Its shallow publisher's own cut: a new root, walked no
-                // further.
+                // Its shallow publisher's own cut, or a parent held only off
+                // every ref: a new root, walked no further.
                 to_add.push(c.to_owned());
                 continue;
             }
@@ -3337,16 +3366,13 @@ impl Git {
     /// reaches): one walk for them all; when that one fails (a commit over
     /// a missing one stops it), each walked alone, so one broken commit
     /// never costs another its answer. One whose walk fails, or that the
-    /// walk lists, is not reached.
+    /// walk lists, is not reached. `--all` names HEAD beside every ref, a
+    /// detached one too: nothing is asked of it alone.
     fn reached_from_refs<'s>(&self, root: &Path, commits: &HashSet<&'s str>) -> HashSet<&'s str> {
         if commits.is_empty() {
             return HashSet::new();
         }
-        let head = self.git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok_and(|ran| ran.ok);
-        let mut args = os(&["rev-list", "--stdin", "--not", "--all"]);
-        if head {
-            args.push(OsString::from("HEAD"));
-        }
+        let args = os(&["rev-list", "--stdin", "--not", "--all"]);
         // Listed: past every ref and HEAD; else (on a walk that ended well)
         // reached.
         let walk = |asked: &[&str]| -> Option<HashSet<String>> {
@@ -6700,6 +6726,11 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
+    /// Whether git, run as [`sh`] runs it, ends well.
+    fn sh_ok(dir: &Path, args: &[&str]) -> bool {
+        Command::new("git").args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").output().unwrap().status.success()
+    }
+
     /// A fresh repository in a folder removed when the test ends.
     fn repo(what: &str) -> (Scratch, PathBuf) {
         let dir = std::env::temp_dir().join(unique_name(&format!("pill-gho-{what}-")));
@@ -7133,6 +7164,67 @@ mod tests {
         for not in ["/hub/a\nb/objects", "/hub/a\rb/objects", "\"hub/objects", "#hub/objects"] {
             assert_eq!(alternate_line(Path::new(not)), None, "{not:?}");
         }
+    }
+
+    /// `--all` alone covers a detached HEAD: with every branch gone, what
+    /// it reaches is reached, and a commit off it is not.
+    #[test]
+    fn a_detached_head_alone_is_walked_as_a_ref() {
+        let (_dir, repo) = repo("detached");
+        let a = commit(&repo, "a.txt", b"a\n", "A");
+        let b = commit(&repo, "a.txt", b"b\n", "B");
+        sh(&repo, &["checkout", "-q", "-b", "side", &a]);
+        let s = commit(&repo, "s.txt", b"s\n", "S");
+        sh(&repo, &["checkout", "-q", "--detach", &b]);
+        sh(&repo, &["branch", "-q", "-D", "main", "side"]);
+        assert_eq!(sh(&repo, &["for-each-ref", "refs/"]), "", "no ref is left");
+        let git = Git::default();
+        let asked = HashSet::from([a.as_str(), b.as_str(), s.as_str()]);
+        let reached = git.reached_from_refs(&repo, &asked);
+        assert_eq!(reached, HashSet::from([a.as_str(), b.as_str()]), "HEAD reaches B and A, never S");
+    }
+
+    /// A bundle from a shallow publisher (cut at C, P hidden) is fetched
+    /// by a receiver cut at C too, that holds P off every ref with P's
+    /// parent and grandparent but not the commit under those: two commits
+    /// of P walk, its history does not. C is never dropped for it; once a
+    /// branch holds P whole, it is.
+    #[test]
+    fn deepening_never_drops_a_root_over_a_parent_no_ref_reaches() {
+        let (dir, origin) = repo("deepen-dangling");
+        let mut line = Vec::new();
+        for n in ["A0", "A1", "A2", "P", "C", "T"] {
+            line.push(commit(&origin, "f.txt", format!("{n}\n").as_bytes(), n));
+        }
+        let (p, c, t) = (line[3].clone(), line[4].clone(), line[5].clone());
+        let url = format!("file://{}", origin.display());
+        let publisher = dir.0.join("publisher");
+        sh(&dir.0, &["clone", "-q", "--depth=2", &url, publisher.to_str().unwrap()]);
+        assert_eq!(sh(&publisher, &["rev-parse", "--is-shallow-repository"]), "true");
+        let bundle = dir.0.join("t.bundle");
+        sh(&publisher, &["bundle", "create", bundle.to_str().unwrap(), "main"]);
+        let git = Git::default();
+        assert!(bundle_header(&bundle).unwrap().0.is_empty(), "no prerequisite: P is hidden");
+
+        // Held A1 to T, cut at C: P, A2 and A1 off every ref, A0 missing.
+        let r = dir.0.join("r");
+        sh(&dir.0, &["clone", "-q", "--depth=5", &url, r.to_str().unwrap()]);
+        let shallow = git.shallow_file(&r).unwrap();
+        std::fs::write(&shallow, format!("{c}\n")).unwrap();
+        assert!(git.has_connected_commit(&r, &p), "two commits down, P reads as connected");
+        assert!(!sh_ok(&r, &["rev-list", &p]), "its history is not whole");
+        git.deepen_shallow_from_bundle(&r, &bundle, &t, &[]).unwrap();
+        assert_eq!(git.shallow_roots(&r).unwrap(), vec![c.clone()], "C stays: dropping it would walk into a missing commit");
+        assert!(sh_ok(&r, &["rev-list", "--all"]));
+
+        // A full checkout cut at C by hand, a branch at P: C is dropped.
+        let whole = dir.0.join("whole");
+        sh(&dir.0, &["clone", "-q", &url, whole.to_str().unwrap()]);
+        std::fs::write(git.shallow_file(&whole).unwrap(), format!("{c}\n")).unwrap();
+        sh(&whole, &["branch", "-q", "p", &p]);
+        git.deepen_shallow_from_bundle(&whole, &bundle, &t, &[]).unwrap();
+        assert!(git.shallow_roots(&whole).unwrap().is_empty(), "C dropped over P, which a branch reaches");
+        assert!(sh_ok(&whole, &["fsck", "--full", "--no-progress"]));
     }
 
     #[test]
