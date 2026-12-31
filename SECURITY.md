@@ -1052,7 +1052,12 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   temporary one, and reads none of pill's data, your home folder or other volumes. The temporary
   one (in `/var/tmp/pill-<your user id>`, yours alone) is never the one this machine's own runs of
   the profile use. It is part of Pill's own data as much as the profile is: no agent's file tools
-  list, read, search or change anything in it, and no sandbox job takes it or writes there. No word of the caller's may name a path outside its folder.
+  list, read, search or change anything in it, and no sandbox job takes it or writes there. Agent
+  Browser and Jupyter load programs or code from their profile's folder, so a call of theirs gets
+  empty folders of its own in place of it, and is refused if its manifest would lead it there or
+  have a file written there for it. What earlier calls could have left in Jupyter's is cleared once,
+  as the node starts, and what will not be deleted is moved to where no run looks. No word of the
+  caller's may name a path outside its folder.
 - **Its network.** It reaches only the hosts its manifest names (`permissions.network`) and the
   public site or server its profile names, through a proxy of its own on the loopback: HTTP, HTTPS
   through `CONNECT`, and HTTPS asked of the proxy whole (the way axios asks; the proxy then makes

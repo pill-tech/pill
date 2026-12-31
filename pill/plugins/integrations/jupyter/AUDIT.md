@@ -55,4 +55,5 @@ Execution needs the kernel the notebook names. Pill gives each profile its own X
 ## Runtime
 
 - argv: `jupyter-nbconvert <caller arguments>`, no shell, `any_node`, macOS, Linux and Windows.
+- A call from another machine or a sandbox gets empty folders of its own in place of the profile's, gone with the run: nbconvert loads code from its data folder, and this machine's own runs use the profile's. The first start of a node that does this clears the profile's folder once, for what earlier calls could have left there; what will not be deleted is moved to `integrations/left-behind`, where no run looks.
 - No telemetry and no update check in nbconvert 7.18.0. `permissions.network` is empty: exporting reaches nothing; executed code reaches only what the notebook itself does.

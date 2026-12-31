@@ -3016,9 +3016,10 @@ pub fn welcomed(data: &Path, running: &str, sent: Option<&UpdateOutcome>) -> Opt
 
 /// [`welcomed`], under the update lock: the outcome said and the pending
 /// update gone, and an old app renamed out of the way (to a name no later
-/// update takes) for its caller to remove, the lock let go.
+/// update takes) for its caller to remove, the lock let go. Then what waited
+/// for the trial's end ([`crate::integrations::trial_over`]).
 fn welcome(data: &Path, running: &str, sent: Option<&UpdateOutcome>) -> (Option<UpdateReport>, Option<PathBuf>) {
-    let Ok(_held) = lock(data) else { return (None, None) };
+    let Ok(held) = lock(data) else { return (None, None) };
     if let Some(sent) = sent
         && read_outcome(data).as_ref() == Some(sent)
     {
@@ -3046,6 +3047,8 @@ fn welcome(data: &Path, running: &str, sent: Option<&UpdateOutcome>) -> (Option<
         }
     }
     tracing::info!(id = %pending.id, from = %pending.from, to = %pending.to, "update done: the hub welcomed the new binary");
+    drop(held);
+    crate::integrations::trial_over(data);
     (Some(UpdateReport { id: pending.id, version: pending.to, state: NodeUpdateState::Done, error: None, code: None, progress: None }), old_app)
 }
 

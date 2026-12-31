@@ -1978,6 +1978,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/plugins/sendblue/pill-plugin.json", ["pill/crates/plugin"]],
   ["pill/plugins/integrations/agent-browser/pill-plugin.json", ["pill/crates/node"]],
   ["pill/plugins/integrations/aws/pill-plugin.json", ["pill/crates/node"]],
+  ["pill/plugins/integrations/jupyter/pill-plugin.json", ["pill/crates/node"]],
   ["pill/plugins/integrations/telegram/pill-plugin.json", ["pill/crates/node"]],
   ["pill/plugins/integrations/wacli/pill-plugin.json", ["pill/crates/node"]],
   ["pill/docs/plugins/", ["pill/crates/plugin"]],
