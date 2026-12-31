@@ -44,9 +44,12 @@
 //!
 //! `--readonly` is virtiofsd's own look at what the guest asks, not a mount: a state
 //! a VMM gives it to load has files opened as the state says, `O_TRUNC` too, and a
-//! VMM may give one at any time. So the harnesses, which every VM here runs, are
-//! files their owner may not write either (`layer`), served without the capability
-//! to pass that over ([`held_to_modes`]).
+//! VMM may give one at any time. So what is shared to be read alone (the harnesses,
+//! which every VM here runs, and a thread's skills) is files their owner may not
+//! write either (`layer`, `harness_tools::hold_to_reading`), served without the
+//! capability to pass that over ([`held_to_modes`]). A virtiofsd from before it had
+//! the option is not used at all ([`HOLDS_TO_READING`]): the guest's own mount would
+//! be all that holds the share to reading.
 //!
 //! What stays open: a socket named by a path can be connected to (Landlock does
 //! not hold that before Linux 7.1). Where the node's user may use Docker's socket,
@@ -359,7 +362,7 @@ fn read_write_sealed(path: &Path) -> Result<(), String> {
         return read_write(path);
     }
     match pill_platform::confinement::linux::read_write_held(path) {
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Err(format!("{err} (cloud-hypervisor has none of root's rights over another user's files)")),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Err(format!("{err} (cloud-hypervisor has none of root's rights over another user's files; and no command in a VM may write to a folder of root's, so run pill as a user of its own)")),
         _ => Ok(()),
     }
 }
@@ -476,7 +479,16 @@ impl MicroVmDriver for LinuxDriver {
             return Probe::no(kind, super::krun::NO_CONFINEMENT);
         }
         match (self.vmm.path(), self.virtiofsd.path()) {
-            (Some(_), Some(_)) => Probe::yes(kind),
+            (Some(_), Some(fsd)) => {
+                // One that fails, or is too slow to say its version, is not taken for one
+                // that will not do: that may be over by the time a VM is started.
+                let said = version(told_nothing(&fsd), self.version_within, false, fsd_version_in).await;
+                if let Some(why) = said.ok().and_then(|said| cannot_hold(&said)) {
+                    tracing::info!(virtiofsd = %fsd.display(), "{why}");
+                    return Probe::no(kind, NO_SHARING);
+                }
+                Probe::yes(kind)
+            }
             (Some(_), None) => {
                 tracing::info!("virtiofsd is not installed: it shares the thread's folder into the VM");
                 Probe::no(kind, NO_SHARING)
@@ -514,8 +526,16 @@ impl MicroVmDriver for LinuxDriver {
         // One saved by a node that did not look at what its file servers kept is
         // never tried (the module says why).
         let kept = spec.has_state() && (!folders || spec.state.join(FOLDERS).exists());
-        let version_now = version(sealed(&vmm, &self.kvm, spec)?, self.version_within, kept).await?;
-        let can_save = !folders || keeps_folders(version_now, version(told_nothing(&fsd), self.version_within, kept).await?);
+        let version_now = version(sealed(&vmm, &self.kvm, spec)?, self.version_within, kept, version_in).await?.known();
+        let fsd_now = if folders { version(told_nothing(&fsd), self.version_within, kept, fsd_version_in).await? } else { Said::Nothing };
+        // Another may be installed since the probe: said at once, not once its socket
+        // is given up on.
+        if spec.shares.iter().any(|share| share.read_only)
+            && let Some(why) = cannot_hold(&fsd_now)
+        {
+            return Err(super::driver::NothingRan(why).into());
+        }
+        let can_save = !folders || keeps_folders(version_now, fsd_now.known());
         let up = |child: Child, daemons: Vec<Child>, restored: bool| {
             Box::new(LinuxVm { child: Mutex::new(Some(child)), daemons: Mutex::new(daemons), api: api.clone(), vsock: vsock.clone(), state: spec.state.clone(), memory_mb: spec.memory_mb, restored, folders, can_save, instance: spec.instance.clone() })
         };
@@ -527,7 +547,11 @@ impl MicroVmDriver for LinuxDriver {
             tracing::info!(vm = %spec.id, "a VM's saved state does not hold what it knew of its shared folders: it boots cold");
             super::driver::clear_state(&spec.state);
         }
-        let (mut daemons, mut fs_args) = start_daemons(&fsd, spec, can_save).await?;
+        let (mut daemons, mut fs_args) = match start_daemons(&fsd, spec, can_save).await {
+            // No VMM ran: the state is as good as it was.
+            Err(err) if spec.has_state() => return Err(super::driver::NothingRan(format!("{err:#}")).into()),
+            started => started?,
+        };
         if spec.has_state() {
             // One that never ran leaves the state as good as it was, kept
             // (`NothingRan`) for the next wake; one that would not end is not
@@ -626,6 +650,26 @@ fn keeps_folders(vmm: Option<(u32, u32)>, fsd: Option<(u32, u32)>) -> bool {
 /// The first cloud-hypervisor and virtiofsd that do.
 const KEEPS_FOLDERS: ((u32, u32), (u32, u32)) = ((52, 0), (1, 14));
 
+/// The first virtiofsd that holds a share to reading itself (`--readonly`): one
+/// before it ends at the word.
+#[cfg(unix)]
+const HOLDS_TO_READING: (u32, u32) = (1, 13);
+
+/// Why a virtiofsd that said this of its version shares nothing into a VM, if it does
+/// not, for whoever runs the machine. One that says it as none that will do does is
+/// another program of that name (QEMU's own, in C, takes none of the arguments one is
+/// given here); one that said nothing is not known to be either.
+#[cfg(unix)]
+fn cannot_hold(said: &Said) -> Option<String> {
+    let (first, first_minor) = HOLDS_TO_READING;
+    let takes = format!("hold a shared folder to being read alone, which takes virtiofsd {first}.{first_minor}.0 or later");
+    match said {
+        Said::Version(version) if *version < HOLDS_TO_READING => Some(format!("virtiofsd {}.{} is too old: it cannot {takes}", version.0, version.1)),
+        Said::Other(line) => Some(format!("the virtiofsd here says its version as {line:?}, as none does that can {takes}")),
+        Said::Version(_) | Said::Nothing => None,
+    }
+}
+
 /// What it takes for a VM with shared folders to be saved, for whoever runs a
 /// machine that has less.
 pub fn saves_with() -> String {
@@ -633,22 +677,48 @@ pub fn saves_with() -> String {
     format!("cloud-hypervisor {ch}.{ch_minor} and virtiofsd {fsd}.{fsd_minor}, or later")
 }
 
-/// What version the program `cmd` starts is, by its own word. Asked at each boot:
-/// another may be installed while the node runs. One that cannot be started is an
-/// error, and nothing ran: a state saved is kept. So is one that does not answer
-/// `within` that long where there is a state to restore (`kept`), which a machine
-/// short of time for a moment is no reason to throw away.
+/// What a program asked for its version said.
 #[cfg(unix)]
-async fn version(mut cmd: Command, within: std::time::Duration, kept: bool) -> anyhow::Result<Option<(u32, u32)>> {
+enum Said {
+    Version((u32, u32)),
+    /// It answered, and not as it is known to: the start of its first line.
+    Other(String),
+    /// No answer: it failed, or was too slow.
+    Nothing,
+}
+
+#[cfg(unix)]
+impl Said {
+    fn known(&self) -> Option<(u32, u32)> {
+        match self {
+            Said::Version(version) => Some(*version),
+            Said::Other(_) | Said::Nothing => None,
+        }
+    }
+}
+
+/// What version the program `cmd` starts is, by its own word, as `read` finds it in what
+/// it says. Asked at each boot: another may be installed while the node runs. One that
+/// cannot be started is an error, and nothing ran: a state saved is kept. So is one that
+/// does not answer `within` that long, or that fails (killed for want of memory, a
+/// library of its missing as it is upgraded), where there is a state to restore
+/// (`kept`), which a moment's trouble is no reason to throw away.
+#[cfg(unix)]
+async fn version(mut cmd: Command, within: std::time::Duration, kept: bool, read: fn(&str) -> Option<(u32, u32)>) -> anyhow::Result<Said> {
     let program = cmd.as_std().get_program().to_owned();
     let asked = cmd.arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output();
     let said = match tokio::time::timeout(within, asked).await {
         Ok(Err(err)) => return Err(super::driver::NothingRan(format!("{} could not be started: {err}", program.display())).into()),
-        Ok(Ok(said)) => version_in(&String::from_utf8_lossy(&said.stdout)),
+        Ok(Ok(said)) if said.status.success() => {
+            let said = String::from_utf8_lossy(&said.stdout);
+            read(&said).map_or_else(|| Said::Other(said.lines().next().unwrap_or_default().chars().take(100).collect()), Said::Version)
+        }
+        Ok(Ok(said)) if kept => return Err(super::driver::NothingRan(format!("{} did not say its version ({}): the VM's saved state is kept for the next wake", program.display(), said.status)).into()),
+        Ok(Ok(_)) => Said::Nothing,
         Err(_) if kept => return Err(super::driver::NothingRan(format!("{} did not say its version within {} s: the VM's saved state is kept for the next wake", program.display(), within.as_secs())).into()),
-        Err(_) => None,
+        Err(_) => Said::Nothing,
     };
-    if said.is_none() {
+    if said.known().is_none() {
         tracing::warn!(program = %program.display(), "a program did not say its version");
     }
     Ok(said)
@@ -658,7 +728,28 @@ async fn version(mut cmd: Command, within: std::time::Duration, kept: bool) -> a
 /// (`v50.0-12-gabc-dirty`, `50.2.0`).
 #[cfg(unix)]
 fn version_in(said: &str) -> Option<(u32, u32)> {
-    let mut numbers = said.split_whitespace().nth(1)?.trim_start_matches('v').split(|c: char| !c.is_ascii_digit());
+    numbers_in(said.split_whitespace().nth(1)?.trim_start_matches('v'))
+}
+
+/// The version in `virtiofsd 1.13.0`, and in `virtiofsd backend 1.6.1`, as those before
+/// 1.7 say it. In nothing else: QEMU's own says `virtiofsd version 7.2.0`, which is
+/// QEMU's version and no later one of this program.
+#[cfg(unix)]
+fn fsd_version_in(said: &str) -> Option<(u32, u32)> {
+    let mut words = said.split_whitespace();
+    if words.next()? != "virtiofsd" {
+        return None;
+    }
+    match words.next()? {
+        "backend" => numbers_in(words.next()?),
+        version => numbers_in(version),
+    }
+}
+
+/// The first two numbers of a version.
+#[cfg(unix)]
+fn numbers_in(version: &str) -> Option<(u32, u32)> {
+    let mut numbers = version.split(|c: char| !c.is_ascii_digit());
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
 }
 
@@ -704,12 +795,10 @@ async fn start_daemons(fsd: &Path, spec: &BootSpec, saved: bool) -> anyhow::Resu
         // In its own namespaces, it sees the shared folder and nothing
         // else of the machine.
         cmd.arg(format!("--socket-path={}", sock.display())).arg(format!("--shared-dir={}", share.path.display())).arg("--cache=never").arg("--sandbox=namespace");
+        // Not of a share that is written: its files may be of modes, or of an owner,
+        // that this user reads by that capability alone.
         if share.read_only {
             cmd.arg("--readonly");
-        }
-        // Not of any other share: its files may be of modes, or of an owner, that
-        // this user reads by that capability alone.
-        if share.tag == super::layer::TAG {
             // SAFETY: both only read this process's ids.
             cmd.args(held_to_modes(unsafe { libc::geteuid() }, unsafe { libc::getegid() }));
         }
@@ -1781,6 +1870,12 @@ exec sleep 3600
             script(&at, &format!("#!/bin/sh\n[ \"$1\" = --probe-only ] && exit\nfor arg; do [ \"$arg\" = --version ] && exec sleep 60; done\nexec {} \"$@\"\n", dir.join(name).display()));
             Some(at)
         };
+        // As one killed for want of memory, or with a library missing.
+        let fails = |name: &str| {
+            let at = dir.join(format!("fails-{name}"));
+            script(&at, "#!/bin/sh\n[ \"$1\" = --probe-only ] && exit\nexit 127\n");
+            Some(at)
+        };
         let with = |vmm: Option<PathBuf>, server: Option<PathBuf>| LinuxDriver::with(dir.join("kvm"), vmm, server).with_version_within(std::time::Duration::from_millis(500));
         let (ch, fsd) = (Some(dir.join("ch")), Some(dir.join("fsd")));
         sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
@@ -1791,6 +1886,8 @@ exec sleep 3600
             ("no file server found", with(ch.clone(), None)),
             ("a file server gone since it was found", with(ch.clone(), Some(dir.join("no-such-fsd")))),
             ("a slow file server", with(ch.clone(), slow("fsd"))),
+            ("a file server that fails", with(ch.clone(), fails("fsd"))),
+            ("a VMM that fails", with(fails("ch"), fsd.clone())),
         ];
         for (what, broken) in broken {
             let err = broken.boot(&spec).await.err().unwrap_or_else(|| panic!("{what}: booted"));
@@ -1799,6 +1896,12 @@ exec sleep 3600
             assert!(spec.has_state(), "{what}");
             assert_eq!(state_files(&spec), before, "{what}");
         }
+        // The file servers not started, with no VMM run yet.
+        std::fs::rename(dir.join("share"), dir.join("away")).unwrap();
+        let err = driver.boot(&spec).await.err().expect("nothing to share");
+        assert!(err.is::<super::super::driver::NothingRan>() && calls(&spec).is_empty(), "{err:#}");
+        assert_eq!(state_files(&spec), before);
+        std::fs::rename(dir.join("away"), dir.join("share")).unwrap();
         let running = driver.boot(&spec).await.unwrap();
         assert!(running.restored(), "as good as it was");
         sleep_saved(running, &spec).await;
@@ -1818,11 +1921,60 @@ exec sleep 3600
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The harnesses' file server, and no other, is held to their modes; as root in
-    /// its own namespace where it is a user's, or it would not be.
+    /// A virtiofsd that cannot hold a share to reading is none, to the probe and to a
+    /// boot with such a share, which then starts nothing and keeps a saved state. So is
+    /// one that says its version as no such one does; one that fails is not.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_harnesses_are_served_without_the_right_to_pass_over_their_modes() {
+    async fn a_virtiofsd_from_before_read_only_shares_runs_no_vm() {
+        let Some((dir, driver, mut spec)) = fake_world() else {
+            eprintln!("SKIPPED: python3 or Landlock is not here: the fake cloud-hypervisor cannot run");
+            return;
+        };
+        std::fs::write(dir.join("kvm"), b"").unwrap();
+        let fsd = std::fs::read_to_string(dir.join("fsd")).unwrap();
+        let install = |said: &str| script(&dir.join("fsd"), &fsd.replace("virtiofsd 1.15.0", said));
+        let qemus = "virtiofsd version 7.2.0 (Debian 1:7.2+dfsg-7+deb12u13)";
+        for (said, may) in [
+            ("virtiofsd 1.10.0", false),
+            ("virtiofsd 1.12.0", false),
+            ("virtiofsd 1.13.0", true),
+            ("virtiofsd 1.14.0-dev", true),
+            ("virtiofsd 2.0.0", true),
+            ("virtiofsd backend 1.6.1", false),
+            (qemus, false),
+            ("virtiofsd", false),
+            ("", false),
+        ] {
+            install(said);
+            assert_eq!(driver.probe().await.reason.as_deref(), (!may).then_some(NO_SHARING), "{said:?}");
+        }
+        script(&dir.join("fsd"), "#!/bin/sh\n[ \"$1\" = --probe-only ] && exit\necho 'virtiofsd 1.10.0'; exit 1\n");
+        assert!(driver.probe().await.available, "one that fails says nothing");
+        install("virtiofsd 1.15.0");
+        spec.shares.push(super::super::driver::Share { tag: "work1".into(), path: dir.join("share"), read_only: true });
+        sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
+        let (before, started) = (state_files(&spec), fsd_starts(&spec));
+        for (said, named) in [("virtiofsd 1.12.0", "virtiofsd 1.12 "), ("virtiofsd backend 1.6.1", "virtiofsd 1.6 "), (qemus, qemus), ("", "\"\"")] {
+            install(said);
+            let err = driver.boot(&spec).await.err().unwrap_or_else(|| panic!("{said:?}: booted"));
+            assert!(err.is::<super::super::driver::NothingRan>(), "{said:?}: {err:#}");
+            assert!([named, "1.13.0"].iter().all(|version| err.to_string().contains(version)), "{said:?}: {err:#}");
+            assert_eq!((state_files(&spec), fsd_starts(&spec)), (before.clone(), started), "{said:?}");
+        }
+        // With nothing shared to be read alone, there is nothing for it to hold.
+        spec.shares.pop();
+        install("virtiofsd backend 1.6.1");
+        driver.boot(&spec).await.unwrap().stop().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file server of each share that is only read, and no other, is held to its
+    /// files' modes; as root in its own namespace where it is a user's, or it would
+    /// not be.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_only_read_is_served_without_the_right_to_pass_over_its_modes() {
         assert_eq!(held_to_modes(0, 0), ["--modcaps=-dac_override"]);
         assert_eq!(held_to_modes(1000, 100), ["--modcaps=-dac_override", "--uid-map=:0:1000:1:", "--gid-map=:0:100:1:"]);
         let Some((dir, driver, mut spec)) = fake_world() else {
@@ -1831,12 +1983,12 @@ exec sleep 3600
         };
         // SAFETY: both only read this process's ids.
         let own = held_to_modes(unsafe { libc::geteuid() }, unsafe { libc::getegid() });
-        for (tag, held) in [("work1", vec![]), (super::super::layer::TAG, own)] {
+        for (tag, read_only, held) in [("work1", false, vec![]), ("work2", true, own.clone()), (super::super::layer::TAG, true, own)] {
             // The last one started is the one whose arguments are kept.
-            spec.shares.push(super::super::driver::Share { tag: tag.into(), path: dir.join("share"), read_only: true });
+            spec.shares.push(super::super::driver::Share { tag: tag.into(), path: dir.join("share"), read_only });
             driver.boot(&spec).await.unwrap().stop().await.unwrap();
             let args = std::fs::read_to_string(spec.instance.join("fsd-args")).unwrap();
-            assert!(args.lines().any(|arg| arg == "--readonly"), "{tag}: {args}");
+            assert_eq!(args.lines().any(|arg| arg == "--readonly"), read_only, "{tag}: {args}");
             let given: Vec<&str> = args.lines().filter(|arg| ["--modcaps", "--uid-map", "--gid-map"].iter().any(|name| arg.starts_with(name))).collect();
             assert_eq!(given, held, "{tag}: {args}");
         }
@@ -1915,9 +2067,8 @@ exec sleep 3600
     #[cfg(unix)]
     #[test]
     fn what_a_guest_knows_of_its_folders_is_kept_from_these_versions_on() {
-        let known = |said: &str| version_in(said).unwrap();
         for (vmm, server, keeps) in [("v52.0", "1.14.0", true), ("v55.0", "1.15.0", true), ("v51.1", "1.15.0", false), ("v55.0", "1.13.3", false), ("v55.0", "1.10.0", false)] {
-            let (vmm, server) = (known(&format!("cloud-hypervisor {vmm}\n")), known(&format!("virtiofsd {server}\n")));
+            let (vmm, server) = (version_in(&format!("cloud-hypervisor {vmm}\n")).unwrap(), fsd_version_in(&format!("virtiofsd {server}\n")).unwrap());
             assert_eq!(keeps_folders(Some(vmm), Some(server)), keeps, "{vmm:?} with {server:?}");
             assert!(!keeps_folders(None, Some(server)) && !keeps_folders(Some(vmm), None));
         }

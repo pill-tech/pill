@@ -28,6 +28,9 @@ impl Probe {
 pub struct Share {
     pub tag: String,
     pub path: PathBuf,
+    /// Held to reading by whoever serves it. Only of files pill lays out itself, open to
+    /// everyone to read and to nobody to write: on Linux they are served with no right
+    /// to pass over their modes (`linux`), and the guest sees them as root's.
     pub read_only: bool,
 }
 

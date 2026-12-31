@@ -2140,7 +2140,7 @@ fn race_point(_point: &'static str) {
 pub(crate) use pill_platform::sealed_root::at;
 
 /// How deep a folder the node takes away may be.
-const REMOVE_MAX_DEPTH: usize = 2 * COPY_MAX_DEPTH;
+pub(crate) const REMOVE_MAX_DEPTH: usize = 2 * COPY_MAX_DEPTH;
 
 /// A name for a file being written in a folder, then moved onto its own:
 /// no other write uses it, now or at the same moment.
@@ -5187,6 +5187,59 @@ fn clone_file(source: &std::fs::File, dir: &Dir, name: &OsStr) -> bool {
     at::clone_file(source, dir, name)
 }
 
+/// Opens the folder held open as `dir`, and all in it at most `depth` folders down, to
+/// everyone to read, and leaves no file in it that its owner may write: what an Isolated
+/// VM is given to read alone, whose file server has no right to pass over a mode and
+/// tells the guest that all of it is root's (`vm::linux`). A link is left as it is, and
+/// what is gone meanwhile is fine. All that can be set is; the first that cannot is the
+/// error.
+#[cfg(unix)]
+pub(crate) fn hold_to_reading(dir: &Dir, depth: usize) -> std::io::Result<()> {
+    let mut first = open_to_all(dir);
+    for name in at::names(dir)? {
+        let held = at::stat(dir, &name).and_then(|now| match now.kind {
+            at::Kind::Dir if depth == 0 => Err(std::io::Error::other("folders in it go too deep")),
+            at::Kind::Dir => hold_to_reading(&at::open_dir(dir, &name)?, depth - 1),
+            at::Kind::File if now.mode != read_alone(now.mode) => {
+                let file = at::open_file(dir, &name, at::OpenFile::read().nonblocking())?;
+                let now = at::fstat(&file)?;
+                if now.kind == at::Kind::File { at::chmod(&file, read_alone(now.mode)) } else { Ok(()) }
+            }
+            _ => Ok(()),
+        });
+        match held {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            held => first = first.and(held),
+        }
+    }
+    first
+}
+
+/// The permissions of a file of `mode` that is only read, and run if it is run now.
+#[cfg(unix)]
+fn read_alone(mode: u32) -> u32 {
+    if mode & 0o111 == 0 { 0o444 } else { 0o555 }
+}
+
+/// Lets everyone into the folder held open as `dir`, whatever this process's mask made
+/// of it.
+#[cfg(unix)]
+fn open_to_all(dir: &Dir) -> std::io::Result<()> {
+    let mode = at::fstat(dir)?.mode;
+    if mode & 0o555 == 0o555 { Ok(()) } else { at::chmod(dir, mode | 0o555) }
+}
+
+/// [`open_to_all`], of each folder on the way from `dir` (not itself) to `relative` in it.
+#[cfg(unix)]
+fn open_way_to_all(dir: &Dir, relative: &Path) -> std::io::Result<()> {
+    let mut here = dir.try_clone()?;
+    for part in relative.components() {
+        here = at::open_dir(&here, part.as_os_str())?;
+        open_to_all(&here)?;
+    }
+    Ok(())
+}
+
 /// Lay out `skill` as `slug` in `dir`, from its bundle in the node's cache
 /// (`cached`), into a folder of its own beside its place ([`HUB_STAGE`]),
 /// the node's mark last, then moved into place whole; gives the folder's
@@ -5196,8 +5249,8 @@ fn clone_file(source: &std::fs::File, dir: &Dir, name: &OsStr) -> bool {
 /// cached bundle that is not what it names is let go, fetched again for the
 /// next turn). Never a hard link to the cache: what runs in the folder
 /// could write through one into every thread's copy. Runnable (`0755`) or
-/// not (`0644`) as the bundle says, or with `read_only` `0555`/`0444`.
-/// Nothing is left on an error.
+/// not (`0644`) as the bundle says, or with `read_only` `0555`/`0444`, the
+/// node's mark too ([`hold_to_reading`]). Nothing is left on an error.
 fn lay_out_hub_skill(dir: &Dir, slug: &str, skill: &pill_proto::ResolvedSkill, cached: &Path, read_only: bool) -> Result<CopyId, String> {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -5246,6 +5299,10 @@ fn lay_out_hub_skill(dir: &Dir, slug: &str, skill: &pill_proto::ResolvedSkill, c
             sealed_root::set_mode(&out, mode).map_err(|err| format!("`{}`: {err}", file.path))?;
         }
         write_at(&held, OsStr::new(HUB_SKILL_MARK), hub_mark_of(skill).as_bytes(), 0o644).map_err(|err| format!("its mark: {err}"))?;
+        #[cfg(unix)]
+        if read_only {
+            hold_to_reading(&held, REMOVE_MAX_DEPTH).map_err(|err| format!("it could not be made read only: {err}"))?;
+        }
         at::rename(dir, &stage, OsStr::new(slug)).map_err(|err| format!("it could not be moved into place: {err}"))
     })();
     if let Err(why) = written {
@@ -5545,6 +5602,15 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
                 continue;
             }
         };
+        // Shared into a VM that may be running (never an overlay, which is not).
+        #[cfg(unix)]
+        if active
+            && layout.read_only
+            && dir.starts_with(HUB_SKILLS_OWN)
+            && let Err(err) = open_way_to_all(&owned.folder, dir)
+        {
+            tracing::warn!(at = %shown.display(), "the thread's own folder of skills could not be opened to its VM's guest: {err}");
+        }
         let names = at::names(&held).unwrap_or_default();
         // What the record names that is not there any more: forgotten.
         mine.retain(|slug, _| names.iter().any(|name| name.as_os_str() == OsStr::new(slug)));
@@ -10044,6 +10110,61 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What an Isolated VM is given of a thread's own skills is open to everyone to read,
+    /// and to nobody to write, whatever the node's mask made of it, and whichever node laid
+    /// it out; and the node still replaces it and takes it away. A link in it is left, and
+    /// what it leads to.
+    #[cfg(unix)]
+    #[test]
+    fn a_threads_own_skills_are_only_ever_read_and_still_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("hub-skills-held");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let own = thread_own(&paths, "thr_h");
+        let active = Path::new(HUB_SKILLS_OWN).join(".agents/skills");
+        let known = [active.clone()];
+        let set = |at: &Path, mode: u32| std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+        // As a mask of 077 makes them.
+        std::fs::create_dir_all(own.join(&active)).unwrap();
+        let way = [own.join(HUB_SKILLS_OWN), own.join(HUB_SKILLS_OWN).join(".agents"), own.join(&active)];
+        for at in way.iter().chain([&own]) {
+            set(at, 0o700);
+        }
+        let layout = |skills| HubLayout { skills, active: &active, known: &known, read_only: true, exclude: false, made: None };
+        let notes = own.join(&active).join("notes");
+        let (v1, v2) = (hub_skill(&dir, "notes", "v1"), hub_skill(&dir, "notes", "v2"));
+        put_hub_skills(&layout(std::slice::from_ref(&v1)), &own, &["thr_h"], false, &paths).unwrap();
+        for at in &way {
+            assert_eq!(file_mode(at), 0o755, "{}", at.display());
+        }
+        assert_eq!(file_mode(&own), 0o700, "the thread's folder itself is not opened");
+        // As an earlier node left it, or one with that mask; and a link out of it.
+        let outside = dir.join("outside");
+        std::fs::write(&outside, "the member's").unwrap();
+        set(&outside, 0o600);
+        std::os::unix::fs::symlink(&outside, notes.join("link")).unwrap();
+        for (at, mode) in [(notes.clone(), 0o700), (notes.join("scripts"), 0o700), (notes.join(HUB_SKILL_MARK), 0o644), (notes.join("SKILL.md"), 0o600), (notes.join("scripts/run.sh"), 0o700)] {
+            set(&at, mode);
+        }
+        hold_to_reading(&at::open_path(&own.join(HUB_SKILLS_OWN)).unwrap(), REMOVE_MAX_DEPTH).unwrap();
+        for (at, mode) in [("", 0o755), ("scripts", 0o755), (HUB_SKILL_MARK, 0o444), ("SKILL.md", 0o444), ("scripts/run.sh", 0o555)] {
+            assert_eq!(file_mode(&notes.join(at)), mode, "{at}");
+        }
+        assert_eq!(file_mode(&outside), 0o600);
+        // Too deep to be looked through whole: said, never passed over.
+        assert!(hold_to_reading(&at::open_path(&own.join(HUB_SKILLS_OWN)).unwrap(), 1).is_err());
+        std::fs::remove_file(notes.join("link")).unwrap();
+        // The next version in its place, and then none.
+        let was = std::fs::read(notes.join("SKILL.md")).unwrap();
+        assert!(put_hub_skills(&layout(std::slice::from_ref(&v2)), &own, &["thr_h"], false, &paths).unwrap().changed);
+        assert_ne!(std::fs::read(notes.join("SKILL.md")).unwrap(), was);
+        assert!(put_hub_skills(&layout(&[]), &own, &["thr_h"], false, &paths).unwrap().changed && !notes.exists());
+        // And the thread's folder goes whole with one in it.
+        put_hub_skills(&layout(std::slice::from_ref(&v1)), &own, &["thr_h"], false, &paths).unwrap();
+        std::fs::remove_dir_all(&own).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A thread's own folder of skills, beside a working folder it shares,
     /// is read only, and each of the six harnesses is pointed at it and
     /// nowhere else, even with none laid out (#S2 addendum): Claude Code the
@@ -10101,6 +10222,7 @@ pub(crate) mod tests {
             let laid = put_hub_skills(&read_only, &own, &["thr_o"], false, &paths).unwrap();
             assert_eq!(laid.slugs, ["notes"], "{harness}");
             assert_eq!((file_mode(&own.join(&active).join("notes/SKILL.md")), file_mode(&own.join(&active).join("notes/scripts/run.sh"))), (0o444, 0o555), "{harness}");
+            assert_eq!(file_mode(&own.join(&active).join("notes").join(HUB_SKILL_MARK)), 0o444, "{harness}: the node's mark in it too");
         }
         assert!(hub_skills_env("some-other", &paths, "thr_o", Path::new(".pill-skills/.agents/skills"), &env, &[], crate::grants::RunAuth::Account).unwrap().is_empty(), "nothing for a harness it knows no way to point");
         // What Claude Code is given (`--add-dir`) holds folders of skills

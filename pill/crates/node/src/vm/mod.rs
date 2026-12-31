@@ -1060,7 +1060,11 @@ pub fn skills_share_path(folder: &Path, data: &Path, key: &str) -> Option<PathBu
 /// folder, or is reached through a link anywhere below pill's own data:
 /// never followed out to the machine, not to make it either.
 fn skills_share(folder: &Path, data: &Path, key: &str, tag: String) -> Option<Share> {
-    let path = skills_share_path(folder, data, key)?;
+    share_skills_at(skills_share_path(folder, data, key)?, data, tag)
+}
+
+/// [`skills_share`], of the folder of skills at `path` in pill's own `data`.
+fn share_skills_at(path: PathBuf, data: &Path, tag: String) -> Option<Share> {
     // Where it is, with pill's own data followed to where it leads and
     // nothing below it.
     let data_at = paths::resolved_or_refused(data).ok()?;
@@ -1094,6 +1098,11 @@ fn skills_share(folder: &Path, data: &Path, key: &str, tag: String) -> Option<Sh
     if told(&path) != told(&at_first) {
         tracing::warn!(at = %path.display(), "a thread's own folder of skills leads elsewhere: not shared into its VM");
         return None;
+    }
+    // An earlier node laid some out, its mark in each its owner's to write.
+    #[cfg(unix)]
+    if let Err(err) = at::open_path(&path).and_then(|held| crate::harness_tools::hold_to_reading(&held, crate::harness_tools::REMOVE_MAX_DEPTH)) {
+        tracing::warn!(at = %path.display(), "not all of a thread's own skills could be made read only for its VM: {err}");
     }
     Some(Share { tag, path, read_only: true })
 }
@@ -3532,10 +3541,15 @@ impl VmManager {
             shares.push(Share { tag: "work0".into(), path, read_only: false });
         }
         shares.push(Share { tag: format!("work{}", shares.len()), path: tmp, read_only: false });
-        if shares.len() > 1
-            && let Some(skills) = skills_share(&meta.folder, &self.data, &meta.key, format!("work{}", shares.len()))
-        {
-            shares.push(skills);
+        if shares.len() > 1 {
+            let tag = format!("work{}", shares.len());
+            // The check's VM has the thread's own folder, and them beside it all the same:
+            // it is to have what most threads' VMs have, a share that is only read.
+            let skills = match self.for_check.load(Ordering::SeqCst) && meta.key == check::KEY {
+                true => share_skills_at(check::read_only_folder(&self.data), &self.data, tag),
+                false => skills_share(&meta.folder, &self.data, &meta.key, tag),
+            };
+            shares.extend(skills);
         }
         // Where the guest mounts each: at the machine's own path, or where a
         // Windows path is in the guest (`paths`); the harnesses at their own.
@@ -5227,6 +5241,14 @@ mod share_tests {
         let (shares, read_only) = args(&w.data.join("threads").join("thr_a"));
         assert_eq!(shares, [("work0".to_owned(), false), ("work1".to_owned(), false)]);
         assert!(read_only.is_empty(), "{read_only:?}");
+        // But the check's VM, in its own folder: what it may only read is beside it.
+        std::fs::create_dir_all(check::read_only_folder(&w.data)).unwrap();
+        let vm = vm_of(&w, &w.data.join("threads").join(check::KEY), None);
+        vm.meta.write().unwrap().key = check::KEY.into();
+        let read_only = || manager.spec(&vm).unwrap().shares.into_iter().filter(|share| share.read_only).map(|share| (share.tag, share.path)).collect::<Vec<_>>();
+        assert!(read_only().is_empty(), "a thread of that name is as any other");
+        manager.set_for_check();
+        assert_eq!(read_only(), [("work2".to_owned(), check::read_only_folder(&paths::resolved(&w.data)))]);
         // More than one, in order.
         let share = |tag: &str, read_only| Share { tag: tag.into(), path: w.project.clone(), read_only };
         assert_eq!(read_only_arg(&[share("work0", false), share("work1", true), share(layer::TAG, true)]), " pill.shares.ro=work1,harness");

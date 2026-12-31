@@ -423,7 +423,7 @@ fn whole(folder: &Path, pin: &GuestPin) -> Result<(), String> {
     for at in &entered {
         guest_mode::set_folder(at).map_err(|err| format!("{} could not be opened to the guest: {err}", at.display()))?;
     }
-    let mut writable = 0;
+    let (mut writable, mut why) = (0, None);
     for (name, path, _) in files {
         if guest_mode::is_set(&path) {
             continue;
@@ -435,10 +435,13 @@ fn whole(folder: &Path, pin: &GuestPin) -> Result<(), String> {
                 Ok(()) => format!("{name} is no program to the guest: this disk does not keep that"),
             });
         }
-        writable += usize::from(!guest_mode::is_set(&path));
+        if !guest_mode::is_set(&path) {
+            writable += 1;
+            why = set.err().or(why);
+        }
     }
     if writable > 0 {
-        tracing::warn!(folder = %folder.display(), writable, "files of a harness for isolated threads stay writable on this disk: only the VM's file server holds them to reading");
+        tracing::warn!(folder = %folder.display(), writable, error = ?why, "files of a harness for isolated threads stay writable on this disk: only the VM's file server holds them to reading");
     }
     if folder.join("bin").join(&pin.program).is_file() { Ok(()) } else { Err(format!("it holds no bin/{}", pin.program)) }
 }

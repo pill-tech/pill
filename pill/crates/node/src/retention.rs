@@ -5707,39 +5707,6 @@ fn offline_config(store: &Store) -> (Config, &'static str) {
     }
 }
 
-/// Warnings and errors said as `pill-node gc` runs, on standard error: what
-/// a step could not do is said where it happened, not only counted.
-struct StderrWarnings;
-
-impl tracing::Subscriber for StderrWarnings {
-    fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
-        *meta.level() <= tracing::Level::WARN
-    }
-    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Said(String, String);
-        impl tracing::field::Visit for Said {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                use std::fmt::Write;
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
-                } else {
-                    let _ = write!(self.1, " {}={value:?}", field.name());
-                }
-            }
-        }
-        let mut said = Said(String::new(), String::new());
-        event.record(&mut said);
-        eprintln!("pill-node gc: {}:{}{}", event.metadata().level(), if said.0.is_empty() { String::new() } else { format!(" {}", said.0) }, said.1);
-    }
-    fn enter(&self, _span: &tracing::span::Id) {}
-    fn exit(&self, _span: &tracing::span::Id) {}
-}
-
 /// `pill-node gc [--dry-run] [--json] [--dir <folder>]` ([`GC_USAGE`]).
 pub fn gc_cli(args: impl IntoIterator<Item = String>) -> anyhow::Result<()> {
     let (mut dry_run, mut json, mut dir) = (false, false, None::<PathBuf>);
@@ -5764,7 +5731,7 @@ pub fn gc_cli(args: impl IntoIterator<Item = String>) -> anyhow::Result<()> {
         },
     };
     // Warnings on standard error, the report alone on standard output.
-    let _ = tracing::subscriber::set_global_default(StderrWarnings);
+    crate::stderr_log::warnings("gc");
     let report = gc_at(&data, dry_run)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
