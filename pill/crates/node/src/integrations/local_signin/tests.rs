@@ -746,9 +746,7 @@ fn runner(dir: &Path) -> Runner {
 }
 
 fn program(dir: &Path, name: &str, script: &str) {
-    let file = dir.join("bin").join(name);
-    std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_files::write_executable(&dir.join("bin").join(name), format!("#!/bin/sh\n{script}\n"));
 }
 
 fn railway_run() -> IntegrationRunSpec {
