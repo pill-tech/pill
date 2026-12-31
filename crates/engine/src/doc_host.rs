@@ -11853,9 +11853,23 @@ mod sent_message_tests {
         async fn until(&self, what: &str, is: impl Fn() -> bool) {
             let by = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
             while !is() {
-                assert!(tokio::time::Instant::now() < by, "not in time: {what}");
+                assert!(tokio::time::Instant::now() < by, "not in time: {what}: {}", self.state());
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
+        }
+
+        /// Where everything sent is, for a test that waited in vain.
+        fn state(&self) -> String {
+            let rows: Vec<_> = self.handle.doc.read_queue().unwrap().into_iter().map(|row| (row.id, row.text)).collect();
+            let commands = self.handle.doc.read_commands().unwrap();
+            let commands: Vec<_> = commands.into_iter().map(|c| (c.id, c.status, c.resolution)).collect();
+            format!(
+                "told {:?}, queued {rows:?} (paused: {}), commands {commands:?}, shown {:?}, session {:?}",
+                lock(&self.told),
+                self.handle.queue_paused.load(Ordering::Acquire),
+                self.users(),
+                self.core.sessions.session_status(&self.handle.chat_id),
+            )
         }
 
         fn marked(&self, command: &str) -> bool {
@@ -12141,15 +12155,29 @@ mod sent_message_tests {
                     "a steer" => Rig::steer("c-2", "m-1", "THEIRS"),
                     _ => run(1000, "c-2", "m-1", "THEIRS"),
                 };
-                let seen = Arc::new(Mutex::new(Vec::new()));
+                let renamed = Arc::new(AtomicBool::new(false));
                 if way == "on its way" {
-                    let (handle, seen) = (rig.handle.clone(), seen.clone());
-                    *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
-                        if seam == CancelSeam::Delivering && lock(&seen).is_empty() {
-                            let said = Said::new(false, "THEIRS".into());
-                            lock(&seen).push(clashes_here(&handle, &lock(&handle.under_way), "m-1", &said, None).unwrap());
-                            handle.doc.queue_command(&theirs).unwrap();
+                    // Theirs looks while the agent's is out of the queue, and
+                    // goes once the agent's has: two runs that start at once
+                    // are not what this is about.
+                    let (handle, told, renamed) = (rig.handle.clone(), rig.told.clone(), renamed.clone());
+                    let once = AtomicBool::new(false);
+                    let wait = |is: &dyn Fn() -> bool| {
+                        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                        while !is() && std::time::Instant::now() < by {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
                         }
+                    };
+                    *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| match seam {
+                        CancelSeam::Delivering if !once.swap(true, Ordering::AcqRel) => {
+                            handle.doc.queue_command(&theirs).unwrap();
+                            wait(&|| renamed.load(Ordering::Acquire));
+                        }
+                        CancelSeam::Renamed => {
+                            renamed.store(true, Ordering::Release);
+                            wait(&|| lock(&told).iter().any(|words| words == "AGENTS"));
+                        }
+                        _ => {}
                     }));
                     assert!(rig.host().send_queued_now(CHAT, "m-1").await.unwrap(), "{what}");
                 } else {
@@ -12159,7 +12187,7 @@ mod sent_message_tests {
                     rig.core.sessions.interrupt(CHAT).await.unwrap();
                 }
                 rig.until(&what, || rig.was_told("AGENTS") == 1 && rig.was_told("THEIRS") == 1).await;
-                assert_eq!(*lock(&seen), vec![true; usize::from(way == "on its way")], "{what}");
+                assert_eq!(renamed.load(Ordering::Acquire), way == "on its way", "{what}: looked while the agent's was on its way");
                 assert_eq!(rig.shown("AGENTS"), ["m-1"], "{what}");
                 let theirs = rig.shown("THEIRS");
                 assert!(theirs.len() == 1 && theirs[0] != "m-1", "{what}: {theirs:?}");
@@ -12234,6 +12262,41 @@ mod sent_message_tests {
         assert_eq!(rig.shown("AGENTS"), ["m-1"]);
         assert_eq!(rig.shown("THEIRS").len(), 1);
         rig.close().await;
+    }
+
+    /// Nor where the row still waits as the agent's words are queued: it keeps
+    /// its id, and the agent's, no copy of it, go under another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_send_held_beside_a_row_that_came_under_its_id_is_shown() {
+        for relayed in [false, true] {
+            let rig = Rig::new();
+            let sent = now_ms();
+            let run = |ago, id, message, words| SessionCommandEntry { issued_at: sent - ago, ..Rig::run(id, message, words) };
+            rig.send(&run(3000, "c-0", "m-0", "hold: busy"));
+            assert_eq!(rig.resolved("c-0").await.0, SessionCommandStatus::Applied);
+            rig.until("busy", || rig.was_told("busy") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
+            let (handle, once) = (rig.handle.clone(), AtomicBool::new(false));
+            *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                if seam == CancelSeam::Allowed && !once.swap(true, Ordering::AcqRel) {
+                    handle.doc.push_queued(&Rig::row("m-1", "THEIRS", &[])).unwrap();
+                }
+            }));
+            let agents = Rig::agents(run(2000, "c-1", "m-1", "AGENTS"));
+            if relayed {
+                assert_eq!(rig.host().ingest_relayed_command(CHAT, agents).await.unwrap(), "executed");
+            } else {
+                rig.send(&agents);
+                assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+            }
+            let waiting: Vec<String> = rig.handle.doc.read_queue().unwrap().into_iter().map(|row| row.text).collect();
+            assert_eq!(waiting, ["THEIRS", "AGENTS"], "relayed: {relayed}");
+            rig.core.sessions.interrupt(CHAT).await.unwrap();
+            rig.until("both run", || rig.was_told("AGENTS") == 1 && rig.was_told("THEIRS") == 1).await;
+            assert_eq!(rig.shown("THEIRS"), ["m-1"], "relayed: {relayed}");
+            let agents = rig.shown("AGENTS");
+            assert!(agents.len() == 1 && agents[0] != "m-1", "relayed: {relayed}: {agents:?}");
+            rig.close().await;
+        }
     }
 
     /// The look whether an id is free and the taking of it are one: a row that
