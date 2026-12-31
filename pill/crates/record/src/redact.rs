@@ -41,8 +41,11 @@ mod logins;
 /// Version 2: logins as people write them down ([`logins`]).
 /// Version 3: a label closed by nested emphasis, an HTML tag or a bracket
 /// (`**_Password:_** …`, `<b>Password:</b> …`, `[Password]: …`), a password
-/// below its user name with the next label after it, and what version 2 left
-/// after a label it took the closing marks of for its value.
+/// below its user name with the next label after it, what version 2 left
+/// after a label it took the closing marks of for its value, a password that
+/// starts as a placeholder and closes none (`${A:+x7…`, `$(x…`, `<x…`), the
+/// one a placeholder gives where its name is not set (`${NAME:-…}`), and what
+/// follows a value longer than what is looked at of one.
 pub(crate) const RULES_VERSION: u32 = 3;
 
 /// A stable stamp of the words secrets are told by, as the tables of this
@@ -843,7 +846,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (3, "d42e89f5c7687881eb2905b916e54154821c85d3085f9f8be720b12892c0cbd4");
+        const MADE_AT: (u32, &str) = (3, "c2802a69163d4ea6f1df24774c7b75b362f3ebcce09a9cb31c347e41841f6dad");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1186,6 +1189,24 @@ mod tests {
             ("(Password):\nKestrel77!", "Kestrel77!"),
             ("(Password): Kestrel77! => works", "Kestrel77!"),
             ("(Password): Kestrel77! {note}", "Kestrel77!"),
+            // Started as a placeholder, and closed as none.
+            ("Proxmox: https://192.0.2.10:8006 - user: root@pam - pass: ${A:+aA000A0AAA0 - set up a VM", "${A:+aA000A0AAA0"),
+            ("user: root, pass: ${A:-aA000A0AAA0 ok", "${A:-aA000A0AAA0"),
+            ("user: root, pass: ${KESTREL ok", "${KESTREL"),
+            ("password is ${A:+aA000A0AAA0 ok", "${A:+aA000A0AAA0"),
+            ("login: root / ${A:+aA000A0AAA0", "${A:+aA000A0AAA0"),
+            ("curl -u ops:${A:+aA000A0AAA0 https://192.0.2.10/api", "${A:+aA000A0AAA0"),
+            ("| User | Password |\n|---|---|\n| root | ${A:+aA000A0AAA0 |", "${A:+aA000A0AAA0"),
+            ("user: root, pass: $(kestrel ok", "$(kestrel"),
+            ("user: root, pass: $(kestrel - see (notes) ok", "$(kestrel"),
+            ("user: root, pass: $(kestrel\nrack 4)", "$(kestrel"),
+            ("user: root, pass: <kestrel ok", "<kestrel"),
+            // What a placeholder gives where its name is not set.
+            ("user: root, pass: ${DB_PASSWORD:-Kestrel77} ok", "${DB_PASSWORD:-Kestrel77}"),
+            ("user: root, pass: ${DB_PASSWORD:+Kestrel77} ok", "${DB_PASSWORD:+Kestrel77}"),
+            ("user: root, pass: ${A:-${B:-Kestrel77}} ok", "${A:-${B:-Kestrel77}}"),
+            ("user: root, pass: ${A-Kestrel77} ok", "${A-Kestrel77}"),
+            ("export PASS=${PASS:-Kestrel77}", "${PASS:-Kestrel77}"),
             // Commands.
             ("Password:\u{a0}kestrel", "\u{a0}kestrel"),
             ("password for a\u{a0}host is Kestrel77", "Kestrel77"),
@@ -1242,6 +1263,13 @@ mod tests {
             "password: ${DB_PASSWORD}",
             "user: root, pass: ${DB_PASSWORD}",
             "user: root, pass: <password>",
+            "user: root, pass: <your password> and more",
+            "user: root, pass: ${db-password}",
+            "user: root, pass: ${DB_PASSWORD:-}",
+            "user: root, pass: ${DB_ROOT:-${ROOT_PASSWORD}}",
+            "user: root, pass: ${DB_ROOT:-$ROOT_PASSWORD}",
+            "user: root, pass: $(cat /run/secrets/db) and more",
+            "curl -u ops:$(cat /run/secrets/db) https://192.0.2.10/api",
             "bypass: route2x and compass: north2x",
             "| Test | Pass |\n|---|---|\n| login2fa | 12/14 |",
             "| Setting | Password |\n|---|---|\n| needed | required |",
@@ -1433,6 +1461,26 @@ mod tests {
             "<b>Password:[redacted] <b>User:</b> root",
         ] {
             assert_eq!(secrets(whole), whole, "{whole}");
+        }
+    }
+
+    /// A value longer than what is looked at of one goes whole, wherever in
+    /// it the look ends: on an address's mark, in a label, or before one.
+    #[test]
+    fn a_long_value_goes_whole_wherever_the_look_at_it_ends() {
+        for long in 440..=600 {
+            let value = &"x7".repeat(300)[..long];
+            for (text, kept) in [
+                (format!("Password: {value},https://user:Heron88x9Zq@example.com/Path9 end"), "Password: [redacted] end"),
+                (format!("Password: {value},user:Heron88x9Zq@example.com/Path9 end"), "Password: [redacted] end"),
+                // The label it runs into is read after it, as after any.
+                (format!("Password: {value},password: Heron88x9Zq end"), "[redacted] end"),
+            ] {
+                let out = secrets(&text).into_owned();
+                assert!(out.starts_with("Password: [redacted]") && out.ends_with(kept), "{long}: {out}");
+                assert!(!["x7", "Heron", "example", "Path9"].iter().any(|left| out.contains(left)), "{long}: {out}");
+                assert_eq!(secrets(&out), out, "{long}: once redacted, left as it is");
+            }
         }
     }
 
@@ -1864,15 +1912,19 @@ mod tests {
         /// Any password of printable ASCII goes whole in the title of a
         /// session opened with a pasted login, and in the ways like it: at
         /// most the marks around it stay. One that starts with a quote and
-        /// holds it again may read as a quoted value, and is left out.
+        /// holds it again may read as a quoted value, and is left out; so is
+        /// one that is a whole placeholder (`${Kestrel77}`). One that only
+        /// starts as a placeholder is no rarer here than one in five.
         #[test]
-        fn any_generated_password_goes_whole(password in "[!-~]{16}", way in 0usize..22) {
+        fn any_generated_password_goes_whole(password in prop_oneof![4 => "[!-~]{16}", 1 => r"(\$\{|\$\{A:\+|\$\{A:-|\$\{A-|\$\(|\{\{|<)([!-~]{12}|[a-z]{12})"], way in 0usize..22) {
             // With no label it must itself read as one: a letter and a digit,
             // and no mail address, link or label (`pw`).
             let password = if matches!(way, 12 | 13 | 21) { format!("K3{}", password[2..].replace(['@', ':', 'w', 'W'], "x")) } else { password };
             let bare = password.trim_start_matches(['*', '_']);
             let quoted = ["\"", "'", "`", "\\\"", "\\'"].iter().any(|quote| bare.strip_prefix(quote).is_some_and(|rest| rest.contains(quote)));
-            prop_assume!(!quoted);
+            let whole = [("${", "}"), ("{{", "}}")].iter().filter_map(|(open, close)| bare.strip_prefix(open)?.split_once(close));
+            let placeholder = whole.into_iter().any(|(name, after)| name.chars().all(|c| name_char(c) || c == '.') && !after.contains(char::is_alphanumeric));
+            prop_assume!(!quoted && !placeholder);
             let (before, after) = [
                 ("Proxmox: https://192.0.2.10:8006 - user: root@pam - pass: ", " - set up a VM"),
                 ("Proxmox https://192.0.2.10:8006 user: root@pam pass: ", " heron rack"),
