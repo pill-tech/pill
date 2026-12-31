@@ -60,7 +60,7 @@ test("Connection's name stays on one line, whatever its status, on pill-router's
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   const router = await mediaRouter();
   t.after(() => router.close());
-  const app = await openApp({ width: 1440, height: 900, hover: true });
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   t.after(() => app.close());
   const send = async (name, args) => {
     const a = await app.run(`__pill.the().send(${J(name)}, ${J(args)}).answer`);
