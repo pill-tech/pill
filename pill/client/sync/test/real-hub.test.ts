@@ -248,6 +248,87 @@ test("pieces through the real hub: a thread opened in the middle of a node's tur
   }
 });
 
+test("the stand-in node tells only the turn it is asked for: one stopped before it is told is never told, nor told into the turn after it; what joins an open turn leaves it open", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pill-real-turns-"));
+  const hub = await RealHub.start(dir);
+  let node: StandInNode | null = null;
+  try {
+    hub.cmd("harness.add", { name: "a-harness", version: "1" });
+    hub.cmd("thread.create", { title: "Stopped before it is told", harness: "a-harness" });
+    const thread = hub.rows("thread")[0]!.id as string;
+    const n = (node = await StandInNode.start(hub));
+    const row = () => hub.rows("thread").find((t) => t.id === thread)!;
+    const sent = async () => (await n.ask("last", { thread })).sent as number;
+    const words = (text: string) => [{ kind: "text", text }];
+    /** Whether the hub runs the turn the node took: the node knows it by its order's id, `turn:<thread>:<turn>:<n>`. */
+    const runs = (turn: string) => row().state === "running" && !!row().turn && turn.split(":").includes(row().turn as string);
+    let after: string | undefined;
+    /** A message sent, and the turn the hub starts for it taken by the node. */
+    const take = async (text: string): Promise<string> => {
+      hub.cmd("thread.send", { thread, text });
+      const { turn } = await n.ask("turn", { thread, ...(after ? { after } : {}) });
+      return (after = turn as string);
+    };
+    /** The turn stopped untold: the node's own end of it, its only piece, is kept by the hub, and the turn is over there. */
+    const stop = async () => {
+      const before = await sent();
+      hub.cmd("thread.interrupt", { thread });
+      // Asked again at once: a second stop, whether it reaches the node or not, changes nothing.
+      hub.cmd("thread.interrupt", { thread });
+      await until(async () => (await sent()) > before, 10_000, "the node ending the stopped turn");
+      assert.equal((await n.ask("streamed", { thread })).last, before + 1, "one end, and nothing else");
+      await until(() => !row().turn && row().state !== "running", 10_000, "the hub ending the stopped turn");
+    };
+    /** Every way to tell a turn, asked for one that is over: refused, and nothing sent. */
+    const untold = async (turn: string) => {
+      const before = await sent();
+      assert.deepEqual(await n.ask("play", { thread, turn, steps: [{ entry: words("late")[0] }] }), { started: false });
+      assert.deepEqual(await n.ask("say", { thread, turn, entries: words("late"), wait: true }), { started: false, joined: false });
+      assert.deepEqual(await n.ask("say", { thread, turn, entries: words("late"), join: true, wait: true }), { started: false, joined: false });
+      assert.deepEqual(await n.ask("stream", { thread, turn, count: 3, every_ms: 1 }), { started: false });
+      assert.equal(await sent(), before, "no piece of it was sent");
+    };
+
+    // Stopped, stopped again, then told late.
+    const first = await take("The first");
+    await stop();
+    hub.cmd("thread.interrupt", { thread });
+    await untold(first);
+    assert.ok(!row().turn && row().state !== "running", "the thread stays stopped");
+
+    // Stopped, and the next turn taken with nothing told in between: what is late for the one is not told into the other.
+    const second = await take("The second");
+    await stop();
+    const third = await take("The third");
+    assert.notEqual(third, second);
+    await untold(second);
+    assert.ok(runs(third), `the turn after it still runs: ${third}, ${JSON.stringify(row())}`);
+
+    // Joined to the open turn: its words are sent, with no start or end, and the turn runs on.
+    const before = await sent();
+    assert.deepEqual(await n.ask("say", { thread, turn: third, entries: words("from outside"), chunk: 100, every_ms: 1, join: true, wait: true }), { started: true, joined: true });
+    assert.equal(await sent(), before + 1, "its one piece, and no mark");
+    // Not all sent in time: refused, and no more of it is sent.
+    await assert.rejects(n.ask("say", { thread, entries: words("x".repeat(200)), chunk: 1, every_ms: 50, join: true, wait: true, within_ms: 120 }), /not in time/);
+    const cut = await sent();
+    assert.ok(cut < before + 1 + 200, "cut before its end");
+    await sleep(300);
+    assert.equal(await sent(), cut, "nothing more of it once it is cut");
+    await until(async () => (await n.ask("last", { thread })).acked === cut, 10_000, "the hub keeping every piece sent, none missing");
+    assert.ok(runs(third), `what joined did not end the turn: ${third}, ${JSON.stringify(row())}`);
+
+    // The open turn is still told, whole, and ends as itself.
+    assert.deepEqual(await n.ask("stream", { thread, turn: third, count: 5, every_ms: 1, block: 7 }), { started: true });
+    assert.equal((await n.ask("streamed", { thread })).last, cut + 7, "a start, 5 pieces and an end");
+    await until(() => !row().turn && row().state !== "running", 10_000, "the hub ending the told turn");
+    await untold(third);
+  } finally {
+    await node?.stop();
+    await hub.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("a thread only kept is read ahead whole through the real hub, and is never left there as watched: its screen's pictures stop, come as it is shown, and stop again", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pill-real-rest-"));
   const hub = await RealHub.start(dir);

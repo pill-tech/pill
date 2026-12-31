@@ -294,9 +294,9 @@ test("a picture sent with words is one clean bubble with a chip in place, and ev
     // A thread of work answers each message with a whole turn, so the thread draws only the newest turns by now (its
     // list draws those near what is on screen). Each message's Edit is read as it comes in, the newest: the member's
     // first message after every piece the device holds of the thread now (`data-k` is its place in the transcript).
-    // Where the transcript stands is the hub's, read from the thread's window (its last piece), never from what is
-    // drawn: with every message of the member's drawn out by the list, the newest drawn would say 0, and an earlier
-    // picture's bubble drawn again later would pass for the new one.
+    // Where the transcript stands is read from the thread's window (`last`, the last stored piece this device holds:
+    // `Window` in sync's protocol.ts), never only from what is drawn: with every message of the member's drawn out by
+    // the list, the newest drawn would say 0, and an earlier picture's bubble drawn again later would pass for the new one.
     const seqOf = `((e) => Number(/\\d+/.exec(e.dataset.k ?? '')?.[0] ?? 0))`;
     const lastSeq = `(() => { const w = __pill.the().thread(${J(home.id)}); const drawn = Math.max(0, ...[...document.querySelectorAll('.th [data-k]')].map(${seqOf})); return w && !w.failed && w.last > 0 ? Math.max(w.last, drawn) : false; })()`;
     const newest = (seq) => `[...document.querySelectorAll('.th .me[data-k]')].filter((m) => ${seqOf}(m) > ${seq})`;
