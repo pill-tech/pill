@@ -1657,10 +1657,14 @@ fn a_match_folded_into_a_wake_at_rest_is_said_as_queued() {
         if !by_label {
             w.ok(World::agent(&reviewer), Command::BoardWatch(BoardWatchArgs { scope: Some("dev/".into()), on: vec![WatchOn::Post], ..BoardWatchArgs::default() }));
         }
-        let again = |w: &mut World| {
+        // Each post in words of its own: the same ones again soon after are
+        // a retry of the first, which no watch is told of.
+        let mut posts = 0;
+        let mut again = |w: &mut World| {
+            posts += 1;
             let command = match by_label {
                 true => serde_json::from_value(json!({ "name": "board.label", "args": { "seq": seq, "set": { "wake": handle } } })).unwrap(),
-                false => post_in("dev/hub", "One more"),
+                false => post_in("dev/hub", &format!("One more, {posts}")),
             };
             let done = w.ok(World::agent(&chatty), command);
             events_of(&done.events, EventKind::ThreadMessageQueued).into_iter().filter(|e| e.row.id == reviewer.as_str()).map(|e| e.detail.clone()).collect::<Vec<_>>()

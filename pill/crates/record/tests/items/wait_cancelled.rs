@@ -131,7 +131,7 @@ fn a_row_from_before_it_was_kept_reads_with_none() {
 fn a_channel_message_ahead_of_the_hubs_clock_is_one_from_before_the_cancel() {
     const AHEAD: Millis = 10 * MINUTE;
     let mut w = World::new();
-    w.place("The machine", 1);
+    let machine = w.place("The machine", 1);
     let plugin = PluginInstall {
         id: "dev.pill.sendblue".into(),
         name: "iMessage".into(),
@@ -146,9 +146,9 @@ fn a_channel_message_ahead_of_the_hubs_clock_is_one_from_before_the_cancel() {
     w.hub(Command::HubPluginBuiltIn(plugin)).unwrap();
     let owner = ChannelAddress { kind: "phone".into(), address: "+15550100".into() };
     w.ok(w.member(), Command::ChannelAdd(ChannelAdd { name: "imessage".into(), plugin: Some("dev.pill.sendblue".into()), assistant: true, member_address: Some(owner.clone()), ..ChannelAdd::default() }));
-    let busy = w.thread(None, "Busy");
-    says(&mut w, &busy, "Keep going");
-    assert_eq!(wants(&mut w, &busy), Output::Started, "the premise: the machine is taken");
+    // Off, not taken: his conversation never waits for a machine's room.
+    let off = PlaceUpdate { place: machine, name: None, kind: None, at_once: None, when_full: None, state: Some(PlaceState::Off), keeps_idle: None, updates: None, clear_keeps_idle: false, region: None };
+    w.ok(w.member(), Command::PlaceUpdate(off));
     let sent = w.now + AHEAD;
     w.hub(Command::HubChannelReceived(ChannelReceived::text("imessage", owner.clone(), "What is on today?", sent))).unwrap();
     let thread = w.store.all::<Thread>().unwrap().into_iter().find(|t| t.queued.iter().any(|m| m.via.is_some())).expect("the owner's conversation").id;
