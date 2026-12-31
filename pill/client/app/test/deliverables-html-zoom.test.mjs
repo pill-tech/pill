@@ -44,6 +44,35 @@ describe("the zoom's steps and bounds", () => {
   });
 });
 
+describe("the line under a page", () => {
+  const src = read("deliverables/adapters/CodeAndDocsAdapter.tsx");
+  const css = read("deliverables/adapters/adapters.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  test("the line holds the zoom and nothing else, and is drawn only where a rule for the zoom draws it", () => {
+    const foot = /function PageFoot\([\s\S]*?\n\}\n/.exec(src)[0];
+    assert.match(foot, /<div class="dla-page-foot">\s*<ZoomTool zoom=\{props\.zoom\} class="dla-zoom-foot" \/>\s*<\/div>/);
+    assert.match(src, /<PageFoot zoom=\{props\.zoom\} \/>/);
+  });
+  test("where it is the surface's last line it keeps clear of the home bar; in an ask or a notice, mid-page, it never does", () => {
+    const room = /([^{}]*)\{min-height:calc\(44px \+ 1px \+ var\(--u-safe-b,0px\)\);padding-bottom:var\(--u-safe-b,0px\)\}/.exec(css)[1];
+    for (const p of ["fullpage", "compare", "panel"]) assert.ok(room.includes(`[data-placement=${p}]`), p);
+    assert.ok(room.includes("[data-placement=panel]:not([data-context=ask],[data-context=notice])"), room);
+  });
+  test("nothing of the app's is placed over the page: the line is the frame's sibling, in the flow, and never shrinks", () => {
+    const live = /function LivePage\([\s\S]*?\n\}\n/.exec(src)[0];
+    assert.ok(live.indexOf("<PageFoot") > live.indexOf("<InteractiveHtmlView"), "after the page");
+    assert.doesNotMatch(live, /<ZoomTool/, "its zoom is in the line, nowhere else");
+    assert.match(css, /\.dla-html-live\{position:relative;display:flex;flex-direction:column;/);
+    assert.match(css, /\.dla-page-foot\{display:none;flex:none;/);
+    for (const [, sel, body] of css.matchAll(/([^{}]*(?:dla-page-foot|dla-zoom-foot)[^{}]*)\{([^{}]*)\}/g)) {
+      assert.doesNotMatch(body, /position:(?:absolute|fixed|sticky)|margin(?:-block|-top|-block-start)?:-|transform:|z-index|box-shadow|border:1px/, sel.trim());
+    }
+    // Wherever the zoom is in the line, the line is drawn: one rule for both.
+    const shown = css.match(/[^{}]*dla-zoom-foot[^{}]*\{display:flex\}/g);
+    assert.equal(shown.length, 7);
+    for (const r of shown) assert.match(r, /:is\(\.dla-page-foot,\.dla-zoomer\.dla-zoom-foot\)\{display:flex\}/);
+  });
+});
+
 describe("how a zoomed page is drawn", () => {
   const room = 800;
   test("at 100%, or in a room not measured yet, as it is fitted", () => {

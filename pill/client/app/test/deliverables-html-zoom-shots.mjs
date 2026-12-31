@@ -58,7 +58,7 @@ for (const touch of [false, true]) {
       app.run(`(() => {
         const s = document.querySelector(${J(S)}), v = document.querySelector(${J(VIEW)}), f = v?.querySelector("iframe"), row = s?.querySelector(".dla-page-tools"), strip = row?.closest(".dlv-tool-row, .dlv-bottom, .dlv-bar-slot"), title = s?.querySelector(".dlv-title"), c = ${CAPSULE};
         const mids = [...(row?.children ?? [])].map((e) => e.getBoundingClientRect()).filter((b) => b.width > 0).map((b) => b.top + b.height / 2);
-        return { placement: s?.dataset.placement ?? null, zoom: c?.querySelector(".dla-zoomer-n bdi")?.textContent ?? null, over: !!c?.classList.contains("dla-zoom-over"), sameFrame: !!f && f === window.__frame, loads: f ? (window.__all.get(f) ?? 0) - (window.__was ?? 0) : null,
+        return { placement: s?.dataset.placement ?? null, zoom: c?.querySelector(".dla-zoomer-n bdi")?.textContent ?? null, over: !!c?.classList.contains("dla-zoom-foot"), sameFrame: !!f && f === window.__frame, loads: f ? (window.__all.get(f) ?? 0) - (window.__was ?? 0) : null,
           tools: row ? Math.round(row.getBoundingClientRect().height) : null, toolLines: mids.length && Math.max(...mids) - Math.min(...mids) > 8 ? 2 : 1,
           past: strip ? Math.max(strip.scrollWidth - strip.clientWidth, row.scrollWidth - row.clientWidth) : null, width: s ? Math.round(s.getBoundingClientRect().width) : null, title: title ? { w: title.clientWidth, needs: title.scrollWidth } : null,
           pan: v ? Math.round(v.scrollLeft) : null, middle: v?.scrollWidth ? Math.round(((v.scrollLeft + v.clientWidth / 2) / v.scrollWidth) * 1000) / 10 : null, coarse: matchMedia("(pointer: coarse)").matches, overflowX: document.scrollingElement.scrollWidth > innerWidth + 1 };

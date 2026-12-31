@@ -128,7 +128,8 @@ const MEASURE = `(() => {
 test("edge to edge in the live app: iPad, desktop, phone, PWA insets, Android, pinned, keys, Dark and Light", { skip: !ready && "needs target/release/pill-hub and CHROME", timeout: 1_800_000 }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const { seedShowcase } = await import("../demo/deliverables-showcase.mjs");
-  const { cmd, rows } = await import("./deliverables-seed.mjs");
+  const { createHash } = await import("node:crypto");
+  const { cmd, hubRead, registerKept, rows, uploadKept } = await import("./deliverables-seed.mjs");
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
@@ -144,6 +145,9 @@ test("edge to edge in the live app: iPad, desktop, phone, PWA insets, Android, p
       if (!slug) await sleep(250);
     }
     assert.ok(slug, "the pin was made");
+    const html = (n) => Buffer.from(`<!doctype html><title>Report</title><h1>Report ${n}</h1><p>Doors at ten.</p>`);
+    const pageId = registerKept(app.hub, { project: w.project, thread: w.thread, name: "report.html", mime: "text/html", bytes: html(1) });
+    cmd(app.hub, "deliverable.commit_revision", { deliverable: pageId, content_ref: { kind: "attachment", attachment: uploadKept(app.hub, "report.html", "text/html", html(2)) }, sha256: createHash("sha256").update(html(2)).digest("hex"), byte_size: html(2).length, summary: "Second", expect_head: hubRead(app.hub, "deliverables.get", { deliverable: pageId }).deliverable.head_revision }, w.thread);
 
     const go = (screen, project = w.project) => app.run(`(__pill.go({ project: ${J(project)}, screen: ${J(screen)} }), true)`);
     const frames = () => app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
@@ -199,6 +203,19 @@ test("edge to edge in the live app: iPad, desktop, phone, PWA insets, Android, p
       await app.until(`!!document.querySelector(${J(`${MAIN} ${READY[key]}`)})`, 45_000);
       await sleep(900);
     };
+    /** A web page with two revisions, Expanded or in Compare. */
+    const openPage = async (d, view) => {
+      await leave(`${d.name} before a web page`);
+      await app.until(`!document.querySelector(${J(MAIN)})`, 15_000).catch(() => {});
+      await sleep(650);
+      await go({ kind: "deliverable", id: pageId, ...(view ? { view } : {}) });
+      await app.until(`document.querySelector(${J(MAIN)})?.dataset.placement === ${J(view ?? "fullpage")} && !!document.querySelector(${J(`${MAIN} .dla-html-live iframe.vfr`)})`, 45_000);
+      await sleep(900);
+    };
+    /** Where a web page ends, its surface too, and how tall the line under it is (0: not drawn, the bar has the zoom). */
+    const PAGE_END = `(() => { const s = document.querySelector(${J(MAIN)}), f = s.querySelector(".dla-page-foot").getBoundingClientRect(), p = s.querySelector(".dla-html-live .vpw").getBoundingClientRect(), d = s.getBoundingClientRect(); return { b: Math.round(p.bottom * 10) / 10, h: Math.round(f.height * 10) / 10, dlvB: Math.round(d.bottom * 10) / 10, vh: innerHeight }; })()`;
+    /** The room each side's line keeps under itself (Compare's wide bar has the zoom, so the line itself may not be drawn). */
+    const PAGE_PAD = `[...new Set([...document.querySelectorAll(${J(`${MAIN} .dla-page-foot`)})].map((e) => getComputedStyle(e).paddingBottom))]`;
     const keys = async (key, code, vk, modifiers) => {
       for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: vk, modifiers });
       await sleep(400);
@@ -359,6 +376,16 @@ test("edge to edge in the live app: iPad, desktop, phone, PWA insets, Android, p
           close(m.dlv.b, m.vh, at("the document reaches the foot"));
           await shot(tag("docx"));
 
+          // An iPad: the page runs to the glass, no line under it (its zoom is in the bar). In Compare the line, where a
+          // narrow side draws it, keeps clear of the home bar itself.
+          await openPage(d);
+          const own = await app.run(PAGE_END);
+          console.log(`  ${at("a web page")} ${J(own)}`);
+          assert.equal(own.h, 0, at("a web page has no line under it"));
+          close(own.b, own.vh, at("the page itself is on the foot"));
+          await openPage(d, "compare");
+          assert.deepEqual(await app.run(PAGE_PAD), [`${safeB}px`], at("and in Compare"));
+
           // An Android tablet or foldable: its taskbar's 48dp stays under the pane.
           const was = await app.run(`document.documentElement.dataset.uPlatform ?? null`);
           await app.run(`(document.documentElement.dataset.uPlatform = "android", document.documentElement.style.setProperty('--u-safe-b', '48px'), true)`);
@@ -368,6 +395,16 @@ test("edge to edge in the live app: iPad, desktop, phone, PWA insets, Android, p
           assert.equal(m.pad, "0px 0px 48px 0px", at("the taskbar's room under the pane"));
           close(m.dlv.b, m.vh - 48, at("the file ends over the taskbar"));
           close(m.main.l, safeL, at("and still starts on the window's edge"));
+          // A web page: the room is kept once, by the pane, Expanded and in Compare.
+          await openPage(d);
+          const line = await app.run(PAGE_END);
+          console.log(`  ${at("android tablet, a web page")} ${J(line)}`);
+          close(line.dlvB, line.vh - 48, at("the page's surface ends over the taskbar"));
+          assert.equal(line.h, 0, at("no line under it there either"));
+          close(line.b, line.dlvB, at("the page is the last of it: no empty band"));
+          await shot(tag("android-page"));
+          await openPage(d, "compare");
+          assert.deepEqual(await app.run(PAGE_PAD), ["0px"], at("nor any in Compare"));
           await app.run(`(${was === null ? "delete document.documentElement.dataset.uPlatform" : `document.documentElement.dataset.uPlatform = ${J(was)}`}, document.documentElement.style.setProperty('--u-safe-b', '${safeB}px'), true)`);
         }
 

@@ -1234,7 +1234,7 @@ const surfaceAt = `(() => {
   const t = dlv.querySelector('.dla-page-tools');
   const b = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { l: Math.round(r.left * 10) / 10, r: Math.round(r.right * 10) / 10, t: Math.round(r.top * 10) / 10, b: Math.round(r.bottom * 10) / 10, m: Math.round((r.top + r.bottom) / 2), w: Math.round(r.width), h: Math.round(r.height) }; };
   const named = (x) => x.textContent.trim() || x.getAttribute('aria-label');
-  // What is drawn: the page's zoom leaves the line where it has no room (a phone), for a place over the page's foot.
+  // What is drawn: the page's zoom leaves the line where it has no room (a phone), for the line under the page.
   const tools = [...t.querySelectorAll('button')].filter((e) => e.getClientRects().length);
   const bar = dlv.querySelector(':scope > .dlv-bar');
   const barActs = [...bar.querySelectorAll('.dlv-bar-slot[data-slot=right] > :is(button, [role=button])')].filter((e) => e.getBoundingClientRect().width > 0);
@@ -1242,7 +1242,7 @@ const surfaceAt = `(() => {
   const tracks = [...t.querySelectorAll('.vsg')];
   return {
     where: t.closest('.dlv-bar') ? 'bar' : t.closest('.dlv-tool-row') ? 'row' : t.closest('.dlv-bottom') ? 'bottom' : 'own',
-    surface: b(dlv), zoomOver: !!dlv.querySelector('.dla-zoom-over')?.getClientRects().length, labels: tools.map(named), boxes: tools.map(b), tracks: tracks.map(b),
+    surface: b(dlv), zoomUnder: !!dlv.querySelector('.dla-zoom-foot')?.getClientRects().length, zoomFoot: b(dlv.querySelector('.dla-zoom-foot')), labels: tools.map(named), boxes: tools.map(b), tracks: tracks.map(b),
     rows: [...new Set(tools.map((x) => { const r = x.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 6); }))].length,
     words: [...t.querySelectorAll('.vsg.vsg-w .vtw')].every((w) => w.getBoundingClientRect().width > 4),
     checked: tools.filter((x) => x.getAttribute('aria-checked') === 'true').map(named),
@@ -1300,7 +1300,7 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
           gutter: Math.round(v.querySelector(':scope > .vpw').getBoundingClientRect().width) - v.querySelector(':scope > .vpw').clientWidth,
           edges: [Math.round(f.getBoundingClientRect().left - d.getBoundingClientRect().left), Math.round(d.getBoundingClientRect().right - f.getBoundingClientRect().right)],
           stageScrolls: v.querySelector(':scope > .vpw').scrollHeight > v.querySelector(':scope > .vpw').clientHeight + 1,
-          liveH: Math.round(d.querySelector('.dla-html-live').getBoundingClientRect().height),
+          liveH: Math.round(d.querySelector('.dla-html-live').getBoundingClientRect().height), footH: Math.round(d.querySelector('.dla-page-foot').getBoundingClientRect().height),
           card: { margin: vs.marginTop, border: vs.borderTopWidth, radius: vs.borderTopLeftRadius, stage: ps.borderTopWidth, corner: ps.borderTopLeftRadius },
           flush: Math.round(v.querySelector(':scope > .vpw').getBoundingClientRect().left - d.getBoundingClientRect().left) + Math.round(d.getBoundingClientRect().right - v.querySelector(':scope > .vpw').getBoundingClientRect().right),
           over: document.documentElement.scrollWidth > innerWidth + 1,
@@ -1317,7 +1317,7 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
       // Its tools stand where the surface keeps every file's: the bar from 880px, the row under a narrower bar, a
       // phone's bottom bar; one line in each, every tool there.
       assert.deepEqual(at.labels, ["Preview", "Source", "Desktop", "Mobile", "Light", "Dark", ...(w > 600 ? ZOOMS : []), "Full screen"], `${name}: every tool, in one place`);
-      assert.equal(at.zoomOver, w <= 600, `${name}: its zoom drawn once: on the line, or over the page where that is full`);
+      assert.equal(at.zoomUnder, w <= 600, `${name}: its zoom drawn once: on the line, or under the page where that is full`);
       assert.equal(at.where, w >= 1024 ? "bar" : w > 600 ? "row" : "bottom", `${name}: in the surface's own place for tools: ${at.where}`);
       assert.equal(at.rows, 1, `${name}: one line, never two: ${J(at.boxes)}`);
       assert.equal(at.over, false, `${name}: nothing past its line`);
@@ -1340,7 +1340,16 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
       assert.deepEqual(seen.edges, [0, 0], `${name}: the page itself edge to edge, no strip beside it: ${J(seen)}`);
       assert.ok(seen.gutter === 0 && !seen.stageScrolls, `${name}: the stage keeps no gutter and never scrolls: ${J(seen)}`);
       assert.equal(seen.scale < 1, !seen.narrow && seen.stage < 1024, `${name}: a desktop's page drawn smaller only in a room narrower than a desktop: ${J(seen)}`);
-      assert.ok(seen.stageH >= seen.liveH - 2, `${name}: the room is the surface's whole height: ${J(seen)}`);
+      assert.ok(seen.stageH >= seen.liveH - seen.footH - 2, `${name}: the room is the surface's whole height, less the line under it: ${J(seen)}`);
+      // 1px of rule and the 50px that a phone's zoom and the tools under it share.
+      assert.equal(seen.footH, w > 600 ? 0 : 51, `${name}: nothing under the page but a phone's zoom: ${J(seen)}`);
+      if (w === 390) {
+        // The phone's two lines, each on its own edge: the zoom's pill and the tracks keep the 16px gutter, and Full screen
+        // ends 8px from the edge, under More, whose clear edge is counted.
+        const ends = { zoom: at.zoomFoot.r, tracks: at.tracks[0].l, full: at.full.r, more: at.lastAct.r };
+        const want = { zoom: 374, tracks: 16, full: 382, more: 382 };
+        for (const k of Object.keys(want)) assert.ok(Math.abs(ends[k] - want[k]) <= 0.5, `${name}: ${k} at ${want[k]}px: ${J(ends)}`);
+      }
       assert.equal(seen.note, false, "read only here: no Note");
       assert.equal(seen.inlineTitle, false, "named once, by the surface's own bar");
       for (const leak of LEAKS) assert.ok(!seen.text.includes(leak), `${name}: none of its source in Preview: ${leak}`);
