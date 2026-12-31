@@ -181,15 +181,20 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
   // Said there, and drawn by a later screen alone: the page's own tokens for what a late sheet draws; an area's heading;
   // and names the first screen only looks for (what its motion leaves alone, a word of the assistant's).
   const FINE = /^html(\[[^\]]+\])?$|^#upd-h|^\.vf-in|^textarea\.vf-in|^\.um-int-tabs|^\.ntc$|:is\(\.vt-lk, \.vf-card\[data-mode\]/;
-  const met = [];
-  for (const sheet of late)
-    postcss.parse(readFileSync(join(SRC, sheet), "utf8")).walkRules((r) => {
+  const met = [], limited = [];
+  for (const sheet of late) {
+    const css = postcss.parse(readFileSync(join(SRC, sheet), "utf8"));
+    // Where a scope ends is not read here: what its rules are said of would be misread, so none may have an end.
+    css.walkAtRules("scope", (at) => void (/(?:^|\))\s*to\s*\(/i.test(at.params) && limited.push(`${sheet}: @scope ${at.params}`)));
+    css.walkRules((r) => {
       if (r.parent.type === "atrule" && /keyframes/.test(r.parent.name)) return;
       // One said of its `@scope`'s own element asks for what the scope does.
       const scope = r.parent.type === "atrule" && r.parent.name === "media" ? r.parent.parent : r.parent;
       const sel = (scope.name === "scope" ? r.selector.replaceAll(":scope", `:is${scope.params}`) : r.selector).replace(/\s+/g, " ");
       if (!FINE.test(sel) && parts(sel).some(could)) met.push(`${sheet}: ${sel}`);
     });
+  }
+  assert.deepEqual(limited, [], "a late sheet's `@scope (…) to (…)`: say it with no end, or keep it in a sheet of main.tsx's");
   assert.deepEqual(met, [], "drawn on the first screen: its rule belongs in a sheet of main.tsx's");
 });
 

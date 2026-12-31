@@ -337,8 +337,6 @@ html[data-u-kb] .bd .app.r27:not(.phn)>.main.akv[data-citing] :is(.akb,.um-secre
   .nec-t{padding:6px 8px;border:1px solid var(--u-rule);border-radius:10px}
 }
 @media (forced-colors:active){.slc{border:1px solid CanvasText}.slr>.fld,.bd .slr>.fld{border:1px solid var(--u-rule);border-radius:12px;background:var(--control)}.slr>.fld>textarea{padding-inline:8px}}
-/* Docked, it is 36 painted in 44: its edge is round what is painted. */
-@media (forced-colors:active){.slm-dock>.slb{--u-text:CanvasText;--u-text-2:CanvasText;--text-2:CanvasText;forced-color-adjust:none;background-color:Canvas!important;color:CanvasText;box-shadow:inset 0 0 0 1px CanvasText}}
 /* Cleanup's "Short under" row: the count's stepper and its unit, "words", quiet beside it, as one end control that
    never wraps or shrinks. */
 .u-set-voice .u-set-short-ctrl {

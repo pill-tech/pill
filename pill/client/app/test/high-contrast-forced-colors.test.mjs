@@ -72,7 +72,7 @@ const SHEETS = [
   ["design/first-over-settings.css", /\[aria-current="page"\]/, 1],
   ["design/settings2.css", /\.us-step/, 1],
   ["design/settings-next.css", /\.us-side-ic/, 1],
-  ["design/assistant.css", /\.lnnum/, 1],
+  ["design/high-contrast-later.css", /\.lnnum/, 1],
   ["design/secret.css", /\.um-secret-box/, 1],
   ["sidebar-pages/kit.css", /\.u-btn|\.u-seg/, 2],
   ["design/app.css", /\.rail>button\[aria-current\]/, 1],
@@ -81,11 +81,13 @@ const SHEETS = [
   ["design/assistant.css", /\.ait\[aria-current\]/, 1],
   ["design/forms.css", /\.fld/, 1],
   ["runs/runs2.css", /\.rt-days/, 1],
-  // A card's limit is the third: the currency in its pill is a `.pd-sel` that leaves the edge to the pill.
-  ["design/forms.css", /\.sel\.pd-sel|\.btn\.pri/, 3],
-  ["design/forms.css", /\.vt-cap-in/, 1],
+  ["design/forms.css", /\.btn\.pri/, 1],
+  // A card's limit is the second: the currency in its pill is a `.pd-sel` that leaves the edge to the pill.
+  ["design/high-contrast-later.css", /\.sel\.pd-sel/, 2],
+  ["design/high-contrast-later.css", /\.vt-cap-in/, 1],
   ["design/stepper.css", /\.nst/, 1],
-  ["design/assistant.css", /\.atabs|\.aseg|\.aopt/, 1],
+  ["design/assistant.css", /\.atabs|\.aseg/, 1],
+  ["design/high-contrast-later.css", /\.aopt|\.ainp/, 1],
   ["wiki/wiki.css", /\.wk-row\[aria-current=page\]/, 1],
   ["shell/dock.css", /\.u-dock-new > i|\.u-dock-dot/, 1],
   ["design/settings-ends.css", /\.us-long/, 1],
@@ -129,7 +131,7 @@ test("a field draws its edge inside its fill, moves nothing, and says its placeh
 });
 
 test("a field inside a pill of its own gives the pill its one edge, said where the pill is drawn", () => {
-  for (const [file, pill, field] of [["design/settings2.css", ".us-step", ".us-step > .us-step-n.us-step-n"], ["design/assistant.css", ".lnnum", ".asx .lnnum .u-input"], ["design/secret.css", ".um-secret-box", ".um-secret-box .um-secret-in.u-input"]]) {
+  for (const [file, pill, field] of [["design/settings2.css", ".us-step", ".us-step > .us-step-n.us-step-n"], ["design/high-contrast-later.css", ".lnnum", ".asx .lnnum .u-input"], ["design/secret.css", ".um-secret-box", ".um-secret-box .um-secret-in.u-input"]]) {
     const [block] = sheet(file, new RegExp(`\\${pill}`)).forced;
     const of = (sel) => [...block.matchAll(/([^{};]+)\{([^{}]*)\}/g)].filter((m) => m[1].trim() === sel).map((m) => m[2]).join(" ");
     assert.match(of(pill), /forced-color-adjust: none;\s*box-shadow: inset 0 0 0 1px ButtonBorder;/, file);
@@ -304,15 +306,20 @@ const cut = (sel, at) => {
 };
 /** One element of a selector as its parts (`.a`, `[b=c]`, `:not(…)`, `::before`), quotes left out of what is compared. */
 const partsOf = (compound) => (compound.match(/::?[\w-]+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\[[^\]]*\]|[.#]?[\w-]+|\*|&/g) ?? []).map((p) => p.replace(/["']/g, ""));
+/** The same of an element said by what it stands beside (`.a~.b`, `.a+.b`): that is one part more, whole (`.a~`), a condition of it and nothing it is itself. */
+const besideOf = (token) => {
+  const own = cut(token, /[~+]/).at(-1), before = token.slice(0, -own.length);
+  return [...(before ? [before.replace(/["']/g, "")] : []), ...partsOf(own)];
+};
 /** Every plain selector `sel` stands for, each `:is()` and `:where()` of it opened: its elements, outermost first, each `{ by, parts }`, `by` how it hangs on the one before it (` ` or `>`). */
 function plain(sel) {
   return cut(sel, /,/).flatMap((one) => {
     const steps = [];
     let by = " ";
-    for (const token of one.replace(/\s*~\s*/g, "~").replace(/\s*>\s*/g, " > ").match(/(?:[^\s([]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\[[^\]]*\])+/g) ?? []) {
+    for (const token of one.replace(/\s*([~+])\s*/g, "$1").replace(/\s*>\s*/g, " > ").match(/(?:[^\s([]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\[[^\]]*\])+/g) ?? []) {
       if (token === ">") by = ">";
       else {
-        steps.push([by, partsOf(token)]);
+        steps.push([by, besideOf(token)]);
         by = " ";
       }
     }
@@ -333,7 +340,7 @@ const ALSO = {
   ".dlva": [".dla"], ".dlva-hidden": [".dla-tool"], ".vhv-close": [".btn"],
   ".hup": [".btn"], ".cmp-edx": [".btn"], ".dlc-act": [".btn"],
   ".xb": [".ib"], ".omc": [".ib"], ".cpi": [".ib"], ".nc-go": [".ib"],
-  ".tf-open": [".u-ib"], ".u-mp-chip": [".u-btn"], ".pkc": [".u-btn"], ".sel": [".pd-sel"], ".wk-md": ["[data-markdown=root]"],
+  ".tf-open": [".u-ib"], ".u-mp-chip": [".u-btn"], ".pkc": [".u-btn"], ".vwc-btn": [".u-btn"], ".vwc-reset": [".u-btn"], ".vwc-undo": [".u-btn"], ".sel": [".pd-sel"], ".wk-md": ["[data-markdown=root]"],
 };
 /** What an opt-out may leave out by name, `:not(:where(…))`: one not named here is no part of the opt-out that leaves it out. Each is held to an opt-out of its own that takes in all it matches, on it or on what it stands in (it is inherited). */
 const LEFT_OUT = [
@@ -464,6 +471,8 @@ test("one selector covers another where whatever the other matches it matches, i
     [':is(.pdfe-type-field input,.k) ', ".pdfe-type-field > input"],
     ['.dla input[type="search"]', ".dlva .dlva-field>input[type=search]"],
     [".a:not(.b) .c", ".a:not(.b) .c"],
+    [".b", ".a ~ .b"],
+    [".x > .a[c=d]~:is(.b,.e)", '.x>.a[c="d"] ~ .b'],
   ]) assert.ok(does(by, one), `${by} covers ${one}`);
   for (const [by, one] of [
     // The formula's own opt-out gone, another field's of the same name is none for it.
@@ -475,6 +484,12 @@ test("one selector covers another where whatever the other matches it matches, i
     [".c:focus-visible", ".c"],
     [".a:not(.b) .c", ".a .c"],
     [".c::before", ".c"],
+    // What it stands beside is not what it is, nor what it is in.
+    [".a", ".a~.b"],
+    [".a", ".a + .b"],
+    [".a .b", ".a~.b"],
+    [".a~.b", ".b"],
+    [".a+.b", ".a~.b"],
   ]) assert.ok(!does(by, one), `${by} does not cover ${one}`);
 });
 
@@ -718,13 +733,13 @@ test("the open rail tile is its fill alone: no bar beside it; a drag's landing m
 });
 
 test("the older dropdown, button and stepper draw their line inside their fill, move nothing, and leave a finger's clear border clear", () => {
-  for (const [file, own, edge] of [["design/forms.css", /\.sel\.pd-sel/, "var(--_edge)"], ["design/forms.css", /\.btn\.pri/, "var(--_edge)"], ["design/stepper.css", /\.nst/, "ButtonBorder"]]) {
+  for (const [file, own, edge] of [["design/high-contrast-later.css", /\.sel\.pd-sel/, "var(--_edge)"], ["design/forms.css", /\.btn\.pri/, "var(--_edge)"], ["design/stepper.css", /\.nst/, "ButtonBorder"]]) {
     const [block] = sheet(file, own).forced;
     assert.ok(block.includes(`box-shadow: inset 0 0 0 1px ${edge} !important;`), `${file} ${own}`);
     assert.doesNotMatch(block, /(?:^|[\s;])(?:border|height|width|padding|margin|min-|max-)[\w-]*:/, `${file} ${own}: nothing moves`);
   }
   // A dropdown's own words stay unpainted where `.sel-v` says them; the options it opens with read in full.
-  const [sel] = sheet("design/forms.css", /\.sel\.pd-sel/).forced;
+  const [sel] = sheet("design/high-contrast-later.css", /\.sel\.pd-sel/).forced;
   assert.match(sel, /\.sel\.pd-sel :is\(option, optgroup\) \{\s*-webkit-text-fill-color: FieldText;/);
   assert.doesNotMatch(sel.replace(/\.sel\.pd-sel (?:option|:is\(option)[^{]*\{[^}]*\}/g, ""), /text-fill-color/);
 });
@@ -3868,6 +3883,13 @@ for (const v of VIEWS)
               }
             }
           }
+          // Off while a thread is being made, Fork under an earlier reply takes no edge: it is told as off, pointed at or pressed.
+          if (v.finger) return;
+          const it = await pin(app, ".th .msgs > .ag:not([data-last]) > .ag-tl > .ma-fork", "tl");
+          await app.run(`((e) => (e.scrollIntoView({ block: 'center', behavior: 'instant' }), e.setAttribute('aria-disabled', 'true')))(document.querySelector(${J(it)})), true`);
+          await hoveredTurn(app, it);
+          for (const [how, e] of Object.entries(await underMouse(app, it, async () => ({ ...(await edges(it)), ink: paint(await read(app, it)).ink })))) assert.deepEqual([e.under, e.ink, told(e, sys)], ["", sys.GrayText, 0], `Fork, off, ${how}: ${J(e)}`);
+          await app.run(`(document.querySelector(${J(it)}).removeAttribute('aria-disabled'), true)`);
         });
         // An outcome's More, open: on a tablet its face is a circle of its own.
         await check("an outcome's More", async () => {

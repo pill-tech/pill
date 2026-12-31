@@ -1,6 +1,41 @@
 /* Where the keyboard is in Windows' High Contrast, on what no first screen draws (design/late.ts): more of no-focus-outline.css,
    which it stands right after, held to all that one is. */
 @media (forced-colors: active){
+  /* The face of a hidden input, or the row a control is spread over: the ring is the face's alone. */
+  .aop .aop-o:has(>input:focus-visible),
+  .atg:has(input:focus-visible),
+  .aopt:has(input:focus-visible),
+  .wkm .wkm-pl:has(.wkm-r:focus-visible),
+  .uw-attach .popt:has(> input:focus-visible),
+  html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
+  .us-table tr:has(.us-table-b:focus-visible),
+  .led-r:has(>.led-t>.led-go:focus-visible){outline:2px solid CanvasText !important}
+  .led-r:has(>.led-t>.led-go:focus-visible){outline-offset:-2px}
+  .uw-attach .popt>input:focus-visible,
+  .us-table-b.us-table-b:focus-visible,
+  .led-t>.led-go:focus-visible{outline:none !important}
+  /* On the system's selection, its ink, and 2px in from the fill's edge. */
+  :is(.wk-shr,.wk-nr)[data-current] :is(.wk-shl,.wk-nn,.wk-nc):focus-visible,
+  .tf-t[aria-pressed="true"]:focus-visible,
+  :is(.onb-seg,.onb-opts)>[data-slot="segmented-control-item"][aria-checked="true"]:focus-visible{outline-color:HighlightText !important;outline-offset:-4px !important}
+  /* A field's line turns to 2px of the selection's colour, inside. */
+  .sel.pd-sel>select:focus-visible{outline:none !important}
+  :is(.aki-in,.ainp,.onb-in):focus-visible,
+  .ainp.atime:focus-within, /* a time's parts take the focus inside it: the browser never calls the field itself :focus-visible */
+  .wk .wk-search input:focus-visible,
+  .sel.pd-sel>select:focus-visible,
+  .us-step:has(>.us-step-n:focus-visible),
+  .lnnum:has(>.u-input:focus-visible),
+  .vt-cap-in:has(>.vt-amt:focus-visible),
+  .nst.nst:has(input:focus-visible),
+  .rp-when:has(:is(textarea,input):focus-visible), /* a role's words, written on its page (roles-ux.css) */
+  .u-search:has(>.u-search-in:focus-visible),
+  .u-sheet-b>.u-search:has(>.u-search-in:focus-visible)::after{box-shadow:inset 0 0 0 2px Highlight !important}
+  .u-sheet-b>.u-search:has(>.u-search-in:focus-visible){box-shadow:none !important}
+  /* A screenshot's row is the selection because it is the one shown, the focus on it or not, and a newer one can take that
+     from the row the keyboard is on: so the keyboard's is a ring alone, inside the row, in the ink of what it is on. */
+  .ssp-f:focus-visible{outline:2px solid CanvasText !important;outline-offset:-2px !important}
+  .ssp-f[aria-selected="true"]:focus-visible{outline-color:HighlightText !important;outline-offset:-4px !important}
   /* A button a screen draws for itself (forms.css): under a finger its clear border is 4 to 8 above and below and none at its
      ends, so its ring is on such a layer too, 2px clear of the pill all round, whatever that border is. */
   :is(.adv-t,.ap-chip,.um-int-why-t,.um-int-setup-guide-l,.vt-tool,.vfd-kb,.spj-b,.psub,.skd-k,.nc-go,.sn-s,.tm-pill,.tm-sess,.tm-tool,:is(.am-filters,.iac-q-tabs) button):focus-visible:focus-visible{position:relative;outline:none !important}

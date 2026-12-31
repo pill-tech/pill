@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { MANIFEST, seedPullRequests } from "../demo/pull-requests.mjs";
 import { zip } from "./archive-fixtures.mjs";
 import { select } from "./ask-cite-lib.mjs";
-import { openApp } from "./browser.mjs";
+import { evalInSession, openApp } from "./browser.mjs";
 import { cmd, registerKept, rows } from "./deliverables-seed.mjs";
 import { MODES, media, mouse, offering, wait } from "./high-contrast-forced-colors-shots.mjs";
 import { followups } from "./high-contrast-followup-shots.mjs";
@@ -106,6 +106,8 @@ const boxAt = (app, [l, t, r, b]) => app.run(`(document.querySelector(${J(BOX)})
 export async function swipe(app, sel, way) {
   const touch = (type, x, y) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
   for (let i = 0; i < 3; i++) {
+    // Each time: a list still coming in can carry the row off the screen after it was brought to the middle.
+    await scrolled(app, sel);
     const [left, top, w, h] = await boxed(app, sel), x = way === "left" ? left + w - 30 : left + 60, y = top + h / 2, by = way === "left" ? -15 : 15;
     await touch("touchStart", x, y);
     for (let k = 1; k <= 7; k++) (await touch("touchMove", x + by * k, y), await wait(16));
@@ -159,7 +161,6 @@ export function fives(app) {
     await a.until(`!!document.querySelector('.np-ik .ikc[aria-pressed=true]')`, 5_000);
   };
   const outcome = `${go(app.find.home, { kind: "outcome", id: app.find.outcome })}`;
-  const row = async (a, sel, way) => (await scrolled(a, sel), await swipe(a, sel, way));
   const list = (name, act) => at(name, { sight: `!!(${seen(".col li.trw[data-sw=open]")})`, open: go(project, { kind: "none" }), opened: `document.querySelectorAll('.col li.trw > .row').length > 1`, act });
   return {
     ...f,
@@ -340,8 +341,8 @@ export function fives(app) {
     hiddenSlide: () => file("pptx", { name: "pptx-hidden", open: go(project, { kind: "deliverable", id: files.hidden }), act: async (a) => { await a.until(`!!(${seen(`${MAIN} .dlv-film[aria-current=true][data-hidden=true] .dlv-film-thumb`)})`, 30_000); await wait(900); } }),
     health: () => at("health", { open: go(null, { kind: "none" }), opened: `!!(${seen(".sft .hm")})`, act: async (a) => { await click(a, seen(".sft .hm")); await a.until(`!!(${seen(".hp")})`, 10_000); await wait(600); } }),
     // ---- 8. Rows
-    swipedOff: () => list("row-swiped-end", (a) => row(a, ".col li.trw:has(> .ra):not(:has(> .row[aria-current]))", "left")),
-    swipedOn: () => list("row-swiped-start", (a) => row(a, ".col li.trw:has(> .sw-lead):not(:has(> .row[aria-current]))", "right")),
+    swipedOff: () => list("row-swiped-end", (a) => swipe(a, ".col li.trw:has(> .ra):not(:has(> .row[aria-current]))", "left")),
+    swipedOn: () => list("row-swiped-start", (a) => swipe(a, ".col li.trw:has(> .sw-lead):not(:has(> .row[aria-current]))", "right")),
     openRow: () => at("row-open", { open: `${go(project, { kind: "thread", id: app.wave.thread })}`, opened: `!!document.querySelector('.col li.trw > .row[aria-current]')`, act: async (a, o) => { await scrolled(a, ".col li.trw:has(> .row[aria-current])"); if (!o.finger) await hovered(a, ".col li.trw:has(> .row[aria-current])"); }, over: ".col li.trw:has(> .row[aria-current])" }),
     messages: () => talk("message-actions", { act: async (a, o) => { await wait(500); await scrolled(a, ".th .ag-tl"); if (!o.finger) await hovered(a, ".th .ag-tl"); }, over: ".th .ag-tl" }),
     // Pointed at, its Copy ID stands over the last words of its name.
@@ -449,11 +450,7 @@ const KIT = resolve(dirname(fileURLToPath(import.meta.url)), "../src/sidebar-pag
 /** Its places, and its frame, a process of its own: `run` an expression there, `over` and `press` an element of it by a real mouse, `away` from it. */
 export function pulls(app) {
   let session = null;
-  const run = async (expression) => {
-    const { result, exceptionDetails } = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
-    if (exceptionDetails) throw new Error(`in the View: ${J(exceptionDetails).slice(0, 600)}`);
-    return result.value;
-  };
+  const run = (expression) => evalInSession(app.cdp, session, expression);
   const calm = async () => { for (let i = 0; i < 100 && !(await run(`(document.body.offsetHeight, document.getAnimations().every((a) => a.effect?.getComputedTiming().iterations === Infinity))`)); i++) await wait(50); };
   /** Its clock held, and all that turns for ever: `take` holds the app's alone. */
   const still = () => run(`(globalThis.hcStill ??= ${HOLD}, document.getAnimations().forEach((a) => { if (a.effect?.getComputedTiming().iterations === Infinity) { a.pause(); a.currentTime = 0; } }), true)`);

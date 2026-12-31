@@ -293,7 +293,7 @@ test("High Contrast alone shows the keyboard's place: `:focus-visible` only, in 
   // And the note an ask is dismissed with, but while a file is dragged over it.
   assert.deepEqual(declarations(source(MORE)).filter((d) => inHC(d) && d.sels.join() === ".akd-r:not([data-drag])").map((d) => [d.prop, d.value]), [["outline", "1px solid ButtonBorder !important"], ["outline-offset", "-1px !important"]]);
   // A field shows it by its own line, 2px of the selection's colour inside its fill: nothing moves, and no ring.
-  const lines = declarations(source(OFF)).filter((d) => inHC(d) && d.prop === "box-shadow" && !zero(d.value));
+  const lines = [OFF, MORE].flatMap((f) => declarations(source(f))).filter((d) => inHC(d) && d.prop === "box-shadow" && !zero(d.value));
   assert.deepEqual([...new Set(lines.map((d) => d.value))], ["inset 0 0 0 2px Highlight !important"]);
   const has = lines.flatMap((d) => d.sels);
   for (const s of [":is(.aki-in,.ainp,.onb-in):focus-visible", ".sel.pd-sel>select:focus-visible", ".us-step:has(>.us-step-n:focus-visible)", ".lnnum:has(>.u-input:focus-visible)", ".um-secret-box:has(.um-secret-in:focus-visible)", ".nst.nst:has(input:focus-visible)", ".u-search:has(>.u-search-in:focus-visible)"]) assert.ok(has.includes(s), s);

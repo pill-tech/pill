@@ -1,10 +1,147 @@
-/* Windows' High Contrast, for what no first screen draws (design/late.ts): the buttons a later screen draws for itself, as
-   forms.css has the app's own; what floats over such a screen, as app.css has the rest; and the Assistant's fields. */
+/* Windows' High Contrast, for what no first screen draws (design/late.ts): the shared Select, a card's limit and a pull
+   request's button; the buttons a later screen draws for itself, as forms.css has the app's own; what floats over such a
+   screen, as app.css has the rest; and the Assistant's fields. */
+
+/* The shared Select (Select.tsx), as a field is there. Opted out, its clear 4px border under a finger stays clear (it was
+   drawn as two thick arcs), and so do its own 16px words, which `.sel-v` says over it at 13 (both were drawn). An option
+   inherits the opting out, so it takes the field's colours too. `!important`: a page's own select (Roles, Go to) says its
+   shadow at more weight, and its fill in a token of its own. Inbox history's filters and a phone's whole-row choice are
+   words on the page: no line and no fill at rest. */
+@media (forced-colors: active) {
+  .sel.pd-sel > :is(select, .sel-v, .ic) {
+    --step: Field;
+    --ctl: Field;
+    --control: Field;
+    --control-g: Field;
+    --panel: Field;
+    --surf: Field;
+    --ground: Field;
+    --ab-surface: Field;
+    --ab-raised: Field;
+    --rl-tint: Field;
+    --rl-tint-2: Field;
+    --rl-tint-3: Field;
+    --u-step: Field;
+    --u-control: Field;
+    --u-hover: Field;
+    --text: FieldText;
+    --text-2: FieldText;
+    --u-text: FieldText;
+    --u-text-2: FieldText;
+    --fault: FieldText;
+    --u-fault: FieldText;
+    forced-color-adjust: none;
+  }
+  .sel.pd-sel > select {
+    --_edge: ButtonBorder;
+    background-color: Field !important;
+    box-shadow: inset 0 0 0 1px var(--_edge) !important;
+  }
+  .sel.pd-sel.ih-sel > select,
+  html[data-u-at="phone"] .plc2 .pdef .pdefs .sel > select {
+    --_edge: transparent;
+    background-color: transparent !important;
+  }
+  .sel.pd-sel > select:disabled,
+  .sel.pd-sel > select:disabled ~ :is(.sel-v, .ic) {
+    --_edge: GrayText;
+    --text: GrayText;
+    --text-2: GrayText;
+    --u-text: GrayText;
+    --u-text-2: GrayText;
+    --fault: GrayText;
+    --u-fault: GrayText;
+    opacity: 1 !important;
+  }
+  .sel.pd-sel :is(option, optgroup) {
+    -webkit-text-fill-color: FieldText;
+  }
+  .sel.pd-sel option:disabled {
+    -webkit-text-fill-color: GrayText;
+  }
+}
+
+/* A card's limit (Vault, a project's Cards): one pill holds its name, its amount and its currency, so the edge a field has
+   there is the pill's, once, and neither part has its own. */
+@media (forced-colors: active) {
+  .vt-cap-in {
+    --u-step: Field;
+    --u-text: FieldText;
+    --u-text-2: FieldText;
+    --u-fault: FieldText;
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .vt-cap-in > .vt-amt::placeholder {
+    color: GrayText;
+  }
+  .vt-cap-in > .vt-cur.sel.pd-sel > select {
+    --_edge: transparent;
+    background-color: transparent !important;
+  }
+  .vt-cap-in > .vt-cur.sel.pd-sel::before {
+    display: none;
+  }
+}
+
+/* A pull request's button fills while its file is open beside. Under a finger the fill is the desk's 32px circle, round
+   the icon where it stands at the 44px target's end, by a clear border: the icon never moves. */
+@media (forced-colors: active) and (pointer: coarse) {
+  .dlc[data-pr="true"] > .dlc-head > .dlc-act.dlc-act.dlc-act {
+    border: solid transparent;
+    border-block-width: 6px;
+    border-inline-width: 12px 0;
+    border-start-start-radius: 28px 22px;
+    border-end-start-radius: 28px 22px;
+    border-start-end-radius: 16px 22px;
+    border-end-end-radius: 16px 22px;
+    background-clip: padding-box !important;
+  }
+}
+
+/* The Assistant's Fresh after: the edge a field has there (unified.css) is the pill's, never a square round its minutes. */
+@media (forced-colors: active) {
+  .lnnum {
+    --step: Field;
+    --text: FieldText;
+    --text-2: FieldText;
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .asx .lnnum .u-input {
+    box-shadow: none;
+  }
+}
+/* Its choices, and its fields. */
+@media (forced-colors: active) {
+  .aopt:has(input:checked) {
+    --line: Highlight;
+    --step: Highlight;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    forced-color-adjust: none;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+  .ainp {
+    --step: Field;
+    --panel: Field;
+    --text: FieldText;
+    --text-2: GrayText;
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  /* A sheet's mixes its ink into its fill under the pointer and the focus: there its line says it. */
+  .apd .ainp.ainp:is(:hover, :focus-visible) {
+    background-color: Field;
+  }
+}
+
 @media (forced-colors: active) {
   /* An outline moves nothing. A drawer over the page has it only while it is over it. */
   :is(.sp-pop,.tm-strip,.vph-i,.iac-bar,.vt-bulk,.np-ik,.cft-pass,.cft-bar-m,.wk-find,.spj-l,.dlv-ss-hint,.pdfe-hidden-redactions,.cua-pv[data-form="tile"],.s10m.ab-a .ab-insp,.rfw .pal,.dlv-sp-show-bar){outline:1px solid CanvasText !important;outline-offset:-1px !important}
   @container board (width < 960px){.s10m.ab-b .ab-insp{outline:1px solid CanvasText !important;outline-offset:-1px !important}}
-  /* A web page in an ask: its mat is a border, painted 8px thick (canvas.css, after this sheet, gives it its colour). */
+  /* A web page in an ask: its mat is a border, painted 8px thick (canvas.css, before this sheet, gives it its colour). */
   .viz.vhv.vbare>.vpw{border-color:Canvas !important;outline:1px solid CanvasText;outline-offset:-1px}
   .s10m :is(.ab-search,.ab-addl) input,.ab-dlg .ab-fld :is(input,select){--text:FieldText;--text-2:GrayText;forced-color-adjust:none;background-color:Field!important;color:FieldText;caret-color:FieldText;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)!important}
   .s10m .ab-addl input::placeholder{color:GrayText;opacity:1}
@@ -80,13 +217,23 @@
     }
   }
   @media (any-hover: hover) {
-    .msgs > .ag:not(:nth-last-child(1 of :not(.sr))) > .ag-tl > .ib.ib:is(:hover, :active, [aria-expanded="true"]),
-    .msgs > article.me[data-bub]:not(:nth-last-child(1 of :not(.sr))) > .me-tl:not([data-vsw]) > .ib.ib:is(:hover, :active, [aria-expanded="true"]) {
+    .msgs > .ag:not([data-last][data-last]) > .ag-tl > .ib.ib:is(:hover, :active, [aria-expanded="true"]):not(:disabled, [aria-disabled]:not([aria-disabled="false"])),
+    .msgs > article.me[data-bub]:not([data-last][data-last]) > .me-tl:not([data-vsw]) > .ib.ib:is(:hover, :active, [aria-expanded="true"]):not(:disabled, [aria-disabled]:not([aria-disabled="false"])) {
       --_line: ButtonBorder;
     }
   }
   :is(.ag-tl, .me-tl) > .ib::before {
     box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  /* A setting's number in a View's panel: under a finger each step's box is 44px round the 36px pill it lies in
+     (views/customize.css), whose edge is the one drawn; under a mouse the step's own is inside it. */
+  html[data-u-at="phone"] .vwc-num > .u-ib {
+    --_line: transparent;
+  }
+  @media (pointer: coarse) {
+    .vwc-num > .u-ib {
+      --_line: transparent;
+    }
   }
   /* Open lies over a page shown in a reply: never bare, and with an edge at rest too. */
   .fdv > .fdv-full {
@@ -146,4 +293,6 @@
     outline: 1px solid currentcolor;
     outline-offset: -1px;
   }
+  /* Docked, a quote's comment is 36 painted in 44 (dictation.css): its edge is round what is painted. */
+  .slm-dock>.slb{--u-text:CanvasText;--u-text-2:CanvasText;--text-2:CanvasText;forced-color-adjust:none;background-color:Canvas!important;color:CanvasText;box-shadow:inset 0 0 0 1px CanvasText}
 }
