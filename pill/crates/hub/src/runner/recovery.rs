@@ -633,6 +633,8 @@ const SANDBOX_START_PERMANENT_STATUS: &[&str] = &["400", "401", "402", "403", "4
 /// that is down, full or rate limited. Tried again, it may well start.
 const SANDBOX_START_TRANSIENT: &[&str] = &[
     "could not be reached",
+    // A provider's own server (`home-sandboxd`) not reached over TCP.
+    "did not accept a connection",
     "did not answer within",
     "did not answer in time",
     "no answer within",
@@ -4086,6 +4088,27 @@ mod tests {
                 assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
                 assert!(crate::sandbox_links::transfer_wake_passes(&why), "a transfer waits it out too: {why}");
                 let refused = format!("{why}; auth: exec: 401 unauthorized");
+                assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
+                assert!(!crate::sandbox_links::transfer_wake_passes(&refused), "{refused}");
+            }
+        }
+    }
+
+    /// #itm_01MAWQ383KKVVJ1Y6WJT9297ZB: a provider's own server not reached
+    /// over TCP in time (the network between down), its plugin's code not
+    /// said, failed only for now: its turn parks and is tried again. A
+    /// refusal for good beside it still wins.
+    #[test]
+    fn a_sandbox_server_that_took_no_connection_passes() {
+        for why in [
+            "endpoint: home-sandboxd at 100.125.142.63:7420 did not accept a connection within 5000 ms",
+            "status: home-sandboxd at 100.73.175.101:7420 did not accept a connection within 3000 ms",
+        ] {
+            assert!(is_transient_sandbox_start_error(why), "for now: {why}");
+            assert!(!is_permanent_sandbox_start_error(why), "never for good: {why}");
+            assert!(crate::sandbox_links::transfer_wake_passes(why), "a transfer waits it out too: {why}");
+            for refusal in ["auth: exec: 401 unauthorized", "create: invalid_input: no such size"] {
+                let refused = format!("{why}; {refusal}");
                 assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
                 assert!(!crate::sandbox_links::transfer_wake_passes(&refused), "{refused}");
             }

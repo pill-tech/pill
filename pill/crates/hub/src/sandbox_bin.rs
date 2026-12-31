@@ -1853,7 +1853,7 @@ pub fn transient_code(code: &str) -> bool {
 
 /// Words that are plainly a transport's, whoever said them (`the command
 /// ran past <n> s and was stopped`: a plugin's, of an `exec` out of time).
-const TRANSPORT_WORDS: &[&str] = &["timed out", "timeout", "the command ran past", "connection refused", "connection reset", "broken pipe", "unexpected eof", "dial tcp", "network is unreachable", "no route to host", "bad gateway", "service unavailable", "gateway timeout"];
+const TRANSPORT_WORDS: &[&str] = &["timed out", "timeout", "the command ran past", "did not accept a connection", "connection refused", "connection reset", "broken pipe", "unexpected eof", "dial tcp", "network is unreachable", "no route to host", "bad gateway", "service unavailable", "gateway timeout"];
 
 fn says_transport(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
@@ -3517,6 +3517,31 @@ mod tests {
         }
         for code in 3..=5 {
             let e = classify(Step::Finish, Some(code), "", RAN_PAST);
+            assert_eq!((e.kind, e.transient), (EnsureErrorKind::Guest, false), "{code}");
+        }
+    }
+
+    /// A provider's own server not reached over TCP, said on stderr or
+    /// stdout with no JSON error, failed on the way and may pass. The
+    /// plugin's own JSON error is read first, and the sandbox's own word
+    /// stays its own.
+    #[test]
+    fn a_server_that_took_no_connection_is_a_failure_on_the_way() {
+        const UNREACHED: &str = "home-sandboxd at 100.125.142.63:7420 did not accept a connection within 5000 ms";
+        assert!(says_transport(UNREACHED));
+        for step in [Step::Probe, Step::Stage, Step::Finish] {
+            for (out, err) in [("", UNREACHED), (UNREACHED, "")] {
+                let e = classify(step, Some(1), out, err);
+                assert_eq!((e.kind, e.transient, e.message.as_str()), (EnsureErrorKind::Transport, true, UNREACHED), "{step:?}");
+                assert!(e.retryable(), "{step:?}");
+            }
+            let e = classify(step, Some(1), r#"{"error":{"code":"unauthorized","message":"m"}}"#, UNREACHED);
+            assert_eq!((e.kind, e.code.as_deref(), e.transient), (EnsureErrorKind::Transport, Some("unauthorized"), false), "{step:?}");
+            let e = classify(step, Some(127), "", UNREACHED);
+            assert_eq!((e.kind, e.transient), (EnsureErrorKind::Guest, false), "{step:?}");
+        }
+        for code in 3..=5 {
+            let e = classify(Step::Finish, Some(code), "", UNREACHED);
             assert_eq!((e.kind, e.transient), (EnsureErrorKind::Guest, false), "{code}");
         }
     }
