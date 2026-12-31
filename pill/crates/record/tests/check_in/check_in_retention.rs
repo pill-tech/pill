@@ -821,6 +821,127 @@ fn a_check_in_with_lines_waits_for_its_project_to_be_active() {
     assert!(told_lines(&fresh).iter().any(|l| l.contains("The venue cancelled the launch night")));
 }
 
+fn stop(project: &ProjectId) -> Command {
+    Command::ProjectStop(ProjectPause { project: project.clone(), reason: "Waiting on the launch date".into(), keep: Keep::default() })
+}
+
+fn start(project: &ProjectId) -> Command {
+    Command::ProjectStart(OnProject { project: project.clone() })
+}
+
+/// A check-in its project's stop cut short and parked, nothing waiting in
+/// it, is kept while the project is stopped or paused, however long, and
+/// goes at the first sweep once it is active again: nothing else would ever
+/// end it.
+#[test]
+fn a_parked_check_in_goes_once_its_project_is_active_again() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let parked = next_check_in(&mut w, &launch);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    run(&mut w, &parked);
+    w.ok(w.member(), stop(&launch));
+    let row = thread_row(&w, &parked).unwrap();
+    assert_eq!((row.state, row.queued.len()), (ThreadState::Parked, 0), "the premise");
+
+    w.pass(2 * CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    assert!(archived(&events).is_empty(), "its project is stopped: {events:?}");
+    assert_eq!(state(&w, &parked), ThreadState::Parked);
+
+    w.ok(w.member(), start(&launch));
+    w.ok(w.member(), Command::ProjectPause(ProjectPause { project: launch.clone(), reason: "Not yet".into(), keep: Keep::default() }));
+    let events = w.tick();
+    assert!(archived(&events).is_empty(), "its project is paused: {events:?}");
+
+    w.ok(w.member(), Command::ProjectResume(OnProject { project: launch.clone() }));
+    let events = w.tick();
+    assert!(archived_why(&events, &parked).is_some_and(|why| why.contains("interrupted")), "{events:?}");
+    assert!(events_of(&events, EventKind::ThreadCreated).is_empty(), "nothing waited, nothing is told");
+}
+
+/// Its grace counts from when it was parked, though its last turn ended
+/// well before: a project stopped and started again at once takes nothing.
+#[test]
+fn a_parked_check_ins_grace_counts_from_its_parking() {
+    let mut w = world(CheckInRetention::default());
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let parked = interrupted_check_in(&mut w, &launch);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    w.pass(CHECK_IN_IDLE_GRACE - MINUTE);
+    w.ok(w.member(), stop(&launch));
+    w.ok(w.member(), start(&launch));
+    assert_eq!(state(&w, &parked), ThreadState::Parked, "the premise: starting wakes nothing");
+
+    w.pass(CHECK_IN_IDLE_GRACE - MINUTE);
+    let events = w.tick();
+    assert!(archived(&events).is_empty(), "not before its grace: {events:?}");
+    w.pass(MINUTE);
+    let events = w.tick();
+    assert!(archived_why(&events, &parked).is_some(), "{events:?}");
+}
+
+/// A parked check-in is kept, its project active again, while anything
+/// waits in it (what the hub told it too: that wakes it) or could still come
+/// back to it: an open ask of its own, a board watch, a pending wake, a job
+/// still queued. Once that is over, it goes.
+#[test]
+fn a_parked_check_in_that_anything_waits_in_or_holds_is_kept() {
+    let mut w = world(CheckInRetention::default());
+    heavy_provider(&mut w);
+    let (launch, _) = busy(&mut w, "Spring launch");
+
+    let asked = next_check_in(&mut w, &launch);
+    run(&mut w, &asked);
+    raise(&mut w, &asked, "Book the bigger venue?");
+    end(&mut w, &asked, HowEnded::Interrupted);
+
+    let watching = next_check_in(&mut w, &launch);
+    run(&mut w, &watching);
+    w.ok(World::agent(&watching), Command::BoardWatch(BoardWatchArgs { scope: Some("*".into()), on: vec![WatchOn::Post], ..BoardWatchArgs::default() }));
+    end(&mut w, &watching, HowEnded::Interrupted);
+
+    let waking = next_check_in(&mut w, &launch);
+    run(&mut w, &waking);
+    w.ok(
+        World::agent(&waking),
+        Command::WakeSet(WakeSet { id: None, target: WakeTarget::Thread { thread: waking.clone() }, due_at: Some(w.now + 30 * DAY), event: None }),
+    );
+    end(&mut w, &waking, HowEnded::Interrupted);
+
+    let jobbing = next_check_in(&mut w, &launch);
+    run(&mut w, &jobbing);
+    let job = starts_job(&mut w, &jobbing, Some(false));
+    end(&mut w, &jobbing, HowEnded::Interrupted);
+
+    let told = interrupted_check_in(&mut w, &launch);
+    put_back_lines(&mut w, &told, &["The venue cancelled the launch night"]);
+
+    let written = interrupted_check_in(&mut w, &launch);
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: written.clone(), text: "Why did this stop?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+
+    let bare = interrupted_check_in(&mut w, &launch);
+    w.ok(w.member(), set_check_in(&launch, Some(0)));
+    w.ok(w.member(), stop(&launch));
+    w.ok(w.member(), start(&launch));
+    let kept = [&asked, &watching, &waking, &jobbing, &told, &written];
+    for thread in kept.into_iter().chain([&bare]) {
+        assert_eq!(state(&w, thread), ThreadState::Parked, "the premise: {thread}");
+    }
+
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    assert_eq!(archived(&events), vec![bare.to_string()], "only the one with nothing left");
+    for thread in kept {
+        assert_eq!(state(&w, thread), ThreadState::Parked, "{thread} is kept");
+    }
+
+    job_is(&mut w, &job, JobState::Done);
+    w.pass(CHECK_IN_IDLE_GRACE);
+    let events = w.tick();
+    assert_eq!(archived(&events), vec![jobbing.to_string()], "its job is over");
+}
+
 /// A check-in with files waiting in its queue (an ask answered with files,
 /// put back when its turn failed) is never archived idle: only the words
 /// would be told on, and the files would go with the archived queue.
