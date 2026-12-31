@@ -3486,6 +3486,9 @@ impl Runner {
         // flag, and never read as a subcommand.
         let pinned = self.pinned_for(run)?;
         let proxied = run.proxied && !owner_step;
+        if proxied {
+            declared_unix_sockets_check(run, crate::integration_egress::supports_unix_socket_allowlist())?;
+        }
         let dir = self.profile_dir(&run.integration_id, &run.profile)?;
         let dir_text = dir.to_str().ok_or("the profile's folder is not UTF-8")?.to_owned();
         let shared = self.shared_dir(&run.integration_id)?;
@@ -4099,7 +4102,17 @@ impl Runner {
             let exec = crate::integration_egress::exec_allow(&program, &helpers, &self.path, &self.data, home.as_deref(), &write);
             (program_chain, helper_chains) = (exec.program_chain, exec.helper_chains);
             let no_read = crate::integration_egress::shared_bin_dirs(&self.data, &self.path, home.as_deref());
-            let mut confine = Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), unix_sockets: wacli::delegate_socket(self, run, argv, &dir).into_iter().collect(), install: self.data.clone(), browser: None };
+            // Its manifest's local sockets (`permissions.unix_sockets`), and
+            // `wacli`'s own.
+            let mut unix_sockets = if run.allowed_unix_sockets.is_empty() {
+                Vec::new()
+            } else {
+                let mut kept = crate::files::pill_places(&self.data, None, home.as_deref().unwrap_or(Path::new("")));
+                kept.push(self.data.clone());
+                resolve_declared_unix_sockets(&run.allowed_unix_sockets, home.as_deref(), &kept)?
+            };
+            unix_sockets.extend(wacli::delegate_socket(self, run, argv, &dir).filter(|own| !unix_sockets.contains(own)));
+            let mut confine = Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), unix_sockets, install: self.data.clone(), browser: None };
             if let Some((room, browser)) = &browser {
                 // Never the profile's own folder, which this machine's own
                 // runs keep their browser and sign-ins in, nor any secret's.
@@ -8835,8 +8848,10 @@ pub(crate) struct Confine {
     pub(crate) proxy_port: Option<u16>,
     /// Exact local Unix domain socket paths a proxied run may connect to
     /// outbound (`network-outbound` literal only, never bind/inbound, never
-    /// arbitrary host sockets: `wacli`'s own `<store>/.send.sock`,
-    /// [`wacli::delegate_socket`]). Empty for every other run.
+    /// arbitrary host sockets): those its manifest declares
+    /// ([`resolve_declared_unix_sockets`]) and `wacli`'s own
+    /// `<store>/.send.sock` ([`wacli::delegate_socket`]). Empty for every
+    /// other run.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) unix_sockets: Vec<PathBuf>,
     /// The node's data folder (Windows: its runs' AppContainer profiles
@@ -8914,6 +8929,18 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
             }
         }
     }
+    // Each local socket it may connect to is looked up (`stat`), with the
+    // folders above it and any link on the way to its folder: one a denied
+    // folder holds (`~/.daemon/app.sock`) is reached, and nothing beside it
+    // is read or listed. The socket itself is never a link.
+    for socket in confine.unix_sockets.iter().flat_map(|socket| crate::integration_egress::unix_socket_literals(socket)) {
+        let hops = socket.parent().map(symlink_hops).unwrap_or_default();
+        for dir in socket.ancestors().chain(hops.iter().flat_map(|hop| hop.ancestors())) {
+            if !above.iter().any(|known| known == dir) {
+                above.push(dir.to_path_buf());
+            }
+        }
+    }
     let literals = above.iter().map(|p| format!("(literal {})", q(p))).collect::<Vec<_>>().join(" ");
     // A file read alone, as itself: no sibling of it.
     let files: String = read_files.iter().map(|p| format!(" (literal {})", q(p))).collect();
@@ -8930,6 +8957,92 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
         own = subpaths(&own),
         egress = crate::integration_egress::seatbelt_rules(confine.proxy_port, &confine.unix_sockets, &crate::integration_egress::ExecAllow { files: confine.exec_files.clone(), dirs: confine.exec_dirs.clone(), ..Default::default() }),
     )
+}
+
+/// Whether a call from elsewhere may name the local sockets it does
+/// ([`IntegrationRunSpec::allowed_unix_sockets`]) here, checked again whoever
+/// sent it. `supported`: whether this system's sandbox can name one socket
+/// ([`crate::integration_egress::supports_unix_socket_allowlist`]); where it
+/// cannot the call is refused, never run without them.
+fn declared_unix_sockets_check(run: &IntegrationRunSpec, supported: bool) -> Result<(), String> {
+    if run.allowed_unix_sockets.is_empty() {
+        return Ok(());
+    }
+    pill_proto::integrations_exec::unix_sockets_check(&run.allowed_unix_sockets)?;
+    if run.remote_browser {
+        return Err("a call that drives a held browser names no local Unix socket: it is never run".into());
+    }
+    if !supported {
+        return Err("this machine's sandbox cannot allowlist local Unix sockets for calls from another machine: use this integration from a thread on the machine itself".into());
+    }
+    Ok(())
+}
+
+/// The manifest's local sockets (`declared`) as this machine has them, `~/`
+/// in the person's own home (`home`): each checked, or the call is refused,
+/// never run with one left out. None is in `kept` (Pill's own data, the
+/// hub's and this node's), however it is named ([`leads_into`]); and each is a
+/// socket of its own, or not there yet: never a link of either kind, a file
+/// or a folder. Said by its path as the manifest writes it, never the
+/// machine's own.
+fn resolve_declared_unix_sockets(declared: &[String], home: Option<&Path>, kept: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for path in declared {
+        let socket = match path.strip_prefix("~/") {
+            Some(rest) => home.ok_or_else(|| format!("the local socket `{path}` is in a home folder, and this machine's node has none"))?.join(rest),
+            None => PathBuf::from(path),
+        };
+        let literals = crate::integration_egress::unix_socket_literals(&socket);
+        if std::iter::once(&socket).chain(&literals).any(|one| leads_into(one, kept)) {
+            return Err(format!("the local socket `{path}` is in Pill's own data: no integration's call reaches one there"));
+        }
+        if literals.is_empty() || !literals.iter().all(|one| is_socket_or_absent(one)) {
+            return Err(format!("`{path}` is not a local socket of its own on this machine (it is a link, a file or a folder, or cannot be looked at): the call is not run"));
+        }
+        if !out.contains(&socket) {
+            out.push(socket);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether what is at `path`, no link followed, is a Unix socket, or nothing
+/// is there yet (its daemon is not up).
+fn is_socket_or_absent(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        #[cfg(unix)]
+        Ok(meta) => std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type()),
+        #[cfg(not(unix))]
+        Ok(_) => false,
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether `path` is one of `kept` or in one: as named, through any link on
+/// its way (one that leads nowhere yet too), or by another name for the same
+/// folder. Names are compared in one case, for a disk that is blind to it
+/// (macOS), and folders by what they are too (`/System/Volumes/Data/Users/…`
+/// is `/Users/…`, with no link between them).
+fn leads_into(path: &Path, kept: &[PathBuf]) -> bool {
+    let caseless = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let kept = both_names(kept);
+    let names: Vec<PathBuf> = kept.iter().map(|one| caseless(one)).collect();
+    // Its deepest folder there is, where links lead, and the rest after it.
+    let real = path.ancestors().find_map(|above| Some(std::fs::canonicalize(above).ok()?.join(path.strip_prefix(above).ok()?)));
+    if std::iter::once(path.to_path_buf()).chain(real).chain(symlink_hops(path)).any(|one| names.iter().any(|name| caseless(&one).starts_with(name))) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let itself = |path: &Path| std::fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()));
+        let kept: Vec<_> = kept.iter().filter_map(|one| itself(one)).collect();
+        // Its real folders too: a link's parent is not its target's.
+        let real = std::fs::canonicalize(path.parent().unwrap_or(path)).unwrap_or_default();
+        path.ancestors().chain(real.ancestors()).filter_map(itself).any(|one| kept.contains(&one))
+    }
+    #[cfg(not(unix))]
+    false
 }
 
 /// Every link met resolving `path`, as the kernel walks it: each link as
@@ -14866,6 +14979,121 @@ esac
         for (program, argv, read_only) in [("wacli", &["chats", "list"][..], false), ("wacli", &["poll", "show"], false), ("wacli", &["history", "backfill"], false), ("wacli", &send, true), ("wacli", &["media", "download", "--id", "1"], true), ("other", &send, false)] {
             assert_eq!(sockets(program, argv, read_only).0, Vec::<PathBuf>::new(), "{program} {argv:?}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A call from elsewhere that names local sockets runs only where the
+    /// system's sandbox can name one, and never without them; the machine's
+    /// own runs and setup steps are not held to it.
+    #[test]
+    fn a_proxied_run_that_names_local_sockets_fails_closed_where_none_can_be() {
+        let dir = scratch("declared-sockets");
+        let runner = runner(&dir, "example", "#!/bin/sh\n");
+        let mut run = spec("example", &["list"]);
+        run.allowed_unix_sockets = vec!["~/.pill-test-daemon/app.sock".into(), "/var/run/pill-test/app.sock".into()];
+        assert!(runner.prepare(&run, &run.argv, false, true).unwrap().confine.is_none(), "this machine's own run");
+        run.proxied = true;
+        assert!(runner.prepare(&run, &run.argv, true, true).is_ok(), "nor its owner's setup");
+        assert_eq!(declared_unix_sockets_check(&run, true), Ok(()));
+        let why = declared_unix_sockets_check(&run, false).unwrap_err();
+        assert!(why.contains("cannot allowlist local Unix sockets"), "{why}");
+        if crate::integration_egress::supports_unix_socket_allowlist() {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let prepared = runner.prepare(&run, &run.argv, false, true).unwrap();
+            assert_eq!(prepared.confine.as_ref().unwrap().unix_sockets, [home.join(".pill-test-daemon/app.sock"), PathBuf::from("/var/run/pill-test/app.sock")]);
+        } else {
+            assert_eq!(runner.prepare(&run, &run.argv, false, true).err().as_deref(), Some(why.as_str()));
+        }
+        // Whatever the hub let by is checked again, supported or not.
+        for supported in [false, true] {
+            for bad in ["/var/run/*.sock", "~/../x.sock", "app.sock", "~other/app.sock", "/var/run/app.sock/"] {
+                let odd = IntegrationRunSpec { allowed_unix_sockets: vec![bad.into()], ..run.clone() };
+                assert!(declared_unix_sockets_check(&odd, supported).unwrap_err().contains(bad), "{bad}");
+            }
+            let many = IntegrationRunSpec { allowed_unix_sockets: (0..9).map(|n| format!("/var/run/{n}.sock")).collect(), ..run.clone() };
+            assert!(declared_unix_sockets_check(&many, supported).unwrap_err().contains("at most 8"));
+            let browser = IntegrationRunSpec { remote_browser: true, ..run.clone() };
+            assert!(declared_unix_sockets_check(&browser, supported).unwrap_err().contains("held browser"));
+            assert_eq!(declared_unix_sockets_check(&IntegrationRunSpec { allowed_unix_sockets: Vec::new(), ..run.clone() }, supported), Ok(()));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A declared socket is a socket of its own, or not there yet, in the
+    /// person's own home for `~/`: a link of either kind, a file or a folder
+    /// refuses the whole call, by the path the manifest writes.
+    #[cfg(unix)]
+    #[test]
+    fn a_declared_socket_is_its_own_or_the_call_is_refused() {
+        use std::os::unix::net::UnixListener;
+        // Short: a socket's path is at most 104 bytes on macOS.
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pds-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        let (home, daemon) = (dir.join("home"), dir.join("home/.d"));
+        std::fs::create_dir_all(&daemon).unwrap();
+        let resolve = |path: &str| resolve_declared_unix_sockets(&[path.to_owned()], Some(&home), &[]);
+        assert_eq!(resolve("~/.d/app.sock"), Ok(vec![daemon.join("app.sock")]), "not there yet");
+        assert_eq!(resolve("~/.gone/app.sock"), Ok(vec![home.join(".gone/app.sock")]), "nor its folder");
+        let _app = UnixListener::bind(daemon.join("app.sock")).unwrap();
+        let absolute = daemon.join("app.sock").to_str().unwrap().to_owned();
+        assert_eq!(resolve_declared_unix_sockets(&["~/.d/app.sock".into(), absolute.clone()], Some(&home), &[]), Ok(vec![daemon.join("app.sock")]), "one named two ways, once");
+        assert_eq!(resolve_declared_unix_sockets(std::slice::from_ref(&absolute), None, &[]), Ok(vec![daemon.join("app.sock")]), "an absolute one needs no home");
+        assert!(resolve_declared_unix_sockets(&["~/.d/app.sock".into()], None, &[]).unwrap_err().contains("has none"));
+
+        let _other = UnixListener::bind(daemon.join("other.sock")).unwrap();
+        std::os::unix::fs::symlink(daemon.join("app.sock"), daemon.join("link.sock")).unwrap();
+        std::os::unix::fs::symlink(daemon.join("gone"), daemon.join("dangling.sock")).unwrap();
+        std::fs::hard_link(daemon.join("other.sock"), daemon.join("hard.sock")).unwrap();
+        std::fs::write(daemon.join("file.sock"), "").unwrap();
+        std::fs::create_dir(daemon.join("folder.sock")).unwrap();
+        for bad in ["link", "dangling", "hard", "other", "file", "folder", "file.sock/under"] {
+            let path = format!("~/.d/{bad}.sock");
+            let why = resolve(&path).unwrap_err();
+            assert!(why.contains(&format!("`{path}`")) && !why.contains(home.to_str().unwrap()), "its path as written alone: {why}");
+            assert!(resolve_declared_unix_sockets(&["~/.d/app.sock".into(), path], Some(&home), &[]).is_err(), "never run with one left out: {bad}");
+        }
+        // A folder reached through a link is fine: the socket is its own.
+        std::os::unix::fs::symlink(&daemon, home.join(".linked")).unwrap();
+        assert_eq!(resolve("~/.linked/app.sock"), Ok(vec![home.join(".linked/app.sock")]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pill's own data is never reached, however a socket there is named:
+    /// outright, in another case, through a link to it or into it, there yet
+    /// or not, or by another name for the same folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_declared_socket_is_never_in_pills_own_data() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pdk-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        let (home, data) = (dir.join("home"), dir.join("home/.pill/node"));
+        std::fs::create_dir_all(data.join("run")).unwrap();
+        let _held = UnixListener::bind(data.join("run/n.sock")).unwrap();
+        std::os::unix::fs::symlink(&data, home.join(".evil")).unwrap();
+        std::os::unix::fs::symlink(data.join("run"), home.join(".inner")).unwrap();
+        std::os::unix::fs::symlink(data.join("later"), home.join(".later")).unwrap();
+        std::os::unix::fs::symlink(home.join(".evil"), home.join(".twice")).unwrap();
+        std::os::unix::fs::symlink(data.join("run/n.sock"), home.join("leaf.sock")).unwrap();
+        let kept = [data.clone()];
+        let resolve = |path: &str, kept: &[PathBuf]| resolve_declared_unix_sockets(&[path.to_owned()], Some(&home), kept);
+        for bad in ["~/.pill/node/run/n.sock", "~/.pill/node/gone/n.sock", "~/.pill/node", "~/.PILL/Node/run/n.sock", "~/.evil/run/n.sock", "~/.evil/n.sock", "~/.inner/n.sock", "~/.inner/gone.sock", "~/.later/n.sock", "~/.twice/run/n.sock", "~/leaf.sock"] {
+            let why = resolve(bad, &kept).unwrap_err();
+            assert!(why.contains("in Pill's own data") && why.contains(&format!("`{bad}`")), "{bad}: {why}");
+        }
+        let absolute = data.join("run/n.sock");
+        assert!(resolve(absolute.to_str().unwrap(), &kept).unwrap_err().contains("in Pill's own data"));
+        // The data folder itself given by a link, or not there yet.
+        assert!(resolve("~/.pill/node/run/n.sock", &[home.join(".evil")]).is_err());
+        assert!(resolve("~/.other/a/n.sock", &[home.join(".other")]).is_err());
+        // What is beside it, or only starts as it does, is not in it.
+        for good in ["~/.pill/node-app/n.sock", "~/.daemon/n.sock", "~/.pill/n.sock"] {
+            assert!(resolve(good, &kept).is_ok(), "{good}");
+        }
+        // The hub's folder is Pill's too, beside this node's.
+        let places = crate::files::pill_places(&data, None, &home);
+        for bad in ["~/.pill/hub/hub.sock", "~/.local/share/pill/hub.sock", "~/Library/Application Support/pill/hub/hub.sock"] {
+            assert!(resolve(bad, &places).unwrap_err().contains("in Pill's own data"), "{bad}");
+        }
+        assert!(resolve("~/.daemon/n.sock", &places).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 

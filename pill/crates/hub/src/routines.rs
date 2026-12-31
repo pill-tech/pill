@@ -420,11 +420,17 @@ fn trigger_not_held(now: &NodeNow, run: &pill_proto::wire::IntegrationTriggerRun
 /// owner's own), but on a system that gives every run one (`os`, as the
 /// machine said it). One held in its machine's sandbox that names a
 /// port no call may (its profile's mail server on 25) is never sent,
-/// whatever the machine says: only its profile can put that right.
+/// whatever the machine says: only its profile can put that right. Nor is
+/// one that names a local socket no manifest may.
 fn trigger_update_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, os: &str, says: impl Fn(&str) -> bool) -> Option<String> {
     if run.needs_egress_ports_feature() {
         if let Err(why) = pill_proto::integrations_exec::egress_ports_check(&run.egress_ports) {
             return Some(format!("this trigger runs held in its machine's sandbox, and {why}: use another port in its profile"));
+        }
+    }
+    if run.needs_unix_sockets_feature() {
+        if let Err(why) = pill_proto::integrations_exec::unix_sockets_check(&run.allowed_unix_sockets) {
+            return Some(format!("this trigger runs held in its machine's sandbox, and {why}"));
         }
     }
     trigger_feature_wait(run, os, says).map(str::to_owned)
@@ -462,6 +468,15 @@ fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec,
     }
     if run.needs_egress_ports_feature() && !says(pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations' declared network ports: update it");
+    }
+    // It would find its daemon gone there. Only a Mac's sandbox can name one
+    // socket: any other is never told to update.
+    if run.needs_unix_sockets_feature() && !(says(pill_proto::integrations_exec::INTEGRATION_UNIX_SOCKETS_FEATURE) && says(pill_proto::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE)) {
+        return Some(if says(pill_proto::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE) {
+            "the machine that keeps its integration runs a pill.dev from before integrations' local Unix sockets: update it"
+        } else {
+            "the machine that keeps its integration cannot let a trigger held in its sandbox reach a local Unix socket: keep the integration on a Mac"
+        });
     }
     None
 }
@@ -3955,6 +3970,29 @@ mod tests {
             assert!(why.contains("port 25 is not one") && why.contains("its profile") && !why.contains("update"), "{why}");
         }
         assert_eq!(wait(&on_25(false), &[]), None);
+    }
+
+    /// A trigger held in its machine's sandbox that names a local socket
+    /// waits for a Mac that can let it out to one: a Mac from before is told
+    /// to update, any other system never; one run as the machine's own waits
+    /// for nothing.
+    #[test]
+    fn a_held_trigger_waits_for_a_mac_that_reaches_its_local_sockets() {
+        use pill_proto::integrations_exec::{IntegrationRunSpec, INTEGRATION_EGRESS_SEATBELT_FEATURE as SEATBELT, INTEGRATION_EGRESS_USER_NETNS_FEATURE as NETNS, INTEGRATION_UNIX_SOCKETS_FEATURE as SOCKETS};
+        let on = |proxied: bool, path: &str| IntegrationRunSpec { proxied, allowed_unix_sockets: vec![path.into()], ..IntegrationRunSpec::default() };
+        let wait = |run: &IntegrationRunSpec, features: &[&str]| trigger_update_wait(run, "macOS 26", |feature| features.contains(&feature));
+        let held = on(true, "~/.daemon/app.sock");
+        assert_eq!(wait(&held, &[SEATBELT, SOCKETS]), None);
+        assert!(wait(&held, &[SEATBELT]).unwrap().ends_with("local Unix sockets: update it"));
+        for other in [&[][..], &[NETNS], &[NETNS, SOCKETS]] {
+            let why = wait(&held, other).unwrap();
+            assert!(why.contains("keep the integration on a Mac") && !why.contains("update"), "{why}");
+        }
+        for says in [&[][..], &[SEATBELT, SOCKETS]] {
+            let why = wait(&on(true, "/run/../a.sock"), says).expect("never sent");
+            assert!(why.contains("`/run/../a.sock`") && !why.contains("update"), "{why}");
+            assert_eq!(wait(&on(false, "/run/../a.sock"), says), None, "the machine's own run is not held");
+        }
     }
 
     /// A trigger that names Pill's own secret helper is told as it is to a

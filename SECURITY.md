@@ -1167,7 +1167,7 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   Not inspected: a credential a CLI puts in a plain `http://` request's query string or body
   (`?private_token=`, `?api_key=`), which the header check never sees. A CLI whose manifest names
   no host and no range gets no proxy and no network at all. Every other connection is refused by
-  the OS: on macOS by Seatbelt (which also denies the DNS resolver's and the Keychain's services, and reads of
+  the OS (but on macOS for a local socket the manifest declares, below): on macOS by Seatbelt (which also denies the DNS resolver's and the Keychain's services, and reads of
   `/Library/Keychains`; `HOME` is never moved); on Linux in a user and network namespace of the
   call's own (no interface but its own loopback), or, where the kernel allows no user namespace, by
   Landlock's TCP rules (Linux 6.7 or later), which let it connect to its proxy's port alone. Both
@@ -1182,6 +1182,21 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   refused with `EPERM`), no namespaces, `ptrace`, mounts, keyrings, `bpf` or `io_uring`; and every
   descriptor it inherited is closed when its program starts. A Linux machine that can do neither
   holds no call from elsewhere.
+- **Local sockets.** A command-line integration that talks to a program of yours on the same Mac may
+  declare that program's Unix sockets (`permissions.unix_sockets`, at most eight), each by one exact
+  path, absolute or in your home (`~/.daemon/app.sock`): never a pattern, a variable or a `..`. An
+  agent's ask to add or approve a plugin names them (**Local sockets**), and a plugin's update says
+  when they change. What answers on such a socket does what the call asks of it, outside the call's sandbox:
+  approve one only for a program you would let agents elsewhere use. The hub and the machine each
+  check the paths. On macOS Seatbelt then lets a call from elsewhere connect out to those exact paths
+  alone, look them up and the folders above them, and make no hard link (`file-link`); the socket's
+  folder is never read or listed, and nothing beside it is reached. The call is refused, never run
+  with a socket left out, where a path is a link, has a second name (a hard link), is a file or a
+  folder, or is in Pill's own data (the machine's or the hub's, `hub.sock` with it) by any name or
+  through any link. Linux's and Windows' sandboxes cannot name one socket, so such a call is never
+  sent there, and is refused there if it is; nor is it sent to a Mac whose Pill is from before this,
+  which the hub says to update. A call made on the machine itself is not held in a sandbox and is
+  unchanged.
 - **Its programs.** It runs only its own program and what that program needs to start: the
   interpreter its `#!` line names (and the program `/usr/bin/env` runs), on Linux their dynamic
   loader, and the folder its package was installed in (pill's own install, a Homebrew keg, a

@@ -1157,6 +1157,13 @@ pub struct PluginExecution {
     /// command-line tool's alone. Left out by a hub from before it was said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exec_helpers: Vec<String>,
+    /// The local Unix sockets of the machine's own a run from another machine
+    /// may connect to, on a Mac alone (`permissions.unix_sockets`), each its
+    /// exact path as the manifest writes it (`/var/run/app.sock`,
+    /// `~/.daemon/app.sock`); a command-line tool's alone. Left out by a hub
+    /// from before it was said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unix_sockets: Vec<String>,
     /// No call of it ever reaches the network, whatever profile it runs as:
     /// a machine that holds only such tools' calls lets it in. Left out where
     /// one may, and by a hub from before it was said.
@@ -1392,8 +1399,8 @@ pub struct PluginTriggerRun {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginChange {
     /// `mode`, `program` (with its fixed arguments), `server`, `network`,
-    /// `other_machines`, `helpers`, `files`, `levels`, `level_commands`,
-    /// `blocked`, `triggers`, `install`, `variables`, `more_variables`,
+    /// `other_machines`, `helpers`, `unix_sockets`, `files`, `levels`,
+    /// `level_commands`, `blocked`, `triggers`, `install`, `variables`, `more_variables`,
     /// `secret_variables` (names alone), `setup` or `sign_ins`; or `other`:
     /// what else changed, each by its place in the manifest alone
     /// (`agent_hints.safety_notes`), all in `added`.
@@ -2868,6 +2875,19 @@ mod tests {
             let json = serde_json::to_string(kind).unwrap();
             assert_eq!(json, format!("\"{name}\""));
         }
+    }
+
+    /// A plugin's declared local sockets: left out where there are none, and
+    /// read as none from a hub that says nothing of them.
+    #[test]
+    fn a_plugins_unix_sockets_are_left_out_when_none_and_read_back() {
+        let none = serde_json::to_value(PluginExecution::default()).unwrap();
+        assert!(none.get("unix_sockets").is_none(), "{none}");
+        assert!(serde_json::from_value::<PluginExecution>(none).unwrap().unix_sockets.is_empty());
+        let run = PluginExecution { mode: "cli".into(), unix_sockets: vec!["~/.daemon/app.sock".into(), "/var/run/app.sock".into()], ..PluginExecution::default() };
+        let said = serde_json::to_value(&run).unwrap();
+        assert_eq!(said["unix_sockets"], serde_json::json!(["~/.daemon/app.sock", "/var/run/app.sock"]));
+        assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), run);
     }
 
     /// A plugin's declared ports and helper programs: each part left out

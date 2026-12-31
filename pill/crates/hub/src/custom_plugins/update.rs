@@ -246,6 +246,7 @@ fn said(entry: &Entry) -> Vec<(&'static str, Vec<String>)> {
         network_hosts,
         egress_ports,
         exec_helpers,
+        unix_sockets,
         // Worked out from its hosts and fields, told apart themselves.
         offline: _,
         install,
@@ -319,6 +320,7 @@ fn said(entry: &Entry) -> Vec<(&'static str, Vec<String>)> {
         ("network", network),
         ("other_machines", other_machines),
         ("helpers", exec_helpers),
+        ("unix_sockets", unix_sockets),
         ("files", files),
         ("levels", tiers.iter().map(|tier| tier.as_str().to_owned()).collect()),
         ("level_commands", lists.collect()),
@@ -379,7 +381,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
 const NESTED: [&str; 6] = ["agent_hints", "auth", "install", "permissions", "profiles", "runtime"];
 
 /// What [`said`] says in full, by its place in the manifest.
-const SAID: [&str; 45] = [
+const SAID: [&str; 46] = [
     "auth.login_args",
     "auth.logout_args",
     "auth.test_args",
@@ -395,6 +397,7 @@ const SAID: [&str; 45] = [
     "permissions.files",
     "permissions.network",
     "permissions.os_permissions",
+    "permissions.unix_sockets",
     "profiles.config_dir_env",
     "runtime.argparse_clusters",
     "runtime.args",
@@ -558,6 +561,25 @@ mod tests {
         // What it may keep of an answer is no word of it, and is named.
         let kept = with(&was, |m| m["triggers"][0]["field_allowlist"] = json!(["id", "state"]));
         assert_eq!(change(&changes(&entry(&was), &entry(&kept)), "other").added, ["triggers"]);
+    }
+
+    /// A local socket added, taken away or moved is told apart as itself,
+    /// never lost among what else changed.
+    #[test]
+    fn every_change_of_a_local_socket_is_said() {
+        let on = |sockets: &[&str]| with(&manifest(ID), |m| {
+            if !sockets.is_empty() {
+                m["permissions"]["unix_sockets"] = json!(sockets);
+            }
+        });
+        let (home, run, moved) = ("~/.daemon/app.sock", "/var/run/app.sock", "/var/run/other.sock");
+        for (was, now, added, removed) in [(&[][..], &[home][..], &[home][..], &[][..]), (&[home, run], &[home], &[], &[run]), (&[run], &[moved], &[moved], &[run]), (&[run], &[], &[], &[run])] {
+            let all = changes(&entry(&on(was)), &entry(&on(now)));
+            assert_eq!(all.len(), 1, "{all:?}");
+            let said = change(&all, "unix_sockets");
+            assert_eq!((said.added.as_slice(), said.removed.as_slice()), (added.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().as_slice(), removed.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>().as_slice()));
+        }
+        assert!(changes(&entry(&on(&[home])), &entry(&on(&[home]))).is_empty());
     }
 
     /// Another Python for a uv install is said with its version under

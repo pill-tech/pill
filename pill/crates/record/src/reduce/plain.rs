@@ -2306,6 +2306,7 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
         network_hosts,
         egress_ports,
         exec_helpers,
+        unix_sockets,
         offline,
         install,
         triggers,
@@ -2383,6 +2384,7 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
             PluginFact { note: "Plus the site or server a profile names.", ..PluginFact::code(G::Others, "Network", network_hosts.iter().map(|host| visible(host))) }
         });
         facts.push(PluginFact { note: "Besides 443.", ..PluginFact::new(G::Others, "Extra ports", egress_ports.iter().map(|port| Say(egress_port_line(port))).collect()) });
+        facts.push(PluginFact { note: "Exact path, macOS only.", ..PluginFact::code(G::Others, "Local sockets", unix_sockets.iter().map(|path| visible(path))) });
     }
     facts
 }

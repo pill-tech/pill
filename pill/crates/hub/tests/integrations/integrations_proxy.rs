@@ -26,7 +26,7 @@ use pill_hub::integrations::{before_connected_redirect, before_in_app_login, cat
 use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
-    EgressPort, EgressPortSecurity, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
+    EgressPort, EgressPortSecurity, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_UNIX_SOCKETS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
     INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PINNED_CONFIG_FILE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, RunFolder, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport};
@@ -1490,6 +1490,53 @@ async fn a_call_naming_a_helper_goes_only_to_a_machine_that_runs_helpers() {
     assert_eq!((caps["exec_helpers"].clone(), caps["confinement_tier"].clone()), (json!(true), json!("user_netns")), "{caps}");
 }
 
+/// A CLI that names its daemon's local socket (`permissions.unix_sockets`): a
+/// call from elsewhere carries it, as written, to a Mac that can let the call
+/// out to it; a Mac from before is told to update, and a Linux machine that
+/// its sandbox cannot. Neither is sent anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_naming_local_sockets_goes_only_to_a_mac_that_reaches_them() {
+    let sockets = ["~/.helped/app.sock", "/var/run/helped/app.sock"];
+    let base = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE];
+    for (name, more, why) in [
+        ("integrations-proxy-sockets", &[INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_UNIX_SOCKETS_FEATURE][..], None),
+        ("integrations-proxy-sockets-old", &[INTEGRATION_EGRESS_SEATBELT_FEATURE], Some("from before integrations' local Unix sockets: update this machine's pill.dev, then retry")),
+        ("integrations-proxy-sockets-linux", &[INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_UNIX_SOCKETS_FEATURE], Some("sandbox cannot allowlist local Unix sockets for calls from another machine")),
+    ] {
+        let features: Vec<&str> = base.iter().chain(more).copied().collect();
+        let mut w = World::open_with(name, &features, Runs::Laptop, |hub, plugins, _| {
+            with_helped_cli(plugins);
+            let file = plugins.join("integrations/helped/pill-plugin.json");
+            let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            manifest["permissions"]["unix_sockets"] = json!(sockets);
+            std::fs::write(&file, manifest.to_string()).unwrap();
+            hub.stop();
+            hub.start_again();
+        })
+        .await;
+        let studio = w.studio_id.clone();
+        w.connect("helped", &studio, None, "standard");
+        let catalog = {
+            let mut client = w.hub.client();
+            tokio::task::spawn_blocking(move || client.try_get("read", json!({ "name": "integration.catalog", "args": {} }))).await.unwrap().unwrap()
+        };
+        assert_eq!(catalog["node_capabilities"][&studio]["unix_sockets"], json!(why.is_none()), "{name}");
+        let args = json!({ "integration": "helped", "args": ["api", "tools"] });
+        if let Some(why) = why {
+            let refused = w.refused(EXEC_TOOL, args).await;
+            assert!(refused.contains(why), "{refused}");
+            assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
+            continue;
+        }
+        let call = w.call(EXEC_TOOL, args).await;
+        let order = w.studio_runs("tools\n").await;
+        let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+        assert!(run.proxied);
+        assert_eq!(run.allowed_unix_sockets, words(&sockets), "as written, for the studio to find and hold");
+        assert_eq!(w.result(&call).await.error, None);
+    }
+}
+
 /// The shipped Email called from elsewhere: its order names Pill's own
 /// `pill-printenv` (to a machine without it, the system's), its
 /// mail ports and those its profile's own server gives, to a machine that
@@ -2748,7 +2795,7 @@ async fn the_owner_sets_an_integration_up_through_the_hub_and_no_secret_is_kept_
     let ids: Vec<&str> = catalog["entries"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["aws", "better-stack", "contabo", "docker", "github", "gitlab", "stripe-link", "your-browser"], "sorted by id");
     let caps = &catalog["node_capabilities"];
-    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "egress_ports": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "local_signin_adopt": false, "os": caps[&studio]["os"], "online": true }));
+    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "egress_ports": false, "unix_sockets": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "local_signin_adopt": false, "os": caps[&studio]["os"], "online": true }));
     assert_eq!(catalog["plugins"], json!([]), "always said, so a screen knows this hub lists plugins");
     assert_eq!(caps[&w.laptop_id]["egress_confinement"].as_bool(), Some(false));
     assert_eq!((caps[&w.laptop_id]["sandboxes_integrations"].as_bool(), caps[&w.laptop_id]["profiles_v2"].as_bool()), (Some(false), Some(false)));

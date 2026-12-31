@@ -457,6 +457,8 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         // The manifest's own; its profile's, once it is known
         // ([`plan_profile`]).
         egress_ports: manifest.egress_ports(None, &BTreeMap::new()),
+        // A call from elsewhere's alone to be held to: a local run reads none.
+        allowed_unix_sockets: if manifest.runtime.mode == RuntimeMode::Cli { manifest.permissions.unix_sockets.clone() } else { Vec::new() },
         // Every run of it is scrubbed as its manifest says, an owner's step
         // and a probe's test too.
         output_redaction: entry.output_redaction()?,

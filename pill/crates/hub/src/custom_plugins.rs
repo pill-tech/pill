@@ -399,8 +399,9 @@ fn egress_ports_of(manifest: &IntegrationManifest) -> Vec<PluginEgressPort> {
 /// headers sent to it, the variables set on every run, what of its machine's
 /// own it uses (a Mac alone, files outside its own folders, what macOS has
 /// to permit) and whether that takes it out of the sandbox, whether other
-/// machines may call it, which hosts and ports they may reach and which
-/// helper programs a command-line tool may start for them, whether no call
+/// machines may call it, which hosts and ports they may reach, which local
+/// sockets and which helper programs a command-line tool may connect to and
+/// start for them, whether no call
 /// of it reaches the network (as a built-in's `runtime.offline`), what
 /// installing it downloads or
 /// installs, each trigger's arguments, its setup steps, what each
@@ -436,6 +437,7 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         network_hosts: manifest.permissions.network.clone(),
         egress_ports: egress_ports_of(manifest),
         exec_helpers: if runtime.mode == RuntimeMode::Cli { runtime.exec_helpers.clone() } else { Vec::new() },
+        unix_sockets: if runtime.mode == RuntimeMode::Cli { manifest.permissions.unix_sockets.clone() } else { Vec::new() },
         offline: crate::integrations::runs_offline(manifest),
         install,
         triggers: manifest
@@ -2626,6 +2628,30 @@ mod tests {
             assert!(why.contains("runtime.exec_helpers is for runtime.mode cli alone") && why.contains("runtime.egress_ports is for runtime.mode cli alone"), "{why}");
             let run = execution_of(&IntegrationManifest::from_json(&server.to_string()).unwrap());
             assert!(run.exec_helpers.is_empty() && run.egress_ports.is_empty(), "{:?}", run.mode);
+        }
+    }
+
+    /// The local sockets a call from elsewhere may connect to
+    /// (`permissions.unix_sockets`) are said to the owner, as written and in
+    /// the manifest's order, and to nobody else; an MCP server names none.
+    #[test]
+    fn declared_unix_sockets_are_said_to_the_owner_alone() {
+        let sockets = ["~/.daemon/app.sock", "/var/run/app.sock"];
+        let mut desk = manifest("com.example.weatherdesk");
+        let plain = serde_json::to_value(execution_of(&custom_entry(&desk.to_string(), &Catalog::default()).unwrap().manifest)).unwrap();
+        assert!(plain.get("unix_sockets").is_none(), "{plain}");
+        desk["permissions"]["unix_sockets"] = json!(sockets);
+        let text = desk.to_string();
+        let entry = custom_entry(&text, &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(execution_of(&entry.manifest).unix_sockets, sockets);
+        let plugin = stored("com.example.weatherdesk", &text);
+        assert_eq!(plugin_row(&plugin, &entry, true)["execution"]["unix_sockets"], json!(sockets));
+        assert!(plugin_row(&plugin, &entry, false).get("execution").is_none());
+        for mut server in [mcp_manifest("com.example.askdesk"), remote_manifest("com.example.notes")] {
+            server["permissions"]["unix_sockets"] = json!(sockets);
+            let why = custom_entry(&server.to_string(), &Catalog::default()).unwrap_err();
+            assert!(why.contains("permissions.unix_sockets is for runtime.mode cli alone"), "{why}");
+            assert!(execution_of(&IntegrationManifest::from_json(&server.to_string()).unwrap()).unix_sockets.is_empty());
         }
     }
 

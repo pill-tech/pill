@@ -241,13 +241,17 @@ impl Holds {
     pub(crate) fn features(self) -> Vec<&'static str> {
         use pill_proto::integrations_exec::{
             INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE,
-            INTEGRATION_REMOTE_BROWSER_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+            INTEGRATION_REMOTE_BROWSER_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_UNIX_SOCKETS_FEATURE,
         };
         let mut said = Vec::new();
         if self.hosts {
             said.extend([INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE]);
         }
         said.extend([INTEGRATION_EXEC_HELPERS_FEATURE, self.net.feature()]);
+        // The one way of holding a run that can name one local socket.
+        if self.hosts && self.net == Net::Seatbelt {
+            said.push(INTEGRATION_UNIX_SOCKETS_FEATURE);
+        }
         if self.hosts && self.net == Net::AppContainer {
             said.push(INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE);
         }
@@ -2257,7 +2261,7 @@ pub(crate) fn socket_is_its_own(socket: &Path) -> bool {
 /// is not absolute, steps back (`..`), ends in more than its name (a `/`), is
 /// not UTF-8, holds a NUL or a line break, or is not its own
 /// ([`socket_is_its_own`]): a socket's link is never followed.
-fn unix_socket_literals(socket: &Path) -> Vec<PathBuf> {
+pub(crate) fn unix_socket_literals(socket: &Path) -> Vec<PathBuf> {
     use std::path::Component;
     let plain = |path: &Path| path.to_str().is_some_and(|text| !text.contains(['\0', '\r', '\n']));
     let steps_only_down = socket.components().all(|part| !matches!(part, Component::ParentDir | Component::CurDir));

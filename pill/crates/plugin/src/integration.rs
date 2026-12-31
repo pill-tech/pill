@@ -4827,6 +4827,16 @@ pub struct IntegrationPermissions {
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub os_permissions: Vec<OsPermission>,
+    /// Local Unix sockets of the machine's own a call from elsewhere may
+    /// connect to, each by its exact path alone: `/` absolute
+    /// (`/var/run/app.sock`), or `~/` in the person's home
+    /// (`~/.daemon/app.sock`), as
+    /// [`pill_proto::integrations_exec::unix_socket_path_check`] says it. A
+    /// `cli`'s alone, and on macOS alone: Linux and Windows refuse such a
+    /// call, for their sandboxes cannot name one socket. The machine's own
+    /// runs are not held, and read none of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unix_sockets: Vec<String>,
     /// Only ever `false`, as the schema allows; anything else is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_webhook: Option<bool>,
@@ -4834,7 +4844,7 @@ pub struct IntegrationPermissions {
 
 impl IntegrationPermissions {
     pub fn is_empty(&self) -> bool {
-        self.network.is_empty() && self.network_cidrs.is_empty() && self.files.is_empty() && self.os_permissions.is_empty() && self.public_webhook.is_none()
+        self.network.is_empty() && self.network_cidrs.is_empty() && self.files.is_empty() && self.os_permissions.is_empty() && self.unix_sockets.is_empty() && self.public_webhook.is_none()
     }
 
     /// Whether `network` names `host`: exactly, or under a `*.` name, by
@@ -6455,6 +6465,7 @@ impl IntegrationManifest {
         }
         check_cidrs(&self.permissions.network_cidrs, &mut wrong);
         unique("permissions.os_permissions", &self.permissions.os_permissions, &mut wrong);
+        self.check_unix_sockets(&mut wrong);
         check_public_webhook(self.permissions.public_webhook, &mut wrong);
         if let Some(retention) = &self.retention {
             check_retention(retention, &mut wrong);
@@ -7422,6 +7433,32 @@ impl IntegrationManifest {
         }
         if !self.permissions.network_cidrs.is_empty() {
             wrong.push(format!("{here} and permissions.network_cidrs: a held browser reaches names of the public web, never an address"));
+        }
+    }
+
+    /// `permissions.unix_sockets`: a `cli`'s alone, built-in or a plugin's
+    /// own, each one exact path
+    /// ([`pill_proto::integrations_exec::unix_sockets_check`]). Never beside
+    /// `runtime.remote_browser`, whose sandbox is another and opens no socket
+    /// but its own; nor one in `~/` beside `profiles.isolate_home`, whose runs
+    /// have another `~`.
+    fn check_unix_sockets(&self, wrong: &mut Vec<String>) {
+        let here = "permissions.unix_sockets";
+        let sockets = &self.permissions.unix_sockets;
+        if sockets.is_empty() {
+            return;
+        }
+        if self.runtime.mode != RuntimeMode::Cli {
+            wrong.push(format!("{here} is for runtime.mode cli alone: the local sockets a program run per call reaches from elsewhere"));
+        }
+        if self.runtime.remote_browser {
+            wrong.push(format!("{here} and runtime.remote_browser: a held browser opens no socket but its own"));
+        }
+        if self.profile_spec().isolate_home && sockets.iter().any(|path| path.starts_with("~/")) {
+            wrong.push(format!("{here} and profiles.isolate_home: `~/` is the person's own home, not the profile's; name an absolute path"));
+        }
+        if let Err(why) = pill_proto::integrations_exec::unix_sockets_check(sockets) {
+            wrong.push(format!("{here}: {why}"));
         }
     }
 

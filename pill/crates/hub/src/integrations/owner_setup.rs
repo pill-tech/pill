@@ -306,9 +306,10 @@ async fn node_capabilities(way: &WayIn, actor: &Actor) -> Result<serde_json::Map
         let custom_plugins = files.is_some_and(|files| files.reads_custom_plugins(&node.id));
         // Read alone (`#17876` N5): which tier holds a call from elsewhere's
         // network there, and whether it runs a manifest's helper programs and
-        // reaches its declared ports.
+        // reaches its declared ports and local sockets.
         let exec_helpers = files.is_some_and(|files| files.runs_integration_exec_helpers(&node.id));
         let egress_ports = files.is_some_and(|files| files.reaches_integration_egress_ports(&node.id));
+        let unix_sockets = files.is_some_and(|files| files.reaches_integration_unix_sockets(&node.id));
         let tier = files.and_then(|files| files.integration_confinement_tier(&node.id));
         // Whether a Telegram sign-in can run there: its Pill signs in itself
         // (one from before is to be updated), and holds Pill's own app (a
@@ -317,7 +318,7 @@ async fn node_capabilities(way: &WayIn, actor: &Actor) -> Result<serde_json::Map
         let telegram_app = files.is_some_and(|files| files.holds_telegram_app(&node.id));
         // Whether it looks for a sign-in already there: a sheet asks no other.
         let local_signin = files.is_some_and(|files| files.adopts_local_signins(&node.id));
-        capabilities.insert(node.id.to_string(), json!({ "sandboxes_integrations": sandboxes, "sandboxes_offline_integrations": sandboxes_offline, "egress_confinement": egress, "exec_helpers": exec_helpers, "egress_ports": egress_ports, "confinement_tier": tier, "profiles_v2": profiles_v2, "custom_plugins": custom_plugins, "telegram_auth": telegram_auth, "telegram_default_app": telegram_app, "local_signin_adopt": local_signin, "os": node.os, "online": online }));
+        capabilities.insert(node.id.to_string(), json!({ "sandboxes_integrations": sandboxes, "sandboxes_offline_integrations": sandboxes_offline, "egress_confinement": egress, "exec_helpers": exec_helpers, "egress_ports": egress_ports, "unix_sockets": unix_sockets, "confinement_tier": tier, "profiles_v2": profiles_v2, "custom_plugins": custom_plugins, "telegram_auth": telegram_auth, "telegram_default_app": telegram_app, "local_signin_adopt": local_signin, "os": node.os, "online": online }));
     }
     Ok(capabilities)
 }

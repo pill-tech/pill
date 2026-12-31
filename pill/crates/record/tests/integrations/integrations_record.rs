@@ -2423,6 +2423,7 @@ fn everything() -> PluginExecution {
         network_hosts: words_of(&["api.weather.example"]),
         egress_ports: vec![PluginEgressPort { port: Some(993), security: "tls".into(), ..PluginEgressPort::default() }, PluginEgressPort { port_field: Some("smtp_port".into()), default_ports: vec![587, 2587], security: "smtp_starttls".into(), ..PluginEgressPort::default() }],
         exec_helpers: words_of(&["printenv"]),
+        unix_sockets: words_of(&["~/.daemon/app.sock", "/var/run/app.sock"]),
         install: Some(PluginInstallPlan {
             strategy: "github_release".into(),
             version: Some("1.4.2".into()),
@@ -2499,7 +2500,7 @@ fn a_threads_ask_for_a_plugin_says_all_it_runs() {
         );
         assert_eq!(
             group_of(&blocks, "Other machines"),
-            [("Access", others, ""), ("Helper programs", "  printenv", ""), ("Network", "  api.weather.example", "Plus the site or server a profile names."), ("Extra ports", "993 TLS\nsmtp_port (defaults 587, 2587) SMTP STARTTLS", "Besides 443.")]
+            [("Access", others, ""), ("Helper programs", "  printenv", ""), ("Network", "  api.weather.example", "Plus the site or server a profile names."), ("Extra ports", "993 TLS\nsmtp_port (defaults 587, 2587) SMTP STARTTLS", "Besides 443."), ("Local sockets", "  ~/.daemon/app.sock\n  /var/run/app.sock", "Exact path, macOS only.")]
         );
         assert_eq!(group_of(&blocks, "Plugin file"), [("Plugin ID", "  acme.weather", ""), ("File", "  /home/sam/w/pill-plugin.json", ""), ("Checksum", format!("  {HASH}").as_str(), "")]);
         // Its words say each of them too, under labels their reader takes.
@@ -2699,7 +2700,8 @@ fn what_a_plugin_uses_of_its_machine_is_said_in_its_ask() {
 }
 
 /// What a call from another machine is allowed (the helper programs it may
-/// start, the hosts and the ports besides 443 it may reach) is said in a
+/// start, the hosts, the ports besides 443 and the local sockets it may
+/// reach) is said in a
 /// group of its own, in Settings' order, for a plugin added or approved; none
 /// of it for a hosted server, whose calls the hub makes itself.
 #[test]
@@ -2710,6 +2712,7 @@ fn a_plugins_helper_programs_and_extra_ports_are_said_in_its_ask() {
     let port = |port_field: &str, default_ports: &[u16]| PluginEgressPort { port: None, port_field: Some(port_field.into()), default_ports: default_ports.to_vec(), security: "smtp_starttls".into() };
     let run = PluginExecution {
         exec_helpers: words_of(&["printenv", "tri\u{202E}vy"]),
+        unix_sockets: words_of(&["~/.daemon/app.sock", "/run/a\u{202E}b.sock"]),
         egress_ports: vec![PluginEgressPort { port: Some(993), security: "tls".into(), ..PluginEgressPort::default() }, port("own_port", &[]), port("smtp_port", &[587]), port("alt\u{200B}port", &[587, 2587])],
         ..everything()
     };
@@ -2717,13 +2720,13 @@ fn a_plugins_helper_programs_and_extra_ports_are_said_in_its_ask() {
     for command in [plugin_add, approve] {
         let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, run.clone())));
         let ports = ["993 TLS", "own_port (from setup) SMTP STARTTLS", "smtp_port (default 587) SMTP STARTTLS", "alt\\u{200b}port (defaults 587, 2587) SMTP STARTTLS"].join("\n");
-        assert_eq!(group_of(&blocks, "Other machines")[1..], [("Helper programs", "  printenv\n  tri\\u{202e}vy", ""), ("Network", "  api.weather.example", "Plus the site or server a profile names."), ("Extra ports", ports.as_str(), "Besides 443.")]);
-        assert!(after.contains(&format!("; Helper programs: printenv\ntri\\u{{202e}}vy; Network: api.weather.example; Extra ports: {ports}; ")), "{after}");
+        assert_eq!(group_of(&blocks, "Other machines")[1..], [("Helper programs", "  printenv\n  tri\\u{202e}vy", ""), ("Network", "  api.weather.example", "Plus the site or server a profile names."), ("Extra ports", ports.as_str(), "Besides 443."), ("Local sockets", "  ~/.daemon/app.sock\n  /run/a\\u{202e}b.sock", "Exact path, macOS only.")]);
+        assert!(after.contains(&format!("; Helper programs: printenv\ntri\\u{{202e}}vy; Network: api.weather.example; Extra ports: {ports}; Local sockets: ~/.daemon/app.sock\n/run/a\\u{{202e}}b.sock; ")), "{after}");
 
         let hosted = PluginExecution { mode: "remote_mcp".into(), remote_mcp_url: Some("https://mcp.weather.example/mcp".into()), ..run.clone() };
         let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, hosted)));
         let shown = format!("{after}\n{}", serde_json::to_string(&blocks).unwrap());
-        for part in ["Helper programs", "printenv", "Network", "api.weather.example", "Extra ports", "993", "smtp_port"] {
+        for part in ["Helper programs", "printenv", "Network", "api.weather.example", "Extra ports", "993", "smtp_port", "Local sockets", "app.sock"] {
             assert!(!shown.contains(part), "{part}: {shown}");
         }
     }

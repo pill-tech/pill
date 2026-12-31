@@ -4131,6 +4131,7 @@ mod tests {
         use pill_proto::integrations_exec::{
             CallsHeld, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CIDRS_FEATURE as CIDRS,
             INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EGRESS_PORTS_FEATURE as PORTS, INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
+            INTEGRATION_UNIX_SOCKETS_FEATURE as SOCKETS,
         };
         let said = |confines| {
             let without = hello_features(false, true, None, false);
@@ -4145,7 +4146,10 @@ mod tests {
         assert_eq!(said(whole(Net::AppContainer)), [SANDBOX, EGRESS, CIDRS, PORTS, HELPERS, CONTAINER, PROXIED]);
         assert_eq!(read(whole(Net::AppContainer)), CallsHeld { sandbox: true, egress: true, container: true });
         for net in [Net::Seatbelt, Net::UserNetns, Net::LandlockTcp] {
-            assert_eq!(said(whole(net)), [SANDBOX, EGRESS, CIDRS, PORTS, HELPERS, net.feature()], "the same of each");
+            let mut each = vec![SANDBOX, EGRESS, CIDRS, PORTS, HELPERS, net.feature()];
+            // But for the local sockets a Mac's sandbox alone can name.
+            each.extend((net == Net::Seatbelt).then_some(SOCKETS));
+            assert_eq!(said(whole(net)), each, "the same of each");
             assert_eq!(read(whole(net)), CallsHeld { sandbox: true, egress: true, container: false });
         }
     }

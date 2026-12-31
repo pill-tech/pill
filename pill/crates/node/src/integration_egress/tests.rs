@@ -1219,6 +1219,105 @@ async fn live_under_seatbelt_allows_only_listed_unix_socket() {
     }
 }
 
+/// A listed socket in a folder the run may not read (the person's home) is
+/// looked up, with each folder and link above it; that folder is never read
+/// or listed, and nothing beside the socket is named.
+#[cfg(unix)]
+#[test]
+fn a_listed_socket_in_a_denied_folder_is_looked_up_alone() {
+    let dir = std::fs::canonicalize(scratch("sock-denied")).unwrap();
+    let (run, home) = (dir.join("run"), dir.join("home"));
+    let (daemon, elsewhere) = (home.join(".daemon"), dir.join("else/where"));
+    for folder in [&run, &daemon, &elsewhere] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(daemon.join("secret.txt"), "").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, home.join(".linked")).unwrap();
+    let (socket, linked) = (daemon.join("app.sock"), home.join(".linked/app.sock"));
+    let confine = crate::integrations::Confine { write: vec![run.clone()], private: vec![home.clone()], unix_sockets: vec![socket.clone(), linked.clone()], ..Default::default() };
+    let profile = crate::integrations::seatbelt_profile(&confine);
+    let line = |start: &str| profile.lines().find(|line| line.starts_with(start)).unwrap_or_else(|| panic!("{start}: {profile}")).to_owned();
+    let literal = |path: &Path| format!("(literal \"{}\")", path.display());
+    let metadata = line("(allow file-read-metadata");
+    for looked_up in [&socket, &daemon, &home, &dir, &linked, &home.join(".linked"), &elsewhere.join("app.sock"), &elsewhere, &dir.join("else")] {
+        assert!(metadata.contains(&literal(looked_up)), "{}: {metadata}", looked_up.display());
+    }
+    assert!(!profile.contains("secret.txt"), "{profile}");
+    let read = line("(allow file-read* ");
+    for unread in [&home, &elsewhere] {
+        assert!(!read.contains(unread.to_str().unwrap()), "never read: {read}");
+    }
+    assert!(line("(deny file-read* ").contains(&format!("(subpath \"{}\")", home.display())));
+    let writes = line("(allow file-write* ");
+    assert!(!writes.contains(home.to_str().unwrap()) && !writes.contains(elsewhere.to_str().unwrap()), "{writes}");
+    for reached in [&socket, &linked, &elsewhere.join("app.sock")] {
+        assert!(profile.contains(&format!("(allow network-outbound {})\n", literal(reached))), "{}: {profile}", reached.display());
+    }
+    assert_eq!(profile.matches("(allow network").count(), 3, "{profile}");
+    assert!(profile.contains("(deny file-link)\n"));
+    // Without one, the home is not even looked up.
+    let without = crate::integrations::seatbelt_profile(&crate::integrations::Confine { unix_sockets: Vec::new(), ..confine });
+    assert!(!without.contains(".daemon") && !without.contains(".linked") && !without.contains(&literal(&home)), "{without}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Live: a listed socket in the person's home, which the run may not read, is
+/// looked up, connected to and answers; the socket and the file beside it stay
+/// out of reach, their folder is not listed, and no hard link is made.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_under_seatbelt_a_listed_socket_in_a_denied_home_is_reached_alone() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    // Short paths: a socket's is at most 104 bytes on macOS.
+    let dir = PathBuf::from(format!("/private/tmp/ph-{}", &id[..8]));
+    let (run, daemon) = (dir.join("run"), dir.join("home/.daemon"));
+    for folder in [&run, &daemon] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let (socket, other, secret) = (daemon.join("app.sock"), daemon.join("other.sock"), daemon.join("secret.txt"));
+    std::fs::write(&secret, "secret").unwrap();
+    let echo = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in echo.incoming().flatten() {
+            let mut said = [0u8; 4];
+            if stream.read_exact(&mut said).is_ok() {
+                let _ = stream.write_all(&said);
+            }
+        }
+    });
+    let unlisted = UnixListener::bind(&other).unwrap();
+    unlisted.set_nonblocking(true).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let path = OsString::from("/usr/bin:/bin");
+    let write = vec![run.clone()];
+    let exec = exec_allow(&exe, &[], &path, &dir, None, &write);
+    let confine = crate::integrations::Confine { write, private: vec![dir.join("home")], exec_files: exec.files, exec_dirs: exec.dirs, unix_sockets: vec![socket.clone()], ..Default::default() };
+    let at = |kind: &str, path: &Path| format!("{kind}:{}", path.display());
+    let (reached, seen) = (at("unix_echo", &socket), at("lstat", &socket));
+    let onto = format!("hard_link:{}>{}", other.display(), socket.display());
+    let away = format!("new_link:{}>{}", socket.display(), run.join("mine.sock").display());
+    let refused = [at("unix", &other), at("read", &secret), at("list", &daemon), away];
+    let actions: Vec<String> = [reached.clone(), seen.clone()].into_iter().chain(refused.clone()).chain([onto.clone()]).collect();
+    let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
+    command.arg("-p").arg(crate::integrations::seatbelt_profile(&confine)).arg(&exe).args(["--exact", "integration_egress::tests::probe_child", "--nocapture", "--test-threads=1"]);
+    command.env_clear().env("PILL_EGRESS_PROBE", actions.join(";")).env("PATH", &path).current_dir(&run).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(60), command.output()).await.expect("the probe ends").unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    eprintln!("a socket in a denied home: {} {stdout}{}", out.status, String::from_utf8_lossy(&out.stderr));
+    let said = probe_said(&stdout);
+    for action in [&reached, &seen] {
+        assert_eq!(said.get(action).map(String::as_str), Some("ok"), "{action}: {said:?}");
+    }
+    for action in &refused {
+        assert!(said[action].starts_with("denied:") && said[action].contains("Operation not permitted"), "{action}: {said:?}");
+    }
+    assert_ne!(said[&onto], "ok", "{said:?}");
+    assert!(socket.exists() && !run.join("mine.sock").exists() && unlisted.accept().is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `#18273` S3-1: a program reached through a chain of links, one of them
 /// in a denied folder (`~/.local/bin/node` → `~/.hermes` → `/Volumes/…`),
 /// gets each link and the folders above it looked up alone
@@ -2230,6 +2329,21 @@ fn probe_child() {
             "udp" => std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.send_to(b"x", target)).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
             "bind" => std::net::TcpListener::bind(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
             "unix" => std::os::unix::net::UnixStream::connect(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
+            // Connected, and what is written there comes back.
+            "unix_echo" => std::os::unix::net::UnixStream::connect(target)
+                .and_then(|mut stream| {
+                    stream.set_read_timeout(Some(quick))?;
+                    stream.write_all(b"ping")?;
+                    let mut back = [0u8; 4];
+                    stream.read_exact(&mut back)?;
+                    Ok(if back == *b"ping" { "ok".to_owned() } else { "other bytes came back".to_owned() })
+                })
+                .unwrap_or_else(|e| format!("denied:{e}")),
+            // A new name for `from`, with nothing at `to` to take away first.
+            "new_link" => {
+                let (from, to) = target.split_once('>').unwrap();
+                std::fs::hard_link(from, to).map(|()| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}"))
+            }
             "lstat" => std::fs::symlink_metadata(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
             // `<from>><to>`: `to` taken away, then made a link to `from`.
             "hard_link" | "soft_link" => {

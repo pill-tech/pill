@@ -420,6 +420,10 @@ pub struct Files {
     /// Whether each said it tunnels a call from elsewhere to its declared
     /// ports ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE`]).
     integration_egress_ports: Mutex<HashMap<NodeId, bool>>,
+    /// Whether each said, in macOS's Seatbelt, that it lets a call from
+    /// elsewhere connect to its declared local sockets
+    /// ([`pill_proto::integrations_exec::INTEGRATION_UNIX_SOCKETS_FEATURE`]).
+    integration_unix_sockets: Mutex<HashMap<NodeId, bool>>,
     /// The tier each node said it holds a call from elsewhere's network in
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES`]):
     /// shown, never routed on ([`Files::calls_held`] is).
@@ -686,6 +690,7 @@ impl Files {
             integration_secret_env_helper: Mutex::new(HashMap::new()),
             integration_egress_cidrs: Mutex::new(HashMap::new()),
             integration_egress_ports: Mutex::new(HashMap::new()),
+            integration_unix_sockets: Mutex::new(HashMap::new()),
             integration_confinement_tier: Mutex::new(HashMap::new()),
             integration_profiles_v2: Mutex::new(HashMap::new()),
             hub_skills: Mutex::new(HashMap::new()),
@@ -1270,6 +1275,10 @@ impl Files {
         let ports = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE);
         self.integration_egress_ports.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), ports);
         let tier = confines.then(|| confinement_tier(features)).flatten();
+        // Said beside egress confinement in macOS's Seatbelt alone: no other
+        // tier can name one socket, whatever a node says.
+        let unix_sockets = held.egress && tier == Some("seatbelt") && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_UNIX_SOCKETS_FEATURE);
+        self.integration_unix_sockets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), unix_sockets);
         let mut tiers = self.integration_confinement_tier.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match tier {
             Some(tier) => {
@@ -1416,6 +1425,7 @@ impl Files {
         drop_from(&self.integration_secret_env_helper, node);
         drop_from(&self.integration_egress_cidrs, node);
         drop_from(&self.integration_egress_ports, node);
+        drop_from(&self.integration_unix_sockets, node);
         drop_from(&self.integration_confinement_tier, node);
         drop_from(&self.integration_profiles_v2, node);
         drop_from(&self.hub_skills, node);
@@ -1500,6 +1510,7 @@ impl Files {
             || has(&self.integration_secret_env_helper, node)
             || has(&self.integration_egress_cidrs, node)
             || has(&self.integration_egress_ports, node)
+            || has(&self.integration_unix_sockets, node)
             || has(&self.integration_confinement_tier, node)
             || has(&self.integration_profiles_v2, node)
             || has(&self.hub_skills, node)
@@ -4543,6 +4554,14 @@ impl Files {
         self.integration_egress_ports.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it lets a call from
+    /// elsewhere connect to the local sockets its manifest declares
+    /// ([`pill_proto::integrations_exec::INTEGRATION_UNIX_SOCKETS_FEATURE`]),
+    /// beside [`Self::confines_integration_egress`] and in macOS's Seatbelt.
+    pub fn reaches_integration_unix_sockets(&self, node: &NodeId) -> bool {
+        self.integration_unix_sockets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// The tier `node` said, at its last welcome, that it holds a call from
     /// elsewhere's network in (`user_netns`, `landlock_tcp`, `seatbelt`,
     /// `appcontainer`;
@@ -5446,6 +5465,9 @@ impl Files {
         // the program with no network at all.
         egress_cidrs_gate(op, self.reaches_integration_cidrs(node), &self.name_of(node))?;
         egress_ports_gate(op, self.reaches_integration_egress_ports(node), &self.name_of(node))?;
+        // An older node would drop the sockets without a word, and the
+        // program would find its daemon gone.
+        unix_sockets_gate(op, self.reaches_integration_unix_sockets(node), self.integration_confinement_tier(node), &self.name_of(node))?;
         // An older node would drop the MCP check and pass the probe on its
         // program being found.
         if op.needs_mcp_probe_feature() && !self.probes_mcp_integrations(node) {
@@ -7674,6 +7696,25 @@ fn egress_ports_gate(op: &pill_proto::integrations_exec::IntegrationOp, egress_p
     Ok(())
 }
 
+/// Whether a node that said `unix_sockets`
+/// ([`pill_proto::integrations_exec::INTEGRATION_UNIX_SOCKETS_FEATURE`]) may
+/// be sent `op`'s declared local sockets (`permissions.unix_sockets`), once
+/// [`integration_gate`] lets it have the call: none, and there is nothing to
+/// ask. A Mac from before (`tier`: Seatbelt) is told to update; any other
+/// system's sandbox cannot name one socket, so it is told that, never to
+/// update.
+pub fn unix_sockets_gate(op: &pill_proto::integrations_exec::IntegrationOp, unix_sockets: bool, tier: Option<&str>, machine: &str) -> Result<(), String> {
+    let Some(run) = op.run().filter(|run| run.needs_unix_sockets_feature()) else { return Ok(()) };
+    pill_proto::integrations_exec::unix_sockets_check(&run.allowed_unix_sockets).map_err(|why| format!("{}: {why}", run.integration_id))?;
+    if unix_sockets {
+        return Ok(());
+    }
+    if tier == Some("seatbelt") {
+        return Err(format!("{machine} runs a pill.dev from before integrations' local Unix sockets: update this machine's pill.dev, then retry"));
+    }
+    Err(format!("{machine}'s sandbox cannot allowlist local Unix sockets for calls from another machine: use this integration from a thread on {machine} itself"))
+}
+
 #[cfg(test)]
 mod host_ask_tests {
     use super::*;
@@ -8659,6 +8700,59 @@ mod waiting_tests {
         files.note_features(&node, &said(&[INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE]), false);
         files.forget_node(&node);
         assert!(!files.runs_integration_exec_helpers(&node) && files.integration_confinement_tier(&node).is_none() && !files.confines_integration_egress(&node));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A node's word that it lets a call out to declared local sockets is
+    /// taken only from a Mac's Seatbelt beside egress confinement, said again
+    /// at each welcome, let go with the node, and asked of every such order.
+    #[test]
+    fn a_nodes_local_sockets_are_taken_only_from_seatbelt() {
+        use pill_proto::integrations_exec::{
+            IntegrationOp, IntegrationRunSpec, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE as LANDLOCK,
+            INTEGRATION_EGRESS_SEATBELT_FEATURE as SEATBELT, INTEGRATION_EGRESS_USER_NETNS_FEATURE as NETNS, INTEGRATION_EXEC_FEATURE as EXEC, INTEGRATION_PROFILES_V2_FEATURE as PROFILES, INTEGRATION_SANDBOX_FEATURE as SANDBOX, INTEGRATION_UNIX_SOCKETS_FEATURE as SOCKETS,
+        };
+        let dir = std::env::temp_dir().join(format!("pill-files-sockets-{}", crate::keys::random_hex(8).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
+        let outbox = Outbox::default();
+        let files = Files::new(outbox.clone(), Arc::new(keys));
+        let node: NodeId = pill_proto::IdGen::new().id(1);
+        // Connected: one that is not is refused before any of this is asked.
+        let (line, _sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let says = |features: &[&str]| files.note_features(&node, &features.iter().map(|f| (*f).to_owned()).collect::<Vec<String>>(), false);
+        let exec = |proxied| IntegrationOp::Exec {
+            run: IntegrationRunSpec { integration_id: "example-cli".into(), program: "example-cli".into(), proxied, allowed_unix_sockets: vec!["/run/app.sock".into()], ..IntegrationRunSpec::default() },
+            timeout_ms: 1,
+            max_output_bytes: 1,
+            stdin: None,
+            raw_stdout: false,
+            ephemeral_secrets: Default::default(),
+            input_files: Vec::new(),
+            input_spool: None,
+        };
+        let base = [EXEC, PROFILES, SANDBOX, EGRESS];
+        assert!(!files.reaches_integration_unix_sockets(&node));
+        says(&[&base[..], &[SEATBELT, SOCKETS]].concat());
+        assert!(files.reaches_integration_unix_sockets(&node));
+        assert_eq!(files.integration_gates(&node, &exec(true)), Ok(()));
+        // Said again at each welcome: a Mac from before is told to update.
+        says(&[&base[..], &[SEATBELT]].concat());
+        assert!(!files.reaches_integration_unix_sockets(&node));
+        assert!(files.integration_gates(&node, &exec(true)).unwrap_err().contains("before integrations' local Unix sockets"));
+        // Never on another tier's word, nor without egress confinement.
+        for tier in [&[NETNS][..], &[LANDLOCK], &[CONTAINER, PROXIED], &[]] {
+            says(&[&base[..], tier, &[SOCKETS]].concat());
+            assert!(!files.reaches_integration_unix_sockets(&node), "{tier:?}");
+            assert!(files.integration_gates(&node, &exec(true)).unwrap_err().contains("cannot allowlist local Unix sockets"), "{tier:?}");
+            assert_eq!(files.integration_gates(&node, &exec(false)), Ok(()), "its own machine's runs are never held: {tier:?}");
+        }
+        says(&[EXEC, PROFILES, SANDBOX, SEATBELT, SOCKETS]);
+        assert!(!files.reaches_integration_unix_sockets(&node), "nor without egress confinement");
+        says(&[&base[..], &[SEATBELT, SOCKETS]].concat());
+        files.forget_node(&node);
+        assert!(!files.reaches_integration_unix_sockets(&node) && !files.holds(&node));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10387,7 +10481,7 @@ pub fn appdrop_reach_gate(op: &pill_proto::integrations_exec::IntegrationOp, onl
 
 #[cfg(test)]
 mod integration_gate_tests {
-    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, home_secret_files_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, pinned_config_file_gate, profile_secret_copy_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
+    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, home_secret_files_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, pinned_config_file_gate, profile_secret_copy_gate, runtime_v3_gate, secret_config_file_gate, unix_sockets_gate, LOCAL_SECRET_IMPORT_UPDATE};
 
     /// A sign-in already on a machine: looked for, used and canceled only on
     /// a node that said it can; one from before is told to update.
@@ -10572,6 +10666,37 @@ mod integration_gate_tests {
             assert!(why.starts_with("emails: port 25 ") && why.contains("from a thread on Studio itself") && !why.contains("update"), "{why}");
             assert_eq!(egress_ports_gate(&named(true, &[]), says, "Studio"), Ok(()), "a run naming none needs nothing new");
             assert_eq!(egress_ports_gate(&named(false, &[993, 25]), says, "Studio"), Ok(()), "the host's own run is not held");
+        }
+    }
+
+    /// A call from elsewhere naming local sockets (`permissions.unix_sockets`)
+    /// goes only to a Mac that says it lets one out to them: one from before
+    /// is told to update, any other system that its sandbox cannot, never to
+    /// update. A path no manifest may name is refused whatever the node says;
+    /// the host's own run is held to none of it.
+    #[test]
+    fn a_call_from_elsewhere_naming_local_sockets_needs_a_mac_that_reaches_them() {
+        let named = |proxied: bool, paths: &[&str]| IntegrationOp::Exec {
+            run: IntegrationRunSpec { integration_id: "example-cli".into(), proxied, allowed_unix_sockets: paths.iter().map(|path| (*path).to_owned()).collect(), ..IntegrationRunSpec::default() },
+            timeout_ms: 1,
+            max_output_bytes: 1,
+            stdin: None,
+            raw_stdout: false,
+            ephemeral_secrets: Default::default(),
+            input_files: Vec::new(),
+            input_spool: None,
+        };
+        let socket = ["~/.daemon/app.sock"];
+        assert_eq!(unix_sockets_gate(&named(true, &socket), true, Some("seatbelt"), "Studio"), Ok(()));
+        assert_eq!(unix_sockets_gate(&named(true, &socket), false, Some("seatbelt"), "Studio").unwrap_err(), "Studio runs a pill.dev from before integrations' local Unix sockets: update this machine's pill.dev, then retry");
+        for tier in [Some("user_netns"), Some("landlock_tcp"), Some("appcontainer"), None] {
+            assert_eq!(unix_sockets_gate(&named(true, &socket), false, tier, "Rig").unwrap_err(), "Rig's sandbox cannot allowlist local Unix sockets for calls from another machine: use this integration from a thread on Rig itself", "{tier:?}");
+        }
+        for (says, tier) in [(true, Some("seatbelt")), (false, Some("seatbelt")), (false, Some("user_netns")), (false, None)] {
+            assert_eq!(unix_sockets_gate(&named(true, &[]), says, tier, "Studio"), Ok(()), "a run naming none needs nothing new");
+            assert_eq!(unix_sockets_gate(&named(false, &["~/../x"]), says, tier, "Studio"), Ok(()), "the host's own run is not held");
+            let why = unix_sockets_gate(&named(true, &["/run/a.sock", "/run/*.sock"]), says, tier, "Studio").unwrap_err();
+            assert!(why.starts_with("example-cli: `/run/*.sock` ") && !why.contains("update"), "{why}");
         }
     }
 

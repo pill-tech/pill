@@ -656,7 +656,7 @@ fn the_integration_taxonomy_is_the_locked_one() {
     assert!(defs["integration"]["properties"]["tags"]["uniqueItems"] == true);
     assert_eq!(defs["profiles"]["properties"]["default_profile"]["type"], "string");
     assert_eq!(strings(&defs["profiles"]["properties"]["isolation"]["enum"]), set(&["xdg_env", "config_dir_flag", "profile_flag", "keychain_namespace", "oauth_token_set"]));
-    assert_eq!(strings(&defs["integration"]["properties"]["permissions"]["propertyNames"]["enum"]), set(&["network", "network_cidrs", "files", "os_permissions", "public_webhook"]));
+    assert_eq!(strings(&defs["integration"]["properties"]["permissions"]["propertyNames"]["enum"]), set(&["network", "network_cidrs", "files", "os_permissions", "unix_sockets", "public_webhook"]));
     assert_eq!(defs["agent_hints"]["properties"]["summary_line"]["maxLength"], 120);
     assert_eq!(defs["agent_hints"]["properties"]["recommend_when"]["maxLength"], 280);
     assert_eq!(defs["agent_hints"]["properties"]["recommend_when"]["minLength"], 1);
@@ -3827,6 +3827,48 @@ fn text_shown_as_written_refuses_the_validators_own_format_characters() {
     for c in '\0'..=char::MAX {
         let text = format!("a{c}b");
         assert_eq!(pattern.is_match(&text), !pill_proto::ask::spoofs(&text, false), "U+{:04X}", c as u32);
+    }
+}
+
+/// `permissions.unix_sockets` reads alike in the schema and the validator: a
+/// `cli`'s alone, each one exact path, never beside a held browser, and none
+/// in `~/` beside a `HOME` of the profile's own.
+#[test]
+fn unix_sockets_read_alike_in_the_schema_and_the_validator() {
+    use pill_proto::integrations_exec::unix_socket_path_check;
+    let schema = schema();
+    let validator = Validator::new(&schema);
+    let whole = |manifest: &Value| (validator.validate(manifest).is_empty(), rust_verdict(manifest).unwrap().is_ok());
+    let with = |base: Value, sockets: Value, change: &dyn Fn(&mut Value)| {
+        let mut manifest = base;
+        if manifest["permissions"].is_null() {
+            manifest["permissions"] = json!({});
+        }
+        manifest["permissions"]["unix_sockets"] = sockets;
+        change(&mut manifest);
+        manifest
+    };
+    let nothing = |_: &mut Value| {};
+    let isolated = |m: &mut Value| m["profiles"]["isolate_home"] = json!(true);
+    for good in [json!([]), json!(["/var/run/app.sock"]), json!(["~/.daemon/app.sock", "/tmp/a.sock"])] {
+        assert_eq!(whole(&with(template(), good.clone(), &nothing)), (true, true), "{good}");
+    }
+    assert_eq!(whole(&with(template(), json!(["/var/run/app.sock"]), &isolated)), (true, true), "an absolute one beside isolate_home");
+    let many: Vec<String> = (0..9).map(|n| format!("/run/{n}.sock")).collect();
+    for bad in [json!("/run/a.sock"), json!([1]), json!(["/run/a.sock", "/run/a.sock"]), json!(many)] {
+        assert_eq!(whole(&with(template(), bad.clone(), &nothing)), (false, false), "{bad}");
+    }
+    assert_eq!(whole(&with(template(), json!(["~/.daemon/app.sock"]), &isolated)), (false, false), "`~/` beside isolate_home");
+    assert_eq!(whole(&with(remote(), json!(["/run/a.sock"]), &nothing)), (false, false), "a remote MCP server");
+    assert_eq!(whole(&with(template(), json!(["/run/a.sock"]), &|m| m["runtime"]["remote_browser"] = json!(true))), (false, false), "a held browser");
+
+    let item = schema.pointer("/$defs/integration/properties/permissions/properties/unix_sockets/items").expect("an item schema");
+    let too_long = format!("/run/{}", "a".repeat(252));
+    for path in [
+        "/var/run/app.sock", "~/.app.sock", "~/Library/Application Support/App/a.sock", "/run/a..b/...", "", "/", "~", "~/", "~root/a.sock", "a.sock", "./a.sock", "/a.sock", "/run//a.sock", "/run/a.sock/", "/run/./a.sock", "/run/../a.sock", "~/..", "~/.", " /run/a.sock", "/run/a.sock ",
+        "/run/a\nb", "/run/a.sock\n", "/run/a\u{7f}", "/run/*.sock", "/run/a?", "/run/[a]", "/run/a\"", "/run/a'", "/run/a\\b", "/run/$A/b", "/run/`a`", "/run/a;b", "/run/a|b", "/run/a&b", "/run/(a)", "/run/{a}", too_long.as_str(),
+    ] {
+        assert_eq!(validator.passes(item, &json!(path), "/permissions/unix_sockets/0"), unix_socket_path_check(path).is_ok(), "{path:?}");
     }
 }
 

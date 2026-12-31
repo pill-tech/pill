@@ -148,6 +148,20 @@ pub const INTEGRATION_EGRESS_CIDRS_FEATURE: &str = "integration_egress_cidrs";
 /// every connection to them, so the hub says to update it.
 pub const INTEGRATION_EGRESS_PORTS_FEATURE: &str = "integration_egress_ports";
 
+/// The feature that says a node lets a call from elsewhere connect to the
+/// local Unix sockets its manifest declares
+/// ([`IntegrationRunSpec::allowed_unix_sockets`],
+/// `permissions.unix_sockets`), each checked again ([`unix_sockets_check`])
+/// and by its exact path alone. Said only beside
+/// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
+/// ([`crate::wire::HOST_FEATURES`]) and only by macOS, whose Seatbelt can name
+/// one socket: Landlock holds no pathname socket's `connect()`, and Windows'
+/// AppContainer has no such rule. A node without it would drop the sockets
+/// without a word and run a program that finds its daemon gone: the hub says
+/// why, and never sends it the call
+/// ([`IntegrationRunSpec::needs_unix_sockets_feature`]).
+pub const INTEGRATION_UNIX_SOCKETS_FEATURE: &str = "integration_unix_sockets";
+
 /// The feature that says a node holds a browser for a call from elsewhere
 /// ([`IntegrationRunSpec::remote_browser`], an audited built-in's
 /// `runtime.remote_browser`): Agent Browser's service and its Chrome kept
@@ -1842,6 +1856,15 @@ pub struct IntegrationRunSpec {
     /// [`INTEGRATION_EGRESS_PORTS_FEATURE`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress_ports: Vec<EgressPort>,
+    /// The local Unix sockets a call from elsewhere may connect to
+    /// ([`Self::proxied`]), by their exact paths alone (the manifest's
+    /// `permissions.unix_sockets`): `/` absolute, or `~/` in the home of the
+    /// person the node runs as. Checked on the hub and again on the node
+    /// ([`unix_sockets_check`]); a local run's sockets are not held, and it
+    /// reads none of it. Left out (empty) for every run that names none. Only
+    /// to a node with [`INTEGRATION_UNIX_SOCKETS_FEATURE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_unix_sockets: Vec<String>,
     /// Variables pointed at files of the profile's own
     /// (`profiles.file_envs`): each a relative path under it
     /// ([`profile_file_check`]). Only the file's folders are made (`0700`,
@@ -2573,6 +2596,13 @@ impl IntegrationRunSpec {
     /// network is not held, so it needs nothing new.
     pub fn needs_egress_ports_feature(&self) -> bool {
         self.proxied && !self.egress_ports.is_empty()
+    }
+
+    /// Whether only a node with [`INTEGRATION_UNIX_SOCKETS_FEATURE`] may run
+    /// it: a call from elsewhere that names local sockets. A local run's
+    /// sockets are not held, so it needs nothing new.
+    pub fn needs_unix_sockets_feature(&self) -> bool {
+        self.proxied && !self.allowed_unix_sockets.is_empty()
     }
 
     /// Whether it carries what only a node with
@@ -3847,6 +3877,12 @@ impl IntegrationOp {
     /// sent it: a call from elsewhere whose run names ports besides 443.
     pub fn needs_egress_ports_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_egress_ports_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_UNIX_SOCKETS_FEATURE`] may be
+    /// sent it: a call from elsewhere whose run names local sockets.
+    pub fn needs_unix_sockets_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_unix_sockets_feature)
     }
 
     /// Whether only a node with [`INTEGRATION_PROFILES_V2_FEATURE`] may be
@@ -7038,6 +7074,64 @@ pub fn egress_ports_check(ports: &[EgressPort]) -> Result<(), String> {
         egress_port_check(one.port)?;
         if ports[..i].iter().any(|earlier| earlier.port == one.port && earlier.security != one.security) {
             return Err(format!("port {} is named both for TLS and for STARTTLS: a call from elsewhere reaches a port one way", one.port));
+        }
+    }
+    Ok(())
+}
+
+/// The most local Unix sockets one manifest, or one run, names
+/// (`permissions.unix_sockets`).
+pub const UNIX_SOCKETS_MOST: usize = 8;
+
+/// The longest path of one, in bytes, as written.
+pub const UNIX_SOCKET_PATH_MAX: usize = 256;
+
+/// One local Unix socket a call from elsewhere may connect to
+/// ([`IntegrationRunSpec::allowed_unix_sockets`]): its exact path, `/`
+/// absolute and in a folder (`/var/run/app.sock`), or `~/` in the person's
+/// home (`~/.daemon/app.sock`). Never a pattern, a variable, a quote or a
+/// parenthesis (a sandbox rule's own), a control character, a step back
+/// (`..`), another person's home, or a folder (a `/` at its end).
+pub fn unix_socket_path_check(path: &str) -> Result<(), String> {
+    let shown: String = path.chars().filter(|c| !c.is_control()).take(80).collect();
+    if path.is_empty() || path.len() > UNIX_SOCKET_PATH_MAX {
+        return Err(format!("`{shown}` is not a local socket's path: 1 to {UNIX_SOCKET_PATH_MAX} bytes"));
+    }
+    if path.trim() != path {
+        return Err(format!("`{shown}` starts or ends with a space: a local socket is named by its exact path"));
+    }
+    if path.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+        return Err(format!("`{shown}` holds a control character: a local socket is named by its exact path"));
+    }
+    if path.contains(['*', '?', '[', ']', '"', '\'', '\\', '$', '`', ';', '|', '&', '(', ')', '{', '}']) {
+        return Err(format!("`{shown}` holds a pattern, a variable or a quote: a local socket is named by its exact path"));
+    }
+    let (rest, least) = match (path.strip_prefix("~/"), path.strip_prefix('/')) {
+        (Some(rest), _) => (rest, 1),
+        (None, Some(rest)) => (rest, 2),
+        (None, None) => return Err(format!("`{shown}` is not a local socket's path: start it with `/`, or with `~/` for the person's own home")),
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts.iter().any(|part| matches!(*part, "" | "." | "..")) {
+        return Err(format!("`{shown}` is not one socket's exact path: no `//`, `.`, `..` or `/` at its end"));
+    }
+    if parts.len() < least {
+        return Err(format!("`{shown}` is right in `/`: a local socket is in a folder"));
+    }
+    Ok(())
+}
+
+/// A run's local sockets ([`IntegrationRunSpec::allowed_unix_sockets`]),
+/// checked with the manifest, on the hub and again on the node: at most
+/// [`UNIX_SOCKETS_MOST`], each [`unix_socket_path_check`] takes, none twice.
+pub fn unix_sockets_check(paths: &[String]) -> Result<(), String> {
+    if paths.len() > UNIX_SOCKETS_MOST {
+        return Err(format!("{} local sockets are named: at most {UNIX_SOCKETS_MOST}", paths.len()));
+    }
+    for (i, path) in paths.iter().enumerate() {
+        unix_socket_path_check(path)?;
+        if paths[..i].contains(path) {
+            return Err(format!("`{path}` is named twice"));
         }
     }
     Ok(())
@@ -18579,6 +18673,7 @@ mod tests {
         for feature in [
             INTEGRATION_EXEC_HELPERS_FEATURE,
             INTEGRATION_EGRESS_PORTS_FEATURE,
+            INTEGRATION_UNIX_SOCKETS_FEATURE,
             INTEGRATION_EGRESS_USER_NETNS_FEATURE,
             INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE,
             INTEGRATION_EGRESS_SEATBELT_FEATURE,
@@ -18613,6 +18708,52 @@ mod tests {
         assert!(!IntegrationRunSpec { proxied: true, ..bare }.needs_egress_ports_feature());
         let exec = |run| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(exec(proxied).needs_egress_ports_feature() && !exec(named).needs_egress_ports_feature());
+    }
+
+    /// `allowed_unix_sockets` is on the wire only when a run names some, and
+    /// only a call from elsewhere naming some needs a node that says
+    /// [`INTEGRATION_UNIX_SOCKETS_FEATURE`].
+    #[test]
+    fn unix_sockets_are_on_the_wire_only_when_named_and_gate_only_a_proxied_run() {
+        let bare = IntegrationRunSpec { integration_id: "example-cli".into(), profile: "default".into(), program: "example-cli".into(), ..IntegrationRunSpec::default() };
+        let without = serde_json::to_string(&bare).unwrap();
+        assert!(!without.contains("unix_sockets"), "{without}");
+        assert!(serde_json::from_str::<IntegrationRunSpec>(&without).unwrap().allowed_unix_sockets.is_empty(), "none from an older hub");
+        let named = IntegrationRunSpec { allowed_unix_sockets: vec!["~/.daemon/app.sock".into(), "/var/run/app.sock".into()], ..bare.clone() };
+        let text = serde_json::to_string(&named).unwrap();
+        assert!(text.contains(r#""allowed_unix_sockets":["~/.daemon/app.sock","/var/run/app.sock"]"#), "{text}");
+        assert_eq!(serde_json::from_str::<IntegrationRunSpec>(&text).unwrap(), named);
+        assert!(!named.needs_unix_sockets_feature(), "a local run's sockets are not held");
+        let proxied = IntegrationRunSpec { proxied: true, ..named.clone() };
+        assert!(proxied.needs_unix_sockets_feature() && !proxied.reaches_network());
+        assert!(!IntegrationRunSpec { proxied: true, ..bare }.needs_unix_sockets_feature());
+        let exec = |run| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        assert!(exec(proxied).needs_unix_sockets_feature() && !exec(named).needs_unix_sockets_feature());
+    }
+
+    /// A local socket is named by one exact path: absolute and in a folder,
+    /// or in the person's home; nothing a shell, a glob or a sandbox rule
+    /// reads as more than itself.
+    #[test]
+    fn a_declared_socket_is_one_exact_path() {
+        let longest = format!("/run/{}", "a".repeat(UNIX_SOCKET_PATH_MAX - 5));
+        for good in ["/var/run/app.sock", "/tmp/a.sock", "~/.app.sock", "~/.daemon/app.sock", "~/Library/Application Support/App/app.sock", "/run/a..b/...", "/run/caf\u{e9}/a.sock", longest.as_str()] {
+            assert_eq!(unix_socket_path_check(good), Ok(()), "{good}");
+        }
+        let too_long = format!("{longest}a");
+        for bad in [
+            "", " ", "/", "~", "~/", "~root/a.sock", "~root", "a.sock", "./a.sock", "run/a.sock", "/a.sock", "//run/a.sock", "/run//a.sock", "~//a.sock", "/run/a.sock/", "~/a/", "/run/./a.sock", "/run/../a.sock", "/run/..", "~/../a.sock", "~/.", "~/..", " /run/a.sock", "/run/a.sock ",
+            "/run/a.sock\n", "/run/a\nb.sock", "/run/a\rb.sock", "/run/a\tb.sock", "/run/a\0b.sock", "/run/a\u{7f}b.sock", "/run/a\u{85}b.sock", "/run/a\u{2028}b.sock", "/run/*.sock", "/run/a?.sock", "/run/[a].sock", "/run/a\"b.sock", "/run/a'b.sock", "/run/a\\b.sock", "/run/$USER/a.sock", "$HOME/a.sock",
+            "/run/`id`/a.sock", "/run/a;b", "/run/a|b", "/run/a&b", "/run/(a)", "/run/a)", "/run/{a,b}.sock", "unix:///run/a.sock", too_long.as_str(),
+        ] {
+            assert!(unix_socket_path_check(bad).is_err(), "{bad:?}");
+            assert!(unix_sockets_check(&["/run/ok.sock".into(), bad.into()]).is_err(), "{bad:?} beside a good one");
+        }
+        let many: Vec<String> = (0..9).map(|n| format!("/run/{n}.sock")).collect();
+        assert_eq!(unix_sockets_check(&[]), Ok(()));
+        assert_eq!(unix_sockets_check(&many[..8]), Ok(()));
+        assert!(unix_sockets_check(&many).unwrap_err().contains("at most 8"));
+        assert!(unix_sockets_check(&[many[0].clone(), many[1].clone(), many[0].clone()]).unwrap_err().contains("named twice"));
     }
 
     /// A call from elsewhere names mail's own ports over TLS or an

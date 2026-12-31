@@ -57,7 +57,7 @@ webhook setting can never slip through. Shared fields:
 | `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. A built-in names `setup_url`, unless two or more of its `auth.providers` link pages of their own (`create_url`, or a step's `url`). A built-in with no `setup_note` and no `setup_steps` draws no setup guide: the page alone says nothing. Where `auth.providers` gives several ways in, leave `setup_note` out if each one's field hints and `create_note` say what to do, or keep it to what holds for every way and name none: it stays on screen after one is chosen. Do not count on a way's `note` for this: it is drawn where the ways are a list or a dropdown, but two or three ways with names of at most 18 characters are a switch, which shows their names alone. |
 | `setup_label` | Optional: what the link to `setup_url` says, where its site does not tell what opens (a guide, not the page a key is made on): `Proxmox API token guide`, at most 40 characters, only with a `setup_url`, and no invisible characters (bidi or zero-width marks). Left out, the link says `Open` and the site. A `setup_url` that is the tool's own page, such as its GitHub repository, draws no link, label or not. Settings draws no setup guide for a plugin of your own yet. |
 | `setup_steps`, `tips` | Optional setup copy, as for channels. Where the member signs in with an OAuth client of their own (`remote_mcp_oauth` with a `client_id`, or `oauth_pkce` with inputs or signed in by the hub), the sign-in sheet draws `setup_steps` as a numbered guide over the inputs: a sentence each, with what it asks for under it, a `copy` with a Copy button and a `url` as a link. `"copy": "{redirect_uri}"` is filled with the redirect address the hub sends for that sign-in; with no such step, the address stands under the guide. A `text` that ends with the address says it for whoever reads the manifest alone, and the sheet draws it once, in the row. The first step opens the page the app is made on (the first `create_url`, filled in by the choices it names, which are then asked over the guide), unless a step's `url` is that page; an input whose page a step opens is drawn with no page of its own, its `permissions` under the inputs. A profile that has signed in before draws no guide when it signs in again. |
-| `permissions` | `network` (the hosts it reaches), `network_cidrs` (a built-in's alone: public address ranges it dials by address, on port 443), `files` (outside its own folders) and `os_permissions` (OS permissions it needs on its node). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
+| `permissions` | `network` (the hosts it reaches), `network_cidrs` (a built-in's alone: public address ranges it dials by address, on port 443), `files` (outside its own folders), `os_permissions` (OS permissions it needs on its node) and [`unix_sockets`](#local-sockets-permissionsunix_sockets) (a `cli` only: local daemons' sockets a call from elsewhere may connect to). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
 
 Integration fields:
 
@@ -864,6 +864,42 @@ keeps the defaults.
   `{ "read_only": { "args": ["--read-only"] } }` (Microsoft 365). A
   Read-only call is held to the tools the server lists as read-only all
   the same. A level that pins nothing shares the server with no pins.
+
+### Local sockets: `permissions.unix_sockets`
+
+A `cli` that talks to a daemon on its machine over a Unix socket finds the
+socket by itself on that machine. A call from elsewhere runs in the OS's
+sandbox, which refuses every local socket, so such a tool says its daemon is
+not running. Name the socket and the call may connect to it:
+
+```json
+"permissions": { "unix_sockets": ["~/.daemon/app.sock", "/var/run/app.sock"] }
+```
+
+- For a `cli` alone, built-in or your own. At most 8, each once, each at most
+  256 bytes. Never with `runtime.remote_browser`.
+- Each is one exact path: `/` absolute and in a folder, or `~/` in the home of
+  the person the node runs as (never `~name/`). No pattern, variable, quote,
+  bracket, control character, `//`, `.`, `..` or `/` at its end. Not `~/` with
+  `profiles.isolate_home`, whose runs have another home; an absolute path
+  may stand beside it.
+- **macOS alone.** Seatbelt lets the call connect out to those exact paths,
+  and look them up. It cannot read or list the socket's folder, reach another
+  socket or file beside it, or make a hard link. Linux and Windows sandboxes
+  cannot name one socket: the hub never sends such a call there, and says to
+  use the integration from a thread on that machine. A Mac from before
+  this is told to update.
+- **The socket is its own.** The call is refused, never run with one left
+  out, where the path is a link or a hard link, or a file or a folder; where
+  it is in Pill's own data, by any name; or where the node has no home for a
+  `~/` one. A path with nothing there yet is let by, and the tool says its
+  daemon is down as it would on its machine.
+- The machine's own runs are not held in the sandbox: they need no entry and
+  read none.
+- The daemon answers outside the sandbox. Name one only where every call the
+  integration's levels allow is one an agent elsewhere may ask of it; an
+  agent's ask to add the plugin names each under **Local sockets**, and an
+  update that adds, removes or changes one says so under `unix_sockets`.
 
 ### The environment a program gets
 
@@ -3726,7 +3762,8 @@ notes that only what the script prints goes on.
   its own program.** Its network goes through a proxy of its own to the
   hosts `permissions.network` names (ports 80 and 443 and those
   `runtime.egress_ports` declares, public addresses alone), the OS denying
-  every other connection. A plain `http://`
+  every other connection but, on a Mac, one to each local socket
+  `permissions.unix_sockets` names. A plain `http://`
   request carrying a credential header (`Authorization`, `Cookie`,
   `Private-Token`, `Token`, `X-Api-Key`, `X-Honeycomb-Team`, any name
   ending `-token`, `-key`, `-secret` and the like) is refused with
@@ -4301,8 +4338,8 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
     their folder, not by hash.
   - **What changed**, in the check and in the update's answer, is a list of
     `{ what, added, removed }`: `program` (with its fixed arguments),
-    `server`, `network`, `other_machines`, `helpers`, `files`, `levels`,
-    `level_commands`, `blocked` (a line removed is allowed from now on),
+    `server`, `network`, `other_machines`, `helpers`, `unix_sockets`,
+    `files`, `levels`, `level_commands`, `blocked` (a line removed is allowed from now on),
     `triggers`, `install`, `variables`, `more_variables`,
     `secret_variables`, `setup` and `sign_ins`; anything else is named by
     its place alone, under `other` (`agent_hints.safety_notes`). What a

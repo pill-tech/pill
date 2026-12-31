@@ -794,8 +794,9 @@ pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
 /// its manifest's network, there too
 /// [`crate::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE`],
 /// [`crate::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`],
-/// [`crate::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE`] and the
-/// one confinement tier it holds the network in
+/// [`crate::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE`],
+/// [`crate::integrations_exec::INTEGRATION_UNIX_SOCKETS_FEATURE`] (macOS
+/// alone) and the one confinement tier it holds the network in
 /// ([`crate::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES`]; on
 /// Windows that tier alone until its administrator setup is made, then
 /// [`crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE`]
@@ -831,6 +832,7 @@ pub const HOST_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE,
+    crate::integrations_exec::INTEGRATION_UNIX_SOCKETS_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_USER_NETNS_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE,
