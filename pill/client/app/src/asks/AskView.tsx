@@ -2370,7 +2370,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 <ScreenTrail shape="stacked" onGo={goUp} />
               </Show>
             </Show>
-            {/* Beside the trail, never at the row's end: a toast stands top right over that end for as long as answers come. */}
+            {/* Beside the trail, never at the row's end: a toast that is not about an answer stands top right over that end. */}
             <Show when={!isPopoutWindow()}>
               <Show when={!singleExpanded()} fallback={singleBar()}>
                 {stepper()}
