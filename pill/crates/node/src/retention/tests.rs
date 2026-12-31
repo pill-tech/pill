@@ -4292,14 +4292,14 @@ fn a_sweeps_summary_carries_each_store_past_its_cap() {
         over_cap_bytes: 1500,
         pages_reclaimed: 4,
         errors: 2,
-        over_cap: vec![OverCap { harness: "claude-code", total_bytes: 3000, over_bytes: 1500, resumable_bytes: 3000, resumable_sessions: 2, left_bytes: 7, ..OverCap::default() }],
+        over_cap: vec![OverCap { harness: "claude-code", total_bytes: 3000, over_bytes: 1500, resumable_bytes: 2000, resumable_sessions: 2, placed_bytes: 600, recent_bytes: 393, left_bytes: 7 }],
         ..Swept::default()
     };
     let summary = swept.summary(99);
     assert_eq!((summary.at, summary.bytes_taken, summary.over_cap_bytes, summary.pages_reclaimed, summary.errors), (99, 10, 1500, 4, 2));
     assert_eq!(
         summary.over_cap,
-        [pill_proto::node_diag::OverCapStore { harness: "claude-code".into(), total_bytes: 3000, over_bytes: 1500, resumable_bytes: 3000, resumable_sessions: 2, left_bytes: 7 }]
+        [pill_proto::node_diag::OverCapStore { harness: "claude-code".into(), total_bytes: 3000, over_bytes: 1500, resumable_bytes: 2000, resumable_sessions: 2, placed_bytes: 600, recent_bytes: 393, left_bytes: 7 }]
     );
 }
 

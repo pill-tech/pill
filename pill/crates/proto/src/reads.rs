@@ -2192,8 +2192,9 @@ pub struct NodeCapacityArgs {
 /// ([`crate::node_diag`]) with how its link stands: read only, from what
 /// the hub already holds, never asked of the node. The last look is kept
 /// in the hub's memory while the node is away, and gone when the hub
-/// restarts. Workspace machines and the Agent-Managed servers the reader
-/// sees; never a sandbox.
+/// restarts. The workspace machines the reader's work reaches (the member
+/// every one) and the Agent-Managed servers the reader sees; never a
+/// sandbox.
 pub const NODE_DIAGNOSTICS_READ: &str = "node.diagnostics";
 
 /// `node.diagnostics`: one node, or every paired one.

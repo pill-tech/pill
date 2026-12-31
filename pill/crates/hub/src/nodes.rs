@@ -10436,7 +10436,8 @@ mod silent_cut_tests {
     /// reads it: kept and bounded, kept while it is away, cleared when it
     /// comes back on a version without node diagnostics, and never kept
     /// from a sandbox's link. Which rows each reader reads (Agent-Managed
-    /// servers, sandboxes) is `node_diag::tests`' matrix.
+    /// servers, sandboxes) is the test after this one, and
+    /// `node_diag::tests`' matrix.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_nodes_look_is_kept_bounded_and_read_as_each_reader_sees_it() {
         use pill_proto::node_diag::{FileSize, NodeDiagnostics, StoreSize, MOST_LOGS, MOST_NAME_CHARS};
@@ -10556,6 +10557,71 @@ mod silent_cut_tests {
         let _ = link_takes(&inner, &link, 3, NodeFrame::Diagnostics(NodeDiagnostics { at: 1, ..Default::default() })).await;
         assert!(!inner.now.lock().unwrap().contains_key(&link), "a sandbox's link keeps no look");
         listening.abort();
+        world.end().await;
+    }
+
+    /// DUR-3d m1: `node.diagnostics` over rows in the record: a workspace
+    /// machine, `Shop`'s Agent-Managed server and a provider's sandbox, each
+    /// paired with the hub. The member reads the machine and the server, a
+    /// thread of `Shop` the same, one of another project (and one of none)
+    /// the machine alone; the sandbox, no one. What a reader is not shown is
+    /// refused by id word for word as an id nothing is paired as.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agent_managed_server_is_read_by_its_own_project_and_the_member_alone() {
+        let world = World::start("node-diagnostics-scope").await;
+        let (_, ours) = project_with_thread(&world, "Shop").await;
+        let (_, theirs) = project_with_thread(&world, "Other").await;
+        let home = Actor::Thread { thread: thread_made(&world, "Errands", serde_json::json!({})).await };
+        let server = server_of(&world, &ours).await;
+        applied(&world, "provider", "sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key" })).await;
+        let sandbox = match applied(&world, "sandbox", "node.pair", serde_json::json!({ "name": "boat-1", "public_key": crate::keys::digest("the sandbox's own key") })).await {
+            Output::Created { row } => NodeId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let provider = world.hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers[0].id.clone();
+        let said = pill_proto::command::NodeReported { node: sandbox.clone(), os: String::new(), capacity: None, sandbox: Some(provider), threads_dir: None, home: None };
+        world.hub.record.hub("sandbox-said", Command::HubNodeReported(said)).await.unwrap();
+        crate::mirror(&world.hub.record, &world.hub.keys).await.unwrap();
+
+        let rows = world.hub.record.read(|store| store.all::<pill_proto::Node>()).await.unwrap();
+        let row = |id: &NodeId| rows.iter().find(|row| &row.id == id).unwrap();
+        assert!(row(&server).agent_managed.is_some() && row(&sandbox).sandbox.is_some() && row(&world.node).is_machine(), "the premise: one of each");
+        let paired: Vec<NodeId> = world.hub.nodes.list().into_iter().map(|report| report.id).collect();
+        assert!([&world.node, &server, &sandbox].iter().all(|id| paired.contains(id)), "the premise: the hub holds all three");
+
+        let read = |actor: &Actor, args: serde_json::Value| {
+            let (record, places, now, actor) = (world.hub.record.clone(), world.hub.places.clone(), world.clock.now(), actor.clone());
+            async move {
+                let with = crate::registry::ReadWith { now, transcripts: None, past: None, places: Some(&*places), way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+                crate::board::read(&record, &with, &actor, pill_proto::reads::NODE_DIAGNOSTICS_READ, args).await
+            }
+        };
+        let ghost: NodeId = pill_proto::IdGen::new().id(99);
+        let me = Actor::Member { member: world.owner.clone() };
+        for (who, actor, sees_server) in [("the member", &me, true), ("its project's thread", &ours, true), ("another project's thread", &theirs, false), ("a thread of no project", &home, false)] {
+            let answer = read(actor, serde_json::json!({})).await.unwrap();
+            let mut told: Vec<String> = answer["nodes"].as_array().unwrap().iter().map(|node| node["node"].as_str().unwrap().to_owned()).collect();
+            let mut want = vec![world.node.to_string()];
+            want.extend(sees_server.then(|| server.to_string()));
+            told.sort();
+            want.sort();
+            assert_eq!(told, want, "{who}: {answer}");
+            assert_eq!(answer.to_string().contains(SERVER), sees_server, "{who}: {answer}");
+
+            let unknown = read(actor, serde_json::json!({ "node": ghost })).await.unwrap_err();
+            for (id, shown) in [(&world.node, true), (&server, sees_server), (&sandbox, false)] {
+                match read(actor, serde_json::json!({ "node": id })).await {
+                    Ok(one) => {
+                        assert!(shown, "{who} reads {id}: {one}");
+                        assert_eq!((one["nodes"].as_array().unwrap().len(), one["nodes"][0]["node"].as_str()), (1, Some(id.as_str())), "{who}");
+                    }
+                    Err(why) => {
+                        assert!(!shown, "{who} is refused {id}: {why}");
+                        assert_eq!(why.replace(id.as_str(), "it"), unknown.replace(ghost.as_str(), "it"), "{who}");
+                    }
+                }
+            }
+        }
         world.end().await;
     }
 

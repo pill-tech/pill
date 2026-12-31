@@ -567,6 +567,9 @@ pub trait Host {
     fn offline(&self) -> bool {
         false
     }
+    /// A sweep that ran (never a dry run) ended so, said as it ends, before
+    /// another can start ([`single_flight`]).
+    fn sweep_ended(&self, _swept: &Swept) {}
 }
 
 /// The node's own [`Host`].
@@ -575,6 +578,10 @@ pub struct NodeHost(pub Arc<Node>);
 impl Host for NodeHost {
     fn data(&self) -> &Path {
         &self.0.shared.config.data
+    }
+    /// For the node's next look at itself, whoever asked for the sweep.
+    fn sweep_ended(&self, swept: &Swept) {
+        crate::diagnostics::note_sweep(&self.0, swept.summary(now_ms()));
     }
     fn journals(&self) -> Option<PathBuf> {
         Some(self.0.engine.journals_dir())
@@ -741,6 +748,8 @@ impl Swept {
                     over_bytes: over.over_bytes,
                     resumable_bytes: over.resumable_bytes,
                     resumable_sessions: over.resumable_sessions as u64,
+                    placed_bytes: over.placed_bytes,
+                    recent_bytes: over.recent_bytes,
                     left_bytes: over.left_bytes,
                 })
                 .collect(),
@@ -919,8 +928,6 @@ pub fn run(node: &Arc<Node>) {
             .await
             {
                 Ok((swept, measured)) => {
-                    // How it ended, for the node's next look at itself.
-                    crate::diagnostics::note_sweep(swept.summary(now_ms()));
                     node.shared.retention.note_sweep(summary_of(&swept, false));
                     if let Some(breakdown) = measured {
                         say(&node, node.shared.retention.measured(&breakdown, config.enabled, None));
@@ -1035,6 +1042,9 @@ pub struct Live {
     /// (never a dry run's): said again as the node connects or its settings
     /// change, unmeasured.
     last_report: Mutex<Option<pill_proto::storage::NodeStorageReport>>,
+    /// How the last sweep that ran ended, each store past its cap among it,
+    /// for the node's look at itself ([`crate::diagnostics`]).
+    ended: Mutex<Option<pill_proto::node_diag::RetentionSummary>>,
 }
 
 /// After a scheduled sweep that took nothing and failed at nothing, the
@@ -1082,6 +1092,16 @@ impl Live {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         last.1 = sweep_error(summary.errors);
         last.0 = Some(summary);
+    }
+
+    /// How a sweep that ran ended ([`Live::ended`]).
+    pub(crate) fn note_ended(&self, summary: pill_proto::node_diag::RetentionSummary) {
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) = Some(summary);
+    }
+
+    /// How the last sweep that ran ended, whether or not the sweep is on now.
+    pub(crate) fn ended(&self) -> Option<pill_proto::node_diag::RetentionSummary> {
+        self.ended.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// A sweep or a measure that stopped.
@@ -1199,13 +1219,15 @@ pub fn live_config(node: &Node) -> Config {
 /// The hub sent the member's retention settings changed: taken at once (the
 /// schedule woken), kept for `pill-node gc` to sweep by while the node is
 /// stopped, and the hub told at once whether the sweep runs on its own now
-/// (the last measure said again, nothing walked).
+/// (the last measure said again, nothing walked; and a look at itself,
+/// which says how the last sweep ended only while the sweep is on).
 pub fn settings_changed(node: &Arc<Node>) {
     let config = live_config(node);
     keep_config(node.store(), &config);
     tracing::info!(automatic = config.enabled, "the node's retention settings changed: taken now");
     let live = &node.shared.retention;
     live.changed.notify_one();
+    crate::diagnostics::look_soon();
     if let Some(report) = live.kept_with(config.enabled) {
         say(node, report);
     }
@@ -1423,6 +1445,7 @@ pub fn sweep_with_mode(host: &impl Host, config: &Config, now: SystemTime, mode:
     }
     if mode.apply() {
         sweep_store_file(host.store(), now, &mut swept);
+        host.sweep_ended(&swept);
     }
     swept
 }
