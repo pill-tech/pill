@@ -24,14 +24,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use pill_proto::agent_browser::{AGENT_BROWSER, AgentBrowserCall};
 use pill_proto::integrations_exec::IntegrationRunSpec;
 use sha2::{Digest, Sha256};
 
 use super::Confine;
-use super::uber_guard::{RUNTIME, materialize_source_in, remove_strays};
+use super::uber_guard::{RUNTIME, materialize_source_in, remove_strays, tried};
 
 /// The built-in plugin whose install the guides are for.
 const PLUGIN: &str = "dev.pill.agent-browser";
@@ -97,22 +96,6 @@ static FOLDER: LazyLock<String> = LazyLock::new(|| {
 fn applies(run: &IntegrationRunSpec, argv: &[String], installed: Option<&Path>) -> bool {
     let theirs = || installed.is_some_and(|dir| dir.ends_with(Path::new(PLUGIN).join(VERSION)));
     run.integration_id == AGENT_BROWSER && run.program == AGENT_BROWSER && theirs() && AgentBrowserCall::read(argv).command == Some("skills")
-}
-
-/// How long before a step that failed is tried again ([`tried`]).
-const AGAIN: Duration = Duration::from_millis(20);
-
-/// `step`, tried up to four times. On Windows a file that another first run
-/// has open, or is replacing, can for a moment be neither read nor replaced;
-/// each try takes what the other made if it is as shipped.
-fn tried<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
-    for _ in 0..3 {
-        if let Ok(done) = step() {
-            return Ok(done);
-        }
-        std::thread::sleep(AGAIN);
-    }
-    step()
 }
 
 /// The guides on disk, made or checked, and nothing beside them: their folder.

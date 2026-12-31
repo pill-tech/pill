@@ -57,21 +57,6 @@ fn only_a_skills_command_of_that_version_is_given_them() {
     }
 }
 
-#[test]
-fn a_step_that_fails_for_a_moment_is_tried_again_and_no_more_than_that() {
-    let after = |failures: usize| {
-        let mut tries = 0;
-        let made = tried(|| {
-            tries += 1;
-            if tries > failures { Ok(tries) } else { Err(format!("in use {tries}")) }
-        });
-        (made, tries)
-    };
-    assert_eq!(after(0), (Ok(1), 1));
-    assert_eq!(after(3), (Ok(4), 4));
-    assert_eq!(after(9), (Err("in use 4".to_owned()), 4));
-}
-
 /// A folder of a test's own, gone as it ends.
 #[cfg(unix)]
 struct Scratch(PathBuf);

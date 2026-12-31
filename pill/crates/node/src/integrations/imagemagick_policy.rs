@@ -63,6 +63,8 @@ use std::path::{Path, PathBuf};
 use pill_proto::integrations_exec::IntegrationRunSpec;
 use sha2::{Digest, Sha256};
 
+use super::uber_guard::tried;
+
 /// The policy, as the node ships it.
 pub(crate) const POLICY_SOURCE: &str = include_str!("imagemagick-policy.xml");
 /// The variable ImageMagick reads its configure folders from.
@@ -314,23 +316,16 @@ pub(crate) fn materialize(data: &Path) -> Result<PathBuf, String> {
     let dir = runtime.join(folder_name());
     // Two first runs at once: the other may make a folder between this
     // one's look and its own `mkdir`, or on Windows have the file open as
-    // this one replaces it: tried again, and at the last what is there is
-    // taken only as shipped, in real folders.
-    let mut made = super::uber_guard::materialize_source_in(data, &[&folder_name()], FILE, POLICY_SOURCE, WHAT);
-    for _ in 0..3 {
-        if made.is_ok() {
-            break;
-        }
-        made = super::uber_guard::materialize_source_in(data, &[&folder_name()], FILE, POLICY_SOURCE, WHAT);
-    }
-    let file = match made {
+    // this one replaces it: tried again after a pause, and at the last what
+    // is there is taken only as shipped, in real folders.
+    let file = match tried(|| super::uber_guard::materialize_source_in(data, &[&folder_name()], FILE, POLICY_SOURCE, WHAT)) {
         Ok(file) => file,
         Err(_) if [root.as_path(), runtime.as_path(), dir.as_path()].into_iter().all(real_folder) && super::uber_guard::kept_as_shipped(&dir.join(FILE), POLICY_SOURCE) => dir.join(FILE),
         Err(err) => return Err(err),
     };
     // Nothing but the policy: ImageMagick reads any configure file it
     // finds in the folder (`delegates.xml`, `type.xml`).
-    super::uber_guard::remove_strays(&dir, &[FILE], WHAT)?;
+    tried(|| super::uber_guard::remove_strays(&dir, &[FILE], WHAT))?;
     if !super::uber_guard::kept_as_shipped(&file, POLICY_SOURCE) {
         return Err(format!("{WHAT} could not be kept as shipped: the run was not started"));
     }
@@ -671,6 +666,7 @@ mod tests {
     #[cfg(unix)]
     mod on_disk {
         use super::super::*;
+        use super::super::super::uber_guard::AGAIN;
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         fn scratch(name: &str) -> PathBuf {
@@ -764,6 +760,26 @@ mod tests {
             std::os::unix::fs::symlink(&other, root.join(super::super::super::uber_guard::RUNTIME)).unwrap();
             assert!(materialize(&data).is_err());
             assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+        }
+
+        /// Each of its two steps is tried four times, a pause between.
+        #[test]
+        fn a_step_that_fails_is_tried_again_after_a_pause() {
+            let waited = |data: &Path, says: &str| {
+                let started = std::time::Instant::now();
+                let err = materialize(data).unwrap_err();
+                assert!(err.contains(says), "{err}");
+                assert!(started.elapsed() >= AGAIN * 3, "{says}: tried again with no pause");
+            };
+            // The policy cannot be written: its folder is a link.
+            let data = scratch("again-write");
+            std::fs::create_dir_all(runtime(&data)).unwrap();
+            std::os::unix::fs::symlink(scratch("again-target"), runtime(&data).join(folder_name())).unwrap();
+            waited(&data, "is a link");
+            // What is beside it cannot be removed: a folder.
+            let data = scratch("again-strays");
+            std::fs::create_dir(materialize(&data).unwrap().join("nested")).unwrap();
+            waited(&data, "holds a folder");
         }
 
         #[test]

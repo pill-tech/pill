@@ -312,6 +312,9 @@ jobs:
         env:
           # Failed, never passed over, where none can be made.
           PILL_REQUIRE_MOUNT_TESTS: "1"
+          # Nor where a browser cannot be held for a call from elsewhere: the
+          # same mounts, and Landlock from ABI 6 (Linux 6.12).
+          PILL_REMOTE_BROWSER_REQUIRED: "1"
         run: cargo test --locked
       # Ignored above, as they need a Chrome: how a vault card is typed and
       # masked in a real page (payment frames, shadow roots). Run even when a

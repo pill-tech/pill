@@ -21,6 +21,7 @@
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use pill_proto::integrations_exec::{interpreter_family, IntegrationRunSpec};
 use sha2::{Digest, Sha256};
@@ -135,6 +136,22 @@ pub(crate) fn remove_strays(dir: &Path, kept: &[&str], what: &str) -> Result<(),
     Ok(())
 }
 
+/// How long before a step that failed is tried again ([`tried`]).
+pub(crate) const AGAIN: Duration = Duration::from_millis(20);
+
+/// `step`, tried up to four times. On Windows a file that another first run
+/// has open, or is replacing, can for a moment be neither read nor replaced;
+/// each try takes what the other made if it is as shipped.
+pub(crate) fn tried<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    for _ in 0..3 {
+        if let Ok(done) = step() {
+            return Ok(done);
+        }
+        std::thread::sleep(AGAIN);
+    }
+    step()
+}
+
 /// Whether `file` is `source` as shipped: a regular file (not a link),
 /// this user's, written by no one, holding exactly those bytes.
 pub(crate) fn kept_as_shipped(file: &Path, source: &str) -> bool {
@@ -217,6 +234,28 @@ fn file_url(path: &Path) -> Result<String, String> {
         }
     }
     Ok(url)
+}
+
+#[cfg(test)]
+mod tried_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_that_fails_for_a_moment_is_tried_again_after_a_pause_and_no_more_than_that() {
+        let after = |failures: u32| {
+            let mut tries = 0;
+            let started = std::time::Instant::now();
+            let made = tried(|| {
+                tries += 1;
+                if tries > failures { Ok(tries) } else { Err(format!("in use {tries}")) }
+            });
+            assert!(started.elapsed() >= AGAIN * (tries - 1), "{tries} tries with no pause between");
+            (made, tries)
+        };
+        assert_eq!(after(0), (Ok(1), 1));
+        assert_eq!(after(3), (Ok(4), 4));
+        assert_eq!(after(9), (Err("in use 4".to_owned()), 4));
+    }
 }
 
 #[cfg(all(test, unix))]
