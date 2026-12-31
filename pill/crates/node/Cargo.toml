@@ -148,6 +148,13 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Optimised, alone of what the node links: `file_write`'s tests mount the whole
+# machine a few times over and `pill-files` resolves every path in each of
+# those mounts, most of what they take. Unoptimised, one took 6 minutes with
+# nothing beside it (2 so), and nextest's 10 minutes in a full run.
+[profile.dev.package.pill-files]
+opt-level = 2
+
 # `--profile dev-debug`: dev with full debug info everywhere, for a debugger.
 # Builds into target/dev-debug.
 [profile.dev-debug]
@@ -156,6 +163,9 @@ debug = true
 
 [profile.dev-debug.package."*"]
 debug = true
+
+[profile.dev-debug.package.pill-files]
+opt-level = 0
 
 # The build that is shipped and measured: upstream's own release settings, but
 # small over fast, as the hub's is (../../Cargo.toml): a node idles beside it,
