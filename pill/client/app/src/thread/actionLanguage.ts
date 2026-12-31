@@ -238,8 +238,19 @@ const NOT_SENT: ReadonlyArray<readonly [RegExp, RollupKind]> = [
   [/^Tried to /, "tried"],
   [/^Did not /, "unsent"],
 ];
-/** A line that says something went out to someone, once settled. The rest of the `message` kind looks, drafts or sets up. */
-const SENT = /^(?:Sent|Messaged|Texted|Replied|Reacted|Edited a (?:sent )?message|Answered an assistant message|Requested someone's location)\b/;
+/**
+ * A line that says something went out to someone, once settled. The rest of the `message` kind looks, drafts or sets up.
+ * The node puts "Reply draft for Dana" and "Message search" in the past too ("Replied draft …"): neither sent a thing.
+ */
+const SENT =
+  /^(?:Sent|Resent|Emailed|Texted|Forwarded|Responded|Reacted|Notified|Reminded|Told|(?:Messaged|Replied)\b(?!\s+(?:drafts?|search|history|check)\b)|Edited a (?:sent )?message|Answered an assistant message|Requested someone's location)\b/;
+/**
+ * The same in a model's own words for a command, where the node knows no such verb and leaves it as written ("Email the
+ * invoice to Dana", "Text Dana the address"). These words are nouns too ("Email folders", "Text search"), so one counts
+ * only before what a verb takes: an article or the like, or a name that goes on to say what of it.
+ */
+const SEND_ASKED =
+  /^(?:Email|Text|Forward|Remind)\s+(?:(?:the|an?|this|that|these|those|my|our|your|his|her|their|its|him|them|me|us|everyone|all)\b|[A-Z][a-z]+(?:\s[A-Z][a-z]+)?(?:['\u2019]s\b|\s+(?:the|an?|this|that|these|those|my|our|your|his|her|their|about|back|to|and)\b))/;
 /** The tools that write to someone, for a line in words of its own. */
 const SENDS = /^(?:channel_(?:send|react|edit|location_request)|assistant_a2a_(?:send|reply)|assistant_request_reply_once|send_?message)\b/i;
 /** What sends nobody a message, yet is worth its own words in a run's line. */
@@ -258,7 +269,7 @@ function rollupKind(a: ActionFacts): RollupKind {
   if (held) return held[1];
   const text = settleProgressiveLabel(a.text);
   const failed = a.state === "failed";
-  if (SENT.test(text) || SENDS.test(bareToolId(a.toolId || a.text))) return failed ? "tried" : "message";
+  if (SENT.test(text) || SEND_ASKED.test(text) || SENDS.test(bareToolId(a.toolId || a.text))) return failed ? "tried" : "message";
   return (!failed && NO_MESSAGE.find(([said]) => said.test(text))?.[1]) || "other";
 }
 

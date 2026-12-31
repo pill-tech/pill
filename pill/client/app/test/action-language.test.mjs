@@ -181,8 +181,27 @@ test("what is about messages but sends none is never counted as one sent", () =>
   for (const [text, tool] of [["Checked email", "exec"], ["Read an iMessage chat", "exec"], ["Updated an Inbox ask", "ask_update"], ["Posted Inbox notice", "notice_post"], ["Read sent channel messages", "channel_sent"], ["Asked a question", "AskUserQuestion"]])
     assert.equal(line(msg(text, tool)), "Ran a step", text);
   // An older transcript's send, by its tool alone.
-  for (const text of ["channel_send", "mcp__pill__channel_send"]) assert.equal(line(item(text)), "Sent a message", text);
+  for (const text of ["channel_send", "mcp__pill__channel_send", "pill: channel_send", "pill:channel_send"]) assert.equal(line(item(text)), "Sent a message", text);
   assert.equal(line(item("Said hello to Dana", { toolId: "mcp__pill__channel_send" })), "Sent a message");
+});
+
+test("a send in a model's own words is counted as sent; a look or a draft in them is not", () => {
+  const line = (text, state = "done") => B.summary([item(text, { category: "message", toolId: "exec", state })]).line;
+  for (const text of [
+    "Email the invoice to Dana", "Emailed the invoice to Dana", "Emailing the invoice to Dana", "Email Dana about lunch", "Email Dana Reyes the invoice",
+    "Forward the receipt to accounting", "Forwarded the receipt to accounting", "Forward Dana's receipt to accounting", "Forward Dana\u2019s receipt to accounting",
+    "Text Dana the address", "Texted Dana the address", "Text them the address", "Notified Dana of the delay", "Notifying Dana of the delay",
+    "Remind Dana about dinner", "Told Dana the address", "Responded to Dana", "Resent the invoice", "Email the draft to Dana",
+  ]) {
+    assert.equal(line(text), "Sent a message", text);
+    assert.equal(line(text, "failed"), "Tried to send a message", text);
+  }
+  for (const text of [
+    "Email folders", "Email inbox check", "Email search for the invoice", "Email OTP lookup", "Email Search", "Email Triage for Monday", "Email draft to Dana", "Replied draft for Dana", "Messaged search for Dana",
+    "Text search in the chat", "Forward rules", "Checked email from Dana", "Searched for texts to Dana", "Drafted a reply to Dana", "Read the forwarded receipt",
+  ]) assert.equal(line(text), "Ran a step", text);
+  // The words alone make no message of another kind of step.
+  assert.equal(B.summary([item("Email the invoice to Dana", { category: "run" })]).line, "Ran a command");
 });
 
 test("past three kinds, the rest are counted; a thought alone says Thought; plumbing alone says its steps", () => {
@@ -804,6 +823,7 @@ test("an Antigravity call to a Pill tool by its prefixed name reads as that tool
     ["pill_thread_create", "thread_create"],
     ["pill.board_read", "board_read"],
     ["mcp__pill__item_file", "item_file"],
+    ["pill: item_file", "item_file"],
     ["pill_cua_click", "pill_cua_click"],
     ["pill_cua", "pill_cua"],
     ["pill_router_connect", "pill_router_connect"],
