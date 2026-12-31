@@ -1,12 +1,12 @@
 // The hub's notice of a new device, in the real app against a real hub, on a desktop, a tablet and a phone: the device
-// is signed out from it; signed out some other way, it is still told of, and dismissed; and on the new device itself it
+// is signed out from it; signed out by itself, it is still told of, and dismissed; and on the new device itself it
 // is read, never dismissed, nor cleared with the others.
 // With NEW_DEVICE_SHOTS=<folder> each is gone through in Dark and Light, and each step's picture is kept there.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
@@ -32,6 +32,30 @@ function pair(hub, name, token) {
   const notice = rows(hub, "notice").find((x) => x.key === `new-device:${device.id}`);
   assert.ok(notice, `${name} is told of`);
   return { device: device.id, notice: notice.id };
+}
+
+/**
+ * The device signs itself out, on a line of its own with its own token: one command, as any screen sends it. Never the
+ * hub's command line, which in a demo is no local key (`PILL_HUB_DEMO_SEATS`): its word there is the member's own.
+ */
+async function signsItselfOut(hub, device, token) {
+  const ws = new WebSocket(`ws://${readFileSync(join(hub, "clients.addr"), "utf8").trim()}`);
+  ws.binaryType = "arraybuffer";
+  const say = (frame) => ws.send(Buffer.concat([Buffer.from([1, 0]), Buffer.from(J(frame))]));
+  try {
+    await new Promise((done, no) => {
+      ws.onerror = () => no(new Error("the new device's line failed"));
+      ws.onclose = () => no(new Error("the new device was not let in"));
+      ws.onopen = () => say({ t: "hello", token });
+      ws.onmessage = () => done();
+    });
+    say({ t: "cmd", id: `out-${device}`, name: "device.revoke", args: { device } });
+    const out = () => rows(hub, "device").find((d) => d.id === device).revoked;
+    for (let i = 0; i < 50 && !out(); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(out(), true, "it signed itself out");
+  } finally {
+    ws.close();
+  }
 }
 
 const button = (within, word) => `[...document.querySelectorAll(${J(`${within} button`)})].find((b) => b.textContent.trim() === ${J(word)} && b.getClientRects().length > 0)`;
@@ -123,7 +147,7 @@ test("a new device is signed out from its notice, at every size", { timeout: 480
   }
 });
 
-test("a new device signed out already is still told of, with nothing left but Dismiss, at every size", { timeout: 480_000 }, async (t) => {
+test("a new device that signed itself out is still told of, with nothing left but Dismiss, at every size", { timeout: 480_000 }, async (t) => {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   const { press, shot, fits } = hands(app);
@@ -132,9 +156,9 @@ test("a new device signed out already is still told of, with nothing left but Di
       for (const mode of MODES) {
         const name = `Pixel ${size.name}${mode === "paper" ? " light" : ""}`;
         const as = `${size.name}-${mode === "paper" ? "light" : "dark"}`;
-        const { device, notice } = pair(app.hub, name, `synthetic-gone-${as}`);
-        // By the hub's own command line: its local key, as a program that got in would.
-        cmd(app.hub, "device.revoke", { device });
+        const token = `synthetic-gone-${as}`;
+        const { device, notice } = pair(app.hub, name, token);
+        await signsItselfOut(app.hub, device, token);
         assert.equal(rows(app.hub, "notice").find((x) => x.id === notice).past, false, "its notice stands");
         await at(app, size, mode);
         const face = faceOf(size, notice);
