@@ -1950,26 +1950,30 @@ async fn chrome_draws_a_card_as_dots_in_a_payment_frames_shadow_root() {
         const root = host.attachShadow({ mode: 'open' });
         root.innerHTML = '<input id=cc type=tel autocomplete=cc-number>';
         window.cc = root.getElementById('cc');
-        cc.addEventListener('input', () => { cc.style.cssText = ''; });
-        cc.focus();</script>"#
+        cc.addEventListener('input', () => { cc.style.cssText = ''; });</script>"#
             .into(),
     )
     .await;
     let mut chrome = Chrome::open("shadow", format!(r#"<input id=email><iframe src="http://localhost:{frame}/"></iframe>"#), "window.email").await;
-    let session = chrome.tab.session.clone();
+    // Focused from here once it is loaded, as a click focuses it: a frame's
+    // own `focus()` as it loads is often lost on a page just opened. Looked
+    // for in a session of the page's own each time, as each fill does: Chrome
+    // names a frame's session once to each.
     let mut inner = None;
+    let mut seen = Value::Null;
     for _ in 0..100 {
+        let session = open_tab(&mut chrome.cdp, &chrome.target).await.unwrap().session;
         let frames = frames_of(&mut chrome.cdp, &session, true).await.unwrap();
-        if let Some(at) = frames.into_iter().find(|at| at.url.contains(&frame.to_string()))
-            && read(&mut chrome.cdp, &at.session, "document.readyState === 'complete' && !!window.cc && cc.getRootNode().activeElement === cc").await == true
-        {
-            inner = Some(at.session);
-            break;
+        if let Some(at) = frames.into_iter().find(|at| at.url.contains(&frame.to_string()) && at.session != session) {
+            seen = read(&mut chrome.cdp, &at.session, "window.cc && cc.focus(); [document.readyState, !!window.cc && cc.getRootNode().activeElement === cc]").await;
+            if seen == json!(["complete", true]) {
+                inner = Some(at.session);
+                break;
+            }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let inner = inner.expect("the frame is loaded, its field focused");
-    assert_ne!(inner, session, "the premise: in a process of its own");
+    let inner = inner.unwrap_or_else(|| panic!("the frame is loaded in a process of its own, its field focused: {seen}"));
     let filled = chrome.filler.answer(order(CardField::CardNumber, PAN, None, Some("localhost"), Some(&chrome.target))).await;
     assert!(filled.ok, "{filled:?}");
     assert_eq!(read(&mut chrome.cdp, &inner, &format!("{SEEN}(cc)")).await, json!(["tel", PAN, "1", "disc", "disc"]));
