@@ -160,7 +160,12 @@ since its install would point the built-in's runs, with the built-in's
 profile and secrets, at the plugin's file. A plugin whose program another
 plugin of yours already links there is refused the same way, at
 `integration.plugin_check` already. A `system_binary`, `brew_fallback` or
-`remote_mcp` install links nothing and may name any program.
+`remote_mcp` install links nothing there and may name any program: what
+Homebrew installs goes on the machine's `PATH`, which is searched only after
+that folder. (A built-in that takes its program from the `PATH` itself, a
+`system_binary` or `brew_fallback`, runs the first one there, whoever
+installed it.) So a plugin for a tool a built-in already installs names it as
+a `system_binary`, or leaves it to the built-in.
 
 What each strategy checks:
 
@@ -4121,7 +4126,9 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   `git_url` or `git_rev`, no `with`, no `max_download_bytes` or
   `max_unpacked_bytes`, no `permissions.network_cidrs`, no
   `runtime.run_folder` or `runtime.remote_browser`, an id of your own
-  (never `dev.pill.` or a built-in's). A machine whose pill.dev is from
+  (never `dev.pill.` or a built-in's), and, where its install links a
+  program into Pill's own installs, a program name no built-in looks for
+  there (see [`install`](#install)). A machine whose pill.dev is from
   before plugins of your own is told to update first.
 - **Added as checked.** **Check file** says what the plugin adds: its
   name, kind and icon, the machine or hosted server it runs on (**Hosted

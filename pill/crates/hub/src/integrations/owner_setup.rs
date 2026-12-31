@@ -621,16 +621,29 @@ fn bin_names(manifest: &IntegrationManifest) -> BTreeSet<String> {
 /// the other's profile and secrets. `others` are the built-ins, or the
 /// owner's other plugins; one of the same id is the plugin itself. None:
 /// it links nothing, or nothing another runs.
+///
+/// A plugin for the very tool another installs cannot rename it, so what is
+/// said names the other ways to run it first: that integration (where the
+/// name is its own program's, not a helper's), or a `system_binary`.
 pub fn bin_collision<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<String> {
     let (program, other) = bin_taken_by(manifest, others)?;
-    Some(format!("{program} is a program {} looks for in Pill's installs: {BIN_COLLISION_FIX}", other.name()))
+    let its_own = install_program(&other.manifest).is_some_and(|theirs| bin_key(&theirs) == bin_key(&program));
+    Some(bin_refused(&program, other.name(), its_own.then(|| other.name())))
 }
 
 /// [`bin_collision`] among the owner's own plugins, where what is said may
 /// reach a thread: that another of them has the name, never which.
 pub fn bin_collision_unnamed<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<String> {
     let (program, _) = bin_taken_by(manifest, others)?;
-    Some(format!("{program} is a program another of the owner's plugins looks for in Pill's installs: {BIN_COLLISION_FIX}"))
+    Some(bin_refused(&program, "another of the owner's plugins", None))
+}
+
+/// What [`bin_collision`] says: `program` is one `whose` looks for, how to
+/// run it without installing it (with `instead`, an integration that runs
+/// it), and, last, [`BIN_COLLISION_FIX`].
+fn bin_refused(program: &str, whose: &str, instead: Option<&str>) -> String {
+    let instead = instead.map(|name| format!("{name} or ")).unwrap_or_default();
+    format!("{program} is a program {whose} looks for in Pill's installs. To run it, use {instead}a copy the machine already has (install.strategy system_binary). To install another: {BIN_COLLISION_FIX}")
 }
 
 /// The program `manifest`'s install links that one of `others` runs, and
