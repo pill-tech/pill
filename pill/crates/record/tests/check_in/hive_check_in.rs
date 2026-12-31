@@ -1592,9 +1592,9 @@ fn blocking_ask_on(w: &mut World, hive: &ThreadId, item: &ItemId) -> AskId {
 }
 
 /// An item a Hive turn filed and asked about is not ready as that turn ends,
-/// so nobody is told. Once the ask is settled (answered, or taken back by its
-/// asker) it is that thread's to place: left by the turn that heard it, Hive
-/// is woken as that turn ends, once.
+/// so nobody is told. Once the ask is settled (answered, or withdrawn with a
+/// turn of its asker coming) it is that thread's to place: left by its next
+/// turn, Hive is woken as that turn ends, once.
 #[test]
 fn an_item_a_hive_thread_asked_about_and_left_once_it_was_settled_wakes_hive_once() {
     for withdrawn in [false, true] {
@@ -1612,15 +1612,15 @@ fn an_item_a_hive_thread_asked_about_and_left_once_it_was_settled_wakes_hive_onc
 
         w.pass(EVENT_COALESCE_MS);
         if withdrawn {
-            // Its ask blocks it, so its own next turn is a person's doing.
-            run(&mut w, &hive);
+            // The ask blocks its turns: the member's message waits for it to go.
+            w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Never mind the ask: go on.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
             let back = AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() };
-            w.ok(World::agent(&hive), Command::AskWithdraw(back));
+            w.ok(w.member(), Command::AskWithdraw(back));
         } else {
             let answered = w.ok(w.member(), yes(&ask));
             assert!(events_of(&answered.events, EventKind::HiveTold).is_empty(), "its asker hears it: {:?}", answered.events);
-            run(&mut w, &hive);
         }
+        run(&mut w, &hive);
         assert_eq!(w.item(&item).placing.as_ref(), Some(&hive), "withdrawn {withdrawn}: its asker's to place");
         let ended = end(&mut w, &hive, HowEnded::Completed);
         let told = events_of(&ended.events, EventKind::HiveTold);

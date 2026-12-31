@@ -1390,11 +1390,9 @@ fn hm9_a_hive_threads_later_turn_never_tells_the_outcomes_worker_of_what_it_file
     assert!(thread_row(&w, &worker).queued.is_empty(), "nothing waits behind the worker's turn: {:?}", thread_row(&w, &worker).queued);
 
     // The worker has them wait, and its turn's end is the last of it.
-    let hold = HoldSet { retention_sources: Default::default(), id: None, reason: "Until the vendor replies".into(), releases: Releases::Go { member: None }, items: Vec::new() };
-    let hold: HoldId = made(&w.ok(w.member(), Command::HoldSet(hold)));
+    let hold = HoldSet { retention_sources: Default::default(), id: None, reason: "Until the vendor replies".into(), releases: Releases::Go { member: None }, items: all.into_iter().cloned().collect() };
+    w.ok(World::agent(&worker), Command::HoldSet(hold));
     for item in all {
-        let on = vec![NewWait { on: WaitOn::Hold { hold: hold.clone() }, stuck_after: None, when: None, on_skip: Default::default() }];
-        w.ok(World::agent(&worker), Command::ItemWait(ItemWait { item: item.clone(), on, replace: false }));
         let row = w.item(item);
         assert_eq!((row.state, row.open_waits().count()), (ItemState::Open, 1), "open still, and waiting");
     }

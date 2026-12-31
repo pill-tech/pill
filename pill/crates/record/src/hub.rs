@@ -3005,8 +3005,9 @@ fn answered(ctx: &mut Ctx, id: &str) -> R<()> {
 /// not ready, so nobody was told of it, and what the turn that hears the
 /// answer leaves is told as that turn ends ([`hive_turn_left_unplaced`]).
 /// Never a hidden worker's (its end wakes no other), nor one the hub starts
-/// itself, one another thread places now, or one that waited on the answer
-/// too: whoever that wait tells has it ([`defer_to_asker`]).
+/// itself, one another thread places now or, told of it, is about to
+/// ([`Placers::being_placed`]), or one that waited on the answer too: whoever
+/// that wait tells has it ([`defer_to_asker`]).
 fn reserve_for_asker(ctx: &mut Ctx, ask: &Ask, lifted: bool) -> R<()> {
     let (Some(about), Some(asker)) = (ask.item.as_ref().filter(|_| ask.blocking || lifted), &ask.thread) else {
         return Ok(());
@@ -3025,7 +3026,7 @@ fn reserve_for_asker(ctx: &mut Ctx, ask: &Ask, lifted: bool) -> R<()> {
         || is_check_in(&row)
         || !is_hive_thread_of(ctx, asker, &project, &hive.id)?
         || !turn_comes(ctx, &row)?
-        || placing_active(ctx, &item)?
+        || Placers::default().being_placed(ctx, &item)?
         || hub_may_start(ctx, &project, &item)?
         || answers_heard(ctx, &item)?.iter().any(|heard| heard.id == ask.id)
         || !Viewer::thread(ctx, &row)?.sees_item(ctx, &item)?
