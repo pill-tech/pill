@@ -956,6 +956,19 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         ("perl -i.bak -pe 's/a/b/' h.txt", &["h.txt"]),
         ("python3 -c \"from pathlib import Path; p = Path('/docs/a.md'); p.write_text('x')\"", &["/docs/a.md"]),
         ("FOO=1 sudo -u me tee /etc/x.conf < in.txt", &["/etc/x.conf"]),
+        // HiveBench `S08`: a variable the command set itself, first.
+        ("f=/docs/user.json; sed -i 's/\"user_name\"/\"display_name\"/' $f; cat $f; python3 -I -c \"import json;print(list(json.load(open('$f'))['user']))\"", &["/docs/user.json"]),
+        ("f=/docs/a.json; sed -i 's/a/b/' $f && cat $f && python3 -m json.tool $f >/dev/null && echo valid", &["/docs/a.json"]),
+        ("P=/repo; mkdir -p $P/src && cat > $P/src/a.ts <<'EOF'\nconst f = `$P`;\nEOF", &["/repo/src/a.ts"]),
+        ("P=/repo\nF=\"${P}/a b.md\"\necho x | tee \"$F\"", &["/repo/a b.md"]),
+        ("D=/repo && cd \"$D\" && sed -i 's/$x/y/' a.md", &["/repo/a.md"]),
+        ("export OUT=/docs/o.md; echo x > \"$OUT\"", &["/docs/o.md"]),
+        ("f=/docs/a.md; python3 -c \"open('$f', 'w').write('x')\"", &["/docs/a.md"]),
+        ("f=/docs/a.md; bash -c \"sed -i s/a/b/ $f\"", &["/docs/a.md"]),
+        ("bash -lc 'f=/docs/a.md; sed -i s/a/b/ $f'", &["/docs/a.md"]),
+        ("f=/a.md; (f=/b.md; echo x > $f); echo y > $f", &["/b.md", "/a.md"]),
+        ("f=/a.md; echo x > $f; f=/b.md; echo x > $f", &["/a.md", "/b.md"]),
+        ("if [ -d /x ]; then f=/a.md; fi; echo x > $f", &["/a.md"]),
     ];
     for (command, want) in cases {
         assert_eq!(exec_written_paths(command), want.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>(), "{command}");
@@ -990,6 +1003,28 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         "for f in *.md; do echo $f; done > /dev/null",
         "sed -i 's/a/b/' *.md",
         "tee \"$f\" < in",
+        // A variable whose value the command does not plainly say.
+        "f=/a.md sed -i s/a/b/ $f",
+        "f=$(mktemp); echo x > $f",
+        "f=`mktemp`; echo x > $f",
+        "f=$1; echo x > $f",
+        "f=/a.md; echo x > '$f'",
+        "f=/a.md; echo x > \\$f",
+        "f=/a.md; echo x > ${f%.md}.txt",
+        "f='/a b.md'; echo x | tee $f",
+        "f=~/a.md; echo x > $f",
+        "D=; echo x > $D/a.md",
+        "a=(/x /y); echo x > $a/z.md",
+        "f=/a.md; f+=.bak; echo x > $f",
+        "f=/a.md; read -r f; echo x > $f",
+        "f=/a.md; unset f; echo x > $f",
+        "f=/a.md; . ./env.sh; echo x > $f",
+        "f=/a.md; for f in x y; do echo x > $f; done",
+        "f=/a.md | true; echo x > $f",
+        "(f=/a.md); echo x > $f",
+        "if true; then f=/a.md; else f=/b.md; fi; echo x > $f",
+        "f=/a.md; test -e $f || f=/b.md; echo x > $f",
+        "case $x in a) f=/a.md;; b) f=/b.md;; esac; echo x > $f",
         "node -e \"const fs = require('fs'); const s = fs.readFileSync('src/a.ts', 'utf8'); fs.writeFileSync(process.argv[1], s)\" out.ts",
         "python3 - <<'EOF'\nimport json, os\nbase = 'out'\ncfg = json.load(open(\"config/settings.json\"))\nwith open(os.path.join(base, \"report.json\"), \"w\") as f:\n    json.dump(cfg, f)\nEOF",
         "python3 -c \"from pathlib import Path; t = Path('/docs/in.md').read_text(); print(t); open(os.environ['OUT'], 'w').write(t)\"",
@@ -1102,6 +1137,17 @@ fn a_pathological_command_is_read_quickly() {
     assert_eq!(exec_written_paths(&nested), vec!["/docs/n.md".to_owned()]);
     let writes = format!("python3 -c \"{}\"", ").write_text(".repeat(5_000));
     assert!(exec_written_paths(&writes).is_empty());
+    // Variables: a long value named over and over, one the shell would
+    // split too, one doubled from the last, and one set in each of many
+    // subshells beside many others.
+    let long = format!("f=/{}; echo {}> /docs/v.md", "a".repeat(4_000), "$f".repeat(29_000));
+    exec_written_paths(&long);
+    let spaced = format!("f='/{} '; echo {}> /docs/v.md", "a".repeat(4_000), "$f".repeat(29_000));
+    assert_eq!(exec_written_paths(&spaced), vec!["/docs/v.md".to_owned()]);
+    let doubled = format!("a=/x; {}echo x > /docs/v.md", "a=$a$a; ".repeat(7_000));
+    assert_eq!(exec_written_paths(&doubled), vec!["/docs/v.md".to_owned()]);
+    let set = format!("v=/x; {}{}echo x > /docs/v.md", (0..64).map(|n| format!("v{n}{}=/x; ", "n".repeat(400))).collect::<String>(), "(v=1);".repeat(5_000));
+    assert_eq!(exec_written_paths(&set), vec!["/docs/v.md".to_owned()]);
     let took = reading_clock() - began;
     assert!(took < Duration::from_secs(2), "{took:?}");
 

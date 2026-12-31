@@ -628,13 +628,16 @@ const WRITE_MODES: &[&str] = &["w", "w+", "wb", "wb+", "a", "a+", "ab", "r+", "r
 /// write mode). A shell's `-c` script is read as a command of its own. A
 /// relative path after `cd <absolute folder>` (through `&&`, `;` or a new
 /// line, within its subshell) is given under that folder only; with no
-/// folder known, as it was written. A word the shell would expand (`$`, a
+/// folder known, as it was written. A variable the command itself set to
+/// one plain value first (`f=/docs/a.md; sed -i … "$f"`, `$f` or `${f}`) is
+/// that value ([`Vars`]); any other word the shell would expand (`$`, a
 /// backquote, `*`, `?`) names nothing. A command that only reads (`cat`,
 /// `grep`, `jq . a.json`, `git diff`) gives none, and so does one longer
 /// than [`EXEC_COMMAND_MOST`]. Each path once, in order, at most
 /// [`EXEC_PATHS_MOST`].
 pub fn exec_written_paths(command: &str) -> Vec<String> {
-    if command.len() > EXEC_COMMAND_MOST {
+    // No shell can be given a NUL, which marks a variable here ([`VAR`]).
+    if command.len() > EXEC_COMMAND_MOST || command.contains(VAR) {
         return Vec::new();
     }
     let mut out = ExecWrites::default();
@@ -646,6 +649,10 @@ pub fn exec_written_paths(command: &str) -> Vec<String> {
 struct ExecWrites {
     paths: Vec<String>,
     seen: HashSet<String>,
+    /// The bytes of variables' values read so far, at most
+    /// [`EXEC_COMMAND_MOST`]: past it a variable is unknown, so reading a
+    /// command stays linear in its length.
+    expanded: usize,
 }
 
 impl ExecWrites {
@@ -683,13 +690,129 @@ impl ExecWrites {
     }
 }
 
+/// Stands in a lexed word for the `$` of a variable the shell would expand
+/// (`$f`, `${f}`), twice within double quotes, where its value is never
+/// split. A `$` in single quotes or escaped stays a `$`.
+const VAR: char = '\0';
+
+/// The most variables [`Vars`] remembers.
+const VARS_MOST: usize = 64;
+
+/// The variables a command set itself, and their values: None for one whose
+/// value it cannot tell (read, looped over, set from another command, or
+/// set to different values on different branches). Shared, so entering a
+/// subshell copies nothing until one is set in it.
+#[derive(Clone, Default)]
+struct Vars(Rc<HashMap<Rc<str>, Option<Rc<str>>>>);
+
+impl Vars {
+    /// Sets `name`. `maybe`: only on some runs (after `&&` or `||`, within
+    /// an `if`, a `case` or a loop), so a different value it already had
+    /// leaves it unknown.
+    fn set(&mut self, name: &str, value: Option<Rc<str>>, maybe: bool) {
+        let had = self.0.get(name);
+        if had.is_none() && self.0.len() >= VARS_MOST {
+            return;
+        }
+        let value = if maybe && had.is_some_and(|had| *had != value) { None } else { value };
+        if had != Some(&value) {
+            Rc::make_mut(&mut self.0).insert(Rc::from(name), value);
+        }
+    }
+
+    /// `name` holds something the command does not say.
+    fn forget(&mut self, name: &str) {
+        self.set(name, None, false);
+    }
+
+    fn forget_all(&mut self) {
+        if self.0.values().any(Option::is_some) {
+            Rc::make_mut(&mut self.0).values_mut().for_each(|value| *value = None);
+        }
+    }
+
+    /// `word` with each variable it names given its value; one unknown, or
+    /// whose value the shell would split, is left a `$`, so what holds it
+    /// names no file.
+    fn expand(&self, word: &str, spent: &mut usize) -> String {
+        let mut out = String::with_capacity(word.len());
+        let mut rest = word;
+        while let Some(at) = rest.find(VAR) {
+            out.push_str(&rest[..at]);
+            rest = &rest[at + VAR.len_utf8()..];
+            let quoted = rest.starts_with(VAR);
+            rest = rest.strip_prefix(VAR).unwrap_or(rest);
+            let braced = rest.strip_prefix('{');
+            let from = braced.unwrap_or(rest);
+            let name = &from[..from.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(from.len())];
+            let after = &from[name.len()..];
+            let after = if braced.is_some() { after.strip_prefix('}') } else { Some(after) };
+            let value = self.0.get(name).and_then(Option::as_ref).filter(|value| {
+                if *spent + value.len() > EXEC_COMMAND_MOST {
+                    return false;
+                }
+                // Before it is looked through, so one refused counts too.
+                *spent += value.len();
+                quoted || !value.contains(char::is_whitespace)
+            });
+            match (value, after) {
+                (Some(value), Some(after)) => {
+                    out.push_str(value);
+                    rest = after;
+                }
+                _ => out.push('$'),
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Takes `NAME=value` (or `NAME+=…`, whose value it then cannot tell)
+    /// as the shell would. A value that is empty, not plain, under a home
+    /// folder or longer than a path is unknown.
+    fn assign(&mut self, word: &str, holds: bool, maybe: bool, spent: &mut usize) {
+        let Some((name, value)) = assigned(word) else { return };
+        let value = value.filter(|_| holds).map(|value| self.expand(value, spent));
+        let value = value.filter(|value| !value.is_empty() && value.len() <= PATH_MOST && !value.starts_with('~') && !value.contains(['$', '`']));
+        self.set(name, value.map(Rc::from), maybe);
+    }
+}
+
+/// The variable a word sets (`NAME=value`) and to what; None for the value
+/// where it is added to (`NAME+=value`).
+fn assigned(word: &str) -> Option<(&str, Option<&str>)> {
+    let (name, value) = word.split_once('=')?;
+    let (name, value) = name.strip_suffix('+').map_or((name, Some(value)), |name| (name, None));
+    let named = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit());
+    named.then_some((name, value))
+}
+
+/// A simple command's words past the shell's own words before it, counting
+/// in `blocks` the `if`s, `case`s and loops open there.
+fn past_blocks<'a>(words: &'a [String], blocks: &mut usize) -> &'a [String] {
+    for (at, word) in words.iter().enumerate() {
+        match word.as_str() {
+            "then" | "do" | "else" | "elif" | "!" | "{" | "}" | "time" => {}
+            "if" | "while" | "until" => *blocks += 1,
+            "fi" | "done" | "esac" => *blocks = blocks.saturating_sub(1),
+            "case" | "for" | "select" => {
+                *blocks += 1;
+                return &words[at..];
+            }
+            _ => return &words[at..],
+        }
+    }
+    &[]
+}
+
 /// One shell token.
 #[derive(Debug)]
 enum Tok {
     Word(String),
     /// Between commands: whether a `cd` before it holds after it (`&&`,
-    /// `;`, a new line) or not (`|`, `||`, `&`).
-    Sep(bool),
+    /// `;`, a new line) or not (`|`, `||`, `&`), and whether what follows
+    /// runs only by how it ended (`&&`, `||`).
+    Sep(bool, bool),
     /// A subshell's `(` and `)`: a `cd` inside holds only until it closes.
     Open,
     Close,
@@ -724,7 +847,8 @@ impl Lexer {
         let word = std::mem::take(&mut self.word);
         let quoted = std::mem::take(&mut self.quoted);
         if let Some(strip) = self.want_delimiter.take() {
-            self.heredocs.push((word, strip));
+            // Never expanded: a `$` in it is one.
+            self.heredocs.push((word.replace("\0\0", "$").replace(VAR, "$"), strip));
             return;
         }
         if !quoted {
@@ -745,6 +869,11 @@ impl Lexer {
 
     fn peek(&self, ahead: usize) -> Option<char> {
         self.chars.get(self.at + ahead).copied()
+    }
+
+    /// Whether a variable's name follows a `$` here (`$f`, `${f}`).
+    fn names_variable(&self) -> bool {
+        self.peek(0) == Some('$') && self.peek(1).is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '{')
     }
 
     /// Each here-document waiting, from the line after the one that named
@@ -780,10 +909,10 @@ impl Lexer {
                     lx.flush();
                     lx.at += 1;
                     lx.bodies();
-                    lx.sep(Tok::Sep(true));
+                    lx.sep(Tok::Sep(true, false));
                 }
                 ';' => {
-                    lx.sep(Tok::Sep(true));
+                    lx.sep(Tok::Sep(true, false));
                     lx.at += 1;
                 }
                 '(' => {
@@ -796,7 +925,7 @@ impl Lexer {
                 }
                 '&' => match lx.peek(1) {
                     Some('&') => {
-                        lx.sep(Tok::Sep(true));
+                        lx.sep(Tok::Sep(true, true));
                         lx.at += 2;
                     }
                     Some('>') => {
@@ -805,12 +934,12 @@ impl Lexer {
                         lx.at += if lx.peek(2) == Some('>') { 3 } else { 2 };
                     }
                     _ => {
-                        lx.sep(Tok::Sep(false));
+                        lx.sep(Tok::Sep(false, false));
                         lx.at += 1;
                     }
                 },
                 '|' => {
-                    lx.sep(Tok::Sep(false));
+                    lx.sep(Tok::Sep(false, lx.peek(1) == Some('|')));
                     lx.at += if matches!(lx.peek(1), Some('|' | '&')) { 2 } else { 1 };
                 }
                 '>' | '<' if lx.in_test => {
@@ -885,7 +1014,12 @@ impl Lexer {
                             lx.at += 2;
                             continue;
                         }
-                        lx.word.push(lx.chars[lx.at]);
+                        if lx.names_variable() {
+                            lx.word.push(VAR);
+                            lx.word.push(VAR);
+                        } else {
+                            lx.word.push(lx.chars[lx.at]);
+                        }
                         lx.at += 1;
                     }
                     lx.at += 1;
@@ -918,6 +1052,10 @@ impl Lexer {
                         lx.word.push(lx.chars[lx.at]);
                         lx.at += 1;
                     }
+                    lx.at += 1;
+                }
+                '$' if lx.names_variable() => {
+                    lx.word.push(VAR);
                     lx.at += 1;
                 }
                 '`' => {
@@ -962,13 +1100,15 @@ fn closing(chars: &[char], open: usize) -> usize {
 }
 
 /// One simple command: its words, the files its redirects write, the
-/// here-documents it is fed, and whether a `cd` in it holds after it.
+/// here-documents it is fed, whether a `cd` in it holds after it, and
+/// whether it runs only by how the one before it ended.
 #[derive(Default)]
 struct Simple {
     words: Vec<String>,
     outs: Vec<String>,
     here: Vec<String>,
     carries: bool,
+    maybe: bool,
 }
 
 /// A command's simple commands, and where its subshells open and close.
@@ -999,7 +1139,10 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
                 toks.next();
             }
             Tok::Here(body) => now.here.push(body),
-            Tok::Sep(carries) => end(&mut all, &mut now, carries),
+            Tok::Sep(carries, maybe) => {
+                end(&mut all, &mut now, carries);
+                now.maybe = maybe;
+            }
             Tok::Open => {
                 end(&mut all, &mut now, true);
                 all.push(Part::Open);
@@ -1021,7 +1164,6 @@ fn command_words(words: &[String]) -> &[String] {
     let mut at = 0;
     while at < words.len() {
         let word = words[at].as_str();
-        let assigns = word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit()));
         match word {
             "then" | "do" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "}" | "time" | "nohup" | "command" | "builtin" | "exec" => at += 1,
             "sudo" | "env" | "nice" | "stdbuf" => {
@@ -1040,7 +1182,7 @@ fn command_words(words: &[String]) -> &[String] {
                 // Its time.
                 at += 1;
             }
-            _ if assigns => at += 1,
+            _ if assigned(word).is_some() => at += 1,
             _ => break,
         }
     }
@@ -1072,25 +1214,29 @@ fn cd_to(args: &[String], cwd: Option<&str>) -> Option<String> {
     (cwd.len() + 1 + dir.len() <= PATH_MOST).then(|| format!("{cwd}/{dir}"))
 }
 
-/// How many subshells deep [`written_by`] keeps the folder each was
-/// entered in; deeper, the folder is unknown until they close.
+/// How many subshells deep [`written_by`] keeps the folder and variables
+/// each was entered with; deeper, both are unknown until they close.
 const SUBSHELLS_MOST: usize = 64;
 
 fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWrites) {
     // Shared, so entering a subshell copies no folder.
     let mut cwd: Option<Rc<str>> = start.map(Rc::from);
-    // The folder each open subshell was entered in, at most
+    let mut vars = Vars::default();
+    // The `if`s, `case`s and loops open.
+    let mut blocks: usize = 0;
+    // What each open subshell was entered with, at most
     // [`SUBSHELLS_MOST`]; those opened past it are only counted.
-    let mut outer: Vec<Option<Rc<str>>> = Vec::new();
+    let mut outer: Vec<(Option<Rc<str>>, Vars)> = Vec::new();
     let mut past: usize = 0;
     for part in parts(Lexer::lex(command)) {
         let simple = match part {
             Part::Open => {
                 if outer.len() < SUBSHELLS_MOST {
-                    outer.push(cwd.clone());
+                    outer.push((cwd.clone(), vars.clone()));
                 } else {
                     past += 1;
                     cwd = None;
+                    vars = Vars::default();
                 }
                 continue;
             }
@@ -1100,20 +1246,35 @@ fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWr
                     // in a deeper subshell never leaks out of it.
                     past -= 1;
                     cwd = None;
+                    vars = Vars::default();
                 } else if let Some(entered) = outer.pop() {
-                    cwd = entered;
+                    (cwd, vars) = entered;
                 }
                 continue;
             }
             Part::Simple(simple) => simple,
         };
         for target in &simple.outs {
-            out.target(target, cwd.as_deref());
+            let target = vars.expand(target, &mut out.expanded);
+            out.target(&target, cwd.as_deref());
         }
-        let words = command_words(&simple.words);
+        let said = past_blocks(&simple.words, &mut blocks);
+        let maybe = simple.maybe || blocks > 0;
+        if said.iter().all(|word| assigned(word).is_some()) {
+            // Only variables set: they hold after it. Before a command, they
+            // are that command's alone.
+            said.iter().for_each(|word| vars.assign(word, simple.carries, maybe, &mut out.expanded));
+            continue;
+        }
+        let words: Vec<String> = simple.words.iter().map(|word| vars.expand(word, &mut out.expanded)).collect();
+        let words = command_words(&words);
         let Some((first, args)) = words.split_first() else { continue };
         let name = program(first);
         match name {
+            "export" | "declare" | "typeset" | "local" | "readonly" => said.iter().skip(1).for_each(|word| vars.assign(word, simple.carries, maybe, &mut out.expanded)),
+            "for" | "select" => args.iter().take(1).for_each(|name| vars.forget(name)),
+            "read" | "mapfile" | "readarray" | "getopts" | "unset" | "printf" | "let" => args.iter().filter(|arg| vars.0.contains_key(arg.as_str())).cloned().collect::<Vec<_>>().iter().for_each(|name| vars.forget(name)),
+            "eval" | "source" | "." => vars.forget_all(),
             "cd" | "pushd" => {
                 if simple.carries {
                     cwd = cd_to(args, cwd.as_deref()).map(Rc::from);

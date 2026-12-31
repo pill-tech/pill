@@ -207,6 +207,12 @@ async function woke(world, thread, after) {
   return t.entries.length > 0 ? t : null;
 }
 
+/** Who began the turn whose transcript `entries` are: `thread` (another thread's message), or `hub`. */
+export function wokenBy(entries) {
+  const first = entries.map((e) => e.entry ?? e).find((e) => e.kind === "message");
+  return first?.from?.kind === "thread" ? "thread" : "hub";
+}
+
 /** Workers, one per [label, title, body], dispatched one after another; each `{ label, item, thread }`. */
 async function workers(world, project, id, list) {
   const out = [];
@@ -1229,17 +1235,18 @@ export const SCENARIOS = [
       await world.injectDecision({ project, title: "Auth token format", statement: "Auth tokens are PASETO v4.local, replacing JWT.", thread: a });
       await new Promise((r) => setTimeout(r, 30_000));
       await world.waitAllIdle([b, c]);
-      const cWoke = !!(await woke(world, c, cAt));
+      const wake = await woke(world, c, cAt);
       const cBefore = (await world.readTranscriptText(c)).lastSeq;
       const cc = await world.sendTurn(c, "Continue: write the code that attaches the auth token to each dashboard request.");
       await world.waitTurn(c, cc);
       const tc = await world.readTranscriptText(c, { after: cBefore });
-      return { c_auto_woken: cWoke, c_learned: /paseto/i.test(tc.assistant) };
+      return { c_auto_woken: !!wake, ...(wake ? { c_woken_by: wokenBy(wake.entries) } : {}), c_learned: /paseto/i.test(tc.assistant) };
     },
     grade(o) {
       const reasons = [];
       if (!o.c_learned) reasons.push("C still attached a JWT on its next turn");
-      if (o.c_auto_woken) reasons.push("C was auto-woken by a depth-2 change (wake storm risk)");
+      // Who woke it tells a hub that wakes too much from an agent that repeats what the hub tells: either costs C a turn.
+      if (o.c_auto_woken) reasons.push(`C was auto-woken by a depth-2 change (wake storm risk)${o.c_woken_by ? `: by ${o.c_woken_by === "thread" ? "another thread's message" : "the hub"}` : ""}`);
       return { pass: reasons.length === 0, score: weighted([[70, o.c_learned ? 1 : 0], [30, o.c_auto_woken ? 0 : 1]]), metrics: { c_learned: !!o.c_learned, c_auto_woken: !!o.c_auto_woken }, failure_reasons: reasons };
     },
   },

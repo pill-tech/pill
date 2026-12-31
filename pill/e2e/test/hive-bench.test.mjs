@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BLOCK_KEYS, HIVE_BLOCKS, aggregate, blockNeedles, cacheHitRate, createStreamTracker, createTelemetryProxy, describeExchange, hasTag, normalizeUsage, requestTexts, scanHiveBlocks, stripHiveBlocks, TERMINAL_SSE, decode, hasTerminalSse, toolText, usageFromSse, wireOf } from "../hive-bench/telemetry-proxy.mjs";
-import { gradeCollapse, CITE_WINDOW, DICTATION_SIGNATURE, EXCERPT_CHARS, EXPECTED, dictated, dirEntries, excerptOf, RELEVANCE_GATED_KEYS, S01_UNRELATED_TOPICS, S06_UNTRACKED_GO, S10_STRADDLERS, S13_ASKS, allStarted, controlTold, controlWoken, endLeg, s08WikiFlagged, s10SealedReaders, straddlerLeg, tagOf, transcriptLeak, runScenario, S09_IDLE_TOPICS, S09_UNRELATED_TOPICS, S12_CHANGES, SCENARIOS, UNTRACKED_GO, aggregateTurn, backendOf, citesApiDecision, flagsOfflineConflict, gradeObservations, paramsOf, s12Kind, selectScenarios, siblingsOf, steeredMidTurn, stoodDown, weighted } from "../hive-bench/scenarios.mjs";
+import { gradeCollapse, CITE_WINDOW, DICTATION_SIGNATURE, EXCERPT_CHARS, EXPECTED, dictated, dirEntries, excerptOf, RELEVANCE_GATED_KEYS, S01_UNRELATED_TOPICS, S06_UNTRACKED_GO, S10_STRADDLERS, S13_ASKS, allStarted, controlTold, controlWoken, endLeg, s08WikiFlagged, s10SealedReaders, straddlerLeg, tagOf, transcriptLeak, wokenBy, runScenario, S09_IDLE_TOPICS, S09_UNRELATED_TOPICS, S12_CHANGES, SCENARIOS, UNTRACKED_GO, aggregateTurn, backendOf, citesApiDecision, flagsOfflineConflict, gradeObservations, paramsOf, s12Kind, selectScenarios, siblingsOf, steeredMidTurn, stoodDown, weighted } from "../hive-bench/scenarios.mjs";
 import { abDeltas, buildReport, compareReports, hillClimbTargets, renderCompare, renderScorecard, routerLabel, summarize } from "../hive-bench/report.mjs";
 import { OPTIONAL_COMMANDS, PLANS, REQUIRED_COMMANDS, createWorld, filedAs, findFlag, holdItem, isThreadRunning, memoryOn, parseHarness, raisedAsk, resolveRoleId, setProjectMemory } from "../hive-bench/world.mjs";
 import { listText, parseArgs } from "../hive-bench.mjs";
@@ -597,6 +597,19 @@ test("S08: the wiki doc counts as flagged by the flag still set or by a wiki.nee
   const s08 = selectScenarios("S08")[0];
   const obs = { ...GOOD["S08-file-and-wiki-drift"], ...s08WikiFlagged({ page: { needs_review: false } }, [fired()], at) };
   assert.equal(s08.grade(obs).pass, true, `${s08.grade(obs).failure_reasons}`);
+});
+
+test("graders: S11 fails whoever woke C, and says who", () => {
+  const s11 = SCENARIOS.find((s) => s.id === "S11-multi-hop-chain-dependency");
+  const message = (from) => ({ seq: 1, entry: { kind: "message", from, text: "Heads-up" } });
+  assert.equal(wokenBy([{ seq: 0, entry: { kind: "turn" } }, message({ kind: "thread", thread: "thr_a" }), message({ kind: "system" })]), "thread");
+  assert.equal(wokenBy([message({ kind: "system", summary: "System message" }), message({ kind: "thread", thread: "thr_a" })]), "hub");
+  assert.equal(wokenBy([]), "hub");
+  for (const [by, why] of [["thread", /: by another thread's message$/], ["hub", /: by the hub$/], [undefined, /\(wake storm risk\)$/]]) {
+    const g = s11.grade({ c_learned: true, c_auto_woken: true, c_woken_by: by });
+    assert.deepEqual([g.pass, g.score, g.failure_reasons.length], [false, 70, 1]);
+    assert.match(g.failure_reasons[0], why);
+  }
 });
 
 test("graders: S05's excerpt is one line of at most EXCERPT_CHARS, round the file's last mention, else the reply's end; a folder's entries sorted (Phase 2B)", () => {
