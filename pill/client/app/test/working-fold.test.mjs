@@ -66,8 +66,9 @@ async function work(app, thread) {
  */
 const rest = async (app, thread) => {
   const row = () => rows(app.hub, "thread").find((t) => t.id === thread);
-  // Asked again while it still runs: a stop that reaches the node before the turn it was for (the hub counts a turn
-  // running once it is sent) stops nothing, and the turn would play its whole hold.
+  // Asked again while it still runs, in case a stop is lost and the turn would play its whole hold. The likely way was
+  // one landing after the node took the turn and before the demo told it; such a turn is no longer told (`turn` on the
+  // stand-in node's `play` and `say`), so this only guards against a stop lost some other way.
   const said = [];
   let asked = 0;
   for (const end = Date.now() + 60_000; runsNow(row()); await sleep(150)) {
