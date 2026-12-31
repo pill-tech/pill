@@ -1911,7 +1911,9 @@ fn revision_of(output: &Output) -> Option<(DeliverableRevisionId, u64)> {
 }
 
 /// `revisions`' kept snapshots and derived assets let go: how many of
-/// each.
+/// each. Each snapshot is held alone until it is gone
+/// ([`crate::deliverables::hold_alone`]), one at a time: a command that names
+/// it lands before, or finds it gone.
 async fn forget_revisions(way: &WayIn, revisions: &[DeliverableRevision]) -> (usize, usize) {
     let attachments: Vec<pill_proto::AttachmentId> = revisions
         .iter()
@@ -1923,18 +1925,20 @@ async fn forget_revisions(way: &WayIn, revisions: &[DeliverableRevision]) -> (us
         .into_iter()
         .collect();
     let stores = crate::deliverables::stores_of(way);
-    let snapshots = tokio::task::spawn_blocking(move || {
-        let mut gone = 0;
-        for attachment in &attachments {
-            if crate::attachments::recall(&stores.uploads, attachment).is_some() {
-                crate::attachments::forget(&stores.uploads, attachment);
-                gone += 1;
+    let mut snapshots = 0;
+    for attachment in attachments {
+        let alone = crate::deliverables::hold_alone(&attachment).await;
+        let uploads = stores.uploads.clone();
+        let gone = tokio::task::spawn_blocking(move || {
+            let kept = crate::attachments::recall(&uploads, &attachment).is_some();
+            if kept {
+                crate::attachments::forget(&uploads, &attachment);
             }
-        }
-        gone
-    })
-    .await
-    .unwrap_or(0);
+            drop(alone);
+            kept
+        });
+        snapshots += usize::from(gone.await.unwrap_or(false));
+    }
     // The stream's shared bytes of these revisions go with their tickets'
     // short lives; the derived cache now.
     (snapshots, forget_derived(way, revisions).await)
@@ -2065,6 +2069,40 @@ mod tests {
         assert!(memory.token(google_workspace::ID, &ctx).await.is_ok());
         assert_eq!(memory.forget(google_workspace::ID, None).await, 1);
         assert!(!memory.holds(google_workspace::ID));
+    }
+
+    /// A purge's snapshot a command on its way names is let go of only once
+    /// that command is done.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_purge_waits_for_a_command_that_names_a_snapshot() {
+        let _one = crate::deliverables::FILES_HELD_IN_TESTS.lock().await;
+        let dir = std::env::temp_dir().join(format!("pill-hub-purge-held-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let (way, me) = (hub.way.clone(), Actor::Member { member: owner });
+        let uploads = crate::deliverables::stores_of(&way).uploads;
+        let file = crate::deliverables::keep_new(&way, b"# Plan\n", "plan.md", "text/markdown", None).await.unwrap();
+        let made = Box::pin(way.send(me.clone(), None, "deliverable.register", json!({ "name": "Plan.md", "media_type": "text/markdown", "source": { "kind": "artifact", "attachment": file } }), Vec::new())).await.unwrap();
+        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } = made.output else { panic!("{:?}", made.output) };
+        let commit = json!({ "deliverable": deliverable, "content_ref": { "kind": "attachment", "attachment": file }, "sha256": pill_proto::sha256_hex(b"# Plan\n"), "byte_size": 7, "summary": "As it was" });
+        Box::pin(way.send(me, None, "deliverable.commit_revision", commit, Vec::new())).await.unwrap();
+        let revisions = way.record.read(|store| store.all::<DeliverableRevision>()).await.unwrap();
+        assert_eq!(revisions.len(), 1);
+        let held = crate::deliverables::hold_kept(std::slice::from_ref(&file)).await;
+        let purging = tokio::spawn({
+            let way = way.clone();
+            async move { forget_revisions(&way, &revisions).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!purging.is_finished() && crate::attachments::recall(&uploads, &file).is_some(), "it waits for the command");
+        drop(held);
+        assert_eq!(purging.await.unwrap().0, 1);
+        assert!(crate::attachments::recall(&uploads, &file).is_none(), "then lets go");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn ids(n: Millis) -> (DeliverableId, Vec<DeliverableRevisionId>) {

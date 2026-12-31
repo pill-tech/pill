@@ -4362,7 +4362,7 @@ impl WayIn {
         // and what was kept for the command is let go of below. So is one
         // that may drop a secret while the hub is copied, or once it moved.
         let own = writing.is_none() && (named_before.is_some() || removing.is_some() || rotated_from.is_some());
-        let ready = match built_on_heap(|| self.named_still_kept(&id, &command)).await {
+        let ready = match built_on_heap(|| self.named_still_kept(&id, &actor, &command)).await {
             Ok(()) if own => self.vault_writing().await.map(|held| *writing = Some(held)),
             ready => ready,
         };
@@ -6199,22 +6199,76 @@ impl WayIn {
     }
 
     /// Refuses a command naming a file the hub no longer keeps
-    /// ([`kept_files_named`]), in the words of one it never kept
-    /// ([`not_kept`]). Asked while they are held ([`hold_named`]), just
-    /// before the record: looked up before that (`fill_stored`), or never,
-    /// one may have been let go of since. A command told again is the
-    /// record's to answer as it first did, whatever became of its files.
-    async fn named_still_kept(&self, id: &str, command: &Command) -> Result<(), Rejected> {
+    /// ([`kept_files_named`]), or one its sender may not use
+    /// ([`WayIn::named_unusable`]): the first of either, in the words of one
+    /// it never kept ([`not_kept`]), so neither tells the other. Asked while
+    /// they are held ([`hold_named`]), just before the record: looked up
+    /// before that (`fill_stored`), or never, one may have been let go of
+    /// since. A command told again is the record's to answer as it first
+    /// did, whatever became of its files.
+    async fn named_still_kept(&self, id: &str, actor: &Actor, command: &Command) -> Result<(), Rejected> {
         let named = kept_files_named(command);
         if named.is_empty() {
             return Ok(());
         }
+        let unusable = self.named_unusable(actor, command).await?;
         let uploads = crate::deliverables::stores_of(self).uploads;
-        let gone = tokio::task::spawn_blocking(move || named.into_iter().find(|file| crate::attachments::recall(&uploads, file).is_none())).await.map_err(failed)?;
-        match gone {
-            Some(gone) if !self.recorded(id).await? => Err(Rejected::invalid(not_kept(&gone))),
+        let refused = tokio::task::spawn_blocking(move || named.into_iter().find(|file| unusable.contains(file) || crate::attachments::recall(&uploads, file).is_none())).await.map_err(failed)?;
+        match refused {
+            Some(file) if !self.recorded(id).await? => Err(Rejected::invalid(not_kept(&file))),
             _ => Ok(()),
         }
+    }
+
+    /// The kept files a deliverable's registration or revision, or an ask's
+    /// outward drafts ([`drafted_by`]), name that `actor` may not use: held
+    /// to what a message's or a note's are (`fill_stored`). A thread's to
+    /// what it may use for the deliverable's project or the ask's thread
+    /// ([`crate::deliverables::kept_seen`]), a contact's conversation's to
+    /// its contact's own; the member's and the hub's to nothing; anyone
+    /// else may use none. A revision may be the deliverable's own file where
+    /// the member or the hub registered it
+    /// ([`crate::deliverables::file_handed`]). One not kept is among them for a thread. None for
+    /// any other command: its files were checked as they were looked up.
+    async fn named_unusable(&self, actor: &Actor, command: &Command) -> Result<Vec<pill_proto::AttachmentId>, Rejected> {
+        use crate::attachments::Sender;
+        use crate::deliverables::KeptTarget;
+        let (mut ids, target) = match command {
+            Command::DeliverableRegister(a) => (deliverable_file(command).into_iter().cloned().collect(), a.project.clone().map_or(KeptTarget::None, KeptTarget::Project)),
+            Command::DeliverableCommitRevision(a) => (deliverable_file(command).into_iter().cloned().collect(), KeptTarget::Deliverable(a.deliverable.clone())),
+            Command::AskRaise(a) => (drafted_by(command), a.thread.clone().or_else(|| made_in_of(actor)).map_or(KeptTarget::None, KeptTarget::Thread)),
+            Command::AskUpdate(a) => (drafted_by(command), KeptTarget::Ask(a.ask.clone())),
+            _ => (Vec::new(), KeptTarget::None),
+        };
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+        let thread = match actor {
+            Actor::Member { .. } | Actor::Hub => return Ok(Vec::new()),
+            Actor::Thread { thread } => thread,
+            _ => return Ok(ids),
+        };
+        if let Command::DeliverableCommitRevision(a) = command {
+            let handed = crate::deliverables::file_handed(self, actor, &a.deliverable).await.map_err(failed)?;
+            ids.retain(|file| handed.as_ref() != Some(file));
+            if ids.is_empty() {
+                return Ok(ids);
+            }
+        }
+        let sender = self.sender_of(actor).await;
+        if matches!(sender, Sender::Contact(_)) {
+            let uploads = crate::deliverables::stores_of(self).uploads;
+            return tokio::task::spawn_blocking(move || {
+                ids.retain(|file| !crate::attachments::may_send(&uploads, file, &sender));
+                ids
+            })
+            .await
+            .map_err(failed);
+        }
+        let project = crate::deliverables::kept_project(self, thread, &sender, target).await;
+        let seen = crate::deliverables::kept_seen(self, thread, sender, ids.clone(), project).await;
+        ids.retain(|file| !seen.contains(file));
+        Ok(ids)
     }
 
     /// Marks the kept files a taken command's outward drafts attach
@@ -11306,18 +11360,37 @@ fn drafted_by(command: &Command) -> Vec<pill_proto::AttachmentId> {
         .collect()
 }
 
-/// Every kept file a command leaves the record naming, or marks once taken:
-/// what it carries ([`carried_by`]), its outward drafts' ([`drafted_by`]), a
-/// deliverable's own file and a revision's bytes.
-fn kept_files_named(command: &Command) -> Vec<pill_proto::AttachmentId> {
-    let own = match command {
+/// The kept file a deliverable is registered as, or a revision's bytes are.
+/// None for any other command, or one kept elsewhere.
+fn deliverable_file(command: &Command) -> Option<&pill_proto::AttachmentId> {
+    match command {
         Command::DeliverableRegister(pill_proto::DeliverableRegister { source: Some(pill_proto::DeliverableSource::Artifact { attachment }), .. }) => Some(attachment),
         Command::DeliverableCommitRevision(pill_proto::DeliverableCommitRevision { content_ref: pill_proto::RevisionContentRef::Attachment { attachment }, .. }) => Some(attachment),
         _ => None,
-    };
+    }
+}
+
+/// The kept files an `ask.raise` or an `ask.update` shows: in its blocks,
+/// its parts' and their options', and among the pictures and files it
+/// brings ([`ask_kept_refs`]), each checked by now
+/// ([`WayIn::ask_attachments_checked`]). None for any other command.
+#[inline(never)]
+fn shown_by(command: &Command) -> Vec<pill_proto::AttachmentId> {
+    if !matches!(command, Command::AskRaise(_) | Command::AskUpdate(_)) {
+        return Vec::new();
+    }
+    ask_kept_refs(&mut command.clone()).attachments.iter().filter_map(|at| kept_file_named(at)).collect()
+}
+
+/// Every kept file a command leaves the record naming, or marks once taken:
+/// what it carries ([`carried_by`]), its outward drafts' ([`drafted_by`]),
+/// what an ask shows ([`shown_by`]), a deliverable's own file and a
+/// revision's bytes ([`deliverable_file`]).
+fn kept_files_named(command: &Command) -> Vec<pill_proto::AttachmentId> {
     let mut named: Vec<pill_proto::AttachmentId> = carried_by(command).into_iter().flat_map(|(_, ids)| ids).collect();
     named.extend(drafted_by(command));
-    named.extend(own.cloned());
+    named.extend(shown_by(command));
+    named.extend(deliverable_file(command).cloned());
     named
 }
 
@@ -15913,6 +15986,29 @@ mod ask_media {
             assert_eq!(parts(&command), (kept, 0), "{who}: its project as the hub alone keeps it, and no kept media");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every kept file an ask shows is held as one it names, wherever it
+    /// shows it (a block, a gallery, a comparison, a small page, a part's and
+    /// an option's blocks, what it brings, by its bare id too), beside its
+    /// drafts'; never one its words name, nor a path.
+    #[test]
+    fn the_kept_files_an_ask_shows_are_named() {
+        let ids: Vec<pill_proto::AttachmentId> = (0..9).map(|n| format!("att_0{n}{}", "0".repeat(24)).parse().unwrap()).collect();
+        let at = |n: usize| format!("pill-att://{}", ids[n]);
+        let media = |n: usize| json!({ "kind": "media", "src": at(n) });
+        let blocks = json!([
+            media(0),
+            { "kind": "gallery", "items": [{ "src": at(1) }, { "src": "shots/a.png" }] },
+            { "kind": "compare", "items": [{ "label": "A", "block": media(2) }, { "label": "B", "block": media(0) }] },
+            { "kind": "html_view", "path": at(7), "title": "The page" },
+        ]);
+        let parts = json!([{ "id": "pick", "kind": "choice", "question": format!("Is {} it?", at(8)), "options": [{ "id": "a", "label": "A", "blocks": [media(3)] }, { "id": "b", "label": "B" }] }]);
+        let raised = raise(json!({ "title": "T", "blocks": blocks, "parts": parts, "attachments": [{ "kind": "file", "at": at(4) }, { "kind": "picture", "at": ids[5] }, { "kind": "file", "at": "out/report.pdf" }] }));
+        let named: std::collections::BTreeSet<_> = kept_files_named(&raised).into_iter().collect();
+        assert_eq!(named, ids[..6].iter().chain([&ids[7]]).cloned().collect());
+        let update = Command::AskUpdate(serde_json::from_value(json!({ "ask": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "reason": "More", "blocks": [media(6)] })).unwrap());
+        assert_eq!(kept_files_named(&update), [ids[6].clone()]);
     }
 
     /// What an ask brings by a path the hub never reads to keep with it: a

@@ -850,13 +850,17 @@ async fn a_thread_reads_no_file_outside_its_folders_through_a_deliverable_and_le
     }
     assert_eq!(reads(&w), before, "nothing asked of the machine");
 
-    // A kept file the thread names by a guessed or leaked id: registered
-    // (the record keeps no row of it), never read; once it is the owner's
-    // and carried into the project, read.
+    // A kept file the thread names by a guessed or leaked id: never
+    // registered, in the words of one not kept. One registered all the same
+    // (straight in the record, as before that was refused) is never read;
+    // once it is the owner's and carried into the project, read.
     let stores = Stores::under(&w.hub.config.data);
     let kept = keep_upload(&stores, &book, Some("leaked.xlsx"), Some(XLSX), T0).unwrap();
     let artifact = json!({ "project": w.docs, "name": "leaked.xlsx", "media_type": XLSX, "source": { "kind": "artifact", "attachment": kept.id } });
-    let made = way.send(as_agent.clone(), Some("e2e-leaked".into()), "deliverable.register", artifact, Vec::new()).await.unwrap();
+    let refused = way.send(as_agent.clone(), Some("e2e-leaked".into()), "deliverable.register", artifact.clone(), Vec::new()).await.unwrap_err();
+    assert_eq!(refused, not_kept(&kept.id));
+    let register: pill_proto::Command = serde_json::from_value(json!({ "name": "deliverable.register", "args": artifact })).unwrap();
+    let made = w.hub.record.apply(pill_proto::Envelope::new("e2e-leaked-before", as_agent.clone(), register)).await.unwrap();
     let leaked = match made.output {
         pill_proto::Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } => deliverable.to_string(),
         other => panic!("{other:?}"),
@@ -868,6 +872,12 @@ async fn a_thread_reads_no_file_outside_its_folders_through_a_deliverable_and_le
     let seen = w.call(&agent, "deliverable_inspect", json!({ "deliverable": leaked, "sheet": "Sales", "range": "B2" })).await.unwrap();
     assert_eq!(seen["range"]["cells"][0]["value"], number(100.0), "{seen}");
     w.hub.stop().await;
+}
+
+/// What a thread that names a kept file it may not use is refused as: a file
+/// the hub never kept.
+fn not_kept(file: &pill_proto::AttachmentId) -> pill_proto::Rejected {
+    pill_proto::Rejected::invalid(format!("no file `{file}` is kept on the hub: upload it with `attachment.upload` and name the id it gives"))
 }
 
 /// A thread of the docs project the member started in `folder`.
@@ -1041,10 +1051,13 @@ async fn a_thread_outside_projects_reads_no_kept_file_carried_into_a_sealed_proj
         kept.id
     };
 
-    // Carried into a sealed project it does not see: never read.
+    // Carried into a sealed project it does not see: never read, nor
+    // registered from then on.
     let into_vault = keep("vault.xlsx");
-    pill_hub::attachments::carry(&stores.uploads, &into_vault, &pill_proto::ProjectId::parse(&vault).unwrap());
     let leaked = register(1, &into_vault).await;
+    pill_hub::attachments::carry(&stores.uploads, &into_vault, &pill_proto::ProjectId::parse(&vault).unwrap());
+    let again = json!({ "name": "again.xlsx", "media_type": XLSX, "source": { "kind": "artifact", "attachment": into_vault } });
+    assert_eq!(registered_as(&w, &home, "kept-again", again).await.unwrap_err(), not_kept(&into_vault));
     read_refused(&w.call(&home, "deliverable_inspect", json!({ "deliverable": leaked })).await.unwrap_err());
     // Carried into the sealed project and an open one too: still never.
     pill_hub::attachments::carry(&stores.uploads, &into_vault, &pill_proto::ProjectId::parse(&w.docs).unwrap());
@@ -1229,14 +1242,18 @@ async fn the_owners_assistant_reads_no_kept_file_carried_only_into_a_sealed_proj
     let refused = |read: &Result<Vec<u8>, ByteSourceError>, what: &str| assert!(matches!(read, Err(ByteSourceError::Refused(why)) if why.contains("not a kept file this thread may read")), "{what}: {read:?}");
 
     // Carried only into the sealed project: never read through the open
-    // project's deliverable, nor outside projects.
+    // project's deliverable, nor outside projects, nor registered in either
+    // from then on.
     let into_vault = keep("vault.xlsx");
-    pill_hub::attachments::carry(&stores.uploads, &into_vault.id, &vault);
     let leaked = registered_as(&w, &assistant, "assistant-leaked", artifact("vault.xlsx", Some(&docs), &into_vault.id)).await.expect("the assistant registers in an open project");
     let leaked = w.deliverable(&leaked).await;
     assert_eq!(leaked.project.as_ref(), Some(&docs), "the premise: the open project's");
-    refused(&source.read_source(&as_assistant, &leaked).await, "the open project's deliverable");
     let projectless = registered_as(&w, &assistant, "assistant-projectless", artifact("vault-mine.xlsx", None, &into_vault.id)).await.expect("the assistant registers outside projects");
+    pill_hub::attachments::carry(&stores.uploads, &into_vault.id, &vault);
+    refused(&source.read_source(&as_assistant, &leaked).await, "the open project's deliverable");
+    for (key, project) in [("assistant-again", Some(&docs)), ("assistant-again-mine", None)] {
+        assert_eq!(registered_as(&w, &assistant, key, artifact("again.xlsx", project, &into_vault.id)).await.unwrap_err(), not_kept(&into_vault.id), "{key}");
+    }
     refused(&source.read_source(&as_assistant, &w.deliverable(&projectless).await).await, "outside projects");
 
     // Nor as a revision of an open project's deliverable.

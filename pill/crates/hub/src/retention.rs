@@ -1688,26 +1688,50 @@ async fn let_go_of_page_blobs(way: &WayIn, blobs: Vec<String>) -> Vec<String> {
 
 /// The files kept for the asks a purge took ([`ask_files_kept`]): each no
 /// ask names any more forgotten where the hub keeps it
-/// (`crate::attachments::forget`). What could not be read is given back.
+/// (`crate::attachments::forget`). Asked of them all first, holding none;
+/// then of each to go again, held alone until it is gone
+/// (`crate::deliverables::hold_alone`), so no ask on its way that names it is
+/// left showing nothing. What could not be read or let go of is given back.
 async fn let_go_of_ask_files(way: &WayIn, ids: Vec<String>) -> Vec<String> {
     if ids.is_empty() {
         return ids;
     }
     let Some(stores) = way.stores.get() else { return Vec::new() };
-    let asked = ids.clone();
-    let named = match way.record.read(move |store| store.asks_naming(&asked).map_err(|err| pill_record::StoreError::Other(format!("{err:?}")))).await {
+    let named = match asks_naming(way, ids.clone()).await {
         Ok(named) => named,
         Err(err) => {
             eprintln!("pill-hub: files a retention purge's asks showed were not checked for other asks naming them: {err}");
             return ids;
         }
     };
-    let root = stores.uploads.clone();
-    let gone: Vec<pill_proto::AttachmentId> = ids.iter().filter(|id| !named.contains(*id)).filter_map(|id| pill_proto::AttachmentId::parse(id).ok()).collect();
-    if tokio::task::spawn_blocking(move || gone.iter().for_each(|id| crate::attachments::forget(&root, id))).await.is_err() {
-        return ids;
+    let mut left = Vec::new();
+    for id in ids.into_iter().filter(|id| !named.contains(id)) {
+        let Ok(file) = pill_proto::AttachmentId::parse(&id) else { continue };
+        let alone = crate::deliverables::hold_alone(&file).await;
+        match asks_naming(way, vec![id.clone()]).await {
+            Ok(named) if named.is_empty() => {}
+            Ok(_) => continue,
+            Err(err) => {
+                eprintln!("pill-hub: a file a retention purge's asks showed was not checked for other asks naming it: {err}");
+                left.push(id);
+                continue;
+            }
+        }
+        let root = stores.uploads.clone();
+        let forgotten = tokio::task::spawn_blocking(move || {
+            crate::attachments::forget(&root, &file);
+            drop(alone);
+        });
+        if forgotten.await.is_err() {
+            left.push(id);
+        }
     }
-    Vec::new()
+    left
+}
+
+/// Which of the kept files `ids` any ask names (`Store::asks_naming`).
+async fn asks_naming(way: &WayIn, ids: Vec<String>) -> Result<std::collections::BTreeSet<String>, crate::record::RecordError> {
+    way.record.read(move |store| store.asks_naming(&ids).map_err(|err| pill_record::StoreError::Other(format!("{err:?}")))).await
 }
 
 /// Runs every kept purge that is due: as the hub starts, and on its tick.

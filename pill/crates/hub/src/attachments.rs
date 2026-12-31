@@ -576,14 +576,26 @@ async fn store_fetched(staged: FetchedFile<'_>, root: &Path, ids: &Mutex<IdGen>,
 /// no other listed and let go of bytes a new id had just found in place.
 ///
 /// The one order of locks over the hub's kept files: a file's own lock
-/// (its `AttachmentId`, `crate::deliverables::hold_kept`) first, then its
-/// contents', never the other way round. Several contents' are taken at
+/// (its `AttachmentId`, `crate::deliverables::hold_kept`,
+/// `crate::deliverables::hold_alone`) first, then its contents', never the
+/// other way round. Several contents' are taken at
 /// once, sorted ([`hold_contents`]), and nothing here takes any more while
 /// it holds some. Held for file work alone, never across an await.
 static CONTENT_LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
 
 fn content_lock_of(sha: &str) -> usize {
     sha.bytes().fold(0usize, |hash, byte| hash.wrapping_mul(31).wrapping_add(usize::from(byte))) % CONTENT_LOCKS.len()
+}
+
+/// Whether a file could not be stored because a folder (or the file) was not
+/// there: its content's folder let go of as the bytes went into it, over and
+/// over ([`pill_files::ingest`] tries a few times itself). It says an I/O
+/// error in the system's own words, last, and no kind.
+fn folder_gone(err: &IngestError) -> bool {
+    let IngestError::Io(why) = err else { return false };
+    // Not found; and on Windows a folder on the way to it not found.
+    let codes: &[i32] = if cfg!(windows) { &[2, 3] } else { &[2] };
+    codes.iter().any(|code| why.ends_with(&std::io::Error::from_raw_os_error(*code).to_string()))
 }
 
 /// The contents whose bytes neither come nor go but by whoever has this:
@@ -621,14 +633,23 @@ const PREVIEW_TRIES: usize = 3;
 /// is stored again, and the id is listed before the lock is dropped: from
 /// then on no forget lets those bytes go.
 ///
-/// Not noted, or not kept by id: undone whole, its bytes and previews let
-/// go unless another id keeps them.
+/// Not stored for an I/O error: read once more, with nothing held. Only one
+/// whose folder is still not there then ([`folder_gone`]) is read with every
+/// content held: any other (a full disk) would hold up each forget, the
+/// record's writer among them ([`sweep_ask_dropped`]), for a read that
+/// cannot help.
+///
+/// Not noted, not kept by id, or changed between two reads: undone whole,
+/// its bytes and previews let go unless another id keeps them.
 fn keep_stored(root: &Path, preview: bool, mut read: impl FnMut() -> Result<AttachmentMeta, IngestError>, note: impl FnOnce(&AttachmentMeta) -> Result<(), String>) -> Result<AttachmentMeta, String> {
-    let mut meta = match read() {
-        // Its content's folder may have been let go of just as the bytes
-        // went into it. Which content is not known: tried once more with
-        // every one held.
-        Err(IngestError::Io(_)) => {
+    let first = match read() {
+        Err(IngestError::Io(_)) => read(),
+        stored => stored,
+    };
+    let mut meta = match first {
+        // Its content's folder let go of each time just as the bytes went
+        // into it. Which content is not known: every one is held.
+        Err(err) if folder_gone(&err) => {
             let _every = hold_content_locks(0..CONTENT_LOCKS.len());
             read()
         }
@@ -649,7 +670,16 @@ fn keep_stored(root: &Path, preview: bool, mut read: impl FnMut() -> Result<Atta
                 Ok(again) if again.sha256 == meta.sha256 => meta.path = again.path,
                 other => {
                     let_go_contents(root, &meta, &held);
-                    return Err(other.map_or_else(|err| err.to_string(), |_| "the file changed as it was being kept".into()));
+                    drop(held);
+                    return Err(match other {
+                        // What it held by then was stored too, listed by
+                        // nothing: let go of, its content held alone.
+                        Ok(changed) => {
+                            let_go_contents(root, &changed, &hold_contents(&changed));
+                            "the file changed as it was being kept".into()
+                        }
+                        Err(err) => err.to_string(),
+                    });
                 }
             }
         }
@@ -674,14 +704,16 @@ fn keep_stored(root: &Path, preview: bool, mut read: impl FnMut() -> Result<Atta
 
 /// Reads the file staged at `path` for [`keep_stored`]: moved into place
 /// the first time ([`ingest_staged_file`]), and read again from the handle
-/// opened before it moved should its bytes be wanted once more.
+/// opened before it moved should its bytes be wanted once more. Opened as
+/// [`pill_files::ingest`] opens any source: never through a link, never
+/// waiting on a pipe put in its place (refused as it is moved).
 fn staged_reader<'a>(path: &'a Path, options: &'a IngestOptions<'a>) -> impl FnMut() -> Result<AttachmentMeta, IngestError> + 'a {
     let mut open = std::fs::OpenOptions::new();
     open.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        open.custom_flags(libc::O_NOFOLLOW);
+        open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let mut file = open.open(path);
     let mut moved = false;
@@ -1083,8 +1115,8 @@ pub fn with_media_previews(uploads: &Path, attachments: &[AttachmentMeta]) -> Ve
 /// with the file's contents held, its bytes certainly there.
 pub fn remember(root: &Path, meta: &AttachmentMeta) -> Result<(), String> {
     add_ref(root, &meta.sha256, meta.id.as_str(), &meta.path)?;
-    // Its previews' contents too, apart from the list that keeps bytes
-    // ([`drefs_of`]): only for finding whose preview a kept file is.
+    // Its previews' contents too, in a list of their own ([`drefs_of`]):
+    // whose preview a kept file is, and that its bytes stay.
     for made in &meta.derivatives {
         add_dref(root, &made.sha256, meta.id.as_str(), &made.path);
     }
@@ -1152,9 +1184,10 @@ fn refs_of(root: &Path, sha: &str) -> Option<PathBuf> {
 
 /// Where the ids whose previews (or other derivatives) hold one content
 /// are listed: `.drefs/<sha256>/<id>`, each holding the derivative's path.
-/// Apart from [`refs_of`], which decides when bytes go: this list only
-/// says whose a derivative is ([`ids_of_derivative`]), read by its content
-/// alone, never the whole index.
+/// Apart from [`refs_of`], as it says whose a derivative is
+/// ([`ids_of_derivative`]), read by its content alone, never the whole
+/// index. Bytes go only once neither list names them ([`let_go_bytes`],
+/// [`let_go_unlisted`]).
 fn drefs_of(root: &Path, sha: &str) -> Option<PathBuf> {
     (!sha.is_empty() && sha.len() <= 128 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| root.join(".drefs").join(sha))
 }
@@ -1764,7 +1797,11 @@ pub fn ask_dropped_due(root: &Path, now: Millis) -> Vec<AttachmentId> {
 /// file not kept for an ask any more (forgotten some other way) only loses
 /// its note. Each note is read again against `now` first: one dropped
 /// again since it was found due (or gone) is left as it is, its fresh
-/// grace kept. Gives back the ids let go. Blocking: run it off the runtime.
+/// grace kept. So is one a command on its way names (its lock held,
+/// [`crate::deliverables::try_hold_alone`]): never waited for, as that
+/// command may be waiting for the record's writer, which this runs on; its
+/// note waits for the next sweep. Gives back the ids let go. Blocking: run
+/// it off the runtime.
 pub fn sweep_ask_dropped(root: &Path, due: &[AttachmentId], named: &[AttachmentId], now: Millis) -> Vec<AttachmentId> {
     let dir = root.join(ASK_DROPPED);
     let mut gone = Vec::new();
@@ -1774,6 +1811,7 @@ pub fn sweep_ask_dropped(root: &Path, due: &[AttachmentId], named: &[AttachmentI
             continue;
         }
         if !named.contains(id) && !carried_beyond_its_ask(root, id) && ask_kept(root, id) {
+            let Some(_alone) = crate::deliverables::try_hold_alone(id) else { continue };
             forget(root, id);
             gone.push(id.clone());
         }
@@ -2157,7 +2195,9 @@ fn made_by(root: &Path, owner: &str) -> Vec<(AttachmentId, u64)> {
 
 /// Holds one sender's made files to its [`Quota`]: past it, its oldest
 /// go, oldest first, but never one of `keep` (the one just made, and the
-/// others its send names).
+/// others its send names), nor one a command on its way names (its lock
+/// held, [`crate::deliverables::try_hold_alone`]): passed over, never waited
+/// for, and the next oldest goes in its place.
 pub fn prune(root: &Path, sender: &Sender, keep: &[AttachmentId]) {
     let quota = quota_of(sender);
     let made = made_by(root, owner_tag(sender));
@@ -2170,6 +2210,7 @@ pub fn prune(root: &Path, sender: &Sender, keep: &[AttachmentId]) {
         if keep.contains(&id) {
             continue;
         }
+        let Some(_alone) = crate::deliverables::try_hold_alone(&id) else { continue };
         forget(root, &id);
         files -= 1;
         bytes = bytes.saturating_sub(size);
@@ -2409,14 +2450,17 @@ fn remove_if_empty(dir: &Path) {
 }
 
 /// Forgets a kept file: its id is no more, and its bytes go too unless
-/// another id keeps the same content. Only the ids of that content are
-/// read ([`refs_of`]), never the whole index. Its id leaves its content's
+/// another id keeps the same content, as its file or a preview of it. Only
+/// the ids of that content are read ([`refs_of`], [`drefs_of`]), never the
+/// whole index. Its id leaves its content's
 /// list even when the bytes are gone already, and the folders left empty
 /// (its content's list, the content's own folder) go too. Whatever cannot
 /// be read keeps the bytes. Its contents are held ([`CONTENT_LOCKS`]) from
 /// before its id goes until they are gone, so a preview made for it
 /// meanwhile ([`keep_media_preview`]) never brings it back; whoever holds
-/// the file's own lock too took it before.
+/// the file's own lock too took it before. That lock is the caller's to
+/// take wherever a command may be naming the file by now
+/// ([`crate::deliverables::hold_alone`]).
 pub fn forget(root: &Path, id: &AttachmentId) {
     let mut meta = kept_meta(root, id);
     let held = loop {
@@ -2485,44 +2529,43 @@ fn remove_inside(root: &Path, file: &Path) {
     }
 }
 
+/// Whether a content's list ([`refs_of`], [`drefs_of`]) has an id for the
+/// file at `path`. Anything that cannot be read, other than a list or an
+/// entry gone, says it does.
+fn listed_at(dir: &Path, path: &str) -> bool {
+    let entries = match std::fs::read_dir(dir) {
+        Err(err) => return err.kind() != std::io::ErrorKind::NotFound,
+        Ok(entries) => entries,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return true };
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        match std::fs::read_to_string(entry.path()) {
+            Ok(listed) if listed != path => {}
+            // Forgotten just now by another: not one that keeps it.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
 /// Lets go of a kept file's bytes for its id: its listing under its
-/// content goes, and the bytes too unless another id keeps the same path.
-/// Anything that cannot be read keeps them. Its content is held
+/// content goes, and the bytes too unless another id keeps the same path,
+/// as its own file ([`refs_of`]) or as a preview of it ([`drefs_of`]: a
+/// preview downloaded and uploaded again is one file with it). Anything
+/// that cannot be read keeps them. Its content is held
 /// ([`let_go_contents`]).
 fn let_go_bytes(root: &Path, meta: &AttachmentMeta, _held: &ContentsHeld) {
-    let id = &meta.id;
-    let Some(refs) = refs_of(root, &meta.sha256) else { return };
-    let _ = std::fs::remove_file(refs.join(id.as_str()));
-    // Whether another id keeps the same bytes. Anything that cannot be
-    // read here keeps them: the bytes go only when nothing else may.
-    let shared = match std::fs::read_dir(&refs) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => return,
-        Ok(entries) => {
-            let mut shared = false;
-            for entry in entries {
-                let Ok(entry) = entry else { return };
-                if entry.file_name().to_string_lossy().starts_with('.') {
-                    continue;
-                }
-                match std::fs::read_to_string(entry.path()) {
-                    Ok(path) if path == meta.path => {
-                        shared = true;
-                        break;
-                    }
-                    Ok(_) => {}
-                    // Forgotten just now by another: not one that keeps it.
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) => return,
-                }
-            }
-            shared
-        }
-    };
+    let (Some(refs), Some(drefs)) = (refs_of(root, &meta.sha256), drefs_of(root, &meta.sha256)) else { return };
+    let _ = std::fs::remove_file(refs.join(meta.id.as_str()));
+    let shared = listed_at(&refs, &meta.path) || listed_at(&drefs, &meta.path);
+    remove_if_empty(&refs);
     if shared {
         return;
     }
-    remove_if_empty(&refs);
     // Only a file inside the uploads folder, never through a link, and
     // then the content's own folder, left empty. The two-letter folder
     // above it stays: a file being stored may be about to go into it.
@@ -3777,6 +3820,7 @@ mod tests {
     /// makes for threads never push it out however many come after it.
     #[test]
     fn a_file_kept_with_an_ask_is_its_senders_and_never_pruned() {
+        let _one = crate::deliverables::FILES_HELD_IN_TESTS.blocking_lock();
         let dir = scratch("ask-kept");
         let stores = Stores::under(&dir);
         let png = b"\x89PNG\r\n\x1a\n an ask's shot".to_vec();
@@ -3830,6 +3874,7 @@ mod tests {
     /// another id keeps stay with it.
     #[test]
     fn a_file_an_ask_stopped_showing_goes_only_in_its_time_and_unnamed() {
+        let _one = crate::deliverables::FILES_HELD_IN_TESTS.blocking_lock();
         let dir = scratch("ask-dropped");
         let stores = Stores::under(&dir);
         let root = &stores.uploads;
@@ -3883,6 +3928,7 @@ mod tests {
     /// else, is kept; so is one whose carry mark cannot be told apart.
     #[test]
     fn its_own_asks_carry_alone_keeps_no_dropped_file() {
+        let _one = crate::deliverables::FILES_HELD_IN_TESTS.blocking_lock();
         let dir = scratch("ask-dropped-own-carry");
         let stores = Stores::under(&dir);
         let root = &stores.uploads;
@@ -3912,6 +3958,7 @@ mod tests {
     /// again.
     #[test]
     fn a_dropped_file_a_message_carried_is_kept() {
+        let _one = crate::deliverables::FILES_HELD_IN_TESTS.blocking_lock();
         let dir = scratch("ask-dropped-carried");
         let stores = Stores::under(&dir);
         let root = &stores.uploads;
@@ -4033,6 +4080,7 @@ mod tests {
     /// first; another sender's, and files a channel brought in, never.
     #[test]
     fn a_senders_made_files_are_held_to_its_quota_oldest_first() {
+        let _one = crate::deliverables::FILES_HELD_IN_TESTS.blocking_lock();
         let dir = scratch("quota");
         let stores = Stores::under(&dir);
         let dana = Sender::Contact("con_dana".into());
@@ -4069,6 +4117,7 @@ mod tests {
     /// oldest of them stays, and another goes in its place.
     #[test]
     fn a_send_at_quota_keeps_the_files_it_names() {
+        let _one = crate::deliverables::FILES_HELD_IN_TESTS.blocking_lock();
         let dir = scratch("spare");
         let stores = Stores::under(&dir);
         let dana = Sender::Contact("con_dana".into());
@@ -4311,6 +4360,191 @@ mod tests {
         assert!(recall(root, &kept.id).is_some());
         let why = keep_stored(root, false, || Err(IngestError::Io("no room".into())), |_| Ok(())).unwrap_err();
         assert!(why.contains("no room"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only a folder still gone after a second try is read with every content
+    /// held: a disk that is full is read twice, holding none, so it never
+    /// waits on a forget nor holds one up.
+    #[test]
+    fn only_a_folder_that_went_is_read_with_every_content_held() {
+        let dir = scratch("store-held");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let other = keep_upload(&stores, b"another file", Some("b.txt"), None, 1).unwrap();
+        let options = IngestOptions { uploads: root, max_bytes: UPLOAD_MOST, declared_mime: None, name: Some("a.txt"), id: stores.fresh_id(2), runs_at: None, allow_oversized_images: true };
+        // As `pill_files` says a folder is not there.
+        let went = ingest_file(&dir.join("no-folder").join("a.txt"), &options).unwrap_err();
+        assert!(folder_gone(&went), "{went:?}");
+        let full = IngestError::Io(format!("could not write a.part: {}", std::io::Error::from_raw_os_error(28)));
+        assert!(!folder_gone(&full) && !folder_gone(&IngestError::Empty));
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let read = |fails: &IngestError, times: usize| {
+            let n = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n < times { Err(fails.clone()) } else { ingest(&mut &b"in the end"[..], &options) }
+        };
+        std::thread::scope(|scope| {
+            let held = hold_contents(&other);
+            let keeping = scope.spawn(|| keep_stored(root, false, || read(&full, usize::MAX), |_| Ok(())));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !keeping.is_finished() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let waited = !keeping.is_finished();
+            drop(held);
+            assert!(!waited, "a full disk waits for no content");
+            assert!(keeping.join().unwrap().is_err());
+        });
+        assert_eq!(reads.swap(0, std::sync::atomic::Ordering::SeqCst), 2, "read twice");
+        std::thread::scope(|scope| {
+            let held = hold_contents(&other);
+            let keeping = scope.spawn(|| keep_stored(root, false, || read(&went, 2), |_| Ok(())));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!keeping.is_finished(), "a folder gone twice waits for every content");
+            assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+            drop(held);
+            let kept = keeping.join().unwrap().unwrap();
+            assert!(recall(root, &kept.id).is_some());
+        });
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A source that changed between the two reads a concurrent forget makes
+    /// it take: refused, and nothing left of what either read stored, but
+    /// for bytes another id keeps.
+    #[test]
+    fn a_source_that_changes_between_two_reads_leaves_no_bytes() {
+        let dir = scratch("changed-between");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let (before, after) = (b"as it was".as_slice(), b"as it is now".as_slice());
+        let left = |bytes: &[u8]| {
+            let sha = pill_proto::sha256_hex(bytes);
+            [root.join(&sha[..2]).join(&sha), root.join(".refs").join(&sha), root.join(".drefs").join(&sha)].iter().any(|at| at.exists())
+        };
+        for kept_too in [false, true] {
+            let old = keep_upload(&stores, before, Some("a.txt"), None, 1).unwrap();
+            let other = kept_too.then(|| keep_upload(&stores, after, Some("a.txt"), None, 1).unwrap());
+            let options = IngestOptions { uploads: root, max_bytes: UPLOAD_MOST, declared_mime: None, name: Some("a.txt"), id: stores.fresh_id(2), runs_at: None, allow_oversized_images: true };
+            let mut reads = 0;
+            let changing = || {
+                reads += 1;
+                if reads > 1 {
+                    return ingest(&mut &after[..], &options);
+                }
+                let meta = ingest(&mut &before[..], &options);
+                forget(root, &old.id);
+                meta
+            };
+            let why = keep_stored(root, false, changing, |_| Ok(())).unwrap_err();
+            assert!(why.contains("changed as it was being kept"), "{why}");
+            assert_eq!(reads, 2);
+            assert!(!left(before), "nothing of the first read");
+            match other {
+                None => assert!(!left(after), "nothing of the second"),
+                Some(other) => assert!(recall(root, &other.id).is_some(), "another id's own bytes: kept"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pipe where a staged file should be never holds up its reader: it is
+    /// refused as no plain file.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_where_a_file_was_staged_is_refused_at_once() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch("staged-pipe");
+        let stores = Stores::under(&dir);
+        let pipe = stores.uploads.join(STAGING).join("pipe.part");
+        std::fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+        let named = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+        let (tell, told) = std::sync::mpsc::channel();
+        let (root, id) = (stores.uploads.clone(), stores.fresh_id(1));
+        std::thread::spawn(move || {
+            let options = IngestOptions { uploads: &root, max_bytes: UPLOAD_MOST, declared_mime: None, name: Some("a.txt"), id, runs_at: None, allow_oversized_images: true };
+            let _ = tell.send(staged_reader(&pipe, &options)());
+        });
+        let read = told.recv_timeout(std::time::Duration::from_secs(10)).expect("never waits for a writer");
+        assert!(matches!(read, Err(IngestError::Unsafe(_))), "{read:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A preview downloaded and uploaded again is one file with it: letting
+    /// go of the upload leaves the preview's bytes, which go with the last
+    /// file that lists them.
+    #[test]
+    fn forgetting_an_upload_keeps_the_bytes_another_files_preview_is() {
+        let dir = scratch("upload-of-a-preview");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let small = b"OggS\0\x02 its smaller copy";
+        let voice = keep_upload(&stores, b"OggS\0\x02 a long recording", Some("PTT.ogg"), None, 1).unwrap();
+        let options = IngestOptions { uploads: root, max_bytes: UPLOAD_MOST, declared_mime: None, name: Some("PTT-preview.ogg"), id: stores.fresh_id(1), runs_at: None, allow_oversized_images: true };
+        keep_media_preview(root, &voice, |_| {
+            let made = ingest(&mut &small[..], &options).unwrap();
+            pill_files::ingest::MediaPreview::Made(pill_proto::Derivative { purpose: pill_proto::wire::PREVIEW_VARIANT.into(), mime: made.mime, sha256: made.sha256, path: made.path, size: made.size })
+        });
+        let preview = recall(root, &voice.id).unwrap().derivatives.remove(0);
+        let again = keep_upload(&stores, small, Some("PTT-preview.ogg"), None, 2).unwrap();
+        assert_eq!(again.path, preview.path, "the premise: one file");
+        forget(root, &again.id);
+        assert!(recall(root, &again.id).is_none());
+        assert_eq!(std::fs::read(&preview.path).unwrap(), small, "still the recording's copy");
+        assert!(!root.join(".refs").join(&preview.sha256).exists(), "no empty list left");
+        forget(root, &voice.id);
+        assert!(!Path::new(&preview.path).exists() && !root.join(".drefs").join(&preview.sha256).exists(), "gone with the last that lists it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Holds `id` as a command on its way that names it does.
+    fn named_by_a_command(id: &AttachmentId) -> Vec<tokio::sync::RwLockReadGuard<'static, ()>> {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(crate::deliverables::hold_kept(std::slice::from_ref(id)))
+    }
+
+    /// A made file a command on its way names is never pruned: another goes
+    /// in its place, and it goes once no command holds it.
+    #[test]
+    fn pruning_passes_over_a_file_a_command_names() {
+        let _one = crate::deliverables::FILES_HELD_IN_TESTS.blocking_lock();
+        let dir = scratch("prune-held");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let dana = Sender::Contact("con_dana".into());
+        let keep = |n: usize| keep_bytes(&stores, format!("file {n}").as_bytes(), Some("d.txt"), &dana, 10 + n as i64, UPLOAD_MOST).unwrap().id;
+        let made: Vec<AttachmentId> = (0..CONTACT_QUOTA.files).map(keep).collect();
+        let held = named_by_a_command(&made[0]);
+        keep(CONTACT_QUOTA.files);
+        assert!(recall(root, &made[0]).is_some(), "a command names it");
+        assert_eq!(made_by(root, "con_dana").len(), CONTACT_QUOTA.files, "another went in its place");
+        drop(held);
+        keep(CONTACT_QUOTA.files + 1);
+        assert!(recall(root, &made[0]).is_none(), "the oldest, held by none");
+        assert_eq!(made_by(root, "con_dana").len(), CONTACT_QUOTA.files);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The sweep of what asks stopped showing runs on the record's writer,
+    /// which a command holding its files may be waiting for: a held file is
+    /// passed over at once, its note kept for the next sweep.
+    #[test]
+    fn the_sweep_passes_over_a_file_a_command_names() {
+        let _one = crate::deliverables::FILES_HELD_IN_TESTS.blocking_lock();
+        let dir = scratch("sweep-held");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let shot = keep_ask_bytes(&stores, b"\x89PNG\r\n\x1a\n shot", Some("a.png"), None, &Sender::Work(None), None, 1, UPLOAD_MOST).unwrap().id;
+        note_ask_dropped(root, std::slice::from_ref(&shot), 1);
+        let now = 1 + ASK_DROPPED_GRACE;
+        let held = named_by_a_command(&shot);
+        assert!(sweep_ask_dropped(root, std::slice::from_ref(&shot), &[], now).is_empty());
+        assert!(recall(root, &shot).is_some(), "a command names it");
+        assert_eq!(ask_dropped_due(root, now), std::slice::from_ref(&shot), "still due");
+        drop(held);
+        assert_eq!(sweep_ask_dropped(root, std::slice::from_ref(&shot), &[], now), std::slice::from_ref(&shot));
+        assert!(recall(root, &shot).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
