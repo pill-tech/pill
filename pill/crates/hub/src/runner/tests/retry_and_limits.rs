@@ -2643,7 +2643,7 @@ fn a_silent_turn_is_untouched_only_with_no_work_and_no_steer() {
     let words = |seq: u64| piece(seq, Some(EntryBody::Text { text: "Done.".into() }), None);
     let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
     let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: None, how: None, grant: None, prompt_persisted: true, turn_id: None }));
-    let read = |pieces: &[EntryFrame], started: u64, ended: u64, shown_before: bool| silent_untouched(pieces, started, ended, Some("Antigravity didn't respond for 10 min, so the turn was ended."), shown_before);
+    let read = |pieces: &[EntryFrame], started: u64, ended: u64, shown_before: bool| silent_untouched(pieces, started, ended, Some("Antigravity didn't respond for 10 min, so the turn was ended."), shown_before, &TurnSteers::default());
     let untouched = |pieces: &[EntryFrame], started: u64, ended: u64| read(pieces, started, ended, false);
 
     assert!(untouched(&[start(1), end(2)], 1, 2), "its opener not shown");
@@ -2663,6 +2663,69 @@ fn a_silent_turn_is_untouched_only_with_no_work_and_no_steer() {
     assert!(!shown_before(&[message(1), start(2), end(3), start(4), message(5), end(6)], 4, 6), "steered");
     assert!(!shown_before(&[end(3), message(4), start(5), end(6)], 5, 6), "steered above its start");
     assert!(!shown_before(&[end(3), start(4), words(5), end(6)], 4, 6), "worked");
+}
+
+/// #56225 m2, m3: what the record says was steered into the turn tells its
+/// steers from its opener. One only for the turn is dropped by the engine, so
+/// it leaves the turn untouched; any other is sent again by it, and is a steer
+/// even where it is the only message there.
+#[test]
+fn a_silent_turn_is_read_by_what_was_steered_into_it() {
+    use pill_proto::transcript::{EntryBody, MessageFrom};
+    use pill_proto::wire::EntryFrame;
+    let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+    let piece = |seq: u64, entry: Option<EntryBody>, turn: Option<TurnMark>| EntryFrame { thread: thread.clone(), seq, at: 0, block: 0, open: false, entry, detail: None, turn, ask: None, retract: false };
+    let message = |seq: u64, text: &str| {
+        piece(
+            seq,
+            Some(EntryBody::Message { from: MessageFrom::System { summary: None }, text: text.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }),
+            None,
+        )
+    };
+    let words = |seq: u64| piece(seq, Some(EntryBody::Text { text: "Done.".into() }), None);
+    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: None, how: None, grant: None, prompt_persisted: true, turn_id: None }));
+    let said = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+    let steers = TurnSteers { durable: said(&["Skip the docs", "Both"]), turn_only: said(&["Still there?", "Both"]) };
+    let read = |pieces: &[EntryFrame], started: u64, ended: u64, shown_before: bool| silent_untouched(pieces, started, ended, Some("Antigravity didn't respond for 10 min, so the turn was ended."), shown_before, &steers);
+
+    // m2: only for the turn, however many.
+    assert!(read(&[message(1, "Go on"), start(2), message(3, "Still there?"), end(4)], 2, 4, false));
+    assert!(read(&[message(1, "Go on"), start(2), message(3, "Still there?"), message(4, "Still there?"), end(5)], 2, 5, false));
+    assert!(read(&[start(1), message(2, "Still there?"), end(3)], 1, 3, true), "its own message shown before it");
+    assert!(!read(&[message(1, "Go on"), start(2), message(3, "Still there?"), words(4), end(5)], 2, 5, false), "answered");
+    assert!(!read(&[message(1, "Go on"), start(2), message(3, "Still there?"), message(4, "Skip the docs"), end(5)], 2, 5, false), "and one that stays");
+    assert!(!read(&[message(1, "Go on"), start(2), message(3, "Both"), end(4)], 2, 4, false), "the same words, sent both ways");
+    assert!(!read(&[message(1, "Go on"), start(2), message(3, "Unknown"), end(4)], 2, 4, false), "a second one the record says nothing of");
+
+    // m3: the opener listed inside the turn before, then one steer.
+    assert!(!read(&[start(1), message(2, "Go on"), end(3), start(4), message(5, "Skip the docs"), end(6)], 4, 6, false));
+    assert!(read(&[start(1), message(2, "Go on"), end(3), start(4), end(5)], 4, 5, false), "never steered");
+    // One steered into the turn before is not this one's.
+    assert!(read(&[start(1), message(2, "Skip the docs"), end(3), message(4, "Go on"), start(5), end(6)], 5, 6, false));
+}
+
+/// #56225 m2: which of a thread's events are steers of the turn, and which of
+/// those are only for it.
+#[test]
+fn a_turns_steers_are_read_from_the_record() {
+    let turn = pill_proto::TurnId::parse("trn_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+    let event = |kind: EventKind, detail: serde_json::Value| -> pill_proto::Event {
+        pill_proto::Event { seq: 1, rev: pill_proto::Revision(1), at: 0, actor: Actor::Hub, cause: Cause::Tick, kind, row: pill_proto::RowRef::new(pill_proto::RowKind::Thread, "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV"), detail }
+    };
+    let events = [
+        event(EventKind::ThreadSteered, json!({ "turn": turn, "text": "Skip the docs", "ephemeral": false })),
+        event(EventKind::ThreadSteered, json!({ "turn": turn, "text": "Register", "ephemeral": true })),
+        // From before the record said so: the reminder alone is only for it.
+        event(EventKind::ThreadSteered, json!({ "turn": turn, "text": "Old reminder", "kind": "registry_nudge" })),
+        event(EventKind::ThreadSteered, json!({ "turn": turn, "text": "Old steer" })),
+        event(EventKind::ThreadPeerAsked, json!({ "turn": turn, "text": "Which port?", "queued": false })),
+        event(EventKind::ThreadPeerAsked, json!({ "turn": null, "text": "Queued", "queued": true })),
+        event(EventKind::ThreadSteered, json!({ "turn": "trn_01ARZ3NDEKTSV4RRFFQ69G5FAW", "text": "Another turn's", "ephemeral": false })),
+    ];
+    let steers = TurnSteers::of(&events, &turn, "Say where things stand");
+    assert_eq!(steers.durable, ["Skip the docs", "Old steer"]);
+    assert_eq!(steers.turn_only, ["Say where things stand", "Register", "Old reminder", "Which port?"]);
 }
 
 /// Review 1 M1: the prompt of a turn never answered is one of the hub's

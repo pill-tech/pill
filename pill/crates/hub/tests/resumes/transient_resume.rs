@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::transcript::{EntryBody, MessageFrom};
-use pill_proto::wire::{AskDetail, AskKind, AskQuestion, AskState, EntryFrame, HubFrame, JobOut, JobOutKind, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome};
+use pill_proto::wire::{AskDetail, AskKind, AskQuestion, AskState, EntryFrame, HubFrame, JobOut, JobOutKind, NodeFrame, QuietFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome};
 use pill_proto::{AskId, IdGen, JobId, NodeId, ThreadId};
 use serde_json::json;
 
@@ -295,6 +295,140 @@ async fn a_turn_silent_after_a_steer_is_left_to_the_engine() {
         assert_eq!(row["last_turn"]["how"], "failed", "{name}: {row}");
         no_turn(&mut node).await;
     }
+}
+
+/// #56225 m4: steered with nothing done and its prompt never written into the
+/// session, the hub does run it again, with the turn's own message alone: the
+/// engine sends the steer again itself, so each goes once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_turn_steered_and_never_read_runs_again_with_its_own_message_alone() {
+    let scratch = Scratch::new("silence-steer-idle");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    let end = begun_and_steered(&mut node, &tid, 1, false).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, end, silent(false)))).await;
+    node.until("the end, acknowledged", |frame| acked(frame, &tid, end)).await;
+    let again = a_turn(&mut node).await;
+    assert_eq!(again.message.text, "Build the release");
+    node.applied(&again.id).await;
+    shown(&mut node, &tid, end + 1, ended(TurnOutcome::Completed)).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    no_turn(&mut node).await;
+}
+
+/// The steer `thread`'s running turn is sent next, taken by its node.
+async fn a_steer(node: &mut StandIn, tid: &ThreadId) -> String {
+    let (id, text) = tokio::time::timeout(
+        QUICK,
+        node.until("a steer", |frame| match frame {
+            HubFrame::Steer(steer) if steer.thread == *tid => Some((steer.id.clone(), steer.message.text.clone())),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("a steer in time");
+    node.applied(&id).await;
+    text
+}
+
+/// #56225 m2: the hub's nudge is only for the turn it is sent into, and the
+/// engine drops it. A turn nudged and then silent has nobody else to run it
+/// again, so the hub does, told of its end or reading it as it starts again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_turn_only_nudged_carries_on() {
+    for restart in [false, true] {
+        let scratch = Scratch::new(&format!("silence-nudged-{restart}"));
+        let dropped = scratch.dir.join("dropped-ends");
+        std::fs::create_dir_all(&dropped).unwrap();
+        let dropped_env = dropped.display().to_string();
+        let (mut hub, mut client, mut node, thread, tid, node_id, key) = a_thread_with(&scratch, &[LEAST[0], ("PILL_HUB_TEST_DROP_END_MARKS", dropped_env.as_str())]).await;
+        client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+        let first = a_turn(&mut node).await;
+        node.applied(&first.id).await;
+        node.send(&NodeFrame::Entry(message_piece(&tid, 1, "Build the release"))).await;
+        node.send(&NodeFrame::Entry(mark_piece(&tid, 2, started()))).await;
+        node.until("the start, acknowledged", |frame| acked(frame, &tid, 2)).await;
+        node.send(&NodeFrame::Quiet(QuietFrame { thread: tid.clone(), since: now_ms(), quiet_ms: 600_000, last_seq: 2 })).await;
+        let nudge = a_steer(&mut node, &tid).await;
+        node.send(&NodeFrame::Entry(message_piece(&tid, 3, &nudge))).await;
+        if restart {
+            std::fs::write(dropped.join(tid.as_str()), b"").unwrap();
+        }
+        node.send(&NodeFrame::Entry(mark_piece(&tid, 4, silent(true)))).await;
+        node.until("the end, acknowledged", |frame| acked(frame, &tid, 4)).await;
+        if restart {
+            drop(node);
+            hub.stop();
+            hub.start_again();
+            (node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+        }
+        let again = a_turn(&mut node).await;
+        assert!(carries_on_after_silence(&again), "restart {restart}: {:?}", again.message.text);
+    }
+}
+
+/// #56225 m1: a message its harness never wrote into its session, and that the
+/// hub no longer has in hand, was read by nobody. Its turn is not told to carry
+/// on from a message the agent never saw: it fails, for all to see.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_turn_whose_unread_message_is_lost_is_never_told_to_carry_on() {
+    let scratch = Scratch::new("silence-unread-lost");
+    let dropped = scratch.dir.join("dropped-ends");
+    std::fs::create_dir_all(&dropped).unwrap();
+    let dropped_env = dropped.display().to_string();
+    let (mut hub, mut client, mut node, thread, tid, node_id, key) = a_thread_with(&scratch, &[LEAST[0], ("PILL_HUB_TEST_DROP_END_MARKS", dropped_env.as_str())]).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    std::fs::write(dropped.join(tid.as_str()), b"").unwrap();
+    shown(&mut node, &tid, 1, silent(false)).await;
+    drop(node);
+    hub.stop();
+    // As a hub from before it kept the message on disk left it.
+    let db = rusqlite::Connection::open(hub.data.join("transcripts.db")).unwrap();
+    assert_eq!(db.execute("UPDATE thread SET in_flight = '' WHERE id = ?1 AND in_flight != ''", [tid.as_str()]).unwrap(), 1);
+    drop(db);
+    hub.start_again();
+    let mut client = hub.client();
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+    no_turn(&mut node).await;
+}
+
+/// #56225 m3: a turn whose message was listed while the one before it ran
+/// shows none of its own, so a lone steer in it is no opener: it is left to
+/// the engine, as any steered turn is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lone_steer_is_never_read_as_the_message_that_opened_the_turn() {
+    let scratch = Scratch::new("silence-lone-steer");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    // The next turn's message, listed before this one's end.
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    node.send(&NodeFrame::Entry(message_piece(&tid, 2, "Then tag it"))).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 3, ended(TurnOutcome::Completed)))).await;
+    node.until("the end, acknowledged", |frame| acked(frame, &tid, 3)).await;
+    at_rest(&mut client, &thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Then tag it" }));
+    let second = a_turn(&mut node).await;
+    node.applied(&second.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 4, started()))).await;
+    node.until("the start, acknowledged", |frame| acked(frame, &tid, 4)).await;
+    client.done("thread.steer", json!({ "thread": thread, "text": "Skip the docs" }));
+    let steer = a_steer(&mut node, &tid).await;
+    assert_eq!(steer, "Skip the docs");
+    node.send(&NodeFrame::Entry(message_piece(&tid, 5, &steer))).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 6, silent(true)))).await;
+    node.until("the end, acknowledged", |frame| acked(frame, &tid, 6)).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+    no_turn(&mut node).await;
 }
 
 /// A turn whose message was shown by the one that failed on it before writes

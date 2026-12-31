@@ -187,26 +187,68 @@ pub(super) fn harness_wrote(pieces: &[wire::EntryFrame], ended: u64, error: Opti
 /// in ([`silent_untouched`]): the node puts it right above the start.
 const OPENER_WITHIN: u64 = 32;
 
+/// The steers sent into one turn, by their words: what tells a steer from
+/// the message that opened the turn in the thread's list, which names
+/// neither ([`silent_untouched`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct TurnSteers {
+    /// Kept past the turn: the node's engine sends one its harness never
+    /// took again itself, as a turn of its own.
+    pub(super) durable: Vec<String>,
+    /// Only for the turn (the hub's nudge or reminder, another thread's
+    /// question): the engine drops one its harness never took.
+    pub(super) turn_only: Vec<String>,
+}
+
+impl TurnSteers {
+    /// Those the record's `events` of a thread ([`EventKind::ThreadSteered`],
+    /// [`EventKind::ThreadPeerAsked`]) say went into `turn`, and the hub's
+    /// own `nudge`, which the record holds no words of. One not said to be
+    /// only for its turn is durable ([`ephemeral_of`]).
+    pub(super) fn of(events: &[pill_proto::Event], turn: &TurnId, nudge: &str) -> TurnSteers {
+        let mut steers = TurnSteers { turn_only: vec![nudge.to_owned()], ..TurnSteers::default() };
+        for event in events.iter().filter(|event| event.detail["turn"].as_str() == Some(turn.as_str())) {
+            let Some(text) = event.detail["text"].as_str().map(str::to_owned) else { continue };
+            match event.kind {
+                EventKind::ThreadSteered if !ephemeral_of(&event.detail) => steers.durable.push(text),
+                EventKind::ThreadSteered | EventKind::ThreadPeerAsked => steers.turn_only.push(text),
+                _ => {}
+            }
+        }
+        steers
+    }
+}
+
 /// Whether the turn that began at piece `started` and failed at `ended` had
-/// nothing done in it and nothing steered into it, over the pieces read
-/// from [`OPENER_WITHIN`] before its start: its harness wrote nothing
-/// ([`harness_wrote`]), and at most one message (the one that opened it) is
-/// there since the turn before it ended. A second one is a steer, which the
-/// node's engine sends again itself where its harness never took it. So is
-/// the first in a turn whose own message was shown before it
-/// (`shown_before`, [`ThreadView::sent_silent`]): its node writes none.
-pub(super) fn silent_untouched(pieces: &[wire::EntryFrame], started: u64, ended: u64, error: Option<&str>, shown_before: bool) -> bool {
+/// nothing done in it and nothing steered into it that outlives it, over the
+/// pieces read from [`OPENER_WITHIN`] before its start: its harness wrote
+/// nothing ([`harness_wrote`]), and at most one message (the one that opened
+/// it) is there since the turn before it ended. A second one is a steer,
+/// which the node's engine sends again itself where its harness never took
+/// it. So is the first in a turn whose own message was shown before it
+/// (`shown_before`, [`ThreadView::sent_silent`]): its node writes none. So is
+/// any the record says was steered into it (`steers`), alone too: the opener
+/// may be listed inside the turn before, where it came while that one ran.
+/// One only for the turn counts for nothing: the engine drops it.
+pub(super) fn silent_untouched(pieces: &[wire::EntryFrame], started: u64, ended: u64, error: Option<&str>, shown_before: bool, steers: &TurnSteers) -> bool {
     use pill_proto::transcript::EntryBody;
     let mut messages = 0;
+    let mut steered = false;
     for piece in pieces.iter().take_while(|piece| piece.seq < ended) {
         if piece.turn.is_some() && piece.seq != started {
             // Another turn's mark: what came before it was not this turn's.
-            messages = 0;
-        } else if matches!(piece.entry, Some(EntryBody::Message { .. })) {
-            messages += 1;
+            (messages, steered) = (0, false);
+        } else if let Some(EntryBody::Message { text, .. }) = &piece.entry {
+            // The same words sent both ways are read as the steer that
+            // stays: a turn left to the engine is never run twice.
+            if steers.durable.contains(text) {
+                steered = true;
+            } else if !steers.turn_only.contains(text) {
+                messages += 1;
+            }
         }
     }
-    messages <= usize::from(!shown_before) && !harness_wrote(pieces, ended, error)
+    !steered && messages <= usize::from(!shown_before) && !harness_wrote(pieces, ended, error)
 }
 
 /// `more` added to `tags`: each tag once, and no more than a message carries.
@@ -3163,10 +3205,12 @@ impl Runner {
 
     /// Whether a turn its harness's silence watchdog ended at `seq`
     /// ([`never_answered`]), with no message of its own to put back, is the
-    /// hub's to run again: the hub handed the running turn what opened it (a
-    /// message its harness wrote into its session, or the hub's own
-    /// carry-on), and nothing was done in it nor steered into it since
-    /// ([`silent_untouched`]).
+    /// hub's to run again: the hub handed the running turn what opened it, a
+    /// message its harness wrote into its session (`prompt_persisted`, as
+    /// that end says) or the hub's own carry-on ([`AGAIN`]), and nothing was
+    /// done in it nor steered into it since ([`silent_untouched`]). Any other
+    /// message was never read and is not in hand (it waits in its queue, say):
+    /// told to carry on, the agent would never see it.
     ///
     /// The watchdog's words alone do not say so. A steer cancels the prompt
     /// in flight and starts the watchdog over, so a turn that ran tools, was
@@ -3175,23 +3219,31 @@ impl Runner {
     /// hub's beside it would run the thread twice. Nor does
     /// `prompt_persisted`: it is said where any prompt of the turn was
     /// written, the first one included. Read from what is kept on disk
-    /// alone, so it reads the same when the end is told, and at a reconcile
-    /// after a restart. Not read, it is not the hub's.
+    /// alone (the pieces and the record), so it reads the same when the end
+    /// is told, and at a reconcile after a restart. Not read, it is not the
+    /// hub's.
     async fn silence_is_the_hubs(&self, thread: &ThreadId, seq: u64, error: &str) -> bool {
         let Some(view) = self.transcripts.view(thread) else { return false };
         let Some(turn) = self.thread(thread).await.and_then(|row| row.turn) else { return false };
         // A turn its node began on its own (a wake) was handed nothing.
-        if sent_parts(&view.sent).0 != Some(turn.as_str()) {
+        let (sent_turn, message) = sent_parts(&view.sent);
+        if sent_turn != Some(turn.as_str()) {
+            return false;
+        }
+        if !message.starts_with(AGAIN) && !self.end_said(thread, seq).await.prompt_persisted {
             return false;
         }
         let started = view.started_seq;
         if started == 0 || started > seq || seq - started > dead_turns::MOST_PIECES {
             return false;
         }
+        let row = pill_proto::RowRef::new(pill_proto::RowKind::Thread, thread.as_str());
+        let Ok(events) = self.record.read(move |store| store.events_of_kinds(&row, &[EventKind::ThreadSteered, EventKind::ThreadPeerAsked])).await else { return false };
+        let steers = TurnSteers::of(&events, &turn, &self.config.nudge);
         let shown_before = view.sent_silent.as_deref() == Some(view.sent.as_str());
         let after = started.saturating_sub(OPENER_WITHIN + 1);
         let (transcripts, id, error) = (self.transcripts.clone(), thread.clone(), error.to_owned());
-        tokio::task::spawn_blocking(move || transcripts.read(&id, after, (seq - after) as usize, false).is_ok_and(|pieces| silent_untouched(&pieces, started, seq, Some(&error), shown_before))).await.unwrap_or(false)
+        tokio::task::spawn_blocking(move || transcripts.read(&id, after, (seq - after) as usize, false).is_ok_and(|pieces| silent_untouched(&pieces, started, seq, Some(&error), shown_before, &steers))).await.unwrap_or(false)
     }
 
     /// Watches the end, at piece `seq`, of a turn of a project's Hive or an

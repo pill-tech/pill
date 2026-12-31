@@ -12522,6 +12522,14 @@ async fn run_session(session: Session) {
                         break 'main;
                     }
                 }
+                // An execution error held as a possible answer to a stray
+                // cancel that names another cause is the prompt's own
+                // failure: let go here, so it is read below.
+                for ev in stray_watch.release_failure() {
+                    if !emit_seen!(ev) {
+                        break 'main;
+                    }
+                }
                 // agy's words for an MCP server that failed to start, the
                 // turn's whole reply: kept out of the transcript (see
                 // `mcp_init_gate`), read below as the turn's provider error.
@@ -13419,6 +13427,11 @@ async fn run_session(session: Session) {
                         for ev in stray_watch.pass_all(held) {
                             let _ = emit_seen!(ev);
                         }
+                        // As in the turn arm: an execution error of the
+                        // prompt's own is read below.
+                        for ev in stray_watch.release_failure() {
+                            let _ = emit_seen!(ev);
+                        }
                         let mcp_caught = observe_mcp_init!();
                         // A frame whose only text was the cancel echo (agy
                         // streams it right before settling `cancelled`) is no
@@ -13504,6 +13517,7 @@ async fn run_session(session: Session) {
                                 "{agent_name} exited after it spent a stray session/cancel on the \
                                  prompt after it; failing the turn on the exit"
                             );
+                            stray_watch.drop_reply();
                             break 'main;
                         }
                         // As in the turn arm: spent, but settled on what else
@@ -13972,6 +13986,13 @@ async fn run_session(session: Session) {
                     banner_gate.flush_catching_mcp_init()
                 };
                 for ev in held {
+                    if !emit_seen!(ev) {
+                        break 'main;
+                    }
+                }
+                // The prompt is not sent again here: an execution error held
+                // as a possible answer to a stray cancel fails the turn.
+                for ev in stray_watch.release_execution_error() {
                     if !emit_seen!(ev) {
                         break 'main;
                     }
@@ -14542,6 +14563,12 @@ async fn run_session(session: Session) {
                     for ev in banner_gate.flush_release_catching_mcp_init() {
                         let _ = emit_seen!(ev);
                     }
+                    // An execution error held as a possible answer to a
+                    // stray cancel is read below too: the prompt is not
+                    // sent again here.
+                    for ev in stray_watch.release_execution_error() {
+                        let _ = emit_seen!(ev);
+                    }
                     let mcp_caught = banner_gate.take_mcp_init();
                     if let Some(said) = &mcp_caught {
                         // agy took the prompt and answered it (#32736 D1):
@@ -15010,6 +15037,9 @@ async fn run_session(session: Session) {
                 for ev in flush_unanswered!() {
                     let _ = emit!(ev);
                 }
+                for ev in stray_watch.release_execution_error() {
+                    let _ = emit!(ev);
+                }
                 // A preempt's cancel went unanswered too: what the tracker
                 // held since goes ahead of the Done.
                 if harness == HarnessId::Antigravity && preempt_sent {
@@ -15454,7 +15484,8 @@ async fn run_session(session: Session) {
     } else {
         flush_unanswered!()
     };
-    for event in held {
+    // So does an execution error held as a possible answer to a stray cancel.
+    for event in held.into_iter().chain(stray_watch.release_execution_error()) {
         let sent = if done_current {
             send(&event_tx, event).await
         } else {

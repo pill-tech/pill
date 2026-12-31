@@ -4961,6 +4961,90 @@ async fn a_stray_cancel_agy_echoes_on_the_next_prompt_re_sends_it_once() {
     }
 }
 
+/// agy's words for a run a cancel ended, as its reply.
+const RUN_CANCELLED: &str = "Agent execution error: context canceled";
+
+/// #56225 m5: agy spends the stray cancel on the steer's prompt by ending its
+/// run, and says only so (`Agent execution error: context canceled`), however
+/// it settles. No failure of the turn's: the words are never shown and confirm
+/// no steer, and the prompt goes once more in the same process.
+#[tokio::test]
+async fn a_stray_cancel_agy_spends_ending_its_run_re_sends_the_prompt_once() {
+    for settle in ["end_turn", "cancelled"] {
+        let run = preempt_run(
+            AcpHarness::antigravity().with_executable(preempt_fixture()),
+            "idle-cancel",
+            &["steer-one"],
+            &[
+                ("FAKE_PREEMPT_STRAY", "say"),
+                ("FAKE_PREEMPT_STRAY_SAY", RUN_CANCELLED),
+                ("FAKE_PREEMPT_STRAY_SETTLE", settle),
+            ],
+            first_text,
+        )
+        .await;
+        assert_eq!(
+            dones(&run.events),
+            vec![(DoneStatus::Completed, None)],
+            "{settle}: {:?}",
+            run.events
+        );
+        assert_eq!(
+            run.prompts(),
+            vec!["idle-cancel", "steer-one", "steer-one"],
+            "{settle}: {:?}",
+            run.log
+        );
+        assert_eq!(run.received("stray-spent").len(), 1, "{settle}: {:?}", run.log);
+        assert!(
+            !transcript_text(&run.events).contains("execution error"),
+            "{settle}: {:?}",
+            run.events
+        );
+        steer_answered_once(&run.events, "steer-one", settle);
+        assert_eq!(pids(&run).len(), 1, "{settle}: never retired: {:?}", run.log);
+    }
+}
+
+/// #56225 m5 (bounded): the re-send is not watched. Its run cancelled again
+/// is the failure it then is, never sent a third time. So is, on the watched
+/// prompt, an execution error that names a cause of its own.
+#[tokio::test]
+async fn an_execution_error_no_stray_cancel_explains_still_fails_the_turn() {
+    const BAD_GATEWAY: &str = "Agent execution error: model unreachable: Error 502, Message: Bad Gateway";
+    for (said, times, prompts) in [
+        (RUN_CANCELLED, "2", vec!["idle-cancel", "steer-one", "steer-one"]),
+        (BAD_GATEWAY, "1", vec!["idle-cancel", "steer-one"]),
+    ] {
+        for settle in ["end_turn", "cancelled"] {
+            let case = format!("{said} {settle}");
+            let run = preempt_run(
+                AcpHarness::antigravity().with_executable(preempt_fixture()),
+                "idle-cancel",
+                &["steer-one"],
+                &[
+                    ("FAKE_PREEMPT_STRAY", "say"),
+                    ("FAKE_PREEMPT_STRAY_SAY", said),
+                    ("FAKE_PREEMPT_STRAY_SETTLE", settle),
+                    ("FAKE_PREEMPT_STRAY_TIMES", times),
+                ],
+                first_text,
+            )
+            .await;
+            assert_eq!(run.prompts(), prompts, "{case}: {:?}", run.log);
+            assert_eq!(
+                dones(&run.events),
+                vec![(
+                    DoneStatus::Errored,
+                    Some(zeron_proto::agent_execution_error("Antigravity", said))
+                )],
+                "{case}: {:?}",
+                run.events
+            );
+        }
+    }
+}
+
 /// #32736 M4 (stale run): the re-send keeps the message id the spent
 /// attempt's caught words were read under. When the re-sent prompt settles
 /// with no text at all, those words are never read as its reply: the turn
@@ -5889,6 +5973,8 @@ async fn an_exit_after_a_stray_cancel_is_spent_neither_confirms_nor_drops_the_st
                 ("end_turn", HERMES_STRAY),
                 ("cancelled", HERMES_STRAY),
                 ("cancelled", AGY_STRAY),
+                ("end_turn", RUN_CANCELLED),
+                ("cancelled", RUN_CANCELLED),
                 ("cancelled", ""),
             ] {
                 let case = format!("{:?} {settle} {said:?} {round}", agent().id());
@@ -5902,7 +5988,9 @@ async fn an_exit_after_a_stray_cancel_is_spent_neither_confirms_nor_drops_the_st
                 assert_eq!(run.steered(), 0, "{case}: {:?}", run.events);
                 let shown = transcript_text(&run.events);
                 assert!(
-                    !shown.contains("Stopped waiting") && !shown.contains(CANCEL_ECHO),
+                    !shown.contains("Stopped waiting")
+                        && !shown.contains(CANCEL_ECHO)
+                        && !shown.contains(RUN_CANCELLED),
                     "{case}: {:?}",
                     run.events
                 );
