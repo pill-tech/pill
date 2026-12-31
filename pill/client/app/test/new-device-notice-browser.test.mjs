@@ -407,9 +407,10 @@ test("whatever a device says of itself, or nothing, its card holds it", { timeou
       await shot(`${size.name}-dark-12-renamed-notice`);
     }
     // In each Chinese, every word of the card is its own: only the device's name, its app and its member stay as they are.
+    // The space after the number is the app's own, put between Chinese and a digit as a placeholder is filled (i18n/spacing.ts).
     for (const [locale, lang, want] of [
-      ["zh-CN", "zh-Hans", { state: "已登录", facts: ["配对者", "首次登录"], devices: "设备4台已登录", note: "如果不认识此设备，请让它退出登录。" }],
-      ["zh-TW", "zh-Hant", { state: "已登入", facts: ["配對者", "首次登入"], devices: "裝置4台已登入", note: "如果不認識此裝置，請將它登出。" }],
+      ["zh-CN", "zh-Hans", { state: "已登录", facts: ["配对者", "首次登录"], devices: "设备4 台已登录", note: "如果不认识此设备，请让它退出登录。" }],
+      ["zh-TW", "zh-Hant", { state: "已登入", facts: ["配對者", "首次登入"], devices: "裝置4 台已登入", note: "如果不認識此裝置，請將它登出。" }],
     ]) {
       cmd(app.hub, "member.set_ui_prefs", { locale });
       for (const size of SIZES) {
