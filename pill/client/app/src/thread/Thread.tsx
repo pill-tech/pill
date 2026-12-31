@@ -114,6 +114,7 @@ import { SearchSidePanel } from "./search/SearchSidePanel";
 import { useThreadSearch } from "./search/useThreadSearch";
 import { blockFor, findKeyLabel, foldFor, foundSteps, freshSince, hitSelectors, jumpSettled, loaded as hitLoaded, onMac, searchableThread, turnFor } from "./search/model";
 import type { FindHit, TurnLike } from "./search/model";
+import { dropOpener } from "./besideFocus";
 import { besideOf, closeBeside, keepReading, leaveBeside, mayLeaveBeside, openBeside, sameTarget, setBesideCheck, setBesideRev, setBesideView, takeReading, type Beside, type Reading } from "./besideStore";
 import { targetKey, type DeliverableTarget } from "../deliverables/DeliverableView";
 import { SharedSurface, remountSurface } from "../deliverables/sharedSurface";
@@ -5062,6 +5063,12 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       if (away) return putAway();
       return comeBack();
     },
+  );
+  // Its file closed while the thread is out of sight (Expanded at its own address, closed there): what opened it goes
+  // too, so a later file never closes onto it. Closed and back in one step counts as well.
+  createEffect(
+    () => ({ away: parked(), none: !besideKept() }),
+    (now, was) => void (now.none && (now.away || was?.away) && sectionEl && dropOpener(sectionEl)),
   );
   const putAway = () => {
     // Nothing out of sight keeps the focus. The browser styles the whole page as it is let go of, so that is once, after

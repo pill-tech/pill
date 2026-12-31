@@ -216,7 +216,7 @@ test("a mouse: every host's bar, and what a step does there", { skip, timeout: 9
       const card = `.dlc[data-deliverable=${J(w.files.md.deliverable)}]`;
       await app.until(`!!document.querySelector(${J(card)})`, 30_000);
       await sleep(800);
-      await app.run(`(() => { const c = document.querySelector(${J(card)}); c.scrollIntoView({ block: "center" }); (c.querySelector(".dlc-crop") ?? c).click(); return true; })()`);
+      assert.ok(await app.run(`(() => { const c = document.querySelector(${J(card)}); c.scrollIntoView({ block: "center" }); const from = document.querySelector(".th:not([data-parked]) .thh button"); from.focus(); (c.querySelector(".dlc-crop") ?? c).click(); return document.activeElement === from; })()`), "opened with the focus in the thread's head");
       await shows(name("md"), "panel");
       const m = await bar("thread, Side Panel");
       const x = (is) => m.buttons.find((b) => b.is === is).l;
@@ -245,6 +245,14 @@ test("a mouse: every host's bar, and what a step does there", { skip, timeout: 9
       await app.until(`location.hash.includes(${J(w.thread)}) && !!document.querySelector(".th .msgs")`, 20_000);
       await sleep(800);
       assert.equal(await app.run(`!!${el(DLV)}`), false, "closed for good");
+      // Closed there, what it was opened from is let go of: a file opened later from nothing never closes onto it.
+      await app.run(`(document.activeElement?.blur?.(), __pill.split.beside(${J(w.thread)}, "later.txt", "Later"))`);
+      await app.until(`!!document.querySelector(".th:not([data-parked])>.dlp .dlv-close")`, 20_000);
+      await sleep(400);
+      await app.run(`(document.activeElement?.blur?.(), __pill.split.unbeside(${J(w.thread)}).then(() => true))`);
+      await app.until(`!document.querySelector(".th:not([data-parked])>.dlp")`, 10_000);
+      await sleep(300);
+      assert.equal(await app.run(`document.activeElement === document.body || document.activeElement.className`), true, "on nothing, as it was opened");
     });
 
     await t.test("beside its thread, under 600px of surface: a proposal that waits is said, and seen", async () => {
