@@ -1036,11 +1036,12 @@ const MARKS = ["\u01c2", "\u01c1", "\u01c0", "\u0298"];
  * A file's words with its styles put by under a name that is none, for `makeInert` to put back once they are harmless. A
  * browser reads a sheet, and an element's `style`, as it reads the file, for a page nobody sees too: a few thousand
  * brackets in each other, forty kilobytes of them, hold one up for seconds and end another, before a thing here is asked.
- * Null for a file that has every such letter, or that says in its own grammar what `style` is where there is none.
+ * Null for a file that has every such letter, or more sheets than a page has elements, or that says in its own grammar
+ * what `style` is where there is none.
  */
 function putBy(text: string, xml: boolean): { text: string; by: string } | null {
   const by = MARKS.find((c) => !text.includes(c));
-  if (!by || (xml && /<!ATTLIST/i.test(text) && /[\t\n\r ]style[\t\n\r ]+[A-Z(]/.test(text))) return null;
+  if (!by || text.split(/<style/i, ELEMENTS_MOST + 1).length > ELEMENTS_MOST || (xml && /<!ATTLIST/i.test(text) && /[\t\n\r ]style[\t\n\r ]+[A-Z(]/.test(text))) return null;
   const named = text.replace(/([\t\n\f\r "'/]style)(?=[\t\n\f\r ]*=)/gi, `$1${by}`);
   if (xml) return { by, text: named.replace(/(<\/?(?:[^\s<>/:="']*:)?style)(?=[\t\n\r />])/g, `$1${by}`) };
   // Of another name, what is in it would be read as markup: it is of a type no browser knows instead, and its own is put
