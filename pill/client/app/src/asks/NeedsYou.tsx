@@ -61,6 +61,7 @@ import type { InboxTab } from "./mobileInbox";
 import { NoticeDetailSheet, useNoticeFrom, useNoticePins } from "./NoticeDetailSheet";
 import { noticeAttachLine, noticeLinks, noticePrimaryLink } from "./noticeAttachments";
 import { dropNotices, heldNotices, nameNoticesWith, noticeAbout } from "./noticeDismiss";
+import { newDeviceLine, useNewDevice } from "./NewDeviceCard";
 import { useNotDismissable } from "./SignOutNewDevice";
 import { useNoticeProject } from "./noticeProject";
 import { AccessRequestGroup, answerRequests, answeringRequests, inboxRequests } from "../settings/integrations/AccessRequestCard";
@@ -506,7 +507,12 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
   // Whether it delivers files, known from its row before they are read: opened at once, it never opens without them.
   const hasPins = () => !!pin() || pinsComing(n());
   // The one link a notice is for is not said here: the row opens the notice, which has it as its first action.
-  const att = createMemo(() => noticeAttachLine({ files: pins(), links: noticePrimaryLink(n()) ? [] : noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" }));
+  // A new device's notice says its device there, in place of the sentence about it.
+  const device = useNewDevice(n);
+  const att = createMemo(() => {
+    const d = device();
+    return d ? newDeviceLine(d) : noticeAttachLine({ files: pins(), links: noticePrimaryLink(n()) ? [] : noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" });
+  });
   // With the reading pane, every notice opens beside the list, in the Inbox shown; else one with files on its own
   // screen and any other in its sheet.
   // Beside the list, over whatever was open there (`switchesBeside`): closing it and then Back leaves the Inbox.
@@ -526,14 +532,14 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
               <span class="sr">{t("asks.newSr")}</span>
             </Show>
           </span>
-          <Show when={parts().preview}>
+          <Show when={!device() && parts().preview}>
             <span class="akno-pv">
               <bdi>{parts().preview}</bdi>
             </span>
           </Show>
           <Show when={att()}>
             {(a) => (
-              <span class="akno-att">
+              <span class="akno-att" data-device={device() ? "" : undefined}>
                 <Ic i={a().icon} class="ic s akno-att-i" />
                 <span class="akno-att-n">{a().name}</span>
                 <Show when={a().meta}>

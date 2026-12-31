@@ -1,0 +1,175 @@
+/* The device a new device's notice tells of (`NewDeviceCard.tsx`): a card a step of tone off the page or the sheet it is
+   on (`u-on-panel`, `u-on-float`), no outline and no shadow. One line down its start: its mark, then all it says from
+   where its name starts; on a phone the facts take the whole width, as the kit's do. Tokens only. */
+.ndv {
+  --_ndv-x: 12px;
+  --_ndv-i: 40px;
+  --_ndv-in: calc(var(--_ndv-x) + var(--_ndv-i) + 12px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  padding: 4px;
+  border-radius: var(--u-r-window);
+  background: var(--u-surf);
+  color: var(--u-text);
+  text-align: start;
+}
+.ndv-h {
+  display: grid;
+  grid-template-columns: var(--_ndv-i) minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: start;
+  min-width: 0;
+  padding: 12px var(--_ndv-x);
+}
+.ndv-i {
+  display: grid;
+  place-items: center;
+  width: var(--_ndv-i);
+  height: var(--_ndv-i);
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+}
+.ndv-i > .u-ic {
+  width: 20px;
+  height: 20px;
+}
+/* One line or two stand on the mark's middle; a longer name runs on under it, the mark and the state on its first lines. */
+.ndv-w {
+  display: grid;
+  align-content: center;
+  min-width: 0;
+  min-height: var(--_ndv-i);
+  overflow-wrap: anywhere;
+}
+.ndv-st {
+  margin-top: calc((var(--_ndv-i) - 24px) / 2);
+}
+.ndv-n {
+  font: var(--u-t-bar);
+}
+.ndv-s {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+/* On the line now is in the first colour, as Settings' Devices has it: told by its words, never by a colour or a dot. */
+.ndv[data-state="active"] .ndv-st {
+  color: var(--u-text);
+}
+.ndv[data-state="signed-out"] .ndv-i > .u-ic {
+  color: var(--u-text-2);
+}
+.ndv > .u-facts {
+  --u-facts-k: 120px;
+  padding: 4px var(--_ndv-x) 8px var(--_ndv-in);
+}
+.ndv > .u-facts:empty {
+  display: none;
+}
+.ndv-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+html[data-u-at="phone"] .ndv-who {
+  justify-content: flex-end;
+}
+.ndv-who > bdi {
+  min-width: 0;
+}
+.ndv-av {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 22.5%;
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: 600 11px/20px var(--u-sans);
+}
+.ndv > .u-row.ndv-all {
+  min-height: 40px;
+  padding-inline: var(--_ndv-in) var(--_ndv-x);
+  border-radius: var(--u-r-panel);
+}
+/* The arrow's own ink ends where the state's capsule does, not the clear edge of its box. */
+.ndv-all > .u-row-e > .u-row-c {
+  margin-inline-end: -4px;
+}
+html[data-u-at="phone"] .ndv > .u-facts {
+  padding: 0 var(--_ndv-x);
+}
+html[data-u-at="phone"] .ndv > .u-facts > div {
+  align-items: center;
+  min-height: 40px;
+  padding-block: 8px;
+}
+html[data-u-at="phone"] .ndv > .u-row.ndv-all {
+  min-height: 44px;
+  padding-inline: var(--_ndv-x);
+}
+@media (pointer: coarse) {
+  .ndv > .u-row.ndv-all {
+    min-height: 44px;
+  }
+}
+
+/* Under the card: a line of advice, or why there is no Dismiss here, on a surface as the card's. Its mark is under the
+   card's, its words under the device's name; on a phone both start where the facts do. Named twice, over the kit's reset
+   of a sheet's paragraphs. */
+.ndv-note.ndv-note {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 0 16px;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.ndv-note > .u-ic {
+  justify-self: center;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+}
+html[data-u-at="phone"] .ndv-note.ndv-note {
+  grid-template-columns: var(--u-ic-s) minmax(0, 1fr);
+  column-gap: 8px;
+}
+.ndv-note.ndv-note.ndv-kept {
+  padding-block: 12px;
+  border-radius: var(--u-r-window);
+  background: var(--u-step);
+  color: var(--u-text);
+}
+.ndv-note.ndv-kept > .u-ic {
+  color: var(--u-text-2);
+}
+/* As close to the card as the card's own parts are to each other: one group, on either screen. */
+.akn-b > :is(.ndv, .akn-words) ~ .ndv-note.ndv-note {
+  margin-top: calc(12px - var(--_akv-gap, 24px));
+}
+.u-sheet.mbi-sheet :is(.ndv, .mbi-words) ~ .ndv-note {
+  margin-top: 12px;
+}
+.akn-b > :is(.ndv, .akn-words) ~ .ndv-note.ndv-kept {
+  margin-top: calc(8px - var(--_akv-gap, 24px));
+}
+.u-sheet.mbi-sheet :is(.ndv, .mbi-words) ~ .ndv-kept {
+  margin-top: 8px;
+}
+
+/* Its row in the Inbox's lists: the line a notice's file has. Whoever paired it chose both its words, however long: what it
+   runs gives way whole before its name loses a letter. */
+.bd .akno-att[data-device] > .akno-att-s,
+.bd .mbi .mbi-att[data-device] > .mbi-att-s {
+  flex: 0 9999 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

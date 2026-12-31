@@ -253,6 +253,7 @@ export const AFTER: readonly string[] = [
   "asks/inbox-rows.css",
   "asks/inbox-scope.css",
   "asks/mobile-inbox.css",
+  "asks/new-device.css",
   "asks/review-queue.css",
   "assistant/setup/setup.css",
   "deliverables/archive/archive.css",

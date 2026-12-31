@@ -13,14 +13,42 @@ export function newDeviceOf(notice: Row | null | undefined): string | null {
 const NAME_MOST = 80;
 /** Drawn as a space: a control character, or the blank Braille pattern, which is no white space to Unicode. */
 const AS_SPACE = /[\u0000-\u001F\u007F-\u009F\u2800]/g;
-/** Drawn as nothing, though it may hide words or turn their order: zero-width and direction marks, fillers, tags. */
-const DROPPED = /[\u00AD\u034F\u061C\u115F\u1160\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
+/**
+ * Drawn as nothing, though it may hide words or turn their order: zero-width and direction marks, fillers, tags. Never
+ * the two joiners (U+200C, U+200D), which the hub's notice keeps too: a joined emoji and Persian are spelled with them.
+ */
+const DROPPED = /[\u00AD\u034F\u061C\u115F\u1160\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2069\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
 
 /** A device's name as it is safe to show in one line, or "" where nothing of it would be seen. Whoever paired it chose it. */
 export function seenName(name: string): string {
   const said = name.replace(AS_SPACE, " ").replace(DROPPED, "").replace(/\s+/gu, " ").trim();
   if (!/[^\s\p{C}\p{Default_Ignorable_Code_Point}]/u.test(said)) return "";
   return [...said].slice(0, NAME_MOST).join("").trimEnd();
+}
+
+/**
+ * A device with all that whoever paired it chose of it (its name, its system, what it runs in) as it is safe to show: the
+ * one row a new device's card, its line in a list and its sign-out question are drawn from. Empty where nothing is said.
+ */
+export function seenDevice(device: Row): Row {
+  const seen = (said: unknown) => (typeof said === "string" ? seenName(said) : "");
+  return { ...device, name: seen(device.name), os: seen(device.os), client: seen(device.client) };
+}
+
+/**
+ * Whether the notice's own words (`said`, plain) name the device as it is called now. The hub wrote them as it signed in
+ * and never again until it is signed out, and a device may be renamed at any time, by itself too.
+ */
+export const namedAsNow = (said: string, seen: Row): boolean => said.startsWith((seen.name as string) || "Unnamed device");
+
+/** How a new device stands, as its notice says it: signed out since, this very screen, on the line now, or signed in. */
+export type NewDeviceState = "signed-out" | "here" | "active" | "signed-in";
+
+/** `self`: this screen's device. `kept`: whether the hub says who is on the line (`device_last_active`, deviceState.ts). */
+export function newDeviceState(device: Row, self: string, kept: boolean): NewDeviceState {
+  if (device.revoked === true) return "signed-out";
+  if (device.id === self) return "here";
+  return kept && device.connected === true ? "active" : "signed-in";
 }
 
 /** Whether two devices, or a device and a member, are one member's: one that names no member may be anyone's (`same_member`). */

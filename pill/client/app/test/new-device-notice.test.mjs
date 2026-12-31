@@ -31,6 +31,63 @@ test("a device with no name to be seen is asked about as its notice calls it", a
   assert.match(out, /const name = called\(\);[\s\S]*toast\(t\("inbox\.notice\.signedOut", \{ name \}\)\);/);
 });
 
+test("a name spelled with a joiner is shown as the hub's notice has it", async () => {
+  const { seenName } = await load("asks/newDevice");
+  assert.equal(seenName("👩\u200d💻 laptop"), "👩\u200d💻 laptop", "one emoji, not two");
+  assert.equal(seenName("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"), "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "Persian keeps its own");
+  assert.equal(seenName("a\u200bb\u200e\u200fc"), "abc", "the rest of that block goes");
+});
+
+test("all a device says of itself is drawn safe: its name, its system and what it runs in", async () => {
+  const { seenDevice } = await load("asks/newDevice");
+  const row = { id: "dev_a", member: "mem_sam", created_rev: 4, name: "Mac\u202efoo", os: `macOS\n26 ${"x".repeat(200)}`, client: "\u2066Safari\u2069\u200b" };
+  const seen = seenDevice(row);
+  assert.deepEqual([seen.name, seen.os, seen.client], ["Macfoo", `macOS 26 ${"x".repeat(71)}`, "Safari"]);
+  assert.deepEqual([seen.id, seen.member, seen.created_rev], ["dev_a", "mem_sam", 4], "the rest is the row's");
+  assert.equal(row.client, "\u2066Safari\u2069\u200b", "and the row itself is left as it is");
+  const none = seenDevice({ id: "dev_b", name: "\u2060", os: undefined, client: 7 });
+  assert.deepEqual([none.name, none.os, none.client], ["", "", ""], "nothing said is nothing");
+  // Every place its words are drawn reads that one row, or the name through `seenName`.
+  const card = read("asks/NewDeviceCard.tsx");
+  assert.match(card, /return d && str\(d\.id\) === id\(\) \? seenDevice\(d\) : null;/);
+  assert.match(card, /seenName\(str\(member\(\)\?\.name\)\)/, "its member's name too, as the hub's notice has it");
+  assert.match(read("asks/SignOutNewDevice.tsx"), /const d = device\(\) \? seenDevice\(device\(\)!\) : null;/);
+  for (const screen of ["NoticeView", "NoticeDetailSheet", "NeedsYou", "MobileInbox"]) assert.match(read(`asks/${screen}.tsx`), /useNewDevice\(n(?:otice)?\)/, screen);
+});
+
+test("how a new device stands: signed out before all, then this screen, then the line it has", async () => {
+  const { newDeviceState: state } = await load("asks/newDevice");
+  const on = device("dev_a", 1, { connected: true });
+  assert.equal(state(on, "dev_z", true), "active");
+  assert.equal(state(on, "dev_z", false), "signed-in", "a hub that does not say who is on the line");
+  assert.equal(state(device("dev_a", 1), "dev_z", true), "signed-in");
+  assert.equal(state(on, "dev_a", true), "here");
+  assert.equal(state(device("dev_a", 1, { revoked: true, connected: true }), "dev_a", true), "signed-out");
+});
+
+test("a device renamed since it signed in never takes the name it came in by out of its notice", async () => {
+  const { namedAsNow, seenDevice } = await load("asks/newDevice");
+  const { noticePreviewParts } = await load("asks/mobileInbox");
+  const said = noticePreviewParts("A new device signed in\n\nSam\\_phone (Android 17, Chrome) is signed in as Sam. If you don't know it, sign it out.").preview;
+  assert.equal(namedAsNow(said, seenDevice({ name: "Sam_phone" })), true, "as the hub wrote it, less its markdown");
+  assert.equal(namedAsNow(said, seenDevice({ name: "Sam's MacBook" })), false);
+  assert.equal(namedAsNow("Unnamed device is signed in as Sam.", seenDevice({ name: "\u200b" })), true);
+  assert.equal(namedAsNow("Unnamed device is signed in as Sam.", seenDevice({ name: "Mac" })), false);
+  assert.match(read("asks/NewDeviceCard.tsx"), /const advice = \(\) => renamed\(\) \|\|/, "said under its card, whichever screen this is");
+});
+
+test("while the device is not here, the notice's own words stand in its card's place", () => {
+  for (const [screen, words] of [["NoticeView", "parts\\(\\)\\.body"], ["NoticeDetailSheet", "body\\(\\)"]]) {
+    const src = read(`asks/${screen}.tsx`);
+    assert.match(src, new RegExp(`when=\\{newDevice\\(\\)\\}\\s*fallback=\\{\\s*<Show when=\\{${words}\\}>[\\s\\S]*?</Show>\\s*\\}\\s*>\\s*\\{\\(d\\) => <NewDeviceCard `), screen);
+  }
+  for (const list of ["NeedsYou", "MobileInbox"]) {
+    const src = read(`asks/${list}.tsx`);
+    assert.match(src, /return d \? newDeviceLine\(d\) : noticeAttachLine\(/, list);
+    assert.match(src, /<Show when=\{!device\(\) && parts\(\)\.preview\}>/, list);
+  }
+});
+
 test("a name never turns the question's words round, breaks its line or fills the screen", async () => {
   const { seenName } = await load("asks/newDevice");
   assert.equal(seenName("Mac\u202efoo"), "Macfoo");
@@ -90,7 +147,8 @@ test("another member's device neither dismisses a new device's notice nor holds 
 
 test("why there is no Dismiss is said as it is, in every language", async () => {
   assert.match(read("asks/SignOutNewDevice.tsx"), /block === "other-member" \? t\("inbox\.notice\.otherMember"\) : t\("inbox\.notice\.earlierDevice"\)/);
-  for (const [screen, line] of [["NoticeView", "akn-kept"], ["NoticeDetailSheet", "mbi-kept"]]) assert.match(read(`asks/${screen}.tsx`), new RegExp(`<Show when=\\{kept\\(\\)\\}>\\s*\\{\\(why\\) => <p class="${line}">\\{dismissBlockWords\\(why\\(\\)\\)\\}</p>\\}`), screen);
+  assert.match(read("asks/NewDeviceCard.tsx"), /<Show when=\{props\.block\}>[\s\S]*?<p class="ndv-note ndv-kept">[\s\S]*?\{dismissBlockWords\(why\(\)\)\}/);
+  for (const screen of ["NoticeView", "NoticeDetailSheet"]) assert.match(read(`asks/${screen}.tsx`), /<NewDeviceNote notice=\{\w\(\)\} device=\{newDevice\(\)\} block=\{kept\(\)\} past=\{past\(\)\} \/>/, screen);
   for (const lang of ["en", "zh-CN", "zh-TW"]) {
     const said = (key) => read(`i18n/catalogs/${lang}/inbox.ts`).match(new RegExp(`"notice\\.${key}": "([^"]+)"`))?.[1];
     assert.ok(said("otherMember") && said("otherMember") !== said("earlierDevice"), lang);

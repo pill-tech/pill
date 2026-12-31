@@ -26,7 +26,8 @@ import { Ic, ProjectIcon, cap, str } from "../ui";
 import { finger, pinsOfNotice, samePins } from "./NoticeView";
 import { pinsComing } from "./askPin";
 import { LinkCard } from "./LinkCard";
-import { SignOutNewDevice, dismissBlockWords, useDismissBlock } from "./SignOutNewDevice";
+import { NewDeviceCard, NewDeviceNote, useNewDevice } from "./NewDeviceCard";
+import { SignOutNewDevice, useDismissBlock } from "./SignOutNewDevice";
 import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCommentBox";
 import { metaWords, noticeSheetParts } from "./mobileInbox";
@@ -115,7 +116,9 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
   // A past notice (dismissed, withdrawn or superseded, opened from Inbox History) is read only: it says so in its meta
   // line, and has nothing to dismiss.
   const past = () => isPastNotice(n());
-  // The hub's notice of a new device, where it is not this device's to dismiss: Close alone, and why in a line under its words.
+  // The device the hub's notice says signed in, drawn as its card in place of the notice's words; null for any other notice.
+  const newDevice = useNewDevice(n);
+  // The hub's notice of a new device, where it is not this device's to dismiss: Close alone, and why under its card.
   const dismissal = useDismissBlock();
   const kept = () => (!past() && dismissal.known() ? dismissal.block(n()) : null);
   const from = useNoticeFrom(n, () => props.project, () => props.showProject);
@@ -234,12 +237,17 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
         {/* Its ID, past or active: to name it in a message, where it becomes a chip. */}
         <Show when={noticeId()}>{(id) => <CopyIdButton id={id()} kind="notice" class="ib mbi-cp" small />}</Show>
       </p>
-      <Show when={body()}>
-        <Words text={body()} id={`mbi-n-${str(n()?.id)}`} class="mbi-words" hubImages project={props.project || undefined} noteTo={picturesNoteTo()} />
+      <Show
+        when={newDevice()}
+        fallback={
+          <Show when={body()}>
+            <Words text={body()} id={`mbi-n-${str(n()?.id)}`} class="mbi-words" hubImages project={props.project || undefined} noteTo={picturesNoteTo()} />
+          </Show>
+        }
+      >
+        {(d) => <NewDeviceCard notice={n()!} device={d()} on="sheet" onLeave={props.onClose} />}
       </Show>
-      <Show when={kept()}>
-        {(why) => <p class="mbi-kept">{dismissBlockWords(why())}</p>}
-      </Show>
+      <Show when={n()}>{(x) => <NewDeviceNote notice={x()} device={newDevice()} block={kept()} past={past()} />}</Show>
       <Show when={links().length > 0}>
         <section class="mbi-links" aria-label={t("asks.not.links")}>
           <For each={links()}>{(l) => <LinkCard block={l} />}</For>

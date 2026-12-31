@@ -255,9 +255,3 @@ textarea.u-input.nc-input {
 html:not([data-u-at="phone"]) .u-sheet.mbi-sheet .u-confirm.u-sheet-in {
   width: min(480px, calc(100% - 32px));
 }
-/* Why there is no Dismiss (a new device's notice, on that device), under its words. */
-.u-sheet.mbi-sheet .mbi-kept {
-  margin: 12px 0 0;
-  color: var(--u-text-2);
-  font: var(--u-t-small);
-}

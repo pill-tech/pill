@@ -52,10 +52,12 @@ test("the desktop's notice row: one button, plain words, its file as one line, D
   assert.match(row, /<button type="button" class="ar akno-face" data-notice=\{id\(\)\} onClick=\{open\}>/, "the whole row is one button");
   assert.match(row, /const parts = createMemo\(\(\) => noticePreviewParts\(str\(n\(\)\.text\)\)\);/, "plain words, as the phone's row");
   assert.match(row, /<span class="akno-t">\s*<bdi>\{parts\(\)\.title \|\| noticeLead\(n\(\)\)\}<\/bdi>/);
-  assert.match(row, /<Show when=\{parts\(\)\.preview\}>\s*<span class="akno-pv">\s*<bdi>\{parts\(\)\.preview\}<\/bdi>\s*<\/span>/);
+  // A new device's notice alone goes without them: its line below names the device (`new-device-notice.test.mjs`).
+  assert.match(row, /const device = useNewDevice\(n\);/);
+  assert.match(row, /<Show when=\{!device\(\) && parts\(\)\.preview\}>\s*<span class="akno-pv">\s*<bdi>\{parts\(\)\.preview\}<\/bdi>\s*<\/span>/);
   assert.match(row, /const pins = useNoticePins\(id, \(\) => noticePinsKey\(n\(\)\)\);/, "its files read with every other row's in one go");
   // Its files and links as one line: the first's name, then tokens (`notice-attachments.test.mjs`).
-  assert.match(row, /<span class="akno-att">\s*<Ic i=\{a\(\)\.icon\} class="ic s akno-att-i" \/>\s*<span class="akno-att-n">\{a\(\)\.name\}<\/span>/);
+  assert.match(row, /<span class="akno-att" data-device=\{device\(\) \? "" : undefined\}>\s*<Ic i=\{a\(\)\.icon\} class="ic s akno-att-i" \/>\s*<span class="akno-att-n">\{a\(\)\.name\}<\/span>/);
   // Beside the list it takes the entry of what was open there (`switchesBeside`): closing it and Back leave the Inbox.
   assert.match(row, /const open = \(\) => \(inboxWide\(\) && !phone\(\) \? go\(inboxPlace\(inboxScopeOf\(place\(\)\), \{ notice: id\(\) \}\), switchesBeside\(inboxScopeOf\(place\(\)\)\) \? \{ replace: true \} : undefined\) : hasPins\(\) \? go\(inboxPlace\(isHomeScope\(props\.where\) \? props\.where : pid\(\) \|\| null, \{ notice: id\(\) \}\)\) : props\.onRead\(id\(\)\)\);/);
   assert.match(row, /<button type="button" class="u-ib ib akno-x" aria-label=\{`Dismiss: \$\{noticeLead\(n\(\)\)\}`\}/);

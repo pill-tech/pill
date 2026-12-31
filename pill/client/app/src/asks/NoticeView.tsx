@@ -80,7 +80,8 @@ import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCo
 import { dismissNotice, noticeAboutNamed, noticeTitle } from "./noticeDismiss";
 import { noticeSheetParts } from "./mobileInbox";
 import { LinkCard } from "./LinkCard";
-import { SignOutNewDevice, dismissBlockWords, useDismissBlock } from "./SignOutNewDevice";
+import { NewDeviceCard, NewDeviceNote, useNewDevice } from "./NewDeviceCard";
+import { SignOutNewDevice, useDismissBlock } from "./SignOutNewDevice";
 import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { dayClock, fullTime, isoTime } from "../times";
 import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
@@ -700,7 +701,9 @@ export function NoticeView(props: { id: string }): JSX.Element {
    * (`here`).
    */
   const replies = () => !past() && !!fromThread();
-  /** The hub's notice of a new device, where it is not this device's to dismiss: no Dismiss, and why in a line under its words. */
+  /** The device the hub's notice says signed in, drawn as its card in place of the notice's words; null for any other notice. */
+  const newDevice = useNewDevice(notice);
+  /** The hub's notice of a new device, where it is not this device's to dismiss: no Dismiss, and why under its card. */
   const dismissal = useDismissBlock();
   const kept = () => (!past() && dismissal.known() ? dismissal.block(notice()) : null);
   /** `line`: the notice's own foot, where the reply is a line that is always there; else a file's foot over the window. */
@@ -906,16 +909,21 @@ export function NoticeView(props: { id: string }): JSX.Element {
               </header>
               {/* What it says and what it brings: one under the other, or, expanded, beside each other (ask-stage.css). */}
               <div class="akn-b">
-              <Show when={parts().body}>
-                {(body) => (
-                  <div class="akn-words">
-                    <Words text={body()} id={`akn-${props.id}-w`} class="akm" hubImages project={str(n().project) || undefined} noteTo={picturesNoteTo()} />
-                  </div>
-                )}
+              <Show
+                when={newDevice()}
+                fallback={
+                  <Show when={parts().body}>
+                    {(body) => (
+                      <div class="akn-words">
+                        <Words text={body()} id={`akn-${props.id}-w`} class="akm" hubImages project={str(n().project) || undefined} noteTo={picturesNoteTo()} />
+                      </div>
+                    )}
+                  </Show>
+                }
+              >
+                {(d) => <NewDeviceCard notice={n()} device={d()} on="page" />}
               </Show>
-              <Show when={kept()}>
-                {(why) => <p class="akn-kept">{dismissBlockWords(why())}</p>}
-              </Show>
+              <NewDeviceNote notice={n()} device={newDevice()} block={kept()} past={past()} />
               <Show when={links().length > 0}>
                 <section class="akn-links" aria-label={t("asks.not.links")}>
                   <For each={links()}>{(l) => <LinkCard block={l} />}</For>

@@ -5,12 +5,15 @@ import { Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { send, status, useRow, useRowsIn } from "../sync";
+import { hasFeature } from "../features";
+import { deviceLineOf, runsOf } from "../settings/deviceState";
 import { selfDevice } from "../shell/leave";
 import { plainWords } from "../shell/refusals";
+import { fieldId } from "../kit/Field";
 import { Confirm } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
 import { str } from "../ui";
-import { newDeviceDismissBlock, newDeviceOf, sameMember, seenName } from "./newDevice";
+import { newDeviceDismissBlock, newDeviceOf, sameMember, seenDevice, seenName } from "./newDevice";
 import type { NewDeviceBlock } from "./newDevice";
 import { isPastNotice } from "./noticeRow";
 import { t } from "../i18n/t";
@@ -38,15 +41,23 @@ export function useNotDismissable(): (notice: Row | null | undefined) => boolean
 /** Said where Dismiss would stand. */
 export const dismissBlockWords = (block: NewDeviceBlock): string => (block === "other-member" ? t("inbox.notice.otherMember") : t("inbox.notice.earlierDevice"));
 
+/** Whether this screen may sign a device out: one signed in, not itself, and only the member who paired it; one that names no member, any (`device_revoke`). */
+export function canSignOut(d: Row | null | undefined): boolean {
+  return !!d && d.revoked !== true && str(d.id) !== selfDevice() && sameMember(d.member, status()?.member);
+}
+
 export function SignOutNewDevice(props: { notice: Row | null | undefined; class: string; onDone: () => void }): JSX.Element {
   const device = useRow("device", () => newDeviceOf(props.notice));
-  // Only the member who paired it can sign it out; one that names no member, any (`device_revoke`).
-  const offered = () => {
-    const d = device();
-    return !!d && d.revoked !== true && str(d.id) !== selfDevice() && sameMember(d.member, status()?.member);
-  };
+  const offered = () => canSignOut(device());
   /** What it is called, as its notice says it: "Unnamed device" where its name is none. */
   const called = () => seenName(str(device()?.name)) || t("inbox.notice.unnamedDevice");
+  const id = fieldId("nd-so");
+  /** Which one it is, as Settings asks of any (`signOutWhich`): what it runs and when it was last active. */
+  const which = () => {
+    const d = device() ? seenDevice(device()!) : null;
+    if (!d) return "";
+    return hasFeature("device_last_active") ? deviceLineOf(d, false, Date.now(), true) : runsOf(d);
+  };
   const [asking, setAsking] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [why, setWhy] = createSignal("");
@@ -77,14 +88,24 @@ export function SignOutNewDevice(props: { notice: Row | null | undefined; class:
       <Confirm
         open={asking()}
         title={t("inbox.notice.signOutName", { name: called() })}
-        lead={t("inbox.notice.signOutLead")}
+        lead=""
+        describedBy={which() ? `${id}-which ${id}-undo` : `${id}-undo`}
         ok={t("inbox.notice.signOut")}
         danger
         busy={busy()}
         why={why()}
         onCancel={() => setAsking(false)}
         onOk={() => void signOut()}
-      />
+      >
+        <Show when={which()}>
+          <p class="u-sheet-d" id={`${id}-which`}>
+            <bdi>{which()}</bdi>
+          </p>
+        </Show>
+        <p class="u-sheet-d" id={`${id}-undo`}>
+          {t("inbox.notice.signOutLead")}
+        </p>
+      </Confirm>
     </Show>
   );
 }

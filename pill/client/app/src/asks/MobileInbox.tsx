@@ -54,6 +54,7 @@ import { pickSays, rowWho, unnamedWho } from "./rowChoices";
 import "./inbox-rows.css";
 import { noticePinModel, noticePinsKey, pinsComing } from "./askPin";
 import { dropNotices } from "./noticeDismiss";
+import { newDeviceLine, useNewDevice } from "./NewDeviceCard";
 import { useNotDismissable } from "./SignOutNewDevice";
 import { answerWord, answeringRequests, placeWord, requestTitle } from "../settings/integrations/AccessRequestCard";
 import { connectionOf, profilesOf, integrationRows, useCatalog, useMachines } from "../settings/integrations/api";
@@ -687,7 +688,12 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
   // The notice's own title alone: one with no words (links only) is "Open notice", never "Open notice: Notice".
   const noticeTitleWords = () => parts().title;
   // The one link a notice is for is not said here: the row opens the notice, which has it as its first action.
-  const att = createMemo(() => noticeAttachLine({ files: pins(), links: noticePrimaryLink(n()) ? [] : noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" }));
+  // A new device's notice says its device there, in place of the sentence about it.
+  const device = useNewDevice(n);
+  const att = createMemo(() => {
+    const d = device();
+    return d ? newDeviceLine(d) : noticeAttachLine({ files: pins(), links: noticePrimaryLink(n()) ? [] : noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" });
+  });
   const focus = () => go(inboxPlace(isHomeScope(props.where) ? props.where : props.project || null, { notice: id() }));
   const open = () => (hasPins() ? focus() : props.onRead(id()));
   return (
@@ -717,7 +723,7 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
             <span class="sr">{t("asks.newSr")}</span>
           </Show>
         </span>
-        <Show when={parts().preview}>
+        <Show when={!device() && parts().preview}>
           <span class="mbi-3 mbi-pv">
             <bdi>{parts().preview}</bdi>
           </span>
@@ -725,8 +731,9 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
       </button>
       <Show when={att()}>
         {(a) => (
-          // A file opens Notice Focus, named by the file; links alone open the notice's sheet, named by the notice.
-          <button type="button" class="mbi-att" aria-label={pin() ? t("asks.openWhat", { name: a().name }) : noticeTitleWords() ? t("asks.openNotice", { notice: noticeTitleWords() }) : t("asks.openNoticeName")} onClick={open}>
+          // A file opens Notice Focus, named by the file; links alone open the notice's sheet, named by the notice; a new
+          // device its sheet too, named by the device.
+          <button type="button" class="mbi-att" data-device={device() ? "" : undefined} aria-label={pin() || device() ? t("asks.openWhat", { name: a().name }) : noticeTitleWords() ? t("asks.openNotice", { notice: noticeTitleWords() }) : t("asks.openNoticeName")} onClick={open}>
             <Ic i={a().icon} class="ic s mbi-att-i" />
             <span class="mbi-att-n">{a().name}</span>
             <Show when={a().meta}>
