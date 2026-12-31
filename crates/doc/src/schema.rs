@@ -1737,6 +1737,18 @@ impl SessionDoc {
         Ok(found.is_some())
     }
 
+    /// The newest entry with id `id`, found as [`Self::has_entry`] finds it:
+    /// that entry is read whole, and no other.
+    pub fn read_entry(&self, id: &str) -> Result<Option<SessionMessageEntry>, DocError> {
+        Ok(self.scan_entries_back(|slot| {
+            let matches = match slot.summary.id.as_deref() {
+                Some(known) => known == id,
+                None => slot.id().as_deref() == Some(id),
+            };
+            if matches { slot.entry() } else { None }
+        }))
+    }
+
     /// The newest entry holding a switch or fork seam
     /// ([`MessagePart::Switch`], [`MessagePart::Fork`]): the entry a scan of
     /// `read_entries()` from its end stops at to find the chat's latest
@@ -5777,6 +5789,11 @@ mod entry_index_tests {
                 whole.iter().any(|e| &e.id == id),
                 "has_entry({id})"
             );
+            assert_eq!(
+                doc.read_entry(id).unwrap().as_ref(),
+                whole.iter().rev().find(|e| &e.id == id),
+                "read_entry({id})"
+            );
         }
         let seam = whole
             .iter()
@@ -6259,6 +6276,8 @@ mod entry_index_tests {
         for _ in 0..3 {
             assert!(doc.has_entry("m0").unwrap());
             assert!(!doc.has_entry("not-here").unwrap());
+            assert_eq!(doc.read_entry("m0").unwrap().map(|e| e.id), Some("m0".into()));
+            assert_eq!(doc.read_entry("not-here").unwrap(), None);
             assert_eq!(doc.read_latest_seam_entry().unwrap(), None);
             assert_eq!(
                 doc.last_non_user_entry_id().unwrap().as_deref(),
@@ -6282,6 +6301,7 @@ mod entry_index_tests {
         doc.read_entries().unwrap();
         let reads = doc.entries_read();
         doc.has_entry("m7").unwrap();
+        doc.read_entry("m7").unwrap();
         doc.read_latest_seam_entry().unwrap();
         doc.read_entries().unwrap();
         assert_eq!(doc.entries_read(), reads);

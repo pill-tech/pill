@@ -39,7 +39,9 @@
 //!   other words under an id the chat has would be acted on and never shown.
 //!   Checked where the message is queued (`DocHost::queue_agent_command`) and
 //!   as the chat's host runs it, which has the whole transcript and is told
-//!   the command is an agent's (`byAgent`).
+//!   the command is an agent's (`byAgent`; an older engine that sends it on
+//!   drops that). A message that reaches the host only after an agent used its
+//!   id there goes under a new one.
 //!
 //! The calling chat is the one its MCP server names (`x-zeron-chat`): the
 //! engine sets that server's environment, so a sandboxed agent can't change
