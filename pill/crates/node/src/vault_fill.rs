@@ -72,6 +72,15 @@
 //!   cleared and refused, so no part of a value is left in a page.
 //!   Residual: the field's own document may move focus to another of its
 //!   fields as it is typed into; it is the page the value is for.
+//! - **Never on screen**: checkouts take a card's number, expiry and CVV in
+//!   `text` or `tel` inputs, which paint what they hold. Such a field is
+//!   drawn as dots (`-webkit-text-security`, `mask!`) in the same turn of
+//!   its document as the value goes in, before it does and again after the
+//!   page's handlers ran, so no frame is painted, nor screenshot taken, with
+//!   it readable. Its `type` is never changed: formatting, `inputmode` and
+//!   the caret of the page's own field depend on it. The cardholder's name
+//!   and a list are left as they are. Residual: a page that copies the value
+//!   elsewhere, or puts another field in its place, paints that itself.
 //! - **A list** (`<select>`, as expiry months and years often are): its
 //!   choices are read and matched here ([`pick_choice`]: `01`, `1`,
 //!   `01 - January`, `Jan`; `2028` or `28`; a zero-based month list), and
@@ -768,19 +777,61 @@ macro_rules! here {
     };
 }
 
+/// Draws a field as dots, for the functions that put a value in it: `mask()`,
+/// over their `el`. Said three ways, as a page may undo any: on the field's
+/// own style (its handlers may reset it), by a `<style>` and by an adopted
+/// sheet (a page's content policy refuses the first, never the second), each
+/// in the field's shadow root, if in one, and its document. What is there
+/// already is not added again. It may run the page's own code (an element
+/// that watches its attributes): look [`here`] again after it.
+macro_rules! mask {
+    () => {
+        r#"
+  const mask = () => {
+    const marked = '[data-pill-vault-masked="1"]';
+    const rule = marked + ' { -webkit-text-security: disc !important; text-security: disc !important; }';
+    el.setAttribute('data-pill-vault-masked', '1');
+    el.style.setProperty('-webkit-text-security', 'disc', 'important');
+    el.style.setProperty('text-security', 'disc', 'important');
+    const doc = el.ownerDocument;
+    const root = el.getRootNode();
+    for (const scope of root !== doc && root.host ? [root, doc] : [doc]) {
+      if (!Array.from(scope.querySelectorAll('style[data-pill-vault-mask="1"]')).some((s) => s.textContent === rule)) {
+        const style = doc.createElement('style');
+        style.setAttribute('data-pill-vault-mask', '1');
+        style.textContent = rule;
+        (scope === doc ? doc.head || doc.documentElement : scope).appendChild(style);
+      }
+      try {
+        if (!scope.adoptedStyleSheets.some((s) => s.cssRules.length === 1 && s.cssRules[0].selectorText === marked)) {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(rule);
+          scope.adoptedStyleSheets = [...scope.adoptedStyleSheets, sheet];
+        }
+      } catch (e) {}
+    }
+  };
+"#
+    };
+}
+
 /// Types `text` where [`CLEAR`] left the field focused, all in one turn of
 /// the document's own: it is still the one checked ([`here`]), and the field
 /// is what it has focused, or nothing is typed. `focus()` and `select()` run the
-/// page's own handlers, so the focus is looked at after them.
-const TYPE: &str = concat!(r#"function(text, url) { /*pill:type*/
-  const el = this;"#, here!(), r#"  if (!here()) return 'moved';
+/// page's own handlers, so the focus is looked at after them. `masked`: drawn
+/// as dots (`mask!`) before it is typed, and again after its handlers.
+const TYPE: &str = concat!(r#"function(text, url, masked) { /*pill:type*/
+  const el = this;"#, here!(), mask!(), r#"  if (!here()) return 'moved';
   try { el.focus(); } catch (e) {}
   try { el.select(); } catch (e) {}
+  if (masked) mask();
   let active = document.activeElement;
   while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
   if (active !== el) return 'unfocused';
   if (!here()) return 'moved';
-  return document.execCommand('insertText', false, text) ? 'typed' : 'unfocused';
+  const typed = document.execCommand('insertText', false, text);
+  if (masked) mask();
+  return typed ? 'typed' : 'unfocused';
 }"#);
 
 const VERIFY: &str = r#"function(expected) { /*pill:verify*/
@@ -792,23 +843,26 @@ const VERIFY: &str = r#"function(expected) { /*pill:verify*/
 
 /// Sets the field, its document still the one checked ([`here`]): looked at
 /// before its `focus()`, whose handlers are the page's own, and again right
-/// before the value goes in.
-const SET: &str = concat!(r#"function(text, url) { /*pill:set*/
-  const el = this;"#, here!(), r#"  if (!here()) return false;
+/// before the value goes in. `masked`: as [`TYPE`].
+const SET: &str = concat!(r#"function(text, url, masked) { /*pill:set*/
+  const el = this;"#, here!(), mask!(), r#"  if (!here()) return false;
   const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   const set = Object.getOwnPropertyDescriptor(proto, 'value').set;
   try { el.focus(); } catch (e) {}
+  if (masked) mask();
   if (!here()) return false;
   set.call(el, text);
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
+  if (masked) mask();
   return true;
 }"#);
 
-const CHANGE: &str = r#"function() { /*pill:change*/
-  this.dispatchEvent(new Event('change', { bubbles: true }));
+const CHANGE: &str = concat!(r#"function(masked) { /*pill:change*/
+  const el = this;"#, mask!(), r#"  el.dispatchEvent(new Event('change', { bubbles: true }));
+  if (masked) mask();
   return true;
-}"#;
+}"#);
 
 const OPTIONS: &str = r#"function(most) { /*pill:options*/
   return Array.from(this.options || []).slice(0, most).map((o) => ({
@@ -1146,22 +1200,21 @@ async fn on_field(cdp: &mut Cdp, field: &Located, declaration: &str, arguments: 
     Ok(said["result"]["value"].clone())
 }
 
-/// As [`on_field`], its first argument the value (or text made of it) and
-/// its second, if given, the document's address: the call's text built in a
-/// wiped buffer.
-async fn on_field_with(cdp: &mut Cdp, field: &Located, declaration: &str, secret: &str, url: Option<&str>) -> Result<Value, FillError> {
+/// As [`on_field`], its first argument the value (or text made of it), then
+/// `rest`, none of it secret: the call's text built in a wiped buffer.
+async fn on_field_with(cdp: &mut Cdp, field: &Located, declaration: &str, secret: &str, rest: &[Value]) -> Result<Value, FillError> {
     let quoted = Zeroizing::new(serde_json::to_string(secret).map_err(|_| FillError::Browser)?);
     let declared = Value::from(declaration).to_string();
-    let url = url.map(|url| format!("}},{{\"value\":{}", Value::from(url))).unwrap_or_default();
+    let rest: String = rest.iter().map(|value| format!("}},{{\"value\":{value}")).collect();
     // Room for all of it, so it is never copied out of a smaller one.
-    let mut params = Zeroizing::new(String::with_capacity(quoted.len() + declared.len() + field.object.len() * 2 + url.len() + 160));
+    let mut params = Zeroizing::new(String::with_capacity(quoted.len() + declared.len() + field.object.len() * 2 + rest.len() + 160));
     params.push_str("{\"functionDeclaration\":");
     params.push_str(&declared);
     params.push_str(",\"objectId\":");
     params.push_str(&Value::from(field.object.as_str()).to_string());
     params.push_str(",\"arguments\":[{\"value\":");
     params.push_str(&quoted);
-    params.push_str(&url);
+    params.push_str(&rest);
     params.push_str("}],\"returnByValue\":true}");
     let said = cdp.call_text(Some(&field.session), "Runtime.callFunctionOn", &params).await?;
     if said.get("exceptionDetails").is_some() {
@@ -1206,6 +1259,17 @@ pub fn login_fillable(field: LoginField) -> Result<LoginField, FillError> {
     match field {
         LoginField::Username | LoginField::Password | LoginField::Totp => Ok(field),
         LoginField::Unknown => Err(FillError::NotAField),
+    }
+}
+
+/// Whether what is typed for a card's `field` is drawn as dots: all of it
+/// but the name on it.
+fn masked(field: CardField) -> bool {
+    match field {
+        CardField::CardNumber | CardField::CardCvv | CardField::CardExpiry | CardField::CardExpMonth | CardField::CardExpYear => true,
+        CardField::Cardholder => false,
+        // Refused before the browser is reached ([`fillable`]).
+        CardField::Unknown => true,
     }
 }
 
@@ -1319,7 +1383,7 @@ async fn put(cdp: &mut Cdp, tab: &Tab, located: &Located, frame: Option<&str>, p
     if !secure_page(&top_url(cdp, tab).await?) {
         return Err(FillError::Insecure);
     }
-    type_in(cdp, tab, located, &described.url, FillError::Insecure, &text).await
+    type_in(cdp, tab, located, &described.url, FillError::Insecure, &text, masked(field)).await
 }
 
 /// Where the tab's top document is now, asked of the browser again just
@@ -1365,15 +1429,16 @@ async fn put_login(cdp: &mut Cdp, tab: &Tab, located: &Located, frame: Option<&s
     }
     login_place(&top_url(cdp, tab).await?, origins, allow)?;
     let moved = if origins.is_empty() && allow.is_empty() { FillError::Insecure } else { FillError::OriginMismatch };
-    type_in(cdp, tab, located, &described.url, moved, &text).await
+    // A password's input draws dots of its own; a username or a code is shown.
+    type_in(cdp, tab, located, &described.url, moved, &text, false).await
 }
 
 /// Type `text` into a text field as a person types, once its own frame
 /// says it holds focus; else set it natively. A field that does not hold
 /// it after is cleared and refused. `url`: where the field's document was
 /// when it was checked; anywhere else, `moved` is answered and nothing of
-/// the value is in it.
-async fn type_in(cdp: &mut Cdp, tab: &Tab, located: &Located, url: &str, moved: FillError, text: &Zeroizing<String>) -> Result<(), FillError> {
+/// the value is in it. `masked`: drawn as dots from before it is in.
+async fn type_in(cdp: &mut Cdp, tab: &Tab, located: &Located, url: &str, moved: FillError, text: &Zeroizing<String>, masked: bool) -> Result<(), FillError> {
     // Focus emulated, so a window in the background takes it; then focused
     // as a click focuses, cleared and selected. It is typed only once the
     // field's own frame says the field holds focus, which the typing looks
@@ -1381,29 +1446,30 @@ async fn type_in(cdp: &mut Cdp, tab: &Tab, located: &Located, url: &str, moved: 
     for session in [&tab.session, &located.session] {
         let _ = cdp.call(Some(session), "Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).await;
     }
+    let place = [Value::from(url), Value::from(masked)];
     let focused = cdp.call(Some(&located.session), "DOM.focus", json!({ "objectId": located.object })).await.is_ok();
     let confirmed = on_field(cdp, located, CLEAR, json!([])).await?.as_bool() == Some(true);
     let said = if focused && confirmed {
-        let typed = on_field_with(cdp, located, TYPE, text, Some(url)).await?;
+        let typed = on_field_with(cdp, located, TYPE, text, &place).await?;
         match typed.as_str() {
             Some("moved") => return Err(moved),
-            Some("typed") => on_field_with(cdp, located, VERIFY, text, None).await?,
+            Some("typed") => on_field_with(cdp, located, VERIFY, text, &[]).await?,
             _ => typed,
         }
     } else {
         Value::from("unfocused")
     };
     if said.as_str() == Some("same") {
-        on_field(cdp, located, CHANGE, json!([])).await?;
+        on_field(cdp, located, CHANGE, json!([{ "value": masked }])).await?;
         return Ok(());
     }
     // Never focused, took nothing, or something else: cleared, then set as
     // a controlled field needs. Never typed a second time.
     on_field(cdp, located, CLEAR, json!([])).await?;
-    if on_field_with(cdp, located, SET, text, Some(url)).await?.as_bool() != Some(true) {
+    if on_field_with(cdp, located, SET, text, &place).await?.as_bool() != Some(true) {
         return Err(moved);
     }
-    if on_field_with(cdp, located, VERIFY, text, None).await?.as_str() == Some("same") {
+    if on_field_with(cdp, located, VERIFY, text, &[]).await?.as_str() == Some("same") {
         return Ok(());
     }
     let _ = on_field(cdp, located, CLEAR, json!([])).await;

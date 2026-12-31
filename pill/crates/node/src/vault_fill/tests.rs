@@ -14,6 +14,15 @@ use super::*;
 
 const PAN: &str = "4242424242424242";
 const CVV: &str = "737";
+/// Each of a card's fields, a value, and whether it is drawn as dots.
+const CARD: [(CardField, &str, bool); 6] = [
+    (CardField::CardNumber, PAN, true),
+    (CardField::CardCvv, CVV, true),
+    (CardField::CardExpiry, "12/28", true),
+    (CardField::CardExpMonth, "12", true),
+    (CardField::CardExpYear, "2028", true),
+    (CardField::Cardholder, "Ada Lovelace", false),
+];
 
 #[derive(Clone, Debug)]
 struct El {
@@ -34,6 +43,8 @@ struct El {
     events: Vec<&'static str>,
     /// Taken out of its document.
     gone: bool,
+    /// Drawn as dots, as the last value to go in asked.
+    dots: bool,
 }
 
 /// What a page's own script does with a field the moment it has a value.
@@ -49,7 +60,7 @@ enum Reads {
 
 impl El {
     fn input(selector: &'static str) -> El {
-        El { selector, tag: "input", kind: "text", value: String::new(), choices: Vec::new(), selected: -1, disabled: false, mask: false, refuses_focus: false, max_length: -1, autocomplete: "", events: Vec::new(), gone: false }
+        El { selector, tag: "input", kind: "text", value: String::new(), choices: Vec::new(), selected: -1, disabled: false, mask: false, refuses_focus: false, max_length: -1, autocomplete: "", events: Vec::new(), gone: false, dots: false }
     }
 
     fn select(selector: &'static str, choices: &[(&str, &str)]) -> El {
@@ -334,6 +345,7 @@ impl Browser {
                 if el.refuses_focus {
                     return by_value("unfocused".into());
                 }
+                el.dots = arguments[2].as_bool().unwrap();
                 el.value = el.masked(&format!("{}{}", el.value, arguments[0].as_str().unwrap()));
                 el.events.push("input");
                 self.focused = Some(at);
@@ -358,12 +370,14 @@ impl Browser {
                     return by_value(false.into());
                 }
                 let el = self.el(at);
+                el.dots = arguments[2].as_bool().unwrap();
                 el.value = el.masked(arguments[0].as_str().unwrap());
                 el.events.extend(["input", "change"]);
                 self.heard(at);
                 by_value(true.into())
             }
             "change" => {
+                assert_eq!(arguments[0].as_bool(), Some(self.el(at).dots), "as it was typed");
                 self.el(at).events.push("change");
                 by_value(true.into())
             }
@@ -561,6 +575,29 @@ async fn a_controlled_field_that_typing_never_reaches_is_set_natively_once() {
     assert_eq!(calls_of(&shared, "set"), 1);
     assert_eq!(calls_of(&shared, "type"), 0, "never typed where focus is not confirmed");
     assert!(leaks(&shared, PAN).is_empty());
+}
+
+/// All of a card but its name is drawn as dots, typed or set; nothing of a
+/// login's is (a password's input draws its own).
+#[tokio::test]
+async fn all_of_a_card_but_its_name_is_asked_to_be_drawn_as_dots() {
+    for refuses_focus in [false, true] {
+        for (field, value, dots) in CARD {
+            for tag in ["input", "textarea"] {
+                let shared = browser(vec![checkout(vec![El { tag, refuses_focus, ..El::input("#f") }])]);
+                let filled = fill(&shared, order(field, value, Some("#f"), None, Some("P1"))).await;
+                assert!(filled.ok, "{field:?}: {filled:?}");
+                assert_eq!((el(&shared, 0, 0, 0).value.as_str(), el(&shared, 0, 0, 0).dots), (value, dots), "{field:?}");
+            }
+        }
+        let mut password = password_input("#f");
+        password.refuses_focus = refuses_focus;
+        for (field, input) in [(LoginField::Password, password), (LoginField::Username, El { refuses_focus, ..El::input("#f") }), (LoginField::Totp, El { refuses_focus, ..El::input("#f") })] {
+            let shared = browser(vec![login_page("https://github.com/login", vec![input])]);
+            assert!(fill_login(&shared, login_order(field, "123456", Some("#f"), None, &["https://github.com"])).await.ok, "{field:?}");
+            assert!(!el(&shared, 0, 0, 0).dots, "{field:?}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -1696,7 +1733,7 @@ async fn chrome_sets_nothing_in_a_field_its_own_focus_takes_away() {
     let top: Vec<&FrameAt> = frames.iter().filter(|frame| frame.top).collect();
     for (selector, set) in [("#plain", true), ("#leaves", false), ("#moves", false)] {
         let located = locate(&mut cdp, &top, Some(selector)).await.unwrap();
-        let said = on_field_with(&mut cdp, &located, SET, PAN, Some(&url)).await.unwrap();
+        let said = on_field_with(&mut cdp, &located, SET, PAN, &[url.as_str().into()]).await.unwrap();
         assert_eq!(said.as_bool(), Some(set), "{selector}");
         let held = on_field(&mut cdp, &located, "function() { return this.value; }", json!([])).await.unwrap();
         assert_eq!(held, if set { PAN } else { "" }, "{selector}");
@@ -1704,13 +1741,215 @@ async fn chrome_sets_nothing_in_a_field_its_own_focus_takes_away() {
     // Nor where the document is another than the one that was checked.
     let located = locate(&mut cdp, &top, Some("#plain")).await.unwrap();
     for elsewhere in ["https://shop.example/", "http://127.0.0.1:1/"] {
-        assert_eq!(on_field_with(&mut cdp, &located, SET, CVV, Some(elsewhere)).await.unwrap().as_bool(), Some(false));
-        assert_eq!(on_field_with(&mut cdp, &located, TYPE, CVV, Some(elsewhere)).await.unwrap().as_str(), Some("moved"));
+        assert_eq!(on_field_with(&mut cdp, &located, SET, CVV, &[elsewhere.into()]).await.unwrap().as_bool(), Some(false));
+        assert_eq!(on_field_with(&mut cdp, &located, TYPE, CVV, &[elsewhere.into()]).await.unwrap().as_str(), Some("moved"));
     }
     assert_eq!(read(&mut cdp, &tab.session, "plain.value").await, PAN);
     cdp.close().await;
     let _ = browser.kill().await;
     let _ = std::fs::remove_dir_all(&profile);
+}
+
+/// Chrome itself, with a page open in it.
+struct Chrome {
+    child: tokio::process::Child,
+    profile: std::path::PathBuf,
+    cdp: Cdp,
+    tab: Tab,
+    target: String,
+    filler: Filler,
+}
+
+impl Chrome {
+    /// Opens `body` as a page, `name` telling this test's browser from
+    /// another's; returns once `ready` is true in it.
+    async fn open(name: &str, body: String, ready: &str) -> Chrome {
+        let url = format!("http://127.0.0.1:{}/", page_at(body).await);
+        let profile = std::env::temp_dir().join(format!("pill-vault-chrome-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        std::fs::create_dir_all(&profile).unwrap();
+        let child = tokio::process::Command::new(std::env::var("CHROME").expect("CHROME names the browser"))
+            .args(["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--site-per-process", "--remote-debugging-port=0"])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(&url)
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let Some(port) = std::fs::read_to_string(profile.join("DevToolsActivePort")).ok().and_then(|said| said.lines().next().map(str::to_owned)) else { continue };
+            let endpoint = format!("http://127.0.0.1:{port}");
+            let Ok(mut cdp) = Cdp::open(&endpoint).await else { continue };
+            let targets = cdp.call(None, "Target.getTargets", json!({})).await.unwrap();
+            let Some(target) = targets["targetInfos"].as_array().unwrap().iter().find(|info| info["type"] == "page" && info["url"] == url.as_str()).and_then(|info| info["targetId"].as_str().map(str::to_owned)) else { continue };
+            let tab = open_tab(&mut cdp, &target).await.unwrap();
+            if read(&mut cdp, &tab.session, &format!("document.readyState === 'complete' && !!({ready})")).await == true {
+                return Chrome { child, profile, cdp, tab, target, filler: Filler { endpoint, wait: Duration::from_secs(10) } };
+            }
+        }
+        panic!("the page is not loaded");
+    }
+
+    async fn read(&mut self, expression: &str) -> Value {
+        let session = self.tab.session.clone();
+        read(&mut self.cdp, &session, expression).await
+    }
+
+    /// The page as painted now.
+    async fn painted(&mut self) -> String {
+        let session = self.tab.session.clone();
+        self.cdp.call(Some(&session), "Page.captureScreenshot", json!({ "format": "png" })).await.unwrap()["data"].as_str().unwrap().to_owned()
+    }
+
+    async fn close(mut self) {
+        self.cdp.close().await;
+        let _ = self.child.kill().await;
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+/// What a page says of a field `el`: its type, value, mark, own style and
+/// what it is drawn with.
+const SEEN: &str = "((el) => [el.type, el.value, el.getAttribute('data-pill-vault-masked'), el.style.webkitTextSecurity, getComputedStyle(el).webkitTextSecurity])";
+
+/// Chrome itself draws all of a card but its name as dots, from before a
+/// character is in, typed or set, and changes no field's type.
+#[tokio::test]
+#[ignore = "needs CHROME"]
+async fn chrome_draws_a_card_as_dots_from_before_it_is_typed() {
+    // `f0`-`f5` take focus and are typed into; `g0`-`g5` give it away and are
+    // set. Each notes how it is drawn as it is given its value.
+    let fields: String = (0..6).map(|n| format!("<input id=f{n} type={0}><input id=g{n} type={0}>", if n % 2 == 0 { "tel" } else { "text" })).collect();
+    let mut chrome = Chrome::open(
+        "dots",
+        format!(
+            r#"{fields}<textarea id=area></textarea><select id=month><option value="">Month<option value=11>11<option value=12>12</select><script>
+            window.first = {{}};
+            for (const el of document.querySelectorAll('input, textarea')) {{
+              el.addEventListener('input', (e) => {{ if (el.value && !first[el.id]) first[el.id] = [getComputedStyle(el).webkitTextSecurity, e.isTrusted]; }});
+              if (el.id[0] === 'g') el.addEventListener('focus', () => el.blur());
+            }}</script>"#
+        ),
+        "window.first",
+    )
+    .await;
+    let target = chrome.target.clone();
+    assert_eq!(chrome.read("document.querySelectorAll('style').length").await, 0, "the premise");
+    // A list, and a name, first: neither draws anything as dots.
+    let month = chrome.filler.answer(order(CardField::CardExpMonth, "12", Some("#month"), None, Some(&target))).await;
+    assert!(month.ok, "{month:?}");
+    assert_eq!(chrome.read(&format!("{SEEN}(month)")).await, json!(["select-one", "12", null, "", "none"]));
+    for (n, (field, value, dots)) in CARD.into_iter().enumerate().rev() {
+        for (kind, trusted) in [("f", true), ("g", false)] {
+            let id = format!("{kind}{n}");
+            let filled = chrome.filler.answer(order(field, value, Some(&format!("#{id}")), None, Some(&target))).await;
+            assert!(filled.ok, "{id} {field:?}: {filled:?}");
+            let kept = if n % 2 == 0 { "tel" } else { "text" };
+            let seen = if dots { json!([kept, value, "1", "disc", "disc"]) } else { json!([kept, value, null, "", "none"]) };
+            assert_eq!(chrome.read(&format!("{SEEN}({id})")).await, seen, "{id} {field:?}");
+            assert_eq!(chrome.read(&format!("first.{id}")).await, json!([if dots { "disc" } else { "none" }, trusted]), "{id} {field:?}: as the value went in");
+        }
+        let styles = chrome.read("[document.head.querySelectorAll('style[data-pill-vault-mask=\"1\"]').length, document.adoptedStyleSheets.length]").await;
+        assert_eq!(styles, if dots { json!([1, 1]) } else { json!([0, 0]) }, "{field:?}: added once, and only for what is drawn as dots");
+    }
+    let area = chrome.filler.answer(order(CardField::CardNumber, PAN, Some("#area"), None, Some(&target))).await;
+    assert!(area.ok, "{area:?}");
+    assert_eq!(chrome.read(&format!("{SEEN}(area)")).await, json!(["textarea", PAN, "1", "disc", "disc"]));
+
+    // As painted: one number looks like any other as long, until the dots
+    // are taken off.
+    let show = |value: &str| format!("document.activeElement.blur(); f0.value = '{value}'; 1");
+    let mut painted = Vec::new();
+    for value in [PAN, "1111111111111111"] {
+        chrome.read(&show(value)).await;
+        painted.push(chrome.painted().await);
+    }
+    assert_eq!(painted[0], painted[1], "no digit is painted");
+    chrome.read("f0.removeAttribute('data-pill-vault-masked'); f0.style.cssText = ''; 1").await;
+    let bare = chrome.painted().await;
+    chrome.read(&show(PAN)).await;
+    assert!(bare != painted[1] && chrome.painted().await != bare, "the premise: painted, they differ");
+    chrome.close().await;
+}
+
+/// A page that formats the number and resets its field's style as it does,
+/// at once and later, never has it painted; nor does one whose content
+/// policy refuses every `<style>`.
+#[tokio::test]
+#[ignore = "needs CHROME"]
+async fn chrome_keeps_a_card_as_dots_when_its_page_resets_the_style() {
+    for (name, policy) in [("resets", ""), ("policy", r#"<meta http-equiv="Content-Security-Policy" content="style-src 'none'">"#)] {
+        let mut chrome = Chrome::open(
+            name,
+            format!(
+                r#"<!doctype html><head>{policy}</head><input id=typed><input id=given><script>
+                window.drawn = [];
+                given.addEventListener('focus', () => given.blur());
+                for (const el of [typed, given]) for (const on of ['input', 'change']) el.addEventListener(on, () => {{
+                  el.value = el.value.replace(/\D/g, '').replace(/(.{{4}})(?=.)/g, '$1 ');
+                  el.style.cssText = '';
+                  if (el.value) drawn.push(getComputedStyle(el).webkitTextSecurity);
+                  setTimeout(() => {{ el.style.cssText = ''; el.dataset.later = '1'; }}, 0);
+                }});</script>"#
+            ),
+            "window.drawn",
+        )
+        .await;
+        let target = chrome.target.clone();
+        for id in ["typed", "given"] {
+            let filled = chrome.filler.answer(order(CardField::CardNumber, PAN, Some(&format!("#{id}")), None, Some(&target))).await;
+            assert!(filled.ok, "{name} {id}: {filled:?}");
+            // Reset once more, after the last of the node's own.
+            chrome.read(&format!("{id}.style.cssText = ''; 1")).await;
+            assert_eq!(chrome.read(&format!("{SEEN}({id})")).await, json!(["text", "4242 4242 4242 4242", "1", "", "disc"]), "{name} {id}: by the sheet alone");
+            assert_eq!(chrome.read(&format!("{id}.dataset.later")).await, "1", "{name} {id}: the premise");
+        }
+        assert_eq!(chrome.read("drawn.length >= 4 && drawn.every((as) => as === 'disc')").await, true, "{name}: {}", chrome.read("drawn").await);
+        assert_eq!(chrome.read("document.querySelectorAll('style[data-pill-vault-mask=\"1\"]').length").await, 1, "{name}");
+        chrome.close().await;
+    }
+}
+
+/// A payment frame in a process of its own, its field in a shadow root the
+/// document's styles do not reach.
+#[tokio::test]
+#[ignore = "needs CHROME"]
+async fn chrome_draws_a_card_as_dots_in_a_payment_frames_shadow_root() {
+    let frame = page_at(
+        r#"<card-field id=host></card-field><script>
+        const root = host.attachShadow({ mode: 'open' });
+        root.innerHTML = '<input id=cc type=tel autocomplete=cc-number>';
+        window.cc = root.getElementById('cc');
+        cc.addEventListener('input', () => { cc.style.cssText = ''; });
+        cc.focus();</script>"#
+            .into(),
+    )
+    .await;
+    let mut chrome = Chrome::open("shadow", format!(r#"<input id=email><iframe src="http://localhost:{frame}/"></iframe>"#), "window.email").await;
+    let session = chrome.tab.session.clone();
+    let mut inner = None;
+    for _ in 0..100 {
+        let frames = frames_of(&mut chrome.cdp, &session, true).await.unwrap();
+        if let Some(at) = frames.into_iter().find(|at| at.url.contains(&frame.to_string()))
+            && read(&mut chrome.cdp, &at.session, "document.readyState === 'complete' && !!window.cc && cc.getRootNode().activeElement === cc").await == true
+        {
+            inner = Some(at.session);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let inner = inner.expect("the frame is loaded, its field focused");
+    assert_ne!(inner, session, "the premise: in a process of its own");
+    let filled = chrome.filler.answer(order(CardField::CardNumber, PAN, None, Some("localhost"), Some(&chrome.target))).await;
+    assert!(filled.ok, "{filled:?}");
+    assert_eq!(read(&mut chrome.cdp, &inner, &format!("{SEEN}(cc)")).await, json!(["tel", PAN, "1", "disc", "disc"]));
+    let styles = "[cc.getRootNode(), document.head].map((at) => at.querySelectorAll('style[data-pill-vault-mask=\"1\"]').length)";
+    assert_eq!(read(&mut chrome.cdp, &inner, styles).await, json!([1, 1]));
+    read(&mut chrome.cdp, &inner, "cc.style.cssText = ''; 1").await;
+    assert_eq!(read(&mut chrome.cdp, &inner, &format!("{SEEN}(cc)")).await, json!(["tel", PAN, "1", "", "disc"]), "by the root's own sheet");
+    assert_eq!(chrome.read("[email.value, document.querySelectorAll('style').length]").await, json!(["", 0]), "nothing in the page around it");
+    chrome.close().await;
 }
 
 // ---------------------------------------- once a page may have the value
