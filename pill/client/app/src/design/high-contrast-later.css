@@ -1,0 +1,149 @@
+/* Windows' High Contrast, for what no first screen draws (design/late.ts): the buttons a later screen draws for itself, as
+   forms.css has the app's own; what floats over such a screen, as app.css has the rest; and the Assistant's fields. */
+@media (forced-colors: active) {
+  /* An outline moves nothing. A drawer over the page has it only while it is over it. */
+  :is(.sp-pop,.tm-strip,.vph-i,.iac-bar,.vt-bulk,.np-ik,.cft-pass,.cft-bar-m,.wk-find,.spj-l,.dlv-ss-hint,.pdfe-hidden-redactions,.cua-pv[data-form="tile"],.s10m.ab-a .ab-insp,.rfw .pal,.dlv-sp-show-bar){outline:1px solid CanvasText !important;outline-offset:-1px !important}
+  @container board (width < 960px){.s10m.ab-b .ab-insp{outline:1px solid CanvasText !important;outline-offset:-1px !important}}
+  /* A web page in an ask: its mat is a border, painted 8px thick (canvas.css, after this sheet, gives it its colour). */
+  .viz.vhv.vbare>.vpw{border-color:Canvas !important;outline:1px solid CanvasText;outline-offset:-1px}
+  .s10m :is(.ab-search,.ab-addl) input,.ab-dlg .ab-fld :is(input,select){--text:FieldText;--text-2:GrayText;forced-color-adjust:none;background-color:Field!important;color:FieldText;caret-color:FieldText;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)!important}
+  .s10m .ab-addl input::placeholder{color:GrayText;opacity:1}
+  .s10m :is(.ab-search,.ab-addl) input:focus-visible,.ab-dlg .ab-fld :is(input,select):focus-visible{--_fw:2px;--_fl:Highlight}
+  @scope (:is(.ikc, .adv-t, .ap-chip, .us-add, .um-int-why-t, .um-int-setup-guide-l, .um-int-session, .um-int-tab, .vt-tool, .vfd-kb, .spj-b, .psub, .skd-k, .sn-s, .tm-pill, .tm-sess, .tm-tool, .tm-key, .ab-btn, .ab-ib, .ab-tab, .ab-mini, .ab-chip, .ab-lbl, .wk-btn, .wk-ib, .wk-sg, .um-int-chip, .oo-pill, .np-tile, .ask-att-c, .fx-find-pill, .akb-cm, .ab-newp, .pdfe-mark-words), :is(.am-filters, .iac-q-tabs) button) {
+    :scope {
+      --_bare: ButtonFace;
+      --_face: var(--_bare);
+      --_ink: ButtonText;
+      --_off: GrayText;
+      --_line: ButtonBorder;
+      --step: ButtonFace;
+      --control: ButtonFace;
+      --control-g: ButtonFace;
+      --u-step: ButtonFace;
+      --u-control: ButtonFace;
+      --u-control-g: ButtonFace;
+      --panel: ButtonFace;
+      --u-panel: ButtonFace;
+      --surf: ButtonFace;
+      --u-surf: ButtonFace;
+      --ctl: ButtonFace;
+      --u-hover: ButtonFace;
+      --rl-tint: ButtonFace;
+      --button: Highlight;
+      --u-button: Highlight;
+      --on-button: HighlightText;
+      --text: var(--_ink);
+      --text-2: var(--_ink);
+      --u-text: var(--_ink);
+      --u-text-2: var(--_ink);
+      --fault: var(--_ink);
+      --u-fault: var(--_ink);
+      --u-on-button: HighlightText;
+      forced-color-adjust: none;
+      background-color: var(--_face) !important;
+      color: var(--_ink) !important;
+      box-shadow: inset 0 0 0 1px var(--_line) !important;
+    }
+    :scope:where(.ib:not(.tn, .fil), .u-ib, .ikc, .um-int-tab, .vfd-kb, .skd-k, .tm-tool, .tm-key-g > *, .ab-ib, .ab-tab, .wk-ib, .wk-sg, .u-mp-view, .u-toast-a[data-quiet], .iac-q-tabs *) {
+      --_bare: transparent;
+      --_off: transparent;
+      --_line: transparent;
+    }
+    :scope:where(:active, [aria-expanded="true"], [data-state="open"], [data-down]) {
+      --_line: ButtonBorder;
+    }
+    /* A pointer that hovers beside a finger too: a tablet with a trackpad. */
+    @media (any-hover: hover) {
+      :scope:where(:hover) {
+        --_line: ButtonBorder;
+      }
+    }
+    :scope:where([aria-pressed="true"], [aria-checked="true"], [aria-selected="true"], .on, .vt-on, .vb.on > :last-of-type, [data-mod="next"], [data-mod="locked"], .swept > .apr, .ab-lbl[data-on], .wk-btn.pri, .u-toast-a[data-primary], .fil, .nc-go, .ab-btn.inv, .ab-newp, .tm-pill[data-pri], .tm-strip > *) {
+      --_face: Highlight;
+      --_ink: HighlightText;
+      --_line: transparent;
+    }
+    :scope:where(:disabled, [aria-disabled]:not([aria-disabled="false"])) {
+      --_face: var(--_bare);
+      --_ink: GrayText;
+      --_line: var(--_off);
+      opacity: 1 !important;
+    }
+  }
+  /* A message's and a reply's faces (forms.css). */
+  .phn :is(.ag-tl, .me-tl) > .ib.ib {
+    --_line: transparent;
+  }
+  @media (pointer: coarse) {
+    :is(.ag-tl, .me-tl) > .ib.ib {
+      --_line: transparent;
+    }
+  }
+  @media (any-hover: hover) {
+    .msgs > .ag:not(:nth-last-child(1 of :not(.sr))) > .ag-tl > .ib.ib:is(:hover, :active, [aria-expanded="true"]),
+    .msgs > article.me[data-bub]:not(:nth-last-child(1 of :not(.sr))) > .me-tl:not([data-vsw]) > .ib.ib:is(:hover, :active, [aria-expanded="true"]) {
+      --_line: ButtonBorder;
+    }
+  }
+  :is(.ag-tl, .me-tl) > .ib::before {
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  /* Open lies over a page shown in a reply: never bare, and with an edge at rest too. */
+  .fdv > .fdv-full {
+    --_bare: ButtonFace;
+    --_line: ButtonBorder;
+  }
+  .mbi-tick.mbi-tick {
+    --_face: transparent;
+    --_line: transparent;
+  }
+  .mbi-tick::before {
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .swept > .mbi-tick.mbi-tick {
+    --_ink: HighlightText;
+  }
+  .swept > .mbi-tick::before {
+    box-shadow: none;
+  }
+  /* The picker's cell that is on: its own 1.5px line would eat its fill. */
+  .ikc.ikc {
+    border-color: transparent !important;
+  }
+  /* What stands in one beside its name is in its ink. */
+  :is(.um-int-tab-n, .um-int-chip-s) {
+    color: inherit !important;
+  }
+  /* A send's disc under a finger, pointed at or not, is the one its clear border leaves. */
+  .nc-go.nc-go {
+    background-clip: padding-box !important;
+  }
+  /* Tracks: one edge round each, and none in it. */
+  .wk-sg.wk-sg {
+    --_line: transparent;
+  }
+  .wk-seg {
+    forced-color-adjust: none;
+    background: ButtonFace !important;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  /* The system's selection may be see-through: over words it has the page's own ground under it. */
+  .ab-newp.ab-newp {
+    background: linear-gradient(Highlight, Highlight) Canvas !important;
+  }
+  /* A bar's button is on the bar's ground: the tint of its ink that says so elsewhere is no colour of the system's. Named
+     twice: Settings' own sheets come after this one. */
+  .vt-bulk.vt-bulk .u-btn:not(.quiet) {
+    background-color: ButtonFace;
+  }
+  /* The tab that is on, by its line; and the answer an ask's tick sends, in the ink of its row. */
+  :is(.ih-tab, .mbi-tab)[aria-selected="true"]::after {
+    forced-color-adjust: none;
+    background: Highlight !important;
+  }
+  .akr-a1 > .rt,
+  .akr-ch-p {
+    outline: 1px solid currentcolor;
+    outline-offset: -1px;
+  }
+}

@@ -388,7 +388,7 @@ const sheet = (file) => readFileSync(resolve(dirname(fileURLToPath(import.meta.u
 
 test("the sheets: a finger's head buttons keep a clear 4px edge, High Contrast's too, off the phone; a search's words end in an ellipsis", () => {
   const css = sheet("sidebar-ux.css");
-  assert.match(css, /@media \(pointer:coarse\)\{[^@]*\.bd \.app\.r27:not\(\.phn\)>\.sh \.ib\{box-sizing:border-box;width:44px;height:44px;border:4px solid transparent;background-clip:padding-box\}/);
+  assert.match(css, /@media \(pointer:coarse\)\{[^@]*\.bd \.app\.r27:not\(\.phn\)>\.sh \.ib\{--u-clear:4px;box-sizing:border-box;width:44px;height:44px;border:4px solid transparent;background-clip:padding-box\}/);
   const forced = /@media \(pointer:coarse\) and \(forced-colors:active\)\{\s*\.bd \.app\.r27:not\(\.phn\)>\.sh \.ib\{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert.match(forced, /forced-color-adjust:none/);
   assert.match(forced, /box-shadow:inset 0 0 0 1px ButtonBorder/);
@@ -403,11 +403,16 @@ test("the sheets: the board's bar draws its controls 36 in their 44 under a fing
   has(`${bar}.ab-ib{box-sizing:border-box;border:4px solid transparent;background-clip:padding-box}`, "an icon button");
   has(`${bar}:is(.ab-btn,.ab-seg){box-sizing:border-box;height:44px;border:0 solid transparent;border-block-width:4px;border-radius:18px/22px;background-clip:padding-box}`, "Channel, and the pill's track");
   has(`${bar}.ab-seg>[data-slot=segmented-control-item]{box-sizing:border-box;height:44px;margin-block:-4px;border:2px solid transparent;border-block-width:6px;border-radius:18px/22px;background-clip:padding-box}`, "a choice");
-  const forced = /@media \(forced-colors: active\) \{\s*@media \(pointer:coarse\)\{\s*(\.bd \.app\.r27:not\(\.phn\) \.s10m \.ab-bar [\s\S]*?)\n  \}\n\}/.exec(css)?.[1] ?? "";
-  assert.match(forced, /forced-color-adjust:none/);
-  assert.match(forced, /box-shadow:inset 0 0 0 1px ButtonBorder/);
-  assert.match(forced, /background-color:Highlight;color:HighlightText/);
-  assert.doesNotMatch(forced, /outline|[;{]border/);
+  // High Contrast: the track's hairline and its choice are said here, the two buttons' by the shared rule for what a later
+  // screen draws (high-contrast-later.css). Neither takes a border or an outline: the clear edge and the ring are as they were.
+  const track = /@media \(forced-colors: active\) \{\s*(\.s10m \.ab-seg\{[\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+  assert.match(track, /^\.s10m \.ab-seg\{forced-color-adjust:none;[^}]*box-shadow:inset 0 0 0 1px ButtonBorder\}/);
+  assert.match(track, /\[aria-checked=true\][^{]*\{background-color:Highlight!important;color:HighlightText!important\}/);
+  const [, list, shared] = /@scope \(:is\(([^)]*)\)[^{]*\{([\s\S]*?)\n  \}\n/.exec(sheet("high-contrast-later.css")) ?? [];
+  for (const one of [".ab-ib", ".ab-btn"]) assert.ok(list?.split(", ").includes(one), `${one} is in the shared rule`);
+  assert.match(shared, /forced-color-adjust: none;/);
+  assert.match(shared, /box-shadow: inset 0 0 0 1px var\(--_line\) !important;/);
+  for (const forced of [track, shared]) assert.doesNotMatch(forced, /outline|[;{\s]border/);
 });
 
 /** The head's buttons: the box a press takes, the circle painted in it, and what the pointer has done to them. */
@@ -522,8 +527,8 @@ const isBar = (list, kinds, what) => {
   const end = list.filter((c) => c.kind !== "choice").slice(kinds[0] === "icon" ? 1 : 0);
   for (let i = 1; i < end.length; i++) assert.equal(Math.round(end[i].left - end[i - 1].right), 8, `${what}: ${end[i - 1].name} and ${end[i].name} 8px apart: ${J(end)}`);
 };
-/** What tells the first icon button's circle in High Contrast; and that button pressed, so the channels are put away: closed and at rest, no edge. */
-const EDGE = `getComputedStyle(document.querySelector('.s10m .ab-bar .ab-ib')).boxShadow`;
+/** What tells the first icon button's circle in High Contrast ('none' for a clear line: nothing is seen); and that button pressed, so the channels are put away: closed and at rest, no edge. */
+const EDGE = `(() => { const line = getComputedStyle(document.querySelector('.s10m .ab-bar .ab-ib')).boxShadow; return line === 'none' || line.startsWith('rgba(0, 0, 0, 0)') ? 'none' : line; })()`;
 const putAway = async (app) => {
   await app.run(`(document.querySelector('.s10m .ab-bar .ab-ib[aria-expanded=true]').click(), true)`);
   await app.until(`document.querySelector('.s10m .ab-bar .ab-ib').getAttribute('aria-expanded') === 'false' && ${EDGE} === 'none'`, 5_000);

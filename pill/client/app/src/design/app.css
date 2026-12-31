@@ -619,9 +619,11 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
   .bd .upop,.mnp,.ntp.ntp-pop{border:1px solid CanvasText !important}
   .bd .upop.pksh{border-bottom:0 !important}
   /* What floats and is no popover of the kind above, by an outline: it moves nothing, and `!important` keeps it on one that
-     takes the focus itself (no-focus-outline.css), as a menu's is. A drawer over the page has it only while it is over it. */
-  :is(.sp-pop,.map,.vph-i,.iac-bar,.vt-bulk,.swp-pill,.uphc,.np-ik,.cft-pass,.cft-bar-m,.wk-find,.akd,.ab-dlg,.spj-l,.srp.rfs,.dlv-ss-hint,.pdfe-hidden-redactions,.cua-pv[data-form="tile"],.s10m.ab-a .ab-insp,.u-menu.u-menu-sheet,.u-mp.u-mp-sheet,.rfw .pal,.dlv-sp-show-bar,.th>.lnp[data-mode="sheet"]:not(.tf-frame,.te-assets,.ssp)){outline:1px solid CanvasText !important;outline-offset:-1px !important}
-  @container board (width < 960px){.s10m.ab-b .ab-insp{outline:1px solid CanvasText !important;outline-offset:-1px !important}}
+     takes the focus itself (no-focus-outline.css), as a menu's is. What a
+     later screen alone floats is in high-contrast-later.css. */
+  :is(.map,.swp-pill,.uphc,.akd,.ab-dlg,.srp.rfs,.u-menu.u-menu-sheet,.u-mp.u-mp-sheet,.th>.lnp[data-mode="sheet"]:not(.tf-frame,.te-assets,.ssp)){outline:1px solid CanvasText !important;outline-offset:-1px !important}
+  /* A sheet on the window's own foot needs no line there; its buttons, which stay in sight over it, left that line's two ends. */
+  .akd.akd-ph{clip-path:inset(0 0 1px)}
 }
 /* A group's first row: the rule 4px over its box, so the row keeps its whole 32px and its hover pill clear of the rule. */
 .upop .mi.sep{position:relative;margin-top:7px;padding-top:0}
@@ -1544,8 +1546,6 @@ html[data-ground="paper"][data-mode="ink"] .ab-veil{background:var(--u-scrim)}
    (tablet-touch.css). A fill, there the page's own, is told by a hairline inside it (an icon's when it is open, pressed or
    pointed at), and the choice made is the system's selection. */
 @media (forced-colors: active) {
-  .s10m :is(.ab-search,.ab-addl) input,.ab-dlg .ab-fld :is(input,select){--text:FieldText;--text-2:GrayText;forced-color-adjust:none;background-color:Field!important;color:FieldText;caret-color:FieldText;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)!important}
-  .s10m :is(.ab-search,.ab-addl) input:focus-visible,.ab-dlg .ab-fld :is(input,select):focus-visible{--_fw:2px;--_fl:Highlight}
   .s10m .ab-seg{forced-color-adjust:none;background-color:ButtonFace!important;box-shadow:inset 0 0 0 1px ButtonBorder}
   .s10m .ab-seg>[data-slot=segmented-control-item]{background-color:transparent!important;color:ButtonText!important}
   .s10m .ab-seg>[data-slot=segmented-control-item]:is([aria-checked=true],[data-checked]){background-color:Highlight!important;color:HighlightText!important}

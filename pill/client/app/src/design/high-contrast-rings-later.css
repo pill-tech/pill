@@ -1,0 +1,39 @@
+/* Where the keyboard is in Windows' High Contrast, on what no first screen draws (design/late.ts): more of no-focus-outline.css,
+   which it stands right after, held to all that one is. */
+@media (forced-colors: active){
+  /* A button a screen draws for itself (forms.css): under a finger its clear border is 4 to 8 above and below and none at its
+     ends, so its ring is on such a layer too, 2px clear of the pill all round, whatever that border is. */
+  :is(.adv-t,.ap-chip,.um-int-why-t,.um-int-setup-guide-l,.vt-tool,.vfd-kb,.spj-b,.psub,.skd-k,.nc-go,.sn-s,.tm-pill,.tm-sess,.tm-tool,:is(.am-filters,.iac-q-tabs) button):focus-visible:focus-visible{position:relative;outline:none !important}
+  :is(.adv-t,.ap-chip,.um-int-why-t,.um-int-setup-guide-l,.vt-tool,.vfd-kb,.spj-b,.psub,.skd-k,.nc-go,.sn-s,.tm-pill,.tm-sess,.tm-tool,:is(.am-filters,.iac-q-tabs) button):focus-visible:focus-visible::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  /* A tab of a strip that scrolls has its ring inside. */
+  .um-int-tab.um-int-tab:focus-visible{position:relative;outline:none !important}
+  .um-int-tab.um-int-tab:focus-visible::after{content:"";position:absolute;inset:0;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  .um-int-tab.um-int-tab[aria-selected="true"]:focus-visible::after{outline-color:HighlightText !important;outline-offset:-4px}
+  :is(.tm-key,.wk-sg,.ab-tab):focus-visible{position:relative;outline:none !important}
+  :is(.tm-key,.wk-sg,.ab-tab):focus-visible::before{content:"";position:absolute;inset:0;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  .tm-key:not(:where(.tm-key-g>*,.tm-seg>*)):focus-visible::before{outline-offset:-4px}
+  :is(.tm-key,.wk-sg,.ab-tab):is([aria-pressed="true"],[aria-checked="true"],[aria-selected="true"],[data-mod]):focus-visible::before{outline-color:HighlightText !important;outline-offset:-4px}
+  /* The file viewer's: a stepper's, a size's, and a filter's two links, which stand against its popover's edge. */
+  :is(.dla-stepper .dla-tool,.pdfe-size>.pdfe-chip,.dla-zoomer>button,.dlv-filter-bulk>.dlv-link):focus-visible{outline-offset:calc(-2px - var(--u-clear,0px)) !important}
+  /* The size among them: its pill says it (pdf-editor.css). A PDF's own colour is picked in a field no one sees. */
+  .pdfe-size-pick select:focus-visible{outline:none !important}
+  .pdfe-swatch:has(>.pdfe-color:focus-visible){outline:2px solid CanvasText !important}
+  @media not (pointer: coarse){
+    :is(.dlv-sheet-foot :is(.dlv-tab,.dlv-tab-add,.dlv-sheet-stat-pick),.dlv-proposal-actions .dlv-btn,.pdfe-bar :is(.pdfe-tool,.pdfe-chip,.pdfe-swatch),.pdfe-mini,.pdfe-act):focus-visible,.pdfe-swatch:has(>.pdfe-color:focus-visible){outline-offset:-2px !important}
+    .pdfe-pop-ink:focus-visible{outline-offset:0 !important}
+    :is(.dlv-sheet-foot .dlv-tab[aria-selected=true],.dlv-proposal-actions .dlv-btn.is-primary,.pdfe-bar :is(.pdfe-tool,.pdfe-chip)[aria-pressed=true]):focus-visible{outline-color:HighlightText !important;outline-offset:-4px !important}
+  }
+  :is(:is(.dla-seg,.dlv-office-viewswitch,.dlv .seg.dlv-seg,.vsg,.dlv-sp-new,.dlv-doc-picbar)>:is(button,[role=radio]),.pdfe-seg:not(.pdfe-size,.pdfe-type *)>.pdfe-chip:where(:is([aria-pressed],[aria-checked],[aria-selected]):not(:only-child))):focus-visible{position:relative;outline:none !important}
+  :is(:is(.dla-seg,.dlv-office-viewswitch,.dlv .seg.dlv-seg,.vsg,.dlv-sp-new,.dlv-doc-picbar)>:is(button,[role=radio]),.pdfe-seg:not(.pdfe-size,.pdfe-type *)>.pdfe-chip:where(:is([aria-pressed],[aria-checked],[aria-selected]):not(:only-child))):focus-visible::after{content:"";position:absolute;inset:0;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  :is(:is(.dla-seg,.dlv-office-viewswitch,.dlv .seg.dlv-seg,.vsg,.dlv-sp-new,.dlv-doc-picbar)>:is([aria-pressed=true],[aria-checked=true],[aria-selected=true]),.pdfe-seg:not(.pdfe-size,.pdfe-type *)>.pdfe-chip:where(:is([aria-pressed=true],[aria-checked=true],[aria-selected=true]):not(:only-child))):focus-visible::after{outline-color:HighlightText !important;outline-offset:-4px}
+  /* New slide's halves are round at the pill's own ends alone. */
+  .dlv-sp-new>.dlv-sp-new-add:focus-visible::after{border-start-end-radius:0 !important;border-end-end-radius:0 !important}
+  .dlv-sp-new>.dlv-sp-new-menu:focus-visible::after{border-start-start-radius:0 !important;border-end-start-radius:0 !important}
+  /* A web page's Note, Full screen and Done: their clear border is not as wide on every side, so the ring is on a layer, 2px
+     clear of the face all round. */
+  .vhv :is(.vta>.ib,.vta .lk,.vhv-close):focus-visible{position:relative;outline:none !important}
+  .vhv :is(.vta>.ib,.vta .lk,.vhv-close):focus-visible::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  /* The note an ask is dismissed with has a field's edge, and its 2px (a file dragged over it has its own dashes). */
+  .akd-r:not([data-drag]){outline:1px solid ButtonBorder !important;outline-offset:-1px !important}
+  .akd-r:not([data-drag]):has(.akd-n:focus-visible){outline:2px solid Highlight !important;outline-offset:-2px !important}
+}

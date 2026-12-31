@@ -1108,4 +1108,8 @@ button.ap-chip.ap-chip::after {
     background: Highlight;
     forced-color-adjust: none;
   }
+  .ap-well-c {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
 }

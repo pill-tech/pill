@@ -301,4 +301,5 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
   /* A hidden slide is faint in its picture alone: its edge and its mark are whole. */
   .dlv-od-film .dlv-film[data-hidden=true] .dlv-film-thumb.dlv-film-thumb{opacity:1}
   .dlv-film[data-hidden=true] .dlv-film-thumb>*{opacity:.5}
+  .dlv-film[data-hidden=true] .dlv-film-thumb>.dlv-film-t:has(+img){opacity:0} /* the title under the picture, seen through it */
 }

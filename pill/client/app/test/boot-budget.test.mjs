@@ -185,7 +185,9 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
   for (const sheet of late)
     postcss.parse(readFileSync(join(SRC, sheet), "utf8")).walkRules((r) => {
       if (r.parent.type === "atrule" && /keyframes/.test(r.parent.name)) return;
-      const sel = r.selector.replace(/\s+/g, " ");
+      // One said of its `@scope`'s own element asks for what the scope does.
+      const scope = r.parent.type === "atrule" && r.parent.name === "media" ? r.parent.parent : r.parent;
+      const sel = (scope.name === "scope" ? r.selector.replaceAll(":scope", `:is${scope.params}`) : r.selector).replace(/\s+/g, " ");
       if (!FINE.test(sel) && parts(sel).some(could)) met.push(`${sheet}: ${sel}`);
     });
   assert.deepEqual(met, [], "drawn on the first screen: its rule belongs in a sheet of main.tsx's");

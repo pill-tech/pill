@@ -6,22 +6,24 @@
 // Not a test of the suite.
 //
 //   CHROME=… node test/high-contrast-wave5-shots.mjs <folder> <an older build's dist>
-//   (VIEWS=phone,tablet, MODES=ink and SCENES=^search take some of them; PART=app or PART=terminal one of the two apps;
+//   (the older build's dist with its src/sidebar-pages/kit.css beside `assets`, as kit.css: a View's own frame has no sheet of
+//   the app's; VIEWS=phone,tablet, MODES=ink and SCENES=^search take some of them; PART=app, terminal or view one of the three apps;
 //   MERGE=<folder>,<folder> puts together what was taken apart; SHEETS=only puts the sheets together again)
 //
-// The Terminal is on a real `pill-node` (integrations-live-node.mjs), in an app of its own.
+// The Terminal is on a real `pill-node` (integrations-live-node.mjs), in an app of its own, and so is a View.
 
 import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { inflateRawSync } from "node:zlib";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MANIFEST, seedPullRequests } from "../demo/pull-requests.mjs";
 import { zip } from "./archive-fixtures.mjs";
 import { select } from "./ask-cite-lib.mjs";
 import { openApp } from "./browser.mjs";
 import { cmd, registerKept, rows } from "./deliverables-seed.mjs";
-import { MODES, mouse, offering, wait } from "./high-contrast-forced-colors-shots.mjs";
+import { MODES, media, mouse, offering, wait } from "./high-contrast-forced-colors-shots.mjs";
 import { followups } from "./high-contrast-followup-shots.mjs";
-import { BAR, HOME, MAIN, PLACE, click, framed, go, named, seen, sheets, take } from "./high-contrast-wave3-shots.mjs";
+import { BAR, HOLD, HOME, MAIN, PLACE, click, framed, go, named, seen, sheets, take } from "./high-contrast-wave3-shots.mjs";
 import { fours, openFour } from "./high-contrast-wave4-shots.mjs";
 import { liveNode, missing } from "./integrations-live-node.mjs";
 import { activeKey, sees, typeLine } from "./terminal-page.mjs";
@@ -65,6 +67,8 @@ function squaredPdf() {
   return Buffer.from(`${body}xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((a) => `${String(a).padStart(10, "0")} 00000 n \n`).join("")}trailer<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`, "latin1");
 }
 
+/** An outcome whose name runs under its row's Copy ID. */
+const LONG = "Every harness answers its first message on a clean machine";
 const KEPT = [["STRIPE_LIVE_KEY", "api_key", "Stripe live"], ["OPENAI_API_KEY", "api_key", "OpenAI"], ["RESEND_API_KEY", "api_key", "Resend"], ["DEPLOY_SSH_KEY", "generic", "Deploy key"], ["STUDIO_WIFI", "generic", "Studio Wi-Fi"]];
 /** A reply to a request, a doc and a board of its own, a vault with something kept, and a deck whose open slide is hidden, beside the fourth wave's files. */
 export async function openFive(o) {
@@ -82,6 +86,7 @@ export async function openFive(o) {
     cmd(app.hub, "harness.set_sources", { harness: "opencode", account: true, pill_router: false, providers: ["OpenRouter", "Acme Router"] });
     for (const [name, kind, label] of KEPT) cmd(app.hub, "secret.save", { name, kind, label, value: `sample_${name.toLowerCase()}_not_real` });
     const node = rows(app.hub, "node").find((n) => !n.revoked && !n.sandbox && /studio/i.test(n.name)) ?? rows(app.hub, "node").find((n) => !n.revoked && !n.sandbox);
+    cmd(app.hub, "outcome.create", { project, title: LONG });
     app.five = { node, role: rows(app.hub, "role").find((r) => r.scope?.project === app.ids.project).id, board: rows(app.hub, "thread").find((t) => app.world.projects.includes(t.project))?.project ?? project };
     return app;
   } catch (e) {
@@ -94,6 +99,9 @@ const settings = (area, ...path) => go(null, { kind: "settings-page", area, ...(
 const scrolled = (app, sel, block = "center") => app.run(`(${seen(sel)}?.scrollIntoView({ block: ${J(block)}, inline: 'nearest', behavior: 'instant' }), true)`).then(() => wait(250));
 const boxed = (app, sel) => app.run(`(() => { const b = (${seen(sel)}).getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()`);
 const hovered = async (app, sel) => { const [x, y, w, h] = await boxed(app, sel); await mouse(app, "mouseMoved", x + w / 2, y + h / 2); await wait(350); };
+/** Where a picture is of, for what no element of the page is exactly: `rect` answers its box, `[left, top, right, bottom]`, there. */
+const BOX = "[data-hc-box]";
+const boxAt = (app, [l, t, r, b]) => app.run(`(document.querySelector(${J(BOX)})?.remove(), document.body.append(Object.assign(document.createElement('i'), { style: 'position:fixed;z-index:-1;pointer-events:none;left:${l}px;top:${t}px;width:${r - l}px;height:${b - t}px' })), document.body.lastElementChild.setAttribute('data-hc-box', ''), true)`);
 /** A row swiped by a finger, toward its end or toward its start, until its tray stands open. */
 export async function swipe(app, sel, way) {
   const touch = (type, x, y) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
@@ -189,7 +197,11 @@ export function fives(app) {
       await wait(600);
     }),
     // ---- 3. Settings
-    themes: () => page("theme-builder", "appearance", ["builder"], { opened: `document.querySelectorAll('.ap-color .ap-chip').length > 4`, act: async (a) => { await scrolled(a, ".ap-color .ap-auto, .ap-color button.ap-chip"); } }),
+    themes: () => page("theme-builder", "appearance", ["builder"], { opened: `document.querySelectorAll('.ap-color .ap-chip').length > 4`, act: async (a) => {
+      await scrolled(a, ".ap-color .ap-auto, .ap-color button.ap-chip");
+      // The first few that stand whole under the preview, which stays in sight over them.
+      await a.run(`(() => { const whole = (e) => { const b = e.getBoundingClientRect(); return b.height > 0 && [b.top + 2, b.bottom - 2].every((y) => y < innerHeight && e.contains(document.elementFromPoint(b.left + 20, y)) ); }; [...document.querySelectorAll('.ap-color')].filter(whole).slice(0, 4).forEach((e) => e.setAttribute('data-hc-whole', '')); return true; })()`);
+    } }),
     models: () => page("model-filters", "models", ["opencode"], { act: async (a) => { await click(a, named(".us-page button", "Add models")); await a.until(`!!(${seen(".am-filters button")})`, 15_000); await wait(700); } }),
     advanced: () => page("advanced", "agents", [], { opened: `!!(${seen(".us-page .us-row")})`, act: async (a) => { await scrolled(a, "#agt-adv"); await a.run(`(document.querySelector('#agt-adv')?.click(), true)`); await wait(500); await scrolled(a, "#agt-adv"); } }),
     roleAdvanced: () => at("role-advanced", { hash: "", open: go(app.ids.project, { kind: "roles", role: app.five.role }), opened: `!!(${seen(".main .adv-t")})`, act: (a) => scrolled(a, ".main .adv-t") }),
@@ -226,6 +238,8 @@ export function fives(app) {
       await a.run(`([...document.querySelectorAll('.s10m .ab-log .ab-row:not(.reply)')].find((r) => r.querySelector('.ab-lbl'))?.click(), true)`);
       await a.until(`!!document.querySelector('.s10m .ab-insp.open .ab-meta')`, 10_000);
       await wait(700);
+      // To the end of its replies, with none of the empty pane under them.
+      await boxAt(a, await a.run(`(() => { const p = ${seen(".s10m .ab-insp.open")}, b = p.getBoundingClientRect(), r = p.querySelector('.ab-rows').getBoundingClientRect(); return [b.left, b.top, b.right, Math.min(b.bottom, r.bottom + 16)]; })()`));
     }, "client"),
     // By a label pressed in a thread, where a finger finds each one.
     boardFilter: () => boards("board-filter", async (a) => {
@@ -273,6 +287,15 @@ export function fives(app) {
       await a.until(`!!(${seen(".akd .akd-keep")})`, 10_000);
       await wait(600);
     } }),
+    /** And its note, written in. */
+    dismissNote: () => ({ ...fives(app).dismiss(), name: "dismiss-note", act: async (a) => {
+      await fives(app).dismiss().act(a);
+      await a.run(`(document.querySelector('.akd-n').focus(), true)`);
+      await a.send("Input.insertText", { text: "The page went live on Tuesday." });
+      await wait(400);
+    } }),
+    // The web page an ask is raised on, where it stands: its tools are the ask's own.
+    askPage: () => at("ask-page", { open: go(null, { kind: "needs", ask: app.wave.pageAsk }), opened: `!!(${seen(".viz.vhv.vbare iframe.vfr")})`, act: async (a) => { await scrolled(a, ".viz.vhv.vbare > .vpw"); await wait(700); } }),
     // Words chosen in an ask by a finger, beside whatever the system draws over them: the bar stands at the page's foot.
     selection: () => at("selection-bar", { open: go(null, { kind: "needs", ask: app.wave.pageAsk }), opened: `!!document.querySelector(${J(`.main.akv[data-ask="${app.wave.pageAsk}"]`)})`, act: async (a) => {
       await wait(500);
@@ -321,6 +344,32 @@ export function fives(app) {
     swipedOn: () => list("row-swiped-start", (a) => row(a, ".col li.trw:has(> .sw-lead):not(:has(> .row[aria-current]))", "right")),
     openRow: () => at("row-open", { open: `${go(project, { kind: "thread", id: app.wave.thread })}`, opened: `!!document.querySelector('.col li.trw > .row[aria-current]')`, act: async (a, o) => { await scrolled(a, ".col li.trw:has(> .row[aria-current])"); if (!o.finger) await hovered(a, ".col li.trw:has(> .row[aria-current])"); }, over: ".col li.trw:has(> .row[aria-current])" }),
     messages: () => talk("message-actions", { act: async (a, o) => { await wait(500); await scrolled(a, ".th .ag-tl"); if (!o.finger) await hovered(a, ".th .ag-tl"); }, over: ".th .ag-tl" }),
+    // Pointed at, its Copy ID stands over the last words of its name.
+    longOutcome: () => at("outcome-long", { copy: ".col li[data-hc-long] > .cpr", over: ".col li[data-hc-long] > .cpr", open: go(project, { kind: "none" }), opened: `[...document.querySelectorAll('.col ol.ord li.og')].some((e) => e.textContent.includes(${J(LONG)}))`, act: async (a) => {
+      await a.run(`([...document.querySelectorAll('.col ol.ord li.og')].find((e) => e.textContent.includes(${J(LONG)})).setAttribute('data-hc-long', ''), true)`);
+      await scrolled(a, ".col li[data-hc-long]");
+      await hovered(a, ".col li[data-hc-long]");
+    } }),
+    // A page a reply shows in place, with Open over it: the demo's harness answers these words with one.
+    replyPage: () => at("reply-page", { act: async (a) => {
+      if (!app.five.lamp) {
+        const made = await a.run(`__pill.the().send("thread.create", { project: null, title: "Lamp", harness: "claude-code" }).answer`), id = (app.five.lamp = made.output.row.id);
+        await a.until(`!!__pill.the().row('thread', ${J(id)})`, 20_000);
+        await a.run(`__pill.the().send("thread.send", { thread: ${J(id)}, text: "Draw me a lamp" }).answer`);
+      }
+      await a.run(go(null, { kind: "thread", id: app.five.lamp }));
+      await a.until(`!!(${seen(".th .fdv > .fdv-full")}) && !!document.querySelector('.th .fdv iframe')`, 60_000);
+      await wait(900);
+      await scrolled(a, ".th .fdv > .fdv-full");
+    } }),
+    // A secret open beside the list, its row under the mouse with its Copy.
+    vaultOpen: () => vault("vault-open", async (a) => {
+      await click(a, seen(".vt-r .vt-r-b"));
+      await a.until(`!!(${seen(".vt-r[aria-current=true]")})`, 10_000);
+      await wait(500);
+      await hovered(a, ".vt-r[aria-current=true]");
+      await a.until(`!!(${seen(".vt-r[aria-current=true] .u-ib")})`, 5_000);
+    }),
     outcomeHead: () => at("outcome-head", { open: outcome, opened: `!!(${seen(".s10e .omb")})`, act: () => wait(500) }),
     pickerOpen: () => composer("model-views", async (a) => { await picker(a); }),
   };
@@ -337,9 +386,10 @@ export async function openTerm({ finger, dist = "", signal = null, ...size }) {
   const close = app.close;
   app.close = async () => { await node?.stop?.().catch(() => {}); return close.call(app); };
   try {
-    node = await liveNode(app, { env: { SHELL: "/bin/bash", PS1: "$ " } });
+    node = await liveNode(app, { env: { SHELL: "/bin/bash", PS1: "$ " }, relay: true });
     cmd(app.hub, "node.remote_commands_configure", { node: node.id, enabled: true });
     app.term = { node: node.id };
+    app.line = node;
     return app;
   } catch (e) {
     await app.close();
@@ -375,8 +425,79 @@ export function terms(app) {
     held: () => ctrl("term-ctrl-next", async (a) => { await keyTap(a, "ctrl"); await a.until(`document.querySelector('.tm-foot [data-k="ctrl"]')?.dataset.mod === 'next'`, 3_000); }),
     locked: () => ctrl("term-ctrl-locked", async (a) => { await doubleTap(a, "ctrl"); await a.until(`document.querySelector('.tm-foot [data-k="ctrl"]')?.dataset.mod === 'locked'`, 3_000); }),
     tools: () => at("term-tools", { act: async (a) => { await open(a); await deck(a, "tools"); } }),
+    // Its machine away: the pill that says so, over what it last printed.
+    away: () => at("term-reconnecting", { act: async (a) => { await open(a); a.line.cut(); await a.until(`/Reconnecting/.test((${seen(".tm-strip")})?.textContent ?? '')`, 90_000); await wait(600); }, done: async (a) => { a.line.mend(); await a.until(`!(${seen(".tm-strip")})`, 90_000); } }),
     // Its program over: Restart and Close.
     ended: () => at("term-ended", { act: async (a) => { const kept = { ...a.term }; delete a.term.session; a.term.said = true; await open(a); await typeLine(a, "exit"); await a.until(`!!(${seen(".tm-exit .tm-pill")})`, 20_000); await a.run(`(document.activeElement?.blur(), true)`); await wait(600); Object.assign(a.term, kept); } }),
+  };
+}
+
+/** A View on the kit alone, in an app whose hub has the kit's third version: a list with icon buttons in its bar. */
+export async function openPulls({ finger, dist = "", signal = null, ...size }) {
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = ["redpill", "views_kit_3"].reduce(offering, had);
+  const app = await openApp({ width: size.width, height: size.height, hover: !finger, dist, signal }).finally(() => { if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV; else process.env.PILL_DEMO_HUB_ENV = had; });
+  try {
+    app.pulls = seedPullRequests(app.hub).project;
+    return app;
+  } catch (e) {
+    await app.close();
+    throw e;
+  }
+}
+const KIT = resolve(dirname(fileURLToPath(import.meta.url)), "../src/sidebar-pages/kit.css");
+/** Its places, and its frame, a process of its own: `run` an expression there, `over` and `press` an element of it by a real mouse, `away` from it. */
+export function pulls(app) {
+  let session = null;
+  const run = async (expression) => {
+    const { result, exceptionDetails } = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
+    if (exceptionDetails) throw new Error(`in the View: ${J(exceptionDetails).slice(0, 600)}`);
+    return result.value;
+  };
+  const calm = async () => { for (let i = 0; i < 100 && !(await run(`(document.body.offsetHeight, document.getAnimations().every((a) => a.effect?.getComputedTiming().iterations === Infinity))`)); i++) await wait(50); };
+  /** Its clock held, and all that turns for ever: `take` holds the app's alone. */
+  const still = () => run(`(globalThis.hcStill ??= ${HOLD}, document.getAnimations().forEach((a) => { if (a.effect?.getComputedTiming().iterations === Infinity) { a.pause(); a.currentTime = 0; } }), true)`);
+  /** The View open and attached to, told the media the page is. */
+  const enter = async (o) => {
+    await app.run(go(app.pulls, { kind: "view", slug: MANIFEST.slug }));
+    await app.until(`!!document.querySelector('.vw-stage[data-state="ready"] iframe')`, 45_000);
+    let target;
+    for (let i = 0; i < 200 && !target; i++) (target = (await app.cdp("Target.getTargets", {})).targetInfos.findLast((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) || (await wait(50));
+    if (!target) throw new Error("no View frame of its own");
+    session = (await app.cdp("Target.attachToTarget", { targetId: target.targetId, flatten: true })).sessionId;
+    await app.cdp("Emulation.setEmulatedMedia", { features: media(o) }, session);
+    await app.cdp("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
+    for (let i = 0; i < 300 && !(await run(`!!document.querySelector('.u-wrow[data-key]') && document.getElementById('filter')?.getBoundingClientRect().width > 0`)); i++) await wait(50);
+    await wait(500);
+    await calm();
+  };
+  const boxOf = async (it) => {
+    const [x, y] = await app.run(`((b) => [b.left, b.top])(document.querySelector('.vw-stage iframe').getBoundingClientRect())`), [l, t, r, b] = await run(`((b) => [b.left, b.top, b.right, b.bottom])(${it}.getBoundingClientRect())`);
+    return [x + l, y + t, x + r, y + b];
+  };
+  const over = async (it) => { const [l, t, r, b] = await boxOf(it); await mouse(app, "mouseMoved", (l + r) / 2, (t + b) / 2); await wait(250); await calm(); return [(l + r) / 2, (t + b) / 2]; };
+  const press = async (it) => { const [x, y] = await over(it); await mouse(app, "mousePressed", x, y, 1); await mouse(app, "mouseReleased", x, y); await wait(500); await calm(); };
+  /** By the frame's own empty corner: a mouse sent straight out of it is never told to its process, which goes on pointing. */
+  const away = async () => { const [, , r, b] = await app.run(`((b) => [b.left, b.top, b.right, b.bottom])(document.querySelector('.vw-stage iframe').getBoundingClientRect())`); await mouse(app, "mouseMoved", r - 2, b - 2); await wait(150); await mouse(app, "mouseMoved", 2, 2); await wait(250); await calm(); };
+  const SEARCH = "document.getElementById('search')", FILTER = "document.getElementById('filter')";
+  /** The older kit's rules in the frame, or its own again; and the keyboard on `it`, or the mouse, as they were. */
+  const wear = (it, how) => async (_, older) => {
+    const was = J(older ? readFileSync(join(older, "kit.css"), "utf8") : null);
+    await run(`(() => { const s = document.getElementById('pill-kit'), now = ${J(readFileSync(KIT, "utf8"))}, was = ${was}; globalThis.hcKit ??= s.textContent; if (!hcKit.includes(now)) throw new Error('not the kit of this tree'); s.textContent = was === null ? hcKit : hcKit.split(now).join(was); return true; })()`);
+    if (how === "keyboard") { await app.run(`(document.querySelector('.vw-stage iframe').focus(), true)`); await run(`(${it}.blur(), ${it}.focus({ focusVisible: true }), true)`); }
+    if (how === "mouse") await over(it);
+    await wait(200);
+    await calm();
+    await still();
+  };
+  const at = (name, it, how, act) => ({ ...HOME, name, wear: wear(it, how), act: async (a, o) => { await enter(o); await act?.(); await boxAt(app, await boxOf("document.querySelector('.u-split-list > .u-bar')")); } });
+  return {
+    FILTER, run, enter, over, press, away,
+    list: () => at("view-list", FILTER),
+    // Search, once pressed: open, its field beside it.
+    open: () => at("view-open", SEARCH, "", async () => { await press(SEARCH); await away(); }),
+    off: () => at("view-off", FILTER, "mouse", () => run(`(${FILTER}.setAttribute('aria-disabled', 'true'), true)`)),
+    on: () => at("keys-view-on", FILTER, "keyboard", () => run(`(${FILTER}.setAttribute('aria-pressed', 'true'), true)`)),
   };
 }
 
@@ -387,28 +508,29 @@ function pictures(app, v) {
   return [
     ...at(all, f.inbox(), [".main .mbi-tabs", ".main .ih-tabs", ".main .aknh", rowsOf(".main li[data-ask-id]", 4)], page),
     ...at(all, f.history(), [".main.ih .ih-tabs", ".main.ih .ih-tools"], page),
-    ...at("tablet desktop", f.home(), [".gl"], page),
-    ...at("tablet desktop", f.side(), [".app > .sh", ".col .cl-h", ".app > .sft"], loose),
+    ...at("desktop", f.side(), [".app > .sh", ".col .cl-h"], loose),
     ...at("phone desktop", f.search(), [":is(.srw, .srp) .pcm", ":is(.srw, .srp) .sfr", rowsOf(":is(.srw, .srp) .rr", 5)], loose),
     ...at("phone desktop", f.vault(), [".vt-top", ".vt-bar", ".vt-r:nth-child(-n+3)"], page),
     ...at("phone desktop", f.model(false), [".u-mp"], loose),
     ...at("phone desktop", f.model(true), [".u-mp"], loose),
-    ...at("phone tablet", f.themes(), [".ap-color:nth-child(-n+4)"], page),
+    ...at("phone tablet", f.themes(), [".ap-color[data-hc-whole]"], { ...page, pad: 4 }),
     ...at("phone tablet", f.models(), [".am-find", ".am-filters", ".am-tools"], near),
-    ...at("phone tablet", f.roleAdvanced(), [".main .adv-t"], near),
     ...at("phone tablet", f.guide(), [".u-sheet .um-int-setup-guide"], near),
     ...at("phone tablet", f.browsers(), [".u-sheet .um-int-chips"], near),
     ...at("phone tablet", f.icons(), [".np-ik"], near),
-    ...at(all, f.wikiEdit(), [".wk .wk-mdbar", ".wk .wk-acts", ".wk .wk-ed-h"], { ...page, wide: ".wk" }),
-    ...at(all, f.boardThread(), [".s10m"], loose),
+    ...at("phone tablet", f.wikiEdit(), [".wk .wk-mdbar", ".wk .wk-acts", ".wk .wk-ed-h"], { ...page, wide: ".wk" }),
+    ...at("desktop", f.wikiEdit(), [".wk .wk-mdbar"], { wide: "", pad: 6, close: true }),
+    ...at("phone desktop", f.boardThread(), [".s10m"], loose),
+    ...at("tablet", f.boardThread(), [BOX], { wide: "", pad: 0, close: true }),
     ...at(all, f.boardFilter(), [".s10m .ab-bar", ".s10m .ab-chips", rowsOf(".s10m .ab-log .ab-row", 3)], page),
     ...at(all, f.boardNew(), [".s10m .ab-newp"], { wide: ".main", pad: 60 }),
     // What floats.
-    ...at(all, f.updating(), [".uphc"], { wide: "body", pad: 8 }),
+    ...at(all, f.updating(), [".uphc"], { wide: "", pad: 8, close: true }),
     ...at("tablet desktop", f.mini(), [".map"], near),
     ...at("desktop", f.split(), [".sp-pop"], near),
     // The page under it is a frame of its own, whose words the crop cannot read: far enough out to have them whole.
     ...at(all, f.dismiss(), [".akd"], { wide: "", pad: v.view === "phone" ? 24 : 56 }),
+    ...at(all, f.askPage(), [".viz.vhv.vbare > .vpw"], { wide: "", pad: 16, close: true }),
     ...at(all, f.wikiFind(), [".wk .wk-find"], near),
     ...at("phone tablet", f.selection(), [".slm .slb"], near),
     ...at(all, f.vaultPicked(), [".vt-bulk"], near),
@@ -416,7 +538,7 @@ function pictures(app, v) {
     // The file viewer.
     ...at(all, f.archive(), [`${BAR}`, `${MAIN} .dlva-lhead`, `${MAIN} .dlva-list > .dlva-facts`, rowsOf(`${MAIN} .dlva-row`, 4)], { wide: MAIN, pad: 0 }),
     ...at(all, f.filter(), [".dlv-filter-pop"], loose),
-    ...at("tablet desktop", f.health(), [".hp", ".app > .sft"], loose),
+    ...at("tablet desktop", f.health(), [".hp"], { wide: "", pad: 0, close: true }),
     ...at("phone", f.altText(), [".dlv-docalt"], near),
     ...at("tablet desktop", f.railPressed(), [rowsOf(".pdfe-rail-item", 3)], near),
     ...at("tablet desktop", f.railKeys(), [rowsOf(".pdfe-rail-item", 3)], near),
@@ -425,20 +547,23 @@ function pictures(app, v) {
     ...at("phone", f.pdfPages(), [".pdfe-organizer"], loose),
     ...at("phone", f.pdfForm(), [".pdfe-fsheet"], loose),
     ...at(all, f.ownMark(), [".pdfe-mark", ".pdfe-pop"], near),
-    ...at(all, f.hiddenSlide(), [`${MAIN} .dlv-od-film > li:nth-child(-n+3)`], near),
+    ...at("phone desktop", f.hiddenSlide(), [`${MAIN} .dlv-od-film > li:nth-child(-n+3)`], near),
+    ...at("tablet", f.hiddenSlide(), [`${MAIN} .dlv-od-film > li:nth-child(-n+3)`], { wide: "", pad: 12, close: true }),
     // Rows.
     ...at("phone tablet", f.swipedOff(), [".col li.trw[data-sw=open]"], near),
     ...at("phone tablet", f.swipedOn(), [".col li.trw[data-sw=open]"], near),
-    ...at("desktop", f.openRow(), [".col li.trw:has(> .row[aria-current])"], near),
+    ...at("desktop", f.longOutcome(), [".u-tip", ".col li[data-hc-long]"], near),
     ...at(all, f.messages(), [".th .ag:has(.ag-tl) .ag-tl"], { wide: ".th", pad: 40 }),
-    ...at("tablet", f.outcomeHead(), [".s10e .mh.omh"], page),
     // Where the keyboard is.
-    ...keyed("tablet desktop", f.side(), "icon", seen(".app > .sh .ib"), [".app > .sh"]),
+    ...keyed("desktop", f.side(), "icon", seen(".app > .sh .ib"), [".app > .sh"]),
     ...keyed("phone tablet", f.roleAdvanced(), "chip", seen(".main .adv-t"), [".main .adv-t"], { pad: 24 }),
     ...keyed("phone desktop", f.vault(), "vault-tab", seen(".vt-tab[aria-selected=true]"), [".vt-tabs"]),
     ...keyed(all, f.wikiEdit(), "wiki-switch", seen(".wk-sg[aria-pressed=true]"), [".wk-seg"]),
-    ...keyed("phone desktop", f.search(), "search-filter", seen(".skd-k[aria-checked=true]"), [".skd"]),
+    ...keyed("desktop", f.search(), "search-filter", seen(".skd-k[aria-checked=true]"), [".skd"]),
+    // To the switch under them: the results below change places while they are as new as each other.
+    ...keyed("phone", f.search(), "search-filter", seen(".skd-k[aria-checked=true]"), [".srp .skd", ".srp .stx-row"], { pad: 6, close: true }),
     ...keyed("tablet", f.outcomeHead(), "head", seen(".s10e .mh.omh > .omc"), [".s10e .mh.omh"], { wide: ".main", pad: 0 }),
+    ...keyed(all, f.dismissNote(), "dismiss-note", seen(".akd-n"), [".akd"], { pad: v.view === "phone" ? 24 : 56 }),
     ...keyed(all, f.altText(), "alt-text", seen(".dlv-docalt-input"), [".dlv-docalt"], { pad: 24 }),
   ];
 }
@@ -450,22 +575,29 @@ function terminal(app, v) {
     ...at(both, f.held(), foot, pane),
     ...at(both, f.locked(), foot, pane),
     ...at(both, f.tools(), foot, pane),
-    ...at(both, f.ended(), [".tm-exit"], { wide: "", pad: 24 }),
+    ...at(both, f.ended(), [".tm-exit", ".tm-foot"], { ...pane, close: true }),
     ...keyed(both, f.keys(), "terminal-key", seen('.tm-foot .tm-key[data-k="esc"], .tm-foot .tm-key:not([data-mod], [aria-selected=true])'), foot, pane),
+    // Last: its machine goes away for it.
+    ...at(both, f.away(), [".tm-strip"], { wide: "", pad: 24, close: true }),
   ];
+}
+
+function views(app, v) {
+  const f = pulls(app), { at } = framed(v), bar = { wide: "", pad: 4, close: true }, both = "phone desktop";
+  return [...at(both, f.open(), [BOX], bar), ...at("desktop", f.off(), [BOX], bar), ...at("desktop", f.on(), [BOX], bar)];
 }
 
 /** What each picture is of, on a sheet. */
 const SAYS = {
-  inbox: "Inbox", "inbox-history": "Inbox history", home: "Home", "home-list": "The sidebar's buttons",
+  inbox: "Inbox", "inbox-history": "Inbox history", "home-list": "The sidebar's buttons",
   search: "Search, Threads chosen", vault: "Vault, Keys chosen", "model-unset": "The model picker", "model-set": "The model picker, an effort chosen",
-  "theme-builder": "A theme's chips", "model-filters": "Add models, its filters", "role-advanced": "A role's Advanced", "setup-guide": "An integration's guide", "browser-chips": "Add a browser", "icon-picker": "A project's icon",
-  "wiki-edit": "Wiki, editing a doc", "board-thread": "Board, a thread open", "board-filter": "Board, filtered", "board-new": "Board, new messages",
-  "term-bar": "Terminal", "term-keys": "Its keys", "term-ctrl-next": "Ctrl, for the next key", "term-ctrl-locked": "Ctrl, locked", "term-tools": "Its tools", "term-ended": "Ended",
-  updating: "Updating", "mini-activity": "Mini activity", "split-picker": "The split's picker", "dismiss-ask": "Dismiss ask", "wiki-find": "Wiki, Find", "selection-bar": "Words chosen in an ask", "vault-picked": "Vault, two chosen", "phone-menu": "A menu",
-  "archive-list": "An archive", "xlsx-filter": "Excel, a column's filter", health: "Health, something wrong", "docx-alt": "Word, a picture's alt text", "pdf-rail-pressed": "PDF, a page pressed in the rail", "pdf-rail-keys": "PDF, the keyboard on that page", "pdf-zoom": "PDF, zoom", "pdf-pages": "PDF, its pages", "pdf-form": "PDF, a form's field", "pdf-own-mark": "PDF, a mark of the file's chosen", "pptx-hidden": "PowerPoint, a hidden slide open",
-  "row-swiped-end": "Swiped left", "row-swiped-start": "Swiped right", "row-open": "The open row", "message-actions": "A reply's actions", "outcome-head": "An outcome's head",
-  "keys-icon": "An icon button", "keys-chip": "A chip", "keys-vault-tab": "A Vault tab", "keys-wiki-switch": "The Wiki's switch", "keys-search-filter": "Search's filter", "keys-head": "An outcome's Copy", "keys-alt-text": "Alt text, being typed", "keys-terminal-key": "A Terminal key",
+  "theme-builder": "A theme's colours", "model-filters": "Add models, its filters", "setup-guide": "An integration's guide", "browser-chips": "Add a browser", "icon-picker": "A project's icon",
+  "wiki-edit": "Wiki, editing a doc", "board-thread": "Board, a thread open", "board-filter": "Board, filtered", "board-new": "Board, new messages", "view-open": "A View, its search open", "view-off": "A View, a button that is off, pointed at",
+  "term-bar": "Terminal bar", "term-keys": "Terminal keys", "term-ctrl-next": "Ctrl, for the next key", "term-ctrl-locked": "Ctrl, locked", "term-tools": "Terminal tools", "term-ended": "Terminal, after it ends", "term-reconnecting": "Terminal, reconnecting",
+  updating: "Updating", "mini-activity": "Mini activity", "split-picker": "Choosing a thread for split view", "dismiss-ask": "Dismiss ask", "ask-page": "A web page in an ask", "wiki-find": "Wiki, Find", "selection-bar": "Text selected in an ask", "vault-picked": "Vault, two chosen", "phone-menu": "A menu",
+  "archive-list": "An archive", "xlsx-filter": "Spreadsheet: a column's filter", health: "Health, with a problem", "docx-alt": "Word, a picture's alt text", "pdf-rail-pressed": "PDF: the page you're on", "pdf-rail-keys": "PDF: that page, reached by keyboard", "pdf-zoom": "PDF, zoom", "pdf-pages": "PDF, its pages", "pdf-form": "PDF, a form's field", "pdf-own-mark": "PDF: a selected mark", "pptx-hidden": "PowerPoint, a hidden slide open",
+  "row-swiped-end": "Swiped left", "row-swiped-start": "Swiped right", "outcome-long": "An outcome with a long name, its Copy pointed at", "message-actions": "Agents listed in a reply",
+  "keys-icon": "Search, reached by keyboard", "keys-chip": "Advanced, reached by keyboard", "keys-vault-tab": "A Vault tab", "keys-wiki-switch": "The Wiki's switch", "keys-search-filter": "Search's filter", "keys-head": "An outcome's Copy", "keys-dismiss-note": "Dismiss ask's note, while typing", "keys-alt-text": "Alt text, while typing", "keys-terminal-key": "A Terminal key", "keys-view-on": "A View, a button that is on",
 };
 const COUNTED = (result) => {
   const { same, rounded } = result, whole = same.length + rounded.length;
@@ -478,15 +610,18 @@ function deck(result) {
   const rowsFor = (scenes, mode, words = "") => ["phone", "tablet", "desktop"].map((view) => group(view, scenes.filter((x) => taken(x, view)), mode, words)).filter((g) => g.scenes.length);
   const both = (scenes) => modes.flatMap(([mode, word]) => rowsFor(scenes, mode, `, ${word}`));
   const apart = (n, title, scenes) => modes.map(([mode, word]) => ({ name: `${n}-${word}`, title: `High Contrast, ${word}: ${title}`, rows: rowsFor(scenes, mode) }));
+  // Those to look at first, each at the size it says most at.
+  const FIRST = [["phone", ["inbox", "search", "term-keys", "board-thread", "model-set"]], ["desktop", ["home-list"]]];
   return [
-    ...apart(1, "Inbox and Home", ["inbox", "inbox-history", "home", "home-list"]),
+    { name: "0", title: "High Contrast: what changes most", rows: modes.flatMap(([mode, word]) => FIRST.map(([view, scenes]) => group(view, scenes.filter((x) => taken(x, view)), mode, `, ${word}`))).filter((g) => g.scenes.length) },
+    ...apart(1, "Inbox and the sidebar", ["inbox", "inbox-history", "home-list"]),
     ...apart(2, "Search, Vault and the model picker", ["search", "vault", "model-unset", "model-set"]),
-    ...apart(3, "Settings", ["theme-builder", "model-filters", "role-advanced", "setup-guide", "browser-chips", "icon-picker"]),
-    ...apart(4, "Wiki and Board", ["wiki-edit", "board-thread", "board-filter", "board-new"]),
-    ...apart(5, "Terminal", ["term-bar", "term-keys", "term-ctrl-next", "term-ctrl-locked", "term-tools", "term-ended"]),
-    { name: "6", title: "High Contrast: what floats", rows: both(["updating", "mini-activity", "split-picker", "dismiss-ask", "wiki-find", "selection-bar", "vault-picked", "phone-menu"]) },
+    ...apart(3, "Settings", ["theme-builder", "model-filters", "setup-guide", "browser-chips", "icon-picker"]),
+    ...apart(4, "Wiki, Board and Views", ["wiki-edit", "board-thread", "board-filter", "board-new", "view-open", "view-off"]),
+    ...apart(5, "Terminal", ["term-bar", "term-keys", "term-ctrl-next", "term-ctrl-locked", "term-tools", "term-ended", "term-reconnecting"]),
+    { name: "6", title: "High Contrast: what floats", rows: both(["updating", "mini-activity", "split-picker", "dismiss-ask", "ask-page", "wiki-find", "selection-bar", "vault-picked", "phone-menu"]) },
     ...apart(7, "the file viewer", ["archive-list", "xlsx-filter", "health", "docx-alt", "pdf-rail-pressed", "pdf-rail-keys", "pdf-zoom", "pdf-pages", "pdf-form", "pdf-own-mark", "pptx-hidden"]),
-    { name: "8", title: "High Contrast: rows", rows: both(["row-swiped-end", "row-swiped-start", "row-open", "message-actions", "outcome-head"]) },
+    { name: "8", title: "High Contrast: rows", rows: both(["row-swiped-end", "row-swiped-start", "outcome-long", "message-actions"]) },
     { name: "9", title: "High Contrast: where the keyboard is", rows: both(Object.keys(SAYS).filter((k) => k.startsWith("keys-"))) },
     { name: "10", title: "With High Contrast off, Dark and Light: nothing changes", normal: true, foot: COUNTED(result), rows: both(["inbox", "home-list", "vault", "model-set", "setup-guide", "wiki-edit", "term-keys", "dismiss-ask", "pdf-own-mark", "message-actions"]) },
   ];
@@ -506,12 +641,13 @@ async function main() {
   } else if (process.env.SHEETS === "only") result = JSON.parse(readFileSync(join(out, "result.json"), "utf8"));
   else {
     const none = { taken: [], same: [], rounded: [], meant: [], failed: [] };
-    const app = part === "terminal" ? none : await take(out, older, { wave: 5, open: openFive, of: pictures });
-    const views = process.env.VIEWS;
-    process.env.VIEWS = (views ?? "phone,tablet").split(",").filter((v) => v === "phone" || v === "tablet").join(",");
-    const term = part === "app" ? none : await take(out, older, { wave: 5, open: openTerm, of: terminal });
-    if (views === undefined) delete process.env.VIEWS; else process.env.VIEWS = views;
-    result = Object.fromEntries(Object.keys(none).map((k) => [k, [...app[k], ...term[k]]]));
+    const app = part === "terminal" || part === "view" ? none : await take(out, older, { wave: 5, open: openFive, of: pictures });
+    const view = part && part !== "view" ? none : await take(out, older, { wave: 5, open: openPulls, of: views });
+    const sizes = process.env.VIEWS;
+    process.env.VIEWS = (sizes ?? "phone,tablet").split(",").filter((v) => v === "phone" || v === "tablet").join(",");
+    const term = part === "app" || part === "view" ? none : await take(out, older, { wave: 5, open: openTerm, of: terminal });
+    if (sizes === undefined) delete process.env.VIEWS; else process.env.VIEWS = sizes;
+    result = Object.fromEntries(Object.keys(none).map((k) => [k, [...app[k], ...view[k], ...term[k]]]));
   }
   writeFileSync(join(out, "result.json"), J(result, null, 1));
   if (process.env.SHEETS !== "none") await sheets(out, result, { deck, says: SAYS });

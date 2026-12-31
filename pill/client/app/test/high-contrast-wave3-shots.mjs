@@ -375,7 +375,8 @@ export const THICK = (not = [], within = MAIN) => `(() => {
  * What a picture is cropped to: `parts` in sight, those one under another in one piece, each the whole width of `wide` (or
  * the parts' own), moved off any line of words, field or button it would cut. What a list or a pane cuts itself is not.
  */
-const CROP = (parts, wide, pad) => `(() => {
+/** Widened until no words are cut at its edge, but where a picture is asked for `close`: then it is of its parts alone, whatever runs on behind them. */
+const CROP = (parts, wide, pad, close) => `(() => {
   const boxes = ${J(parts)}.flatMap((s) => [...document.querySelectorAll(s)]).filter((e) => e.checkVisibility({ checkVisibilityCSS: true })).map((e) => e.getBoundingClientRect()).filter((b) => b.width > 1 && b.height > 1 && b.bottom > 0 && b.top < innerHeight).sort((a, b) => a.top - b.top);
   const file = ${J(wide)} && document.querySelector(${J(wide)})?.getBoundingClientRect(), kept = new Map(), words = [];
   const cut = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
@@ -401,9 +402,9 @@ const CROP = (parts, wide, pad) => `(() => {
     const cutY = (y) => words.find((q) => q.bottom - q.top < 200 && q.right > l && q.left < r && q.top < y - 0.5 && q.bottom > y + 0.5), cutX = (x) => words.find((q) => q.right - q.left < innerWidth * 0.9 && q.bottom > t && q.top < b && q.left < x - 0.5 && q.right > x + 0.5);
     const inside = () => { l = Math.max(0, l); t = Math.max(0, t); r = Math.min(innerWidth, r); b = Math.min(innerHeight, b); };
     inside();
-    for (let i = 0, q; i < 60 && (q = cutY(b)); i++) b = q.bottom + 4;
-    for (let i = 0, q; i < 60 && (q = cutY(t)); i++) t = q.top - 4;
-    if (!file) { for (let i = 0, q; i < 60 && (q = cutX(r)); i++) r = q.right + 4; for (let i = 0, q; i < 60 && (q = cutX(l)); i++) l = q.left - 4; }
+    for (let i = 0, q; i < ${close ? 0 : 60} && (q = cutY(b)); i++) b = q.bottom + 4;
+    for (let i = 0, q; i < ${close ? 0 : 60} && (q = cutY(t)); i++) t = q.top - 4;
+    if (!file) { for (let i = 0, q; i < ${close ? 0 : 60} && (q = cutX(r)); i++) r = q.right + 4; for (let i = 0, q; i < ${close ? 0 : 60} && (q = cutX(l)); i++) l = q.left - 4; }
     inside();
     const was = out.at(-1);
     if (was && t <= was[3]) Object.assign(was, [Math.min(l, was[0]), was[1], Math.max(r, was[2]), Math.max(b, was[3])]);
@@ -479,7 +480,7 @@ const apart = (app, a, b, { pill = null, round = null, fold = null } = {}, again
 })()`);
 
 /** The page's time held where it is, and each frame's: a recording's clock and its wave stand still between two pictures. */
-const HOLD = `(() => { const d = Date.now(), p = performance.now(), frame = window.requestAnimationFrame.bind(window); Date.now = () => d; performance.now = () => p; window.requestAnimationFrame = (f) => frame(() => f(p)); return true; })()`;
+export const HOLD = `(() => { const d = Date.now(), p = performance.now(), frame = window.requestAnimationFrame.bind(window); Date.now = () => d; performance.now = () => p; window.requestAnimationFrame = (f) => frame(() => f(p)); return true; })()`;
 /** One pixel by a step or two of 255: a curve's edge, rounded the other way. */
 const ROUNDED = 8;
 /** How many such pixels may differ between two pictures of one page standing still: a hint's corners are drawn again with it. */
@@ -531,7 +532,7 @@ export async function take(out, older, { wave = 3, open = openWave, of = picture
               const seenYet = async () => !p.sight || (await app.run(p.sight));
               const held = async () => !p.focus || (await app.run(`!!document.activeElement?.matches('[data-hc-key]:focus-visible')`));
               if (/^jump-viewing/.test(p.name)) [say.day, say.near] = await app.run(`(() => { const p = document.querySelector('.tf-jump'), b = p.getBoundingClientRect(); return [[p.querySelector('.tf-jump-d .num').textContent, p.offsetWidth], [b.left - 6, b.top - 6, b.width + 12, b.height + 12].map(Math.round)]; })()`);
-              const worn = async (old) => (await dress(app, swap, old), await quiet(app), await png());
+              const worn = async (old) => (await dress(app, swap, old), await p.wear?.(app, old ? resolve(older) : null), await quiet(app), await png());
               // Taken again until nothing but the stylesheets changed between the two: the older one is the same again after.
               let was, now, again, still = false, off = null;
               const alike = async (x, y) => (off = x.equals(y) ? null : await apart(app, x, y), !off || (off.pixels <= STILL && off.steps <= ROUNDED));
@@ -541,7 +542,7 @@ export async function take(out, older, { wave = 3, open = openWave, of = picture
                 was = await worn(true);
                 now = await worn(false);
                 // Measured as the picture is: a thread's rows settle after it opens, and a crop from before would cut a line.
-                say.crops = await app.run(CROP(p.parts, p.wide, p.pad));
+                say.crops = await app.run(CROP(p.parts, p.wide, p.pad, p.close));
                 again = await worn(true);
                 still = await alike(was, again);
                 // With High Contrast on the two are not held to each other, so the newer one is taken twice too: a page not drawn yet is no picture of it.

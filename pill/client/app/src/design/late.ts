@@ -16,6 +16,7 @@ import "./r5a-settings.css";
 import "./r5a-assistant.css";
 import "./r5b-accounts-usage.css";
 import "./oauth-capture.css";
+import "./high-contrast-later.css";
 import "./asks-fixes.css";
 import "./asks-pages.css";
 import "./asks-blocks.css";
@@ -35,5 +36,6 @@ import "./connections.css";
 import "./cards.css";
 // Cards in their second design, over the first.
 import "./cards2.css";
+import "./high-contrast-rings-later.css";
 import "./appimage.css";
 import "./whats-new.css";
