@@ -2909,7 +2909,8 @@ pub(crate) fn channel_settings(settings: &ChannelSettings) -> R<()> {
 
 /// Who a channel answers and where their messages go. There is one rule
 /// for each channel and whom it matches; setting it again replaces it,
-/// however the number, address or name is written this time (`same_handle_text`):
+/// however the number, address or name is written this time
+/// (`same_handle_text`, `same_rule_name`), as it is found by any of them:
 /// one switched off is switched on again by any spelling of it.
 pub(crate) fn channel_rule_set(ctx: &mut Ctx, a: &ChannelRuleSet) -> R<Output> {
     ctx.need::<Channel>(&a.channel)?;
@@ -2921,7 +2922,7 @@ pub(crate) fn channel_rule_set(ctx: &mut Ctx, a: &ChannelRuleSet) -> R<Output> {
         ctx.need::<Place>(place.as_str())?;
     }
     for rule in ctx.list::<ChannelRule>("1", &[])? {
-        if rule.channel == a.channel && rule.matches != a.matches && same_handle_text(&rule.matches, &a.matches) {
+        if rule.channel == a.channel && rule.matches != a.matches && (same_handle_text(&rule.matches, &a.matches) || same_rule_name(&rule.matches, &a.matches)) {
             ctx.remove(RowKind::ChannelRule, &AnyRow::ChannelRule(rule).key())?;
         }
     }

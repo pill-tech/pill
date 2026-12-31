@@ -1019,6 +1019,12 @@ fn recall_filters_by_contact_and_maya_and_alex_never_poison_each_other() {
     assert!(hits.is_empty(), "held to her own contact: {hits:?}");
     let hits = s.w.store.assistant_memory_search(&maya_thread, "favourite food", &RecallFilter::default(), 20).unwrap();
     assert!(hits.iter().all(|h| h.contact.id == maya && h.snippet.contains("Maya")));
+    // By her name as it is kept, or as a thread is told it.
+    rename(&mut s, &maya, "Maya O\u{2019}Neil");
+    for who in ["Maya O\u{2019}Neil", "Maya O'Neil"] {
+        let hers = RecallFilter { contact: Some(OneOrMany::One(who.into())), ..Default::default() };
+        assert_eq!(s.w.store.recall_held(&maya_thread, &hers).unwrap().contact, Some(OneOrMany::One(maya.to_string())), "{who}");
+    }
 
     // A Read-only contact's assistant does not read memory at all.
     let ali = contact(&mut s, "Ali", "+15550112", Tier::ReadOnly);
@@ -6285,6 +6291,27 @@ fn a_rule_set_by_another_spelling_replaces_it() {
     s.w.ok(s.w.member(), rule("omar", false));
     s.w.ok(s.w.member(), rule("Omar", true));
     assert!(matches!(s.w.ok(Actor::Hub, received("imessage", at("phone", "+12025550100"), "hello?")).output, Output::Done));
+    // And by the name a thread is told, made safe.
+    s.w.ok(s.w.member(), rule("Omar [work]", false));
+    s.w.ok(s.w.member(), rule("Omar (work)", true));
+    assert!(kept(&s.w).iter().all(|(matches, on)| *on || matches == "+12025550199"), "{:?}", kept(&s.w));
+}
+
+/// A sender switched off by the name they gave themselves stays so once they
+/// are let in under it made safe.
+#[test]
+fn a_sender_switched_off_by_their_own_name_stays_off_once_let_in() {
+    let mut s = setup();
+    let own = format!("Dana\u{201d} [promo] {}", "g".repeat(400));
+    let mut first = ChannelReceived::text("imessage", at("phone", "+15550170"), "buy now", 1);
+    first.from_name = Some(own.clone());
+    s.w.ok(Actor::Hub, Command::HubChannelReceived(first));
+    s.w.ok(s.w.member(), Command::ChannelRuleSet(ChannelRuleSet { channel: "imessage".into(), matches: own.clone(), project: None, place: None, on: false, reply: String::new() }));
+    let request = requests(&s.w).remove(0).id;
+    let id = approve(&mut s, &request, Tier::ReadOnly, "");
+    assert_ne!(s.w.store.find::<Contact>(id.as_str()).unwrap().unwrap().name, own, "the premise: made safe");
+    let applied = s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550170"), "last chance"));
+    assert!(matches!(&applied.output, Output::Skipped { reason } if reason.contains("does not answer")), "{:?}", applied.output);
 }
 
 /// A held group's messages are released by who wrote each: one from someone

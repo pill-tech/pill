@@ -1461,11 +1461,15 @@ fn tell_assistant_of_withdrawal(ctx: &mut Ctx, notice: &Notice, note: &str) -> R
     hub::queue_told(ctx, &assistant, &text)
 }
 
-/// Who a draft goes to, as one key: the contact whose name or address it
-/// is, else the words themselves, folded. None for a draft to nobody.
+/// Who a draft goes to, as one key: the contact whose address it is, or
+/// whose name (as it is kept or as a thread is told it, [`same_name`]), else
+/// the words themselves, folded. None for a draft to nobody, or by a name
+/// more than one contact has: whose it is is not known, so it is never put
+/// with another.
 fn recipient_key(ctx: &Ctx, recipient: &str) -> R<Option<String>> {
     let fold = |text: &str| -> String {
-        text.chars()
+        untrusted(text, usize::MAX)
+            .chars()
             .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '(' | ')' | '.'))
             .flat_map(char::to_lowercase)
             .collect()
@@ -1474,14 +1478,16 @@ fn recipient_key(ctx: &Ctx, recipient: &str) -> R<Option<String>> {
     if wanted.is_empty() {
         return Ok(None);
     }
-    for contact in ctx.list::<Contact>("1", &[])? {
-        if fold(&contact.name) == wanted
-            || contact.addresses.iter().any(|a| fold(&a.address) == wanted)
-        {
-            return Ok(Some(format!("contact:{}", contact.id)));
-        }
+    let contacts = ctx.list::<Contact>("1", &[])?;
+    if let Some(contact) = contacts.iter().find(|c| c.addresses.iter().any(|a| fold(&a.address) == wanted)) {
+        return Ok(Some(format!("contact:{}", contact.id)));
     }
-    Ok(Some(format!("to:{wanted}")))
+    let mut named = contacts.iter().filter(|c| fold(&c.name) == wanted || same_name(&c.name, recipient));
+    Ok(match (named.next(), named.next()) {
+        (None, _) => Some(format!("to:{wanted}")),
+        (Some(contact), None) => Some(format!("contact:{}", contact.id)),
+        (Some(_), Some(_)) => None,
+    })
 }
 
 /// The one person every draft of a `To send` ask goes to.

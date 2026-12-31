@@ -6148,8 +6148,7 @@ fn held_filter_in(conn: &rusqlite::Connection, actor: &Actor, asked: &RecallFilt
     // answered with its own memories in place of another's, nor told
     // whether that someone is there.
     let names = |who: &str, id: &ContactId, name: &str| {
-        let who = who.trim();
-        who == id.as_str() || who.eq_ignore_ascii_case(name.trim()) || (*id == tag.contact_id && who.eq_ignore_ascii_case(tag.contact_name.trim()))
+        names_contact(who, id, name) || (*id == tag.contact_id && names_contact(who, id, &tag.contact_name))
     };
     let kept: Vec<String> = match &asked.contact {
         None => readable.iter().map(|(id, _)| id.to_string()).collect(),

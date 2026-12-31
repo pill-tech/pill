@@ -479,6 +479,24 @@ fn drafts_within_one_conversation_still_merge() {
     assert_eq!(a.id, b.id, "two of one project's workers: one ask");
 }
 
+/// Drafts to one contact merge however each spells their name, as it is kept
+/// or as a thread is told it; a name two contacts have says whose neither
+/// draft is, so they stay two asks.
+#[test]
+fn drafts_to_one_contact_merge_by_either_spelling_and_never_to_two() {
+    let Desk { mut w, home, .. } = desk();
+    contact(&mut w, "Omar O\u{2019}Neil [work]", "+1 555 0161", 3);
+    contact(&mut w, "Lee [home]", "+1 555 0162", 4);
+    contact(&mut w, "Lee (home)", "+1 555 0163", 5);
+    for (first, second, one) in [("Omar O\u{2019}Neil [work]", "Omar O'Neil (work)", true), ("Ira [gym]", "Ira (gym)", true), ("Lee [home]", "Lee (home)", false), ("Lee (home)", "Lee (home)", false), ("+1 555 0162", "+15550162", true)] {
+        let a = draft_for(&mut w, Some(&home), None, first, "See you at six.");
+        w.pass(MINUTE);
+        let b = draft_for(&mut w, Some(&home), None, second, "Bring the keys.");
+        assert_eq!(a.id == b.id, one, "{first:?}, then {second:?}");
+        w.pass(MINUTE);
+    }
+}
+
 /// A draft tied to a thread that is gone (a merged draft's thread removed)
 /// is never merged into, nor merged into another: whose it was is no
 /// longer known. A fresh Home draft to the same person is its own ask.

@@ -6215,8 +6215,9 @@ impl<'a> Seer<'a> {
                 Ok(mut contact) => {
                     let seen = if contact.projects.is_empty() { self.sight.sees_unowned() } else { contact.projects.iter().all(|p| self.sight.sees_project(p)) };
                     if seen {
+                        let was_group = contact.is_group();
                         self.scrub_contact(&mut contact);
-                        contact = crate::assistant::named_safely(contact);
+                        contact = crate::assistant::named_safely(contact, was_group);
                         match serde_json::to_value(&contact) {
                             Ok(told) => {
                                 row = told;
@@ -15923,6 +15924,20 @@ mod sight_among_parity {
         let Actor::Member { member } = &r.owner else { panic!("the owner is a member") };
         let member_sight = Sight::member(member.clone());
         assert_eq!(Seer::new(&member_sight, &about).see(RowCollection::Contacts, row).expect("the member's")["name"], RAW);
+        // One whose name shows nothing, on the sealed line alone: what it is,
+        // never its handle there, and a group still, its handles held back.
+        let mut before = None;
+        for (kind, name) in [("phone", "someone"), ("group_id", pill_proto::GROUP_FALLBACK_NAME)] {
+            r.change::<pill_proto::Contact>(&kept, |c| {
+                before.get_or_insert_with(|| c.clone());
+                c.name = "\u{200b}".into();
+                c.addresses = vec![pill_proto::Address { channel: "kestrel".into(), address: "+15550119".into(), kind: Some(kind.into()) }];
+            });
+            let told = Seer::new(&planning_sight, &about).see(RowCollection::Contacts, one(RowCollection::Contacts, &kept)).expect("an open contact");
+            assert!(told["name"] == name && !told.to_string().contains("+15550119"), "{kind}: {told}");
+        }
+        let before = before.expect("changed");
+        r.change::<pill_proto::Contact>(&kept, |c| (c.name, c.addresses) = (before.name.clone(), before.addresses.clone()));
 
         // The owner's own thread sealed in reads no assistant row, and the
         // same by the threads named as by the whole record.

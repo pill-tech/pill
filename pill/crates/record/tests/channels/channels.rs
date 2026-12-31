@@ -2459,6 +2459,26 @@ fn a_send_to_a_contact_from_a_project_goes_through_its_gate() {
     w.hub(received("iMessage", at("phone", "+1 555 0123"), "Thanks")).unwrap();
 }
 
+/// A contact is sent to by the name a thread is told, made safe, as by the
+/// name kept; and where that names two, neither: never the one who chose to
+/// be called what the other is told as.
+#[test]
+fn a_send_by_the_name_a_thread_is_told_reaches_them_and_never_a_namesake() {
+    let mut w = lines();
+    let dana = contact(&mut w, "Dana O\u{2019}Neil", vec![address("iMessage", Some("phone"), "+1 555 0101")]);
+    let omar = contact(&mut w, "Omar [work]", vec![address("iMessage", Some("phone"), "+1 555 0102")]);
+    for (who, whose) in [("Dana O'Neil", &dana), ("dana o\u{2019}neil", &dana), ("Omar (work)", &omar), ("Omar [work]", &omar)] {
+        let went = w.ok(w.member(), send(None, Some(who), &["Hi"]));
+        assert_eq!(sent(&went).2.as_ref(), Some(whose), "{who}");
+    }
+    let other = contact(&mut w, "Dana O'Neil", vec![address("iMessage", Some("phone"), "+1 555 0103")]);
+    for who in ["Dana O'Neil", "Dana O\u{2019}Neil"] {
+        let refused = w.refused(w.member(), send(None, Some(who), &["Hi"])).to_string();
+        assert!(refused.contains("2 contacts are named") && refused.contains(dana.as_str()) && refused.contains(other.as_str()), "{who}: {refused}");
+    }
+    assert_eq!(sent(&w.ok(w.member(), send(None, Some(dana.as_str()), &["Hi"]))).2, Some(dana), "by id, still");
+}
+
 /// Refused, with what is wrong: nobody to reply to, someone the record
 /// does not know, a channel they are not on or there is not, a channel the
 /// member switched off for them, nothing to say, a channel with no plugin,

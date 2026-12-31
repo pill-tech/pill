@@ -2494,8 +2494,9 @@ struct Recipient {
     contact: Option<Contact>,
 }
 
-/// A contact named by their id or their name; a name two contacts share
-/// is not enough.
+/// A contact named by their id or their name, as it is kept or as a thread
+/// is told it ([`same_name`]); a name two contacts share, so spelled, is not
+/// enough.
 fn contact_named(ctx: &Ctx, who: &str) -> R<Contact> {
     if let Ok(id) = who.parse::<ContactId>() {
         return match ctx.get::<Contact>(id.as_str())? {
@@ -2506,7 +2507,7 @@ fn contact_named(ctx: &Ctx, who: &str) -> R<Contact> {
     let mut named: Vec<Contact> = ctx
         .list::<Contact>("1", &[])?
         .into_iter()
-        .filter(|contact| contact.name.trim().eq_ignore_ascii_case(who))
+        .filter(|contact| same_name(&contact.name, who))
         .collect();
     match named.len() {
         0 => invalid(format!(

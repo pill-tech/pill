@@ -715,10 +715,21 @@ mod sealed_lists {
         let search = |query: &str| json!({ "group": "pending", "query": query });
         assert_eq!(found(read(&assistant, "assistant.contacts.list", search("x' (y)")).await.unwrap()), [("x' (y)".to_owned(), "x' (y)".to_owned())], "by the address, made safe");
         assert_eq!(found(read(&assistant, "assistant.contacts.list", search("+15550204")).await.unwrap()), [(GROUP_FALLBACK_NAME.to_owned(), "+15550204".to_owned())]);
-        // A thread never learns what was taken out by asking for it.
-        for raw in ["\u{202e}", "\u{200b}", "dana\"]", "\n", "[y]"] {
+        // A thread never learns what was taken out by asking for it: what
+        // shows nothing finds no one, and any other spelling finds just who
+        // it finds made safe, whether it is how they wrote it or not.
+        for raw in ["\u{202e}", "\u{200b}", "\n"] {
             assert!(found(read(&assistant, "assistant.contacts.list", search(raw)).await.unwrap()).is_empty(), "{raw:?}");
             assert!(!found(read(&me, "assistant.contacts.list", search(raw)).await.unwrap()).is_empty(), "{raw:?}: the member finds them as they came");
+        }
+        for (raw, other, safe) in [("dana\"]", "dana\u{201d}\u{3011}", "dana')"), ("[y]", "\u{3010}y\u{200b}]", "(y)")] {
+            let as_told = found(read(&assistant, "assistant.contacts.list", search(safe)).await.unwrap());
+            assert!(!as_told.is_empty(), "{safe:?}");
+            for spelled in [raw, other] {
+                assert_eq!(found(read(&assistant, "assistant.contacts.list", search(spelled)).await.unwrap()), as_told, "{spelled:?}");
+            }
+            assert!(!found(read(&me, "assistant.contacts.list", search(raw)).await.unwrap()).is_empty(), "{raw:?}: the member finds them as they came");
+            assert!(found(read(&me, "assistant.contacts.list", search(other)).await.unwrap()).is_empty(), "{other:?}: and only so");
         }
 
         // Audited changes name them too: one blocked, one approved under the
@@ -1093,6 +1104,48 @@ mod sealed_lists {
             let none = threads_of(assistant.clone(), id.clone()).await.unwrap();
             assert_eq!(none["threads"], json!([]), "{id}: {none}");
         }
+
+        // One kept from before names were made safe, whose name shows
+        // nothing, first at a handle on the sealed line: told by name alone
+        // (a routine's owner, a group's people, a note to another contact),
+        // it is never told by that handle, nor by any other.
+        const HIDDEN: &str = "+15550195";
+        const SHOWN: &str = "+15550185";
+        let mut let_in = Vec::new();
+        for (from, name, group) in [(SHOWN, "Nia", false), ("+15550187", "Rae", false), (SHOWN, "Crew", true)] {
+            let mut wrote = ChannelReceived::text("imessage", ChannelAddress { kind: "phone".into(), address: from.into() }, "hello", 1);
+            if group {
+                wrote.conversation = Conversation::Group { key: "grp-crew".into(), name: Some(name.into()), participants: vec![ChannelAddress { kind: "phone".into(), address: from.into() }] };
+            }
+            apply(&hub, &next(), Actor::Hub, Command::HubChannelReceived(wrote)).await;
+            let requests = hub.record.read(|store| store.all::<AssistantRequest>()).await.unwrap();
+            let request = requests.into_iter().find(|r| r.from.address == from && r.group_key().is_some() == group).unwrap().id;
+            let approve = Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, preapproval: None, messages: Vec::new(), change_access: false });
+            let_in.push(contact_made(&apply(&hub, &next(), me.clone(), approve).await));
+        }
+        let [nia, rae, crew] = <[ContactId; 3]>::try_from(let_in).unwrap();
+        let kept = ContactUpdate { contact: nia.clone(), name: Some("\u{200b}".into()), addresses: Some(vec![phone("side", HIDDEN), phone("imessage", SHOWN)]), place: None, projects: None, cards_public_links: None };
+        apply(&hub, &next(), me.clone(), Command::ContactUpdate(kept)).await;
+        apply(&hub, &next(), me.clone(), upsert(Some(&nia), "imessage", "Nia's")).await;
+        let note = AssistantNoteWrite { scope: AssistantNoteScope::TrustedCircle, contact_id: Some(nia.clone()), title: "The trip".into(), body: "Leaves at six.".into(), ..Default::default() };
+        apply(&hub, &next(), me.clone(), Command::AssistantNoteWrite(note)).await;
+
+        let routines = read(assistant.clone(), "assistant.routines.list", json!({ "owner": nia })).await.unwrap();
+        assert_eq!(routines["routines"][0]["owner"], "someone", "{routines}");
+        let whole = read(me.clone(), "assistant.routines.list", json!({ "owner": nia })).await.unwrap();
+        assert_eq!(whole["routines"][0]["owner"], "\u{200b}", "the member's, as kept: {whole}");
+        let reached = read(assistant.clone(), "assistant.contacts.list", json!({})).await.unwrap();
+        let people = theirs(&reached, &crew).unwrap()["member_wikis"].clone();
+        let named: Vec<(&Value, &Value)> = people.as_array().unwrap().iter().map(|p| (&p["contact"], &p["name"])).collect();
+        assert_eq!(named, [(&json!(nia), &json!("someone"))], "{people}");
+        assert_eq!(theirs(&reached, &nia).unwrap()["name"], SHOWN, "itself, by the handle it reaches");
+        let talk = hub.record.read(|store| store.all::<Thread>()).await.unwrap().into_iter().find(|t| t.assistant.as_ref().is_some_and(|tag| tag.contact_id == rae)).expect("Rae's conversation").id;
+        let notes = read(Actor::Thread { thread: talk }, "assistant.note.list", json!({})).await.unwrap();
+        assert_eq!(notes["notes"][0]["with"], "a contact", "{notes}");
+        for (what, told) in [("routines", &routines), ("contacts", &reached), ("notes", &notes)] {
+            assert!(!told.to_string().contains(HIDDEN), "{what}: {told}");
+        }
+        assert!(!notes.to_string().contains(SHOWN), "to another contact, no handle at all: {notes}");
     }
 }
 

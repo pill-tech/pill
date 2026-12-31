@@ -892,18 +892,51 @@ pub fn same_handle_text(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
+/// Whether `said` is the name someone is kept under (`kept`), case aside: as
+/// it is kept, or as a thread is told it, made safe and held to a length
+/// ([`untrusted`]: `Dana O\u{2019}Neil` is told as `Dana O'Neil`). Two kept
+/// apart by nothing a thread is told are both named by it, so who looks one
+/// up by name counts everyone it names and refuses more than one. A name
+/// that shows nothing is only ever matched as it is kept.
+pub fn same_name(kept: &str, said: &str) -> bool {
+    if kept.trim().eq_ignore_ascii_case(said.trim()) {
+        return true;
+    }
+    // What is said is not cut: a longer name that only starts alike is
+    // someone else's.
+    let said = untrusted(said, usize::MAX);
+    !said.is_empty() && [SENDER_NAME_MOST, usize::MAX].into_iter().any(|most| untrusted(kept, most).trim_end().eq_ignore_ascii_case(&said))
+}
+
+/// Whether `who` names the contact `id`, kept as `name`: by id, or by name
+/// ([`same_name`]). An id is only ever an id, never someone's name.
+pub fn names_contact(who: &str, id: &ContactId, name: &str) -> bool {
+    let who = who.trim();
+    who == id.as_str() || (who.parse::<ContactId>().is_err() && same_name(name, who))
+}
+
+/// Whether a rule's name and another (a contact's, or one it is set again
+/// by) are the same ([`same_name`]), whichever of them is the one cut: a rule
+/// may be set by a sender's own name before they are let in under it made
+/// safe, or by what a thread was told of a longer one.
+pub fn same_rule_name(a: &str, b: &str) -> bool {
+    same_name(a, b) || same_name(b, a)
+}
+
 /// The member's rule on a line (`channel.rule_set`) for whoever is at `at`
 /// there (a group by its key, `group_id`), by that address as a handle is
-/// matched ([`same_handle`]) or by the name they are kept under, case
-/// aside. Where several match, one that is off wins, so writing a number
-/// another way never answers someone the member switched off; else the
-/// first.
+/// matched ([`same_handle`]) or by the name they are kept under, however
+/// either is spelled ([`same_name`]). Where several match, one that is off
+/// wins, so writing a number or a name another way never answers someone
+/// the member switched off; else the first by the address or the name as it
+/// is kept, before one spelled another way.
 pub fn channel_rule_for<'a>(rules: &'a [ChannelRule], channel: &str, at: &ChannelAddress, name: &str) -> Option<&'a ChannelRule> {
-    let is_for = |rule: &&ChannelRule| {
+    let exactly = |rule: &&ChannelRule| {
         rule.channel == channel
             && (same_handle_text(&rule.matches, &at.address) || rule.matches.trim().eq_ignore_ascii_case(name.trim()))
     };
-    rules.iter().filter(is_for).find(|rule| !rule.on).or_else(|| rules.iter().find(is_for))
+    let is_for = |rule: &&ChannelRule| exactly(rule) || (rule.channel == channel && same_rule_name(&rule.matches, name));
+    rules.iter().filter(is_for).find(|rule| !rule.on).or_else(|| rules.iter().find(exactly)).or_else(|| rules.iter().find(is_for))
 }
 
 /// The rule for a message that came in `conversation` from `from`: a 1:1's
@@ -2053,8 +2086,7 @@ impl RecallFilter {
     }
 
     fn names(who: &str, tag: &AssistantSession) -> bool {
-        let who = who.trim();
-        who == tag.contact_id.as_str() || who.eq_ignore_ascii_case(tag.contact_name.trim())
+        names_contact(who, &tag.contact_id, &tag.contact_name)
     }
 
     /// Whether a session with this context and tag passes.
@@ -3804,6 +3836,43 @@ mod tests {
         }
     }
 
+    /// A name is one kept so or told so to a thread, never one that only
+    /// starts alike, and one that shows nothing names nobody else.
+    #[test]
+    fn a_name_is_the_same_as_it_is_kept_and_as_it_is_told() {
+        for (kept, said) in [("Dana O\u{2019}Neil", "Dana O'Neil"), ("Dana O'Neil", " dana o\u{2019}neil "), ("Omar [work]", "Omar (work)"), ("Dana\n\u{202e}K", "Dana K"), ("\u{200b}", "\u{200b}")] {
+            assert!(same_name(kept, said), "{kept:?} {said:?}");
+        }
+        let long = format!("{} {}", "g".repeat(SENDER_NAME_MOST - 1), "h".repeat(400));
+        let told = untrusted(&long, SENDER_NAME_MOST);
+        assert!(same_name(&long, &long) && same_name(&long, &told) && same_name(&long, told.trim_end()));
+        for (kept, said) in [("Dana", "Dan"), ("\u{200b}", ""), ("\u{200b}", "\u{2066}"), ("", "\u{200b}"), (long.as_str(), &long[..200]), (told.as_str(), long.as_str())] {
+            assert!(!same_name(kept, said), "{kept:?} {said:?}");
+        }
+        let (id, other): (ContactId, ContactId) = ("ctc_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(), "ctc_01ARZ3NDEKTSV4RRFFQ69G5FA2".parse().unwrap());
+        assert!(names_contact(id.as_str(), &id, "Dana") && names_contact("dana", &id, "Dana"));
+        for name in [id.to_string(), format!("\u{200b}{id}")] {
+            assert!(!names_contact(id.as_str(), &other, &name), "an id is never another's name");
+        }
+    }
+
+    /// A rule set by name is found however either is spelled: by a sender's
+    /// own name from before they were let in under it made safe, or by the
+    /// name a thread was told. Off wins; then one that names them exactly.
+    #[test]
+    fn a_rule_by_name_is_found_however_the_name_is_spelled() {
+        let phone = addressed("phone", "+12025550100");
+        let long = format!("Dana\u{201d} [x] {}", "g".repeat(400));
+        for (matches, kept) in [("Dana O\u{2019}Neil", "Dana O'Neil"), ("Dana O'Neil", "Dana O\u{2019}Neil"), ("Omar [work]", "Omar (work)"), (long.as_str(), untrusted(&long, SENDER_NAME_MOST).as_str())] {
+            assert!(!channel_rule_for(&[ruled(matches, false)], "Line", &phone, kept).unwrap().on, "{matches:?} {kept:?}");
+            assert!(channel_rule_for(&[ruled(matches, false)], "Other", &phone, kept).is_none(), "{matches:?} on another line");
+        }
+        let (curly, plain) = ("Dana O\u{2019}Neil", "Dana O'Neil");
+        assert!(!channel_rule_for(&[ruled(plain, true), ruled(curly, false)], "Line", &phone, plain).unwrap().on, "off wins");
+        assert_eq!(channel_rule_for(&[ruled(curly, true), ruled(plain, true)], "Line", &phone, plain).unwrap().matches, plain, "their own before one spelled another way");
+        assert!(channel_rule_for(&[ruled("\u{200b}", false)], "Line", &phone, "\u{2066}").is_none(), "names that show nothing are not alike");
+    }
+
     /// A group's messages go by the group's own rule, never by one for
     /// someone in it, but for one that switches them off.
     #[test]
@@ -3867,6 +3936,16 @@ mod tests {
         assert!(not_maya.passes(SessionContext::MessageAssistant, Some(&alex)));
         let telegram = RecallFilter { line: Some("Telegram".into()), ..Default::default() };
         assert!(!telegram.passes(SessionContext::MessageAssistant, Some(&maya)));
+        // By the name a thread is told, or as it is kept: found, and left out.
+        let dana = tag("ctc_01ARZ3NDEKTSV4RRFFQ69G5FA3", "Dana O\u{2019}Neil [work]", "imessage");
+        for who in ["Dana O'Neil (work)", "dana o\u{2019}neil [work]"] {
+            let only = RecallFilter { contact: Some(OneOrMany::One(who.into())), ..Default::default() };
+            let never = RecallFilter { exclude_contacts: vec![who.into()], ..Default::default() };
+            for (tag, hers) in [(&dana, true), (&maya, false)] {
+                assert_eq!(only.passes(SessionContext::MessageAssistant, Some(tag)), hers, "{who}");
+                assert_eq!(never.passes(SessionContext::MessageAssistant, Some(tag)), !hers, "{who}");
+            }
+        }
     }
 
     #[test]

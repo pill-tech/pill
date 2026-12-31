@@ -160,14 +160,35 @@ const OWNERS: &str = "managing the assistant is the owner's, or his own assistan
 /// `reduce::assistant::SEALED_ASSISTANT`).
 const SEALED_ASSISTANT: &str = "the owner's assistant thread is in a sealed compartment: it reaches nothing from there";
 
+/// What a thread is told where a person's name shows nothing.
+const SOMEONE: &str = "someone";
+
+/// A contact's name alone as a thread reads it, made safe: none where it
+/// shows nothing. Never an address in its place: who is told a name may not
+/// reach the line it is on.
+fn name_told(contact: &Contact) -> Option<String> {
+    Some(untrusted(&contact.name, SENDER_NAME_MOST)).filter(|n| !n.is_empty())
+}
+
+/// [`name_told`], or what a contact with none is called: a group's, or a
+/// person's.
+fn name_or_kind(contact: &Contact) -> String {
+    name_told(contact).unwrap_or_else(|| if contact.is_group() { GROUP_FALLBACK_NAME } else { SOMEONE }.to_owned())
+}
+
 /// A contact as a thread reads its names: one kept from before a sender's
 /// own name was made safe as they were approved is made so here, and so is
 /// what the line showed for a group's people. Handles are told as they are:
-/// a thread names people by them.
-pub(crate) fn named_safely(mut contact: Contact) -> Contact {
-    contact.name = Some(untrusted(&contact.name, SENDER_NAME_MOST)).filter(|n| !n.is_empty()).unwrap_or_else(|| match contact.addresses.first() {
-        Some(at) if !contact.is_group() => untrusted(&at.address, SENDER_ADDRESS_MOST),
-        _ => GROUP_FALLBACK_NAME.to_owned(),
+/// a thread names people by them. A person whose name shows nothing is told
+/// by an address, so `contact` holds only what its reader reaches
+/// ([`on_lines`], `Seer::scrub_contact`) and `was_group` is whether it was a
+/// group before that: with no address left, it no longer says.
+pub(crate) fn named_safely(mut contact: Contact, was_group: bool) -> Contact {
+    contact.name = name_told(&contact).unwrap_or_else(|| {
+        if was_group {
+            return GROUP_FALLBACK_NAME.to_owned();
+        }
+        contact.addresses.iter().map(|at| untrusted(&at.address, SENDER_ADDRESS_MOST)).find(|a| !a.is_empty()).unwrap_or_else(|| SOMEONE.to_owned())
     });
     for member in &mut contact.members {
         member.seen_name = member.seen_name.take().map(|n| untrusted(&n, GROUP_MEMBER_NAME_MOST)).filter(|n| !n.is_empty());
@@ -193,7 +214,13 @@ fn on_lines(mut contact: Contact, lines: &[Channel]) -> Contact {
 fn contacts_seen(caller: Option<&ThreadId>, contacts: Vec<Contact>, lines: &[Channel]) -> Vec<Contact> {
     match caller {
         None => contacts,
-        Some(_) => contacts.into_iter().map(|c| named_safely(on_lines(c, lines))).collect(),
+        Some(_) => contacts
+            .into_iter()
+            .map(|c| {
+                let was_group = c.is_group();
+                named_safely(on_lines(c, lines), was_group)
+            })
+            .collect(),
     }
 }
 
@@ -317,7 +344,11 @@ impl WikiFacts {
         for group in groups.into_iter().filter(|c| c.is_group()) {
             let mut people = store.assistant_group_member_contacts(caller, group)?;
             if caller.is_some() {
-                people = people.into_iter().map(named_safely).collect();
+                // Their names alone are read ([`wiki_json`]), and their
+                // addresses are not held to the lines it reaches.
+                for person in &mut people {
+                    person.name = name_or_kind(person);
+                }
             }
             members.insert(group.id.clone(), people);
         }
@@ -415,7 +446,8 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 let id = id?;
                 Some(match contacts.iter().find(|c| &c.id == id) {
                     Some(c) if c.tier() == Tier::Owner => "You".to_owned(),
-                    Some(c) => named_safely(c.clone()).name,
+                    // To another contact: never their address.
+                    Some(c) => name_told(c).unwrap_or_else(|| "a contact".to_owned()),
                     None => "a contact".to_owned(),
                 })
             };
@@ -516,13 +548,15 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let contacts = contacts_seen(held.as_ref(), contacts, &channels);
             let targets: Vec<RunsAtOption> = targets.map_err(|why| why.to_string())?;
             let words = asked.query.as_deref().map(str::to_lowercase);
+            // A thread reads names made safe, so what it looks for is found
+            // spelled either way (`O\u{2019}Neil`). Asked of the name as it
+            // is told, so it never learns what was taken out of one.
+            let tidied = asked.query.as_deref().filter(|_| !reads_raw(actor)).map(|q| untrusted(q, SENDER_NAME_MOST).to_lowercase()).filter(|q| !q.is_empty());
             let hit = |name: &str, handles: &[String]| {
-                words.as_ref().is_none_or(|w| name.to_lowercase().contains(w) || handles.iter().any(|h| h.to_lowercase().contains(w)))
+                let name = name.to_lowercase();
+                words.as_ref().is_none_or(|w| name.contains(w) || handles.iter().any(|h| h.to_lowercase().contains(w))) || tidied.as_ref().is_some_and(|w| name.contains(w))
             };
             let on_line = |lines: &[String]| asked.line.as_ref().is_none_or(|l| lines.iter().any(|x| x == l));
-            // A thread reads names made safe, so what it looks for among
-            // contacts is found spelled either way (`O\u{2019}Neil`).
-            let tidied = asked.query.as_deref().filter(|_| !reads_raw(actor)).map(|q| untrusted(q, SENDER_NAME_MOST).to_lowercase()).filter(|q| !q.is_empty());
             let mut out: Vec<Value> = Vec::new();
             if matches!(asked.group, None | Some(ContactGroup::Pending)) && asked.group.is_some() {
                 for r in requests.iter().filter(|r| r.state == RequestState::Waiting) {
@@ -559,8 +593,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 }
                 let handles: Vec<String> = c.addresses.iter().map(|a| a.address.clone()).collect();
                 let lines: Vec<String> = c.addresses.iter().map(|a| a.channel.clone()).collect();
-                let found = hit(&c.name, &handles) || tidied.as_ref().is_some_and(|w| c.name.to_lowercase().contains(w));
-                if found && on_line(&lines) {
+                if hit(&c.name, &handles) && on_line(&lines) {
                     out.push(contact_json(c, &targets, &contacts, &channels, &wikis));
                 }
             }
@@ -708,13 +741,11 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
         }
         "assistant.routines.list" => {
             let asked: RoutinesListArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
-            let (routines, mut contacts) = record
+            let (routines, contacts) = record
                 .read(move |store| Ok((store.assistant_routines_list(caller.as_ref())?, store.assistant_contacts_list(caller.as_ref())?)))
                 .await
                 .map_err(|err| err.to_string())?;
-            if !reads_raw(actor) {
-                contacts = contacts.into_iter().map(named_safely).collect();
-            }
+            let raw = reads_raw(actor);
             let list: Vec<Value> = routines
                 .iter()
                 .filter_map(|r| r.assistant.as_ref().map(|o| (r, o)))
@@ -726,7 +757,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 .map(|(r, o)| {
                     let owner = match &o.contact {
                         None => "You".to_string(),
-                        Some(id) => contacts.iter().find(|c| &c.id == id).map(|c| c.name.clone()).unwrap_or_default(),
+                        Some(id) => contacts.iter().find(|c| &c.id == id).map(|c| if raw { c.name.clone() } else { name_or_kind(c) }).unwrap_or_default(),
                     };
                     json!({ "id": r.id, "name": r.name, "owner": owner, "owner_contact": o.contact, "line": o.line, "when": r.when, "does": r.does, "on": r.state == RoutineState::On, "last_started": r.last_started })
                 })
@@ -1673,6 +1704,34 @@ mod tests {
         assert!(first.starts_with(SAFE) && first.chars().count() == GROUP_MEMBER_NAME_MOST, "{first}");
         assert_eq!((&members[0]["display_name"], &members[0]["contact_name"]), (&json!(SAFE), &json!(SAFE)));
         assert_eq!((&members[1]["seen_name"], &members[1]["display_name"]), (&Value::Null, &json!("Mum [home]")));
+    }
+
+    /// One whose name shows nothing is told by a handle its reader reaches
+    /// and that shows, else as someone, or as a group where it was one before
+    /// its handles were held back. By name alone, never by a handle.
+    #[test]
+    fn a_name_that_shows_nothing_is_told_by_what_its_reader_reaches() {
+        const BLANK: &str = "\u{200b}";
+        let thread: ThreadId = "thr_01JDAS00000000000000000001".parse().unwrap();
+        let line = |name: &str| -> Channel { serde_json::from_value(json!({ "name": name, "kind": "dev.pill.sendblue", "rev": 0, "created_rev": 0 })).unwrap() };
+        let person = on_line(NOOR, BLANK, "+15550177", "phone", Tier::ReadOnly);
+        let group = on_line("ctc_01JDAS00000000000000000003", BLANK, "grp-1", "group_id", Tier::Trusted);
+        let unseen = on_line("ctc_01JDAS00000000000000000004", BLANK, "\u{2066}", "phone", Tier::ReadOnly);
+        let mut nowhere = person.clone();
+        nowhere.addresses.clear();
+        for (lines, contact, told) in [
+            ("imessage", &person, "+15550177"),
+            ("side", &person, "someone"),
+            ("imessage", &group, GROUP_FALLBACK_NAME),
+            ("side", &group, GROUP_FALLBACK_NAME),
+            ("imessage", &unseen, "someone"),
+            ("imessage", &nowhere, "someone"),
+        ] {
+            assert_eq!(contacts_seen(Some(&thread), vec![contact.clone()], &[line(lines)])[0].name, told, "{contact:?} on {lines}");
+        }
+        for (contact, told) in [(&person, "someone"), (&group, GROUP_FALLBACK_NAME), (&unseen, "someone")] {
+            assert_eq!((name_told(contact), name_or_kind(contact).as_str()), (None, told));
+        }
     }
 
     /// A group's entry says it is one and lists its people, each with the
