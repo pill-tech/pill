@@ -189,6 +189,8 @@ export interface ActionFacts {
   text: string;
   category?: ActionCategory;
   toolId?: string;
+  /** How its call stands, when it says so: `failed` for one that came back so. */
+  state?: string;
   /** No action of its own: it stands for this many more, said as a count and of no kind (a script's steps past those kept). */
   more?: number;
 }
@@ -224,8 +226,8 @@ function filesSaid(label: string): number {
 
 const counted = (n: number, one: string, many: (n: number) => string): string => (n === 1 ? one : many(n));
 
-/** What a run counts an action as: its kind, or, for a message that did not go out, what became of it. */
-type RollupKind = ActionCategory | "drafted" | "tried" | "unsent";
+/** What a run counts an action as: its kind, or, for one about messages that sent none, what it did instead. */
+type RollupKind = ActionCategory | "drafted" | "tried" | "unsent" | "emailDraft" | "ask";
 
 /**
  * How the node says a message that did not go out (`action_label.rs` `OUTWARD`): it waits for a yes, it ended with an
@@ -236,9 +238,28 @@ const NOT_SENT: ReadonlyArray<readonly [RegExp, RollupKind]> = [
   [/^Tried to /, "tried"],
   [/^Did not /, "unsent"],
 ];
+/** A line that says something went out to someone, once settled. The rest of the `message` kind looks, drafts or sets up. */
+const SENT = /^(?:Sent|Messaged|Texted|Replied|Reacted|Edited a (?:sent )?message|Answered an assistant message|Requested someone's location)\b/;
+/** The tools that write to someone, for a line in words of its own. */
+const SENDS = /^(?:channel_(?:send|react|edit|location_request)|assistant_a2a_(?:send|reply)|assistant_request_reply_once|send_?message)\b/i;
+/** What sends nobody a message, yet is worth its own words in a run's line. */
+const NO_MESSAGE: ReadonlyArray<readonly [RegExp, RollupKind]> = [
+  [/^Drafted an email\b/, "emailDraft"],
+  [/^Raised (?:an )?Inbox ask\b/, "ask"],
+];
+/**
+ * A `message` action is counted as sent only when it says so. A send whose call failed was tried, whatever its line says
+ * (the node leaves it "Sent a message"); a draft or an ask whose call failed, and all else about messages, is a step.
+ */
 function rollupKind(a: ActionFacts): RollupKind {
   const c = effectiveCategory(a);
-  return (c === "message" && NOT_SENT.find(([said]) => said.test(a.text))?.[1]) || c;
+  if (c !== "message") return c;
+  const held = NOT_SENT.find(([said]) => said.test(a.text));
+  if (held) return held[1];
+  const text = settleProgressiveLabel(a.text);
+  const failed = a.state === "failed";
+  if (SENT.test(text) || SENDS.test(bareToolId(a.toolId || a.text))) return failed ? "tried" : "message";
+  return (!failed && NO_MESSAGE.find(([said]) => said.test(text))?.[1]) || "other";
 }
 
 /** One kind's phrase, in the past tense, for `n` actions of it (`labels`: theirs, for what tests and files they say). */
@@ -276,6 +297,10 @@ function phrase(category: RollupKind, n: number, labels: string[]): string {
       return counted(n, "tried to send a message", (k) => `tried to send ${k} messages`);
     case "unsent":
       return counted(n, "did not send a message", (k) => `did not send ${k} messages`);
+    case "emailDraft":
+      return counted(n, "drafted an email", (k) => `drafted ${k} emails`);
+    case "ask":
+      return counted(n, "raised an Inbox ask", (k) => `raised ${k} Inbox asks`);
     case "memory":
       return "checked Memory";
     case "media":
@@ -302,8 +327,8 @@ export const PHRASES_MOST = 3;
 /**
  * What a run of actions did, in a line: each kind once, in the order it first came, in the past tense, joined by
  * commas ("Read 4 files, edited 2 files, ran tests"), the actions past the first `PHRASES_MOST` kinds counted
- * (", and 3 more"), with those a line only counts (`more`). A message that did not go out is a kind of its own, never
- * one sent (`NOT_SENT`). Never says a failed call, never a mid-dot. "" for no actions.
+ * (", and 3 more"), with those a line only counts (`more`). What sent no message is never counted as one sent
+ * (`rollupKind`). Never says a failed call, but for a message only tried; never a mid-dot. "" for no actions.
  * In Chinese one 已 stands in front of them all (`已读取 4 个文件，编辑 2 个文件，运行测试`).
  */
 export function summarizeActions(actions: readonly ActionFacts[]): string {
@@ -369,12 +394,14 @@ export interface TraceStepFacts {
   tool?: string;
   category?: ActionCategory;
   visibility?: ActionVisibility;
+  /** What the call returned, once it has. */
+  result?: { isError?: boolean } | null;
 }
 
 /** A subagent's steps in a line, as a run of work's is: its calls by kind, "Thought" for thoughts alone. */
 export function summarizeTraceSteps(rows: readonly TraceStepFacts[]): string {
   const calls = rows.filter((r) => r.kind === "call" && !isInternalAction(r));
-  const line = summarizeActions(calls.map((r) => ({ text: r.label ?? "", category: r.category, toolId: r.tool || undefined })));
+  const line = summarizeActions(calls.map((r) => ({ text: r.label ?? "", category: r.category, toolId: r.tool || undefined, state: r.result?.isError ? "failed" : undefined })));
   if (line) return line;
   if (rows.some((r) => r.kind === "thinking")) return thoughtWord();
   const internal = rows.filter((r) => isInternalAction(r)).length;

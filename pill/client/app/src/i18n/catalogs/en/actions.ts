@@ -30,6 +30,8 @@ export const actions = english("actions", {
   "rollup.drafted": "drafted {n} messages for approval",
   "rollup.tried": "tried to send {n} messages",
   "rollup.unsent": "did not send {n} messages",
+  "rollup.emailDraft": "drafted {n} emails",
+  "rollup.ask": "raised {n} Inbox asks",
   "rollup.memory": "checked Memory",
   "rollup.media": "generated {n} media files",
   "rollup.integration": "used {n} integrations",

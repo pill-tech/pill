@@ -438,9 +438,10 @@ pub struct OpenAction {
     /// last did. At most [`MAX_LABELED_STEPS`]; let go with `seen`.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub labeled: VecDeque<(String, String)>,
-    /// The latest steps that write to someone on a channel, oldest first, for
-    /// what their answers say of them. At most [`MAX_OUTWARD_STEPS`]; let go
-    /// with `seen`.
+    /// The steps that write to someone on a channel and wait for their
+    /// answers, oldest first: one answered is let go, what it is said as from
+    /// then on kept in `labeled`. At most [`MAX_OUTWARD_STEPS`]; let go with
+    /// `seen`.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub outward: VecDeque<OutwardStep>,
     /// Subagents under it past the depth or count kept, by the id of the
@@ -898,8 +899,8 @@ fn note_labeled(labeled: &mut VecDeque<(String, String)>, key: &str, done: Optio
 }
 
 /// The most steps that write to someone kept for their answers
-/// ([`OpenAction::outward`]): each is kept whole, in the state written with
-/// every batch.
+/// ([`OpenAction::outward`]), all of them in flight: each is kept whole, in
+/// the state written with every batch.
 pub const MAX_OUTWARD_STEPS: usize = 8;
 
 /// A subagent's step that writes to someone on a channel: said sent as it is
@@ -915,10 +916,6 @@ pub struct OutwardStep {
     pub active: String,
     /// Its step in the trace.
     pub item: SubagentTraceItem,
-    /// Its answer said nothing went out ([`action_label::unsent`]): what it
-    /// is said as from then on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unsent: Option<String>,
 }
 
 /// Keep a step that writes to someone ([`OpenAction::outward`]) as it is said
@@ -3515,8 +3512,9 @@ impl Merge {
             Call(String, Option<SubagentRun>, Box<SubagentTraceItem>, bool),
             Failed,
             /// A call that wrote to someone came back with nothing gone out:
-            /// what it read while it ran, and what it is said as now.
-            Unsent(String, String),
+            /// what it read while it ran, what it is said as now, and its
+            /// trace step, said so.
+            Unsent(String, String, Box<SubagentTraceItem>),
             Ended(ActionState),
             /// Given more to do (a message, a steer): one said ended works on.
             Given,
@@ -3577,7 +3575,11 @@ impl Merge {
                 let internal = narrated.is_internal();
                 // Said again once its answer said nothing went out, it is
                 // still not said sent, nor being sent.
-                let unsent = call.as_ref().and_then(|key| action.outward.iter().find(|step| step.key == *key)).and_then(|step| step.unsent.clone());
+                let unsent = call
+                    .as_ref()
+                    .and_then(|key| action.labeled.iter().find(|(seen, _)| seen == key))
+                    .map(|(_, done)| done.clone())
+                    .filter(|done| action_label::says_unsent(&narrated.tool_id, done));
                 let item = Box::new(SubagentTraceItem {
                     label: Some(unsent.clone().unwrap_or(narrated.done)),
                     tool: Some(tool),
@@ -3587,25 +3589,35 @@ impl Merge {
                     integration: narrated.integration,
                     ..item_of(SubagentTraceKind::ToolCall)
                 });
-                if let Some(key) = call.as_ref().filter(|_| action_label::writes_out(&narrated.tool_id)) {
+                // One answered already waits for nothing.
+                let waits = |key: &String| action.outward.iter().any(|step| step.key == *key) || !action.trace.answered.contains_key(key);
+                if let Some(key) = call.as_ref().filter(|key| action_label::writes_out(&narrated.tool_id) && waits(key)) {
                     let mut item = (*item).clone();
                     item.input = item.input.map(clip_input);
-                    note_outward(&mut action.outward, OutwardStep { key: key.clone(), tool_id: narrated.tool_id, active: narrated.active.clone(), item, unsent: unsent.clone() });
+                    note_outward(&mut action.outward, OutwardStep { key: key.clone(), tool_id: narrated.tool_id, active: narrated.active.clone(), item });
                 }
                 Step::Call(unsent.unwrap_or(narrated.active), subagent_of(called), item, internal)
             }
-            "toolResult" if inner.get("isError").and_then(Value::as_bool) == Some(true) => Step::Failed,
-            // A message that waits for a yes, or was not sent, is never said
-            // sent.
+            // Answered, a step that writes to someone is let go, so those
+            // kept are all in flight. An answer with nothing in it may be
+            // said again with more: its step waits on.
             "toolResult" => {
-                let step = call.as_ref().and_then(|key| action.outward.iter_mut().find(|step| step.key == *key));
-                let said = step.and_then(|step| {
-                    let said = action_label::unsent(Some(&step.tool_id), inner.get("output").and_then(Value::as_str))?.to_owned();
-                    step.item.label = Some(said.clone());
-                    step.unsent = Some(said.clone());
-                    Some((step.active.clone(), said))
+                let failed = inner.get("isError").and_then(Value::as_bool) == Some(true);
+                let output = words("output");
+                let at = call.as_ref().filter(|_| failed || output.is_some()).and_then(|key| action.outward.iter().position(|step| step.key == *key));
+                let step = at.and_then(|at| action.outward.remove(at));
+                // A message that waits for a yes, or was not sent, is never
+                // said sent.
+                let said = step.filter(|_| !failed).and_then(|step| {
+                    let said = action_label::unsent(Some(&step.tool_id), output.as_deref())?.to_owned();
+                    // In its place: what was said after it is still later.
+                    if let Some((_, done)) = action.labeled.iter_mut().find(|(seen, _)| *seen == step.key) {
+                        done.clone_from(&said);
+                    }
+                    let item = Box::new(SubagentTraceItem { label: Some(said.clone()), ..step.item });
+                    Some(Step::Unsent(step.active, said, item))
                 });
-                said.map_or(Step::Traced, |(active, said)| Step::Unsent(active, said))
+                said.unwrap_or(if failed { Step::Failed } else { Step::Traced })
             }
             "done" => Step::Ended(match inner.get("status").and_then(Value::as_str) {
                 Some("completed" | "interrupted") => ActionState::Done,
@@ -3651,8 +3663,7 @@ impl Merge {
                     let text = returned(kept, failed || exited_badly(inner), words("output"));
                     // Its call is said again, by what came of it, before its
                     // return.
-                    let again = action.outward.iter().find(|kept| matches!(step, Step::Unsent(..)) && Some(&kept.key) == call.as_ref());
-                    let relabeled = again.is_some_and(|kept| trace.keyed(call.as_deref(), kept.item.clone()));
+                    let relabeled = matches!(&step, Step::Unsent(.., item) if trace.keyed(call.as_deref(), (**item).clone()));
                     relabeled | trace.keyed(call.as_deref(), SubagentTraceItem { text, is_error: failed, ..item_of(SubagentTraceKind::ToolResult) })
                 }
                 "error" => trace.add(SubagentTraceItem { text: returned(None, true, words("message")), is_error: true, call_id: None, ..item_of(SubagentTraceKind::Error) }),
@@ -3838,7 +3849,7 @@ impl Merge {
             }
             // What it was said to be doing last, at the top and in the
             // subagent it is of, unless a later step took its place there.
-            Step::Unsent(active, said) => {
+            Step::Unsent(active, said, _) => {
                 let latest = |under: &str| action.labeled.iter().rev().find(|(key, _)| key.starts_with(under)).is_some_and(|(key, _)| Some(key) == call.as_ref());
                 let mut moved = grew;
                 let mut settle = |run: &mut SubagentRun| {
@@ -7979,6 +7990,46 @@ mod tests {
         merge.journal(50, &nested("a1", json!({ "type": "done", "status": "completed" })), 50, &who);
         merge.journal(51, &json!({ "type": "toolResult", "id": "a1", "isError": false }), 51, &who);
         assert!(merge.state().returned["a1"].outward.is_empty(), "let go once it settled");
+    }
+
+    /// What is kept for the answers is only what still waits for one: a step
+    /// answered, however it went, takes no room from a slow one, whose own
+    /// answer still says what came of it. Said again after its answer, a step
+    /// keeps its words and waits for nothing.
+    #[test]
+    fn a_slow_message_is_not_let_go_for_ones_already_answered() {
+        let send = json!({ "kind": "mcp", "server": "pill", "tool": "channel_send", "input": { "to": "Dana", "messages": ["Hello."] } });
+        let raised = json!({ "output": { "kind": "raised", "ask": { "state": "open" } } }).to_string();
+        let went = json!({ "output": { "kind": "channel_sent", "messages": ["Hello."] } }).to_string();
+        let call = |id: &str| nested("a1", json!({ "type": "toolCall", "id": id, "call": send }));
+        let answer = |id: &str, failed: bool, output: &str| nested("a1", json!({ "type": "toolResult", "id": id, "isError": failed, "output": output }));
+        let (mut merge, who, _) = setup();
+        let mut seq = 0;
+        let mut say = |merge: &mut Merge, event: Value| {
+            seq += 1;
+            merge.journal(seq, &event, 1, &who);
+        };
+        let waiting = |merge: &Merge| merge.state().actions["a1"].outward.iter().map(|step| step.key.clone()).collect::<Vec<_>>();
+        say(&mut merge, json!({ "type": "toolCall", "id": "a1", "call": { "kind": "unknown", "name": "Agent: Tell them" } }));
+        say(&mut merge, call("slow"));
+        for n in 0..MAX_OUTWARD_STEPS + 4 {
+            let id = format!("m{n}");
+            say(&mut merge, call(&id));
+            let (failed, output) = [(false, &went), (false, &raised), (true, &went)][n % 3];
+            say(&mut merge, answer(&id, failed, output));
+            say(&mut merge, call(&id));
+            assert_eq!(waiting(&merge), ["a1/slow"], "{id}");
+        }
+        // An answer with nothing in it yet is not the last word.
+        say(&mut merge, answer("slow", false, ""));
+        assert_eq!(waiting(&merge), ["a1/slow"]);
+        say(&mut merge, answer("slow", false, &raised));
+        assert!(waiting(&merge).is_empty());
+        merge.flush_text();
+        let said: Vec<_> = trace_of(&merge.take().unwrap().pieces).into_iter().filter(|item| item.kind == SubagentTraceKind::ToolCall).filter_map(|item| item.label).collect();
+        let (held, sent) = ("Drafted a message for approval", "Sent a message");
+        assert_eq!(said[..4], [held, sent, held, sent], "the slow one, then each by its own answer");
+        assert_eq!(said.len(), MAX_OUTWARD_STEPS + 5);
     }
 
     /// A program typed in a shell that ended badly is said by its

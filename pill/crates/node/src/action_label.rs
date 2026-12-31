@@ -2066,6 +2066,12 @@ pub fn writes_out(tool_id: &str) -> bool {
     OUTWARD.iter().any(|(tool, ..)| *tool == tool_id)
 }
 
+/// Whether `said` is one of `tool_id`'s own words for nothing gone out
+/// ([`unsent`]).
+pub fn says_unsent(tool_id: &str, said: &str) -> bool {
+    OUTWARD.iter().any(|(tool, waits, tried, not)| *tool == tool_id && [*waits, *tried, *not].contains(&said))
+}
+
 /// What a call of `tool_id` that returned well is said as when its answer
 /// says nothing went out to anyone: never `Sent a message` beside `Waiting
 /// for approval`. The hub answers `{"output": {"kind": …}}`: `raised` with the

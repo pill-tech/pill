@@ -103,8 +103,10 @@ test("a folded run says what it did by kind, in the order it came, past tense, c
 });
 
 test("every kind's phrase, one and many", () => {
-  const one = (category, text = "x") => A.summarizeActions([{ text, category }]);
-  const two = (category, text = "x") => A.summarizeActions([{ text, category }, { text, category }]);
+  // A message is one sent only where its line says so.
+  const said = (category) => (category === "message" ? "Sent a message" : "x");
+  const one = (category, text = said(category)) => A.summarizeActions([{ text, category }]);
+  const two = (category, text = said(category)) => A.summarizeActions([{ text, category }, { text, category }]);
   assert.deepEqual(
     A.ACTION_CATEGORIES.map((c) => [c, one(c), two(c)]),
     [
@@ -147,6 +149,40 @@ test("a message that did not go out is never counted as sent in a run's line", (
   // A sub-agent's steps are summed up the same way.
   const rows = [read, held].map((i) => ({ kind: "call", label: i.text, category: i.category, tool: i.toolId }));
   assert.equal(A.summarizeTraceSteps(rows), "Read a file, drafted a message for approval");
+});
+
+test("a send whose call failed is tried, never sent, in a run's line", () => {
+  const line = (...items) => B.summary(items).line;
+  const send = (state, text = "Sent a message", toolId = "channel_send") => item(text, { category: "message", toolId, state });
+  assert.equal(line(send("failed")), "Tried to send a message");
+  assert.equal(line(send("done"), send("failed"), send("failed")), "Sent a message, tried to send 2 messages");
+  assert.equal(line(send("failed"), send("done", "Tried to send a message")), "Tried to send 2 messages");
+  assert.equal(line(send("failed", "Sent an iMessage", "exec")), "Tried to send a message");
+  // What says it was held or skipped keeps saying so.
+  assert.equal(line(send("failed", "Drafted a message for approval")), "Drafted a message for approval");
+  // Another kind's failed call is counted as before.
+  assert.equal(line(item("Read a.ts", { category: "read", state: "failed" })), "Read a file");
+  // A sub-agent's, by what its call returned.
+  const row = (result) => ({ kind: "call", label: "Sent a message", category: "message", tool: "channel_send", result });
+  assert.equal(A.summarizeTraceSteps([row({ isError: true }), row({ isError: false }), row(null)]), "Tried to send a message, sent 2 messages");
+});
+
+test("what is about messages but sends none is never counted as one sent", () => {
+  const msg = (text, toolId = "exec", more = {}) => item(text, { category: "message", toolId, ...more });
+  const line = (...items) => B.summary(items).line;
+  const [draft, ask, sent] = [msg("Drafted an email"), msg("Raised Inbox ask", "ask_raise"), msg("Sent an email")];
+  assert.equal(line(draft), "Drafted an email");
+  assert.equal(line(ask), "Raised an Inbox ask");
+  assert.equal(line(draft, sent, ask, draft, ask), "Drafted 2 emails, sent a message, raised 2 Inbox asks");
+  // Said while it runs, it is the same kind.
+  assert.equal(line(msg("Raising Inbox ask", "ask_raise", { state: "running" })), "Raised an Inbox ask");
+  // One whose call failed drafted and raised nothing.
+  assert.equal(line(msg("Drafted an email", "exec", { state: "failed" }), msg("Raised Inbox ask", "ask_raise", { state: "failed" })), "Ran 2 steps");
+  for (const [text, tool] of [["Checked email", "exec"], ["Read an iMessage chat", "exec"], ["Updated an Inbox ask", "ask_update"], ["Posted Inbox notice", "notice_post"], ["Read sent channel messages", "channel_sent"], ["Asked a question", "AskUserQuestion"]])
+    assert.equal(line(msg(text, tool)), "Ran a step", text);
+  // An older transcript's send, by its tool alone.
+  for (const text of ["channel_send", "mcp__pill__channel_send"]) assert.equal(line(item(text)), "Sent a message", text);
+  assert.equal(line(item("Said hello to Dana", { toolId: "mcp__pill__channel_send" })), "Sent a message");
 });
 
 test("past three kinds, the rest are counted; a thought alone says Thought; plumbing alone says its steps", () => {

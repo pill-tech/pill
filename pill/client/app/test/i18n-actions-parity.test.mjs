@@ -81,7 +81,7 @@ test("a curated tool's line is said in the app's language, running and done, by 
 test("each kind of action is summed up in every language, one 已 in front, joined by ，", () => {
   const listed = [...rust("proto/src/transcript.rs").match(/pub enum ActionCategory \{([\s\S]*?)\n\}/)[1].matchAll(/^ {4}([A-Z][a-z]+),$/gm)].map((m) => m[1].toLowerCase());
   assert.deepEqual([...A.ACTION_CATEGORIES].sort(), listed.sort(), "the kinds are the wire's");
-  for (const c of [...listed, "tests", "drafted", "tried", "unsent", "rest"]) for (const [l, words] of [["en", EN], ...Object.entries(ZH)]) assert.ok(words[`rollup.${c}`]?.trim(), `${l} rollup.${c}`);
+  for (const c of [...listed, "tests", "drafted", "tried", "unsent", "emailDraft", "ask", "rest"]) for (const [l, words] of [["en", EN], ...Object.entries(ZH)]) assert.ok(words[`rollup.${c}`]?.trim(), `${l} rollup.${c}`);
   for (const c of listed) {
     assert.match(A.summarizeActions([act("x", { category: c })]), /^[A-Z]/, `en ${c}`);
     for (const l of LOCALES) {
@@ -122,6 +122,10 @@ const NODE_LINES = (() => {
   const pairs = (src) => [...src.matchAll(/"([A-Z][^"{}]*ing\b[^"{}]*)"(?:\.to_owned\(\))?,\s*"([A-Z][^"{}]*)"/g)].map((m) => [m[1], m[2]]);
   return {
     pairs: [...pairs(label.slice(0, label.indexOf("mod tests {"))), ...pairs(cut(engine, "pub fn own_tool_action", "\n}\n"))],
+    messages: [
+      ...pairs([...label.slice(0, label.indexOf("mod tests {")).matchAll(/said\("[^"]*", "[^"]*", C::Message\)/g)].map((m) => m[0]).join("\n")),
+      ...["fn mail(", "fn imessage(", "fn whatsapp("].flatMap((from) => pairs(cut(label, from, "\n}\n"))),
+    ].map(([, done]) => done),
     unsent: [...cut(label, "const OUTWARD:", "\n];").matchAll(/"([A-Z][^"]*)"/g)].map((m) => m[1]),
     screen: [...cut(cua, "pub fn summary(", "/// Whether a `computer` call lets go").matchAll(/"([A-Z][a-z][^"{}]*)"/g)].map((m) => m[1]),
   };
@@ -159,6 +163,25 @@ test("a run's line counts none of the node's words for a message that did not go
   const run = [act("Read a.ts", { category: "read" }), act("Drafted a message for approval", { category: "message" }), act("Sent a message", { category: "message" })];
   assert.equal(inLocale("zh-CN", () => A.summarizeActions(run)), "已读取 1 个文件，起草 1 条待批准的消息，发送 1 条消息");
   assert.equal(inLocale("zh-TW", () => A.summarizeActions(run)), "已讀取 1 個檔案，草擬 1 則待核准的訊息，傳送 1 則訊息");
+});
+
+test("of the node's own words about messages, a run's line counts as sent only those that say one went out", () => {
+  const sent = NODE_LINES.messages.filter((done) => A.summarizeActions([act(done, { category: "message", toolId: "exec" })]) === "Sent a message");
+  assert.deepEqual([...new Set(sent)].sort(), [
+    "Messaged the assistant",
+    "Reacted to a WhatsApp message",
+    "Reacted to a message",
+    "Reacted to an iMessage",
+    "Sent a WhatsApp message",
+    "Sent a card",
+    "Sent a message",
+    "Sent an email",
+    "Sent an iMessage",
+  ]);
+  for (const done of ["Drafted an email", "Raised Inbox ask", "Checked email", "Made a card"]) assert.ok(NODE_LINES.messages.includes(done), `the node says ${done}`);
+  const run = [act("Drafted an email", { category: "message" }), act("Raised Inbox ask", { category: "message" })];
+  assert.equal(inLocale("zh-CN", () => A.summarizeActions(run)), "已起草 1 封邮件，提出 1 个收件箱请求");
+  assert.equal(inLocale("zh-TW", () => A.summarizeActions(run)), "已草擬 1 封郵件，提出 1 項收件匣請求");
 });
 
 test("a line with something of its own in it keeps it, in the words round it", () => {

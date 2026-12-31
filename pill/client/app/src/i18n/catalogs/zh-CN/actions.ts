@@ -25,6 +25,8 @@ export const actions: Translated<typeof en> = {
   "rollup.drafted": "起草{n}条待批准的消息",
   "rollup.tried": "尝试发送{n}条消息",
   "rollup.unsent": "跳过发送{n}条消息",
+  "rollup.emailDraft": "起草{n}封邮件",
+  "rollup.ask": "提出{n}个收件箱请求",
   "rollup.memory": "查阅记忆",
   "rollup.media": "生成{n}个媒体文件",
   "rollup.integration": "使用{n}个集成",
