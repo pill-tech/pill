@@ -32,10 +32,10 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use pill_proto::integrations_exec::{AppDropEndpointKind, AppDropMetadata, AppDropUploadToken, IntegrationOp, IntegrationResult, APPDROP_ORIGIN};
 use pill_proto::wire::ToolSpec;
-use pill_proto::{Actor, AttachmentId, CapabilityTier, Deliverable, DeliverableId, DeliverableRevisionId, EffectiveRuntime, OutcomeId, Output, ProjectId, Rejected, Thread, ThreadId};
+use pill_proto::{Actor, AttachmentId, CapabilityTier, Deliverable, DeliverableId, DeliverableRevisionId, EffectiveIntegrationAccess, EffectiveRuntime, IntegrationProfileRow, OutcomeId, Output, ProjectId, Rejected, Thread, ThreadId};
 use serde_json::{json, Map, Value};
 
-use super::{kind, plan_install, text_arg, usable, Entry, ANSWER_GRACE, INSTALL_WAIT, RUNTIME_UNKNOWN};
+use super::{granted, kind, outage_said, plan_install, text_arg, Entry, Granted, Unavailable, ANSWER_GRACE, INSTALL_WAIT, RUNTIME_UNKNOWN};
 use crate::keys::{AppDropDrop, AppDropManageKey};
 use crate::way_in::WayIn;
 
@@ -222,15 +222,26 @@ async fn allowed(way: &WayIn, thread: &ThreadId, least: CapabilityTier, writes: 
                 return Ok(Err("AppDrop is turned off: the owner turns it on in Settings, Integrations".to_owned()));
             }
             let profiles = store.integration_profiles_of(INTEGRATION)?;
-            let usable = usable(store, &id, INTEGRATION, &profiles, Some(&runtime), now)?;
+            let Granted { usable, unavailable } = granted(store, &id, INTEGRATION, &profiles, Some(&runtime), now)?;
             let reach = checked.proxy_allowed_for(Some(&connection));
+            let enough = |profile: Option<&IntegrationProfileRow>, access: &EffectiveIntegrationAccess| {
+                let own = profile.map_or(CapabilityTier::Admin, |p| p.capability_tier);
+                pill_proto::clamp_to_offered(&offered, access.capability_tier.min(own)).is_some_and(|level| level >= least)
+            };
             let fits = usable.iter().any(|(profile, access)| {
-                let own = profile.as_ref().map_or(CapabilityTier::Admin, |p| p.capability_tier);
                 let on_host = matches!((&runtime, &access.node_id), (EffectiveRuntime::Node { node }, Some(host)) if node == host);
-                let level = pill_proto::clamp_to_offered(&offered, access.capability_tier.min(own));
-                (reach || on_host) && level.is_some_and(|level| level >= least)
+                (reach || on_host) && enough(profile.as_ref(), access)
             });
-            if usable.is_empty() {
+            let given_none = usable.is_empty() && unavailable.is_empty();
+            if !fits {
+                // Given at this level, but signed out or locked: said to be
+                // that, never as a use to ask for.
+                let held: Vec<Unavailable> = unavailable.into_iter().filter(|(profile, access, _)| enough(profile.as_ref(), access)).collect();
+                if let Some(outage) = outage_said(store, &checked, reach, &runtime, &held, None, INTEGRATION) {
+                    return Ok(Err(outage));
+                }
+            }
+            if given_none {
                 return Ok(Err("this thread may not use AppDrop: ask the owner for it (`integration_request_access`)".to_owned()));
             }
             if !fits {
@@ -1933,6 +1944,46 @@ mod tests {
             let own = w.spoiled(table, INTEGRATION, may()).await;
             assert!(own.is_err(), "its own {table}: {own:?}");
         }
+        w.end().await;
+    }
+
+    /// AppDrop given to a thread but not running now is said to be that, and
+    /// never asked for; asked for still where what it is given is too low,
+    /// and, in the words there were, by a thread given nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn appdrop_given_but_not_running_is_never_asked_for() {
+        use crate::integrations::tests::UnreadHub;
+        use pill_proto::ProfileAuthState;
+        let w = UnreadHub::new("appdrop-held", &[INTEGRATION]).await;
+        let outsider = w.outsider().await;
+        let may = async |thread: &ThreadId, least: CapabilityTier| allowed(&w.hub.way, thread, least, false).await.map(|_| ());
+        let ungiven = "this thread may not use AppDrop: ask the owner for it (`integration_request_access`)";
+        assert_eq!((may(&w.thread, CapabilityTier::Standard).await, may(&outsider, CapabilityTier::Standard).await), (Ok(()), Err(ungiven.to_owned())), "the premise");
+
+        let work = w.profile(INTEGRATION).await;
+        w.finds("gone", &work, ProfileAuthState::MissingBinary, Some("appdrop: not found")).await;
+        let held = |why: &str| {
+            for part in ["appdrop is given to this thread but cannot run now", "profile `work`: its program is missing", "Studio", "appdrop: not found", "no access request needed"] {
+                assert!(why.contains(part), "{part:?} in {why}");
+            }
+            assert!(!why.contains("integration_request_access"), "{why}");
+        };
+        for least in [CapabilityTier::ReadOnly, CapabilityTier::Standard] {
+            held(&may(&w.thread, least).await.unwrap_err());
+            assert_eq!(may(&outsider, least).await, Err(ungiven.to_owned()), "nothing of it is said");
+        }
+
+        // One that only reads runs: it reads, and what would publish is said.
+        let reads = w.owner("reads", "integration.profile_add", json!({ "integration_id": INTEGRATION, "name": "Reads", "slug": "reads", "capability_tier": "read_only" })).await;
+        w.finds("reads-ok", &reads, ProfileAuthState::Ok, None).await;
+        assert_eq!(may(&w.thread, CapabilityTier::ReadOnly).await, Ok(()));
+        held(&may(&w.thread, CapabilityTier::Standard).await.unwrap_err());
+
+        // Given no more than reading, publishing is still to be asked for.
+        w.owner("lower", "integration.set_access", json!({ "place": { "kind": "project", "project": w.project }, "integration_id": INTEGRATION, "all_profiles": true, "max_capability_tier": "read_only" })).await;
+        w.finds("reads-gone", &reads, ProfileAuthState::MissingBinary, None).await;
+        let why = may(&w.thread, CapabilityTier::Standard).await.unwrap_err();
+        assert!(why.contains("may not publish (`standard`)") && why.contains("integration_request_access"), "{why}");
         w.end().await;
     }
 }

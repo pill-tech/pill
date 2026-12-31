@@ -878,7 +878,7 @@ impl Hub {
             secret_leases: secret_leases::SecretLeaseRegistry::default(),
             approved_uses: Arc::new(vault::ApprovedUses::open(keys.clone(), clock.now())?),
             media_renders: Arc::new(integrations::media_render::MediaRenderRegistry::open(&config.data, clock.now())),
-            subscriptions: Arc::new(integrations::subscriptions::Subscriptions::open(&config.data)),
+            subscriptions: Arc::new(integrations::subscriptions::Subscriptions::open(&config.data).unlocking(offered.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(integrations::vault_lease::FEATURE)))),
             advertised_features: offered.clone(),
             device_auth: Arc::new(device_auth::DeviceAuth::new(keys.clone(), record.clone(), offered.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(pill_proto::features::WEB_TOKEN_HARDENING_FEATURE)), places.hub_key())),
             early_keys: Arc::default(),

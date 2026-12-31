@@ -1149,3 +1149,57 @@ async fn a_forges_reach_is_read_past_another_integrations_rows() {
     assert!(own.0.is_err() && own.1.is_err(), "its own: {own:?}");
     w.end().await;
 }
+
+/// A forge profile given to a thread but signed out is said to be that by a
+/// card kept and one refreshed, never as one to ask for; one for another
+/// forge site is said to be for that; a thread not given it, and the member's
+/// own refresh, get the words there were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_given_forge_profile_signed_out_is_said_as_such() {
+    use crate::integrations::tests::UnreadHub;
+    use pill_proto::ProfileAuthState;
+    let w = UnreadHub::new("forge-held", &["github"]).await;
+    let (outsider, work) = (w.outsider().await, w.profile("github").await);
+    let snapshot = async |thread: &ThreadId, url: &str, profile: Option<&str>| {
+        let mut args = json!({ "url": url });
+        if let Some(profile) = profile {
+            args["profile"] = json!(profile);
+        }
+        call(&w.hub.way, thread, SNAPSHOT_TOOL, &args).await.unwrap_err()
+    };
+    let here = "https://github.com/pill-tech/pill/pull/4182";
+    let ungiven = "no GitHub profile on github.com is given to this place: connect GitHub in Settings, Integrations, or ask the owner for one (`integration_request_access`)";
+    let unnamed = "GitHub has no profile \"work\" given here (not found, or not given to this place): `integration_catalog` lists those there are";
+    let outside = async || (snapshot(&outsider, here, None).await, snapshot(&outsider, here, Some("work")).await);
+    assert_eq!(outside().await, (ungiven.to_owned(), unnamed.to_owned()), "the premise");
+
+    w.finds("signed-out", &work, ProfileAuthState::Expired, Some("HTTP 401: Bad credentials")).await;
+    let held = |why: &str| {
+        for part in ["github is given to this thread but cannot run now", "profile `work`: its sign-in expired", "Studio", "HTTP 401: Bad credentials", "signs it in again in Settings, Integrations", "no access request needed"] {
+            assert!(why.contains(part), "{part:?} in {why}");
+        }
+        assert!(!why.contains("integration_request_access"), "{why}");
+    };
+    for named in [None, Some("work"), Some("Work"), Some(work.as_str())] {
+        held(&snapshot(&w.thread, here, named).await);
+    }
+    assert_eq!(outside().await, (ungiven.to_owned(), unnamed.to_owned()), "nothing of it is said");
+    assert_eq!(snapshot(&w.thread, here, Some("nope")).await, unnamed.replace("work", "nope"), "one not there");
+    // Another site's pull request, which it would not read signed in either.
+    let there = "https://ghe.corp.example/o/r/pull/7";
+    assert_eq!(snapshot(&w.thread, there, Some("work")).await, "GitHub profile Work is for github.com, not ghe.corp.example");
+    assert_eq!(snapshot(&w.thread, there, None).await, ungiven.replace("github.com", "ghe.corp.example"));
+
+    // A card kept before, fetched again.
+    let book = WayBook { way: &w.hub.way, actor: Actor::Thread { thread: w.thread.clone() } };
+    let args = json!({ "name": "pill-tech/pill#4182 Add the card", "media_type": MEDIA_TYPE, "source": { "kind": "provider", "provider": "github", "external_id": "github.com/pill-tech/pill#4182" } });
+    let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable: card, .. } } = book.send("deliverable.register", args).await.unwrap() else { panic!("no card") };
+    let row = book.deliverable(card).await.unwrap().unwrap();
+    for named in [None, Some("work")] {
+        let reach = reach_of_thread(&w.hub.way, &w.thread, ForgeKind::Github).await.unwrap();
+        held(&refresh_card(&w.hub.way, &book, &row, &reach, named, &[]).await.map(|_| ()).unwrap_err());
+    }
+    let reach = reach_of_place(&w.hub.way, Some(w.project.clone()), ForgeKind::Github).await.unwrap();
+    assert_eq!(refresh_card(&w.hub.way, &book, &row, &reach, None, &[]).await.map(|_| ()).unwrap_err(), ungiven, "the member's own");
+    w.end().await;
+}

@@ -741,15 +741,21 @@ pub const NOT_OFFERED: &str = "secret leases are not enabled on this hub: `secre
 /// What an agent is told of a vault, on a hub that does not offer leases
 /// ([`FEATURE`]): without where one is unlocked, as it is nowhere there.
 pub fn without_unlock_said(text: &str) -> String {
-    [pill_proto::integrations::UNLOCKED_IN_INBOX, UNLOCK_NOTE, UNLOCK_NEXT].iter().fold(text.to_owned(), |said, unlock| said.replace(unlock, ""))
+    [pill_proto::integrations::UNLOCKED_IN_INBOX, UNLOCK_NOTE, UNLOCK_NEXT, UNLOCK_FIX].iter().fold(text.to_owned(), |said, unlock| said.replace(unlock, ""))
 }
 
 /// [`without_unlock_said`] of what `integration_catalog` and
-/// `integration_suggest` say of one integration.
+/// `integration_suggest` say of one integration: a use given but locked
+/// (`unavailable`) keeps no `fix`, as there is none.
 pub fn leave_out_unlock(fields: &mut serde_json::Map<String, Value>) {
     for key in ["recommend_when", "next"] {
         if let Some(Value::String(said)) = fields.get_mut(key) {
             *said = without_unlock_said(said);
+        }
+    }
+    for one in fields.get_mut("unavailable").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        if one.get("fix").and_then(Value::as_str) == Some(UNLOCK_FIX.trim_start_matches("; ")) {
+            one.remove("fix");
         }
     }
 }
@@ -760,6 +766,10 @@ const UNLOCK_NOTE: &str = "; the member unlocks the vault in Inbox for one item 
 /// What `integration_suggest` says to do next of a locked vault
 /// ([`super::next_step`]).
 const UNLOCK_NEXT: &str = ": suggest the owner unlock it, in plain words";
+
+/// What a thread given a use of a locked vault is told its owner does
+/// (`unavailable_words` in `tools.rs`).
+const UNLOCK_FIX: &str = "; the owner unlocks it in Inbox";
 
 /// `integration_exec`'s `secret_lease`, if any.
 pub fn exec_lease_arg(args: &Value) -> Result<Option<LeaseAsk>, String> {

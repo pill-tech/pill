@@ -175,6 +175,9 @@ pub struct Subscriptions {
     woken: Mutex<Option<Woken>>,
     /// How a machine stands, while the routines' task runs.
     hosts: Mutex<Option<Hosts>>,
+    /// This hub unlocks a vault in Inbox ([`super::vault_lease::FEATURE`]):
+    /// else a thread is not told it does.
+    unlocks: bool,
 }
 
 impl std::fmt::Debug for Subscriptions {
@@ -304,7 +307,12 @@ impl Subscriptions {
             conn.pragma_update(None, "synchronous", "NORMAL")?;
         }
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn: Mutex::new(conn), woken: Mutex::new(None), hosts: Mutex::new(None) })
+        Ok(Self { conn: Mutex::new(conn), woken: Mutex::new(None), hosts: Mutex::new(None), unlocks: true })
+    }
+
+    /// Whether this hub unlocks a vault in Inbox.
+    pub(crate) fn unlocking(self, unlocks: bool) -> Self {
+        Self { unlocks, ..self }
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -612,7 +620,15 @@ pub fn standing(store: &SqliteStore, entry: Option<&Entry>, thread: &ThreadId, i
         None if profiles.is_empty() => None,
         None => return lost(),
     };
-    let Some(mut access) = pill_record::resolve_integration_access_for_thread(store, thread, integration, kept.as_ref().map(|p| &p.id), Some(&runtime), now)? else { return lost() };
+    let Some(mut access) = pill_record::resolve_integration_access_for_thread(store, thread, integration, kept.as_ref().map(|p| &p.id), Some(&runtime), now)? else {
+        // Given still, but signed out or locked: said to be that. One it is
+        // no longer given is never told apart.
+        let unavailable = super::granted(store, thread, integration, kept.as_slice(), Some(&runtime), now)?.unavailable;
+        return match super::outage_said(store, entry, entry.proxy_allowed_for(Some(&connection)), &runtime, &unavailable, None, integration) {
+            Some(outage) => Ok(Standing::Lost(outage)),
+            None => lost(),
+        };
+    };
     if !super::live(&entry.offered_tiers(), kept.as_ref(), &access) {
         return lost();
     }
@@ -721,12 +737,23 @@ async fn standing_of(record: &Record, plugins: &CustomPlugins, sub: &Integration
     record.read(move |store| standing(store, entry.as_ref(), &thread, &integration, profile.as_deref(), now)).await.map_err(|err| err.to_string())
 }
 
+/// The most of why a subscription ended that its thread is told, in bytes:
+/// room for a check's own reason and what the owner does about it.
+const ENDED_WHY_BYTES: usize = 1_600;
+
+/// What a thread is told of a subscription that ended, and why; `unlocks`:
+/// this hub unlocks a vault in Inbox.
+fn ended(sub: &IntegrationSubscription, status: SubscriptionStatus, why: &str, unlocks: bool) -> String {
+    let why = if unlocks { why.to_owned() } else { super::vault_lease::without_unlock_said(why) };
+    let (why, _) = pill_proto::truncate_utf8(why.trim(), ENDED_WHY_BYTES);
+    format!("[Integration subscription ended — {} · {}]\n{}\n{}", sub.integration, sub.trigger, json!({ "subscription_id": sub.id, "status": status.as_str(), "note": sub.note }), pill_proto::fenced_verbatim(why))
+}
+
 /// Ends a subscription its thread did not end and could not have foreseen,
 /// and says so to the thread, which would wait on it for nothing.
 pub async fn end_saying(record: &Record, subs: &Subscriptions, id: &str, status: SubscriptionStatus, why: &str, now: Millis) -> Result<(), String> {
     let Some(sub) = subs.end(id, status, now)? else { return Ok(()) };
-    let (why, _) = pill_proto::truncate_utf8(why.trim(), 600);
-    let text = format!("[Integration subscription ended — {} · {}]\n{}\n{}", sub.integration, sub.trigger, json!({ "subscription_id": sub.id, "status": status.as_str(), "note": sub.note }), pill_proto::fenced_verbatim(why));
+    let text = ended(&sub, status, why, subs.unlocks);
     if let Err(err) = crate::deliverables::deliver_once(record, &sub.thread, &format!("integration-subscription-ended:{id}"), text).await {
         eprintln!("pill-hub: a thread could not be told its subscription ended: {err}");
     }
@@ -1001,10 +1028,17 @@ async fn subscribe(way: &WayIn, thread: &ThreadId, args: SubscribeArgs) -> Resul
             }
             let Some(runtime) = crate::access_policy::runtime_of(store, &row)? else { return Ok(Err(super::RUNTIME_UNKNOWN.to_owned())) };
             let profiles = store.integration_profiles_of(&key)?;
-            let usable = super::usable(store, &id, &key, &profiles, Some(&runtime), now)?;
+            let super::Granted { usable, unavailable } = super::granted(store, &id, &key, &profiles, Some(&runtime), now)?;
             let live: Vec<_> = usable.iter().filter(|(p, access)| super::live(&offered, p.as_ref(), access)).cloned().collect();
             let picked = match super::pick(if live.is_empty() { &usable } else { &live }, named.as_deref(), &key) {
                 Ok((profile, _)) => profile.as_ref().map(|p| p.id.to_string()),
+                // One it is given that is signed out or locked is said to be
+                // that, as a run of it is ([`super::tools::run_as`]).
+                Err(why) if usable.is_empty() || named.is_some() => {
+                    let connection = store.integration_connection_of(&key)?;
+                    let outage = super::outage_said(store, &known, known.proxy_allowed_for(connection.as_ref()), &runtime, &unavailable, named.as_deref(), &key);
+                    return Ok(Err(outage.unwrap_or(why)));
+                }
                 Err(why) => return Ok(Err(why)),
             };
             Ok(match standing(store, Some(&known), &id, &key, picked.as_deref(), now)? {
@@ -1430,5 +1464,66 @@ mod tests {
             assert!(own.is_err() && !stood, "its own {table}: {own:?}");
         }
         w.end().await;
+    }
+
+    /// A profile given to a thread but signed out is said to be that, when it
+    /// subscribes and to a subscription it has; one it is not given, or no
+    /// longer, gets the words there were.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_given_profile_signed_out_is_said_as_such_to_a_subscriber() {
+        use crate::integrations::tests::UnreadHub;
+        use pill_proto::ProfileAuthState;
+        let w = UnreadHub::new("subscribed-held", &["github"]).await;
+        let (outsider, work) = (w.outsider().await, w.profile("github").await);
+        let subscribes = async |thread: &ThreadId, profile: Option<&str>| {
+            let mut args = json!({ "integration": "github", "trigger": "prs.opened" });
+            if let Some(profile) = profile {
+                args["profile"] = json!(profile);
+            }
+            call(&w.hub.way, thread, SUBSCRIBE_TOOL, &args).await.map(|_| ())
+        };
+        let lost = async |thread: &ThreadId| {
+            let (thread, profile) = (thread.clone(), work.clone());
+            let read = move |store: &SqliteStore| standing(store, crate::integrations::catalog().get("github"), &thread, "github", Some(profile.as_str()), 1_900_000_000_000);
+            match w.hub.record.read(read).await.unwrap() {
+                Standing::Lost(why) => Some(why),
+                _ => None,
+            }
+        };
+        let ungiven = "this thread may not use github here: ask the owner (`integration_request_access`)";
+        let unnamed = "github has no profile \"work\" this thread may use (not found, or not given to its place): `integration_catalog` lists those it may";
+        let no_longer = "this thread may no longer use that profile of GitHub";
+        let outside = async || (subscribes(&outsider, None).await, subscribes(&outsider, Some("work")).await, lost(&outsider).await);
+        let as_ever = (Err(ungiven.to_owned()), Err(unnamed.to_owned()), Some(no_longer.to_owned()));
+        assert_eq!((subscribes(&w.thread, None).await, lost(&w.thread).await), (Ok(()), None), "the premise");
+        assert_eq!(outside().await, as_ever);
+
+        w.finds("signed-out", &work, ProfileAuthState::Expired, Some("HTTP 401: Bad credentials")).await;
+        let said = [subscribes(&w.thread, None).await.unwrap_err(), subscribes(&w.thread, Some("work")).await.unwrap_err(), lost(&w.thread).await.unwrap()];
+        for why in &said {
+            for part in ["github is given to this thread but cannot run now", "profile `work`: its sign-in expired", "HTTP 401: Bad credentials", "signs it in again in Settings, Integrations", "no access request needed"] {
+                assert!(why.contains(part), "{part:?} in {why}");
+            }
+            assert!(!why.contains("integration_request_access") && !why.contains("no longer"), "{why}");
+        }
+        assert_eq!(subscribes(&w.thread, Some("nope")).await, Err(unnamed.replace("work", "nope")), "one not there");
+        assert_eq!(outside().await, as_ever, "nothing of it is said");
+
+        // Its access taken back while it is signed out: as one never given.
+        w.owner("taken", "integration.set_access", json!({ "place": { "kind": "project", "project": w.project }, "integration_id": "github", "all_profiles": false, "max_capability_tier": "standard" })).await;
+        assert_eq!((subscribes(&w.thread, None).await, lost(&w.thread).await), (Err(ungiven.to_owned()), Some(no_longer.to_owned())));
+        w.end().await;
+    }
+
+    #[test]
+    fn why_a_subscription_ended_is_whole_and_names_no_unlock_there_is_not() {
+        let locked = "github is given to this thread but cannot run now: profile `work`: its vault is locked on Studio; the owner unlocks it in Inbox. This thread already has access";
+        let said = |unlocks: bool| ended(&sub(1, 1, "ipr_a"), SubscriptionStatus::AccessLost, locked, unlocks);
+        assert!(said(true).contains(locked) && said(true).contains("access_lost"));
+        assert!(!said(false).contains("Inbox") && said(false).contains("its vault is locked on Studio. This thread already has access"), "{}", said(false));
+        // The longest a check's reason is said, in three-byte characters:
+        // what the owner does about it is still told.
+        let long = format!("{}; the owner signs it in again in Settings, Integrations", "\u{6f22}".repeat(super::super::tools::UNAVAILABLE_REASON_MOST));
+        assert!(ended(&sub(1, 1, "ipr_a"), SubscriptionStatus::AccessLost, &long, true).contains("the owner signs it in again"));
     }
 }

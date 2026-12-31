@@ -3572,8 +3572,15 @@ pub(crate) mod tests {
 
     /// [`a_hub`] on a clock its test moves.
     pub(crate) async fn a_hub_at(name: &str, settings: Option<Value>, clock: Arc<crate::ManualClock>) -> (PathBuf, crate::Hub, Actor) {
+        a_hub_told(name, settings, clock, None).await
+    }
+
+    /// [`a_hub_at`], told which features it offers
+    /// (`crate::Config::features_override`).
+    pub(crate) async fn a_hub_told(name: &str, settings: Option<Value>, clock: Arc<crate::ManualClock>, features: Option<&str>) -> (PathBuf, crate::Hub, Actor) {
         let dir = crate::nodes::door_tests::scratch(name);
         let mut config = crate::Config::at(&dir);
+        config.features_override = features.map(str::to_owned);
         if let Some(settings) = settings {
             let path = dir.join("gateway-settings.json");
             std::fs::write(&path, settings.to_string()).unwrap();

@@ -38,7 +38,7 @@ use pill_proto::{Actor, Applied, Ask, AskId, AskState, AttachmentId, CapabilityT
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::text_arg;
+use super::{text_arg, Granted, Unavailable};
 use crate::way_in::WayIn;
 
 /// What a pull request's card is kept as.
@@ -1583,6 +1583,21 @@ pub(crate) struct Usable {
 }
 
 impl Usable {
+    /// Whether `named` names its profile (by id, slug or name, any case).
+    fn goes_by(&self, named: &str) -> bool {
+        self.profile.id.as_str() == named || self.profile.slug.eq_ignore_ascii_case(named) || self.profile.name.trim().eq_ignore_ascii_case(named.trim())
+    }
+
+    /// Whether it is for `host` (none: any).
+    fn on_host(&self, host: Option<&str>) -> bool {
+        host.is_none_or(|h| self.host.eq_ignore_ascii_case(h))
+    }
+
+    /// Why it does not read a pull request on `host`, another's.
+    fn elsewhere(&self, forge: ForgeKind, host: Option<&str>) -> String {
+        format!("{} profile {} is for {}, not {}", forge.name(), self.profile.name.trim(), self.host, host.unwrap_or_default())
+    }
+
     fn read_as(&self) -> ReadAs {
         ReadAs { profile_id: Some(self.profile.id.to_string()), profile_name: Some(self.profile.name.trim().to_owned()), base_url: self.base_url.clone() }
     }
@@ -1604,14 +1619,14 @@ fn link_host(repo: &str) -> Option<String> {
 /// else the only one on the pull request's host; refused when none is, or
 /// when several are and none was named, naming those there are.
 pub(crate) fn choose<'a>(forge: ForgeKind, host: Option<&str>, repo: &str, named: Option<&str>, usable: &'a [Usable], links: &[RepoLink]) -> Result<&'a Usable, String> {
-    let on_host = |u: &&Usable| host.is_none_or(|h| u.host.eq_ignore_ascii_case(h));
+    let on_host = |u: &&Usable| u.on_host(host);
     if let Some(named) = named {
         let found = usable
             .iter()
-            .find(|u| u.profile.id.as_str() == named || u.profile.slug.eq_ignore_ascii_case(named) || u.profile.name.trim().eq_ignore_ascii_case(named.trim()))
+            .find(|u| u.goes_by(named))
             .ok_or_else(|| format!("{} has no profile {named:?} given here (not found, or not given to this place): `integration_catalog` lists those there are", forge.name()))?;
         if !on_host(&found) {
-            return Err(format!("{} profile {} is for {}, not {}", forge.name(), found.profile.name.trim(), found.host, host.unwrap_or_default()));
+            return Err(found.elsewhere(forge, host));
         }
         return Ok(found);
     }
@@ -1712,6 +1727,9 @@ pub(crate) fn writer(pr: &PrRef, named: Option<&str>, hints: &[Option<String>], 
 /// project's repository links, and its project.
 struct Reach {
     usable: Vec<Usable>,
+    /// Those a thread is given that cannot run now (signed out, locked):
+    /// [`refused`] says so. None for a place's.
+    unavailable: Vec<(Usable, Unavailable)>,
     links: Vec<RepoLink>,
     project: Option<ProjectId>,
 }
@@ -1740,12 +1758,11 @@ async fn reach_of_thread(way: &WayIn, thread: &ThreadId, forge: ForgeKind) -> Re
             }
             let Some(runtime) = crate::access_policy::runtime_of(store, &row)? else { return Ok(Err(super::RUNTIME_UNKNOWN.to_owned())) };
             let profiles = store.integration_profiles_of(forge.id())?;
-            let usable = super::usable(store, &id, forge.id(), &profiles, Some(&runtime), now)?
-                .into_iter()
-                .filter_map(|(profile, access)| usable_of(profile?, access.capability_tier, access.node_id.clone()))
-                .collect();
+            let Granted { usable, unavailable } = super::granted(store, &id, forge.id(), &profiles, Some(&runtime), now)?;
+            let usable = usable.into_iter().filter_map(|(profile, access)| usable_of(profile?, access.capability_tier, access.node_id)).collect();
+            let unavailable = unavailable.into_iter().filter_map(|one| Some((usable_of(one.0.clone()?, one.1.capability_tier, one.1.node_id.clone())?, one))).collect();
             let links = links_of(store, row.project.as_ref())?;
-            Ok(Ok(Reach { usable, links, project: row.project.clone() }))
+            Ok(Ok(Reach { usable, unavailable, links, project: row.project.clone() }))
         })
         .await
         .map_err(|err| err.to_string())?
@@ -1768,10 +1785,33 @@ async fn reach_of_place(way: &WayIn, project: Option<ProjectId>, forge: ForgeKin
                 }
             }
             let links = links_of(store, project.as_ref())?;
-            Ok(Reach { usable, links, project })
+            Ok(Reach { usable, unavailable: Vec::new(), links, project })
         })
         .await
         .map_err(|err| err.to_string())
+}
+
+/// Why no profile was chosen ([`choose`] said `why`): where what the call
+/// asked for (the profile `named`, else any on `host`) is given to the
+/// thread but signed out or locked, that; else `why`, as it stands, which
+/// tells no profile the thread is not given apart.
+async fn refused(way: &WayIn, reach: &Reach, forge: ForgeKind, host: Option<&str>, named: Option<&str>, why: String) -> String {
+    let asked = |u: &Usable| named.map_or_else(|| u.on_host(host), |named| u.goes_by(named));
+    if reach.usable.iter().any(asked) {
+        return why;
+    }
+    let held: Vec<&(Usable, Unavailable)> = reach.unavailable.iter().filter(|(u, _)| asked(u)).collect();
+    // Signed in, it still would not read there.
+    if let Some((other, _)) = held.iter().find(|(u, _)| !u.on_host(host)) {
+        return other.elsewhere(forge, host);
+    }
+    if held.is_empty() {
+        return why;
+    }
+    let held: Vec<Unavailable> = held.into_iter().map(|(_, one)| one.clone()).collect();
+    // The hub itself reads a forge, so it is reached from anywhere.
+    let said = way.record.read(move |store| Ok(super::unavailable_said(store, forge.id(), &held.iter().map(|one| (one, None)).collect::<Vec<_>>()))).await;
+    said.unwrap_or(why)
 }
 
 /// The profile's token for its forge's API, for this call alone: its app
@@ -2070,8 +2110,10 @@ async fn snapshot_tool(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<V
     let include_files = flag(args, "include_files", true)?;
     let named = text_arg(args, "profile_id").or_else(|| text_arg(args, "profile"));
     let reach = reach_of_thread(way, thread, asked.forge).await?;
-    let (chosen, repo) = choose_rooted(&asked, named, &reach.usable, &reach.links)?;
-    let chosen = chosen.clone();
+    let (chosen, repo) = match choose_rooted(&asked, named, &reach.usable, &reach.links) {
+        Ok((chosen, repo)) => (chosen.clone(), repo),
+        Err(why) => return Err(refused(way, &reach, asked.forge, asked.host.as_deref(), named, why).await),
+    };
     asked.repo = repo;
     let pr = asked.on(asked.host.as_deref().unwrap_or(&chosen.host));
     let http = client_for(way, &chosen).await?;
@@ -2101,13 +2143,16 @@ async fn refresh_card(way: &WayIn, book: &dyn PrBook, row: &Deliverable, reach: 
     let mut hints = hints.to_vec();
     hints.push(last_profile(book, row).await);
     let chosen = match named {
-        Some(_) => choose(pr.forge, Some(&pr.host), &pr.repo, named, &reach.usable, &reach.links)?,
+        Some(_) => choose(pr.forge, Some(&pr.host), &pr.repo, named, &reach.usable, &reach.links),
         None => match hinted(&reach.usable, &pr.host, &hints, |_| true) {
-            Some(found) => found,
-            None => choose(pr.forge, Some(&pr.host), &pr.repo, None, &reach.usable, &reach.links)?,
+            Some(found) => Ok(found),
+            None => choose(pr.forge, Some(&pr.host), &pr.repo, None, &reach.usable, &reach.links),
         },
-    }
-    .clone();
+    };
+    let chosen = match chosen {
+        Ok(chosen) => chosen.clone(),
+        Err(why) => return Err(refused(way, reach, pr.forge, Some(&pr.host), named, why).await),
+    };
     let http = client_for(way, &chosen).await?;
     let lock = pr_lock(&pr);
     let _held = lock.lock().await;

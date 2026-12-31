@@ -346,12 +346,21 @@ fn a_locked_vault_and_an_unreachable_use_are_said_as_such() {
     let access = EffectiveIntegrationAccess { node_id: Some(node.clone()), ..access() };
     let locked: Unavailable = (None, access.clone(), IntegrationUnavailableReason::VaultLocked);
     let said = unavailable_said(&store, "ffmpeg", &[(&locked, None)]);
-    for part in ["ffmpeg is given to this thread but cannot run now", "profile `default`: its vault is locked", node.as_str(), "the owner unlocks it in Settings, Integrations", "no access request needed", "try again once the owner has fixed it"] {
+    for part in ["ffmpeg is given to this thread but cannot run now", "profile `default`: its vault is locked", node.as_str(), "the owner unlocks it in Inbox", "no access request needed", "try again once the owner has fixed it"] {
         assert!(said.contains(part), "{part:?} in {said}");
     }
     assert!(!said.contains("integration_request_access") && !said.contains("expired"), "{said}");
     let listed = unavailable_json(&store, &locked, CapabilityTier::Standard);
-    assert_eq!(listed, json!({ "profile": "default", "tier": "standard", "vault_locked": true, "node_id": node, "fix": "the owner unlocks it in Settings, Integrations" }));
+    assert_eq!(listed, json!({ "profile": "default", "tier": "standard", "vault_locked": true, "node_id": node, "fix": "the owner unlocks it in Inbox" }));
+    // On a hub that unlocks none in Inbox, neither says where; what else is
+    // wrong, and its fix, stays.
+    assert!(pill_proto::integrations::UNLOCKED_IN_INBOX.ends_with("unlocks it in Inbox"), "the record's own words");
+    let unsaid = vault_lease::without_unlock_said(&said);
+    assert!(!unsaid.contains("Inbox") && !unsaid.contains("unlocks") && unsaid.contains(&format!("its vault is locked on {node}. This thread already has access")), "{unsaid}");
+    let signed_out = json!({ "profile": "work", "auth_state": "expired", "fix": "the owner signs it in again in Settings, Integrations" });
+    let mut row = json!({ "id": "ffmpeg", "unavailable": [listed, signed_out] });
+    vault_lease::leave_out_unlock(row.as_object_mut().unwrap());
+    assert_eq!(row["unavailable"], json!([{ "profile": "default", "tier": "standard", "vault_locked": true, "node_id": node }, signed_out]));
     // Unreachable from here even once fixed: why, and no "try again", for
     // it or any said beside it.
     let far = "FFmpeg runs only on the machine that keeps it (its owner turned off Other machines and sandboxes): a thread on that machine may use it";
@@ -359,6 +368,58 @@ fn a_locked_vault_and_an_unreachable_use_are_said_as_such() {
     let said = unavailable_said(&store, "ffmpeg", &[(&expired, None), (&locked, Some(far))]);
     assert!(said.contains("its sign-in expired") && said.contains(&format!("even then, from where this thread runs: {far}")), "{said}");
     assert!(said.contains("no access request needed") && !said.contains("try again"), "{said}");
+}
+
+/// A permission macOS has not asked for is said as one, with the press that
+/// has it ask: never a test, which asks nothing. Any other profile not
+/// checked yet is sent to one.
+#[test]
+fn a_permission_macos_has_not_asked_for_is_never_sent_to_a_test() {
+    let store = SqliteStore::in_memory().unwrap();
+    let unchecked = |reason: Option<String>| -> Unavailable { (Some(profile(1, "Work")), access(), IntegrationUnavailableReason::AuthNotOk { state: ProfileAuthState::Unchecked, reason }) };
+    let not_asked = unchecked(Some(format!("Pill Node {} access to your calendars yet", pill_proto::integrations_exec::LOCAL_PERMISSION_NOT_ASKED)));
+    let said = unavailable_said(&store, "apple-calendar", &[(&not_asked, None)]);
+    let fix = unavailable_json(&store, &not_asked, CapabilityTier::Standard)["fix"].as_str().unwrap().to_owned();
+    for said in [&said, &fix] {
+        assert!(said.contains("the owner chooses Allow access in its setup in Settings, Integrations, then Allow on that Mac's screen") && !said.contains("Test connection"), "{said}");
+    }
+    assert!(said.contains("it needs a permission macOS has not asked for yet") && said.contains("access to your calendars yet"), "{said}");
+    for reason in [None, Some("no check has run".to_owned())] {
+        let said = unavailable_said(&store, "github", &[(&unchecked(reason), None)]);
+        assert!(said.contains("its sign-in is not checked yet") && said.contains("the owner runs Test connection in Settings, Integrations"), "{said}");
+    }
+}
+
+/// A run, the catalog and a subscription of a use whose vault is locked say
+/// it is unlocked in Inbox only on a hub that unlocks it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn where_a_locked_vault_is_unlocked_is_said_only_where_it_is() {
+    for (name, features, unlocks) in [("locked-offered", None, true), ("locked-not-offered", Some("all,-vault_lease"), false)] {
+        let w = UnreadHub::told(name, &["github"], std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000)), features).await;
+        assert_eq!(w.hub.way.offers_feature(vault_lease::FEATURE), unlocks, "{name}: the premise");
+        let work = w.profile("github").await;
+        // Another signed in keeps the connection connected.
+        let other = w.owner("other", "integration.profile_add", json!({ "integration_id": "github", "name": "Other", "slug": "other", "capability_tier": "standard" })).await;
+        w.finds("other-ok", &other, ProfileAuthState::Ok, None).await;
+        w.finds("work-locked", &work, ProfileAuthState::Locked, None).await;
+        for (tool, args) in [
+            (EXEC_TOOL, json!({ "integration": "github", "profile": "work", "args": ["pr", "list"] })),
+            (subscriptions::SUBSCRIBE_TOOL, json!({ "integration": "github", "profile": "work", "trigger": "prs.opened" })),
+        ] {
+            let why = call(&w.hub.way, &w.thread, tool, &args).await.1.expect("refused");
+            assert!(why.contains("its vault is locked") && why.contains("no access request needed"), "{name}, {tool}: {why}");
+            assert_eq!(why.contains("; the owner unlocks it in Inbox"), unlocks, "{name}, {tool}: {why}");
+            assert_eq!(why.contains("Inbox"), unlocks, "{name}, {tool}: {why}");
+        }
+        let (said, why) = call(&w.hub.way, &w.thread, CATALOG_TOOL, &json!({ "query": "github" })).await;
+        assert_eq!(why, None, "{name}");
+        let said: Value = serde_json::from_str(&said).unwrap();
+        let listed = said["integrations"].as_array().unwrap().iter().find(|one| one["id"] == "github").unwrap();
+        let locked = &listed["unavailable"][0];
+        assert_eq!((&locked["profile"], &locked["auth_state"]), (&json!("work"), &json!("locked")), "{name}: {listed}");
+        assert_eq!(locked.get("fix"), unlocks.then(|| json!("the owner unlocks it in Inbox")).as_ref(), "{name}: {listed}");
+        w.end().await;
+    }
 }
 
 #[test]

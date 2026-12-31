@@ -387,7 +387,12 @@ impl UnreadHub {
 
     /// [`UnreadHub::new`] on a clock its test moves.
     pub(crate) async fn at(name: &str, integrations: &[&str], clock: std::sync::Arc<crate::ManualClock>) -> UnreadHub {
-        let (dir, hub, owner) = crate::remote_mcp_oauth::tests::a_hub_at(name, None, clock).await;
+        UnreadHub::told(name, integrations, clock, None).await
+    }
+
+    /// [`UnreadHub::at`], told which features it offers.
+    pub(crate) async fn told(name: &str, integrations: &[&str], clock: std::sync::Arc<crate::ManualClock>, features: Option<&str>) -> UnreadHub {
+        let (dir, hub, owner) = crate::remote_mcp_oauth::tests::a_hub_told(name, None, clock, features).await;
         let made = async |id: String, name: &str, args: Value| match send_wiped(&hub, &owner, &id, json!({ "name": name, "args": args })).await {
             pill_proto::Output::Created { row } => row.id,
             _ => String::new(),
@@ -411,6 +416,22 @@ impl UnreadHub {
             pill_proto::Output::Created { row } => row.id,
             _ => String::new(),
         }
+    }
+
+    /// Its one profile of `integration` (`work`), by id.
+    pub(crate) async fn profile(&self, integration: &'static str) -> String {
+        self.hub.record.read(move |store| store.integration_profiles_of(integration)).await.unwrap().remove(0).id.to_string()
+    }
+
+    /// The hub's check finds `profile` in `state`, for `reason`.
+    pub(crate) async fn finds(&self, id: &str, profile: &str, state: ProfileAuthState, reason: Option<&str>) {
+        let found = pill_proto::IntegrationProfileChecked::found(profile.parse().unwrap(), state, reason.map(str::to_owned));
+        self.hub.record.hub(id.to_owned(), Command::HubIntegrationProfileChecked(found)).await.unwrap();
+    }
+
+    /// A thread of Personal & Home on the same machine, given nothing.
+    pub(crate) async fn outsider(&self) -> ThreadId {
+        self.owner("outsider", "thread.create", json!({ "title": "Morning things", "target": format!("node:{}", self.node) })).await.parse().unwrap()
     }
 
     /// What `read` says while the one row of `integration` in `table`

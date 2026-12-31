@@ -26,6 +26,8 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
     match done {
         Ok(value) if tool == SUGGEST_TOOL => (unreadable_first(value), None),
         Ok(value) => (value.to_string(), None),
+        // Where a locked vault is unlocked is left out where it is not.
+        Err(why) if !way.offers_feature(vault_lease::FEATURE) => (String::new(), Some(vault_lease::without_unlock_said(&why))),
         Err(why) => (String::new(), Some(why)),
     }
 }
@@ -182,17 +184,23 @@ pub(super) fn reason_said(reason: &str) -> Option<String> {
 }
 
 /// What is wrong with a use given but not running, and what the owner does
-/// about it.
+/// about it: as the record's own refusal says it (`unusable_words` in
+/// `pill_record`). A hub that unlocks no vault in Inbox leaves that out
+/// ([`vault_lease::without_unlock_said`], [`vault_lease::leave_out_unlock`]).
 fn unavailable_words(reason: &IntegrationUnavailableReason) -> (&'static str, &'static str) {
     use pill_proto::ProfileAuthState as S;
-    let state = match reason {
-        IntegrationUnavailableReason::VaultLocked => S::Locked,
-        IntegrationUnavailableReason::AuthNotOk { state, .. } => *state,
+    let (state, why) = match reason {
+        IntegrationUnavailableReason::VaultLocked => (S::Locked, None),
+        IntegrationUnavailableReason::AuthNotOk { state, reason } => (*state, reason.as_deref()),
     };
     match state {
         S::Expired => ("its sign-in expired", "signs it in again in Settings, Integrations"),
-        S::Locked => ("its vault is locked", "unlocks it in Settings, Integrations"),
+        S::Locked => ("its vault is locked", "unlocks it in Inbox"),
         S::PermissionRevoked => ("a machine permission it needs was taken back", "allows it again on that machine, then runs Test connection in Settings, Integrations"),
+        // No test has macOS ask: only the owner's press in its setup does.
+        S::Unchecked if why.is_some_and(|why| why.contains(pill_proto::integrations_exec::LOCAL_PERMISSION_NOT_ASKED)) => {
+            ("it needs a permission macOS has not asked for yet", "chooses Allow access in its setup in Settings, Integrations, then Allow on that Mac's screen (a test never has macOS ask)")
+        }
         S::Unchecked => ("its sign-in is not checked yet", "runs Test connection in Settings, Integrations"),
         S::MissingBinary => ("its program is missing on the machine that keeps it", "installs it there, then runs Test connection in Settings, Integrations"),
         // Usable, so never unavailable: said for completeness.
@@ -271,14 +279,15 @@ pub(super) fn unavailable_json(store: &SqliteStore, (p, access, reason): &Unavai
 /// all the thread has. None where nothing given fits it, and [`pick`]'s own
 /// words stand: a profile the thread is not given is never told apart.
 /// `unavailable` is held to the live manifest's levels first ([`live`]).
-fn outage_said(store: &SqliteStore, entry: &Entry, remote_ok: bool, runtime: &EffectiveRuntime, unavailable: &[Unavailable], named: Option<&str>, integration: &str) -> Option<String> {
+pub(super) fn outage_said(store: &SqliteStore, entry: &Entry, remote_ok: bool, runtime: &EffectiveRuntime, unavailable: &[Unavailable], named: Option<&str>, integration: &str) -> Option<String> {
     let offered = entry.offered_tiers();
     let fits: Vec<(&Unavailable, Option<String>)> = unavailable
         .iter()
         .filter(|(p, access, _)| live(&offered, p.as_ref(), access) && named.is_none_or(|named| names_profile(p.as_ref(), named)))
         // Why it could not be reached from here even once fixed: said with
-        // it, never left to read as a use the thread is not given.
-        .map(|one| (one, hosting_node(entry, remote_ok, &one.1, Some(runtime)).err()))
+        // it, never left to read as a use the thread is not given. A hosted
+        // server is called by the hub itself, from anywhere.
+        .map(|one| (one, if entry.manifest.runtime.mode == RuntimeMode::RemoteMcp { None } else { hosting_node(entry, remote_ok, &one.1, Some(runtime)).err() }))
         .collect();
     let fits: Vec<(&Unavailable, Option<&str>)> = fits.iter().map(|(one, unreachable)| (*one, unreachable.as_deref())).collect();
     (!fits.is_empty()).then(|| unavailable_said(store, integration, &fits))

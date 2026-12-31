@@ -692,6 +692,9 @@ async fn a_subscription_ends_with_its_time_its_thread_its_access_and_its_trigger
         w.no_watch(what).await;
         let told = w.told_of(&thread, 1).await;
         assert!(told[0].starts_with("[Integration subscription ended — github · prs.opened]") && told[0].contains("access_lost") && !told[0].contains("\"3\""), "{what}: {}", told[0]);
+        // Given still, it is told what the owner puts right; taken back, not.
+        let says = |part: &str| told[0].contains(part);
+        assert_eq!((says("its sign-in expired"), says("no access request needed"), says("may no longer use that profile of GitHub")), if what == "access" { (false, false, true) } else { (true, true, false) }, "{what}: {}", told[0]);
         assert!(w.live(&thread).await.is_empty());
         w.give(json!({ "kind": "home" }), "github", Some("standard"));
         signed_in_again(&w, &profile, title).await;
