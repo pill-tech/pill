@@ -458,7 +458,11 @@ keeps the defaults.
   `scheme://` address, for a program that opens one itself and reaches no
   host (FFmpeg, ImageMagick). Whatever precedes it, any `:` or quote
   (`'`, `"`) before a host path is refused too (`subfile,|start|0||:/x`,
-  `movie=cache\:/x`, `filename='/x'`, `--/a:/b`). Checked like
+  `movie=cache\:/x`, `filename='/x'`, `--/a:/b`), and so is a host path
+  spelled with percent-escapes (`%2Fetc%2Fpasswd`, `--css=%2E%2E/x`,
+  `file%3A%2Fx`, `%252Fx`), for a program that decodes a file's name
+  before it opens it (Pandoc); `a%2Fb`, `report%201.md`, `%Y/%m/%d` and
+  `frame_%04d.png` pass. Checked like
   `block_bare_env_vars`; `12:30:00`, `chr1:100-200`, `-c:a:0` and
   `concat:a.ts|b.ts` still pass. Left off, a search's `path:/src` passes.
   Never on `remote_mcp`, and never with `triggers`: a manifest that sets it
@@ -3611,7 +3615,8 @@ notes that only what the script prints goes on.
   the hosting node's OS). Under the manifest's switches,
   a bare `$HOME` too (`runtime.block_bare_env_vars`), and a single-colon
   scheme or coder aimed at a host path (`runtime.block_coder_paths`:
-  `text:/etc/passwd`, `concat:a.ts|/etc/passwd`). FFmpeg's stream
+  `text:/etc/passwd`, `concat:a.ts|/etc/passwd`) or a host path spelled
+  with percent-escapes (`%2Fetc%2Fpasswd`). FFmpeg's stream
   specifiers (`-c:v`, `-c:a:0`) and plain values (`owner:branch`,
   `arn:aws:s3:::bucket`, `X:100-200`, `$50`) pass. The value of one of the
   manifest's `runtime.non_path_flags` (`gh`'s `--jq` filter) is read with

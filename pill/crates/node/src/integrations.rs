@@ -11585,8 +11585,8 @@ esac
     /// `#19298` Review 2 m2/m3 and `#25091` Step 4: the node refuses again,
     /// before any sandbox is set up, what every proxied call is held to
     /// (`..:`, `${UNSET:-/x}`, `./..${HOME}`, `%NAME%\\x`, a rooted drive),
-    /// a coder path where the run carries `block_coder_paths`, and a bare
-    /// `$HOME` where it carries `block_bare_env_vars`; a drive-relative
+    /// a coder path or a percent-encoded one where the run carries
+    /// `block_coder_paths`, and a bare `$HOME` where it carries `block_bare_env_vars`; a drive-relative
     /// `X:100-200` or a bare `%NAME%` only on a Windows host. The host's own run is never held
     /// to any of it.
     #[tokio::test]
@@ -11598,7 +11598,7 @@ esac
         let mut run = spec("ex-tool", &[]);
         run.proxied = true;
         let always = ["..:/host", "${UNSET:-/etc/passwd}", "./..${HOME}", "custom://..%USERPROFILE%\\x", "${TMPDIR}x", "%USERPROFILE%\\x", "C:\\Windows"];
-        let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:/a|/b", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd"];
+        let coder = ["text:/etc/passwd", "text://etc/passwd", "concat:/a|/b", "concat:local.mp4|/etc/passwd", "concat:data:,'|/etc/passwd", "subfile,,start,0,end,100,:/etc/passwd", "8BIM:/etc/passwd", "--in:text:/etc/passwd", "%2Fetc%2Fpasswd", "%2e%2e%2fx", "--template=%2E%2E/x", "-H%2Fetc%2Fpasswd", "%252Fetc%252Fpasswd"];
         let bare = ["$HOME", "--in=$AWS_CONFIG_FILE", "--dir=$HOME", "-d$HOME", "$HOME.bak", "$TMPDIR"];
         for (bare_on, coder_on) in [(false, false), (true, false), (false, true), (true, true)] {
             for word in always.iter().chain(&coder).chain(&bare) {
@@ -11634,8 +11634,8 @@ esac
             assert!(ran(&runner, off).await.stdout.contains("args=export $HOME path:/src X:100-200"), "neither switch: a search's words run");
             let mut on = run.clone();
             (on.block_bare_env_vars, on.block_coder_paths) = (true, true);
-            on.argv = vec!["export".into(), "$50".into(), "-c:a:0".into(), "-c:V:0".into(), "concat:a.ts|b.ts".into(), "00:00:05".into(), "owner:feat/branch".into()];
-            assert!(ran(&runner, on).await.stdout.contains("args=export $50 -c:a:0 -c:V:0 concat:a.ts|b.ts 00:00:05 owner:feat/branch"));
+            on.argv = vec!["export".into(), "$50".into(), "-c:a:0".into(), "-c:V:0".into(), "concat:a.ts|b.ts".into(), "00:00:05".into(), "owner:feat/branch".into(), "a%2Fb".into(), "%2d/x.png".into()];
+            assert!(ran(&runner, on).await.stdout.contains("args=export $50 -c:a:0 -c:V:0 concat:a.ts|b.ts 00:00:05 owner:feat/branch a%2Fb %2d/x.png"));
         }
         let _ = std::fs::remove_dir_all(dir);
     }

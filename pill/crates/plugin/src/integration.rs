@@ -1705,7 +1705,9 @@ pub struct IntegrationRuntime {
     /// (FFmpeg's protocols, ImageMagick's coders). Proxied runs alone, on
     /// the hub and the node; elsewhere a search's `path:/src` passes. Left
     /// out: `false`. Any `:` or quote before a host path is refused too
-    /// (`subfile,|start|0||:/x`, `filename='/x'`). Never with `triggers`
+    /// (`subfile,|start|0||:/x`, `filename='/x'`), and so is a host path
+    /// spelled with percent-escapes (`%2Fetc%2Fpasswd`, `%2E%2E/x`: Pandoc
+    /// decodes a file's name before it opens it). Never with `triggers`
     /// ([`TRIGGERS_WITH_CODER_PATHS`]). See
     /// [`pill_proto::integrations_exec::escapes_with`].
     #[serde(default, skip_serializing_if = "Option::is_none")]

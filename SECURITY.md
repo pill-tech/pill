@@ -1180,7 +1180,8 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   - The check that no word of the caller's names a path outside its folder reads words: host paths,
     and variables expanded into one; where the manifest says so (`runtime.block_coder_paths`:
     auto-editor, Beancount, FFmpeg, hledger, ImageMagick, MediaInfo, pandoc, samtools), schemes and
-    coders aimed at one (`text:/etc/passwd`); and where it says so
+    coders aimed at one (`text:/etc/passwd`) and one spelled with percent-escapes
+    (`%2Fetc%2Fpasswd`, which pandoc decodes); and where it says so
     (`runtime.block_bare_env_vars`: Email, Beancount), bare variables. A manifest's
     `runtime.blocked_arg_substrings` (`${` on Email, `:file` on Cloudflare) refuses a word holding
     one anywhere in it, on local and proxied runs alike. A drive-relative path (`C:x`) is checked
