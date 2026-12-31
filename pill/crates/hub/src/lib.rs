@@ -2931,6 +2931,7 @@ impl Hub {
         // and that is no stall.
         self.runner_watch.stop();
         self.lets_go();
+        self.sandbox_links.let_go();
         // This machine's node first, while the hub still takes in the end
         // of every turn the stop cuts; one a restart let go of is left
         // running ([`local::LocalNode::stop`]).

@@ -2306,6 +2306,12 @@ impl Nodes {
         self.inner.outbox.close_all(HUB_MOVED)
     }
 
+    /// Whether the hub is stopping, restarting or moved away: it closed
+    /// every line itself, and welcomes none from then on.
+    pub(crate) fn closing(&self) -> bool {
+        self.inner.closing()
+    }
+
     /// Waits until every connection a drain closed has ended: what each
     /// node sent before it was told is taken in by then.
     pub async fn drained(&self) {

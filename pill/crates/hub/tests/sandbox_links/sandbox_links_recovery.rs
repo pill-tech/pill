@@ -404,9 +404,9 @@ impl Setup {
 
     /// [`Setup::restart`], with `conn`, the link the hub had, kept open to
     /// the test's end. A stopped hub's process is gone, but here its tasks
-    /// live on: told the link dropped, it would dial again a second later
-    /// while a turn runs or a terminal is open, and the test could take that
-    /// link for the new hub's and wait on it for nothing.
+    /// live on: nothing it does as it hears its link drop can then come in
+    /// among what the new hub does. It dials none again itself
+    /// ([`a_stopped_hub_never_dials_its_dropped_links_again`]).
     async fn restart_keeping(mut self, conn: Conn) -> Setup {
         self.kept.push(conn);
         self.restart().await
@@ -3425,6 +3425,29 @@ async fn an_open_terminals_sandbox_is_reached_again_as_it_is_after_a_hub_restart
     s.member.at_rest(open.as_str(), last - 1, WITHIN);
     assert_eq!((s.link(&open), s.bootstraps()), (link, bootstraps), "the same server, never restarted");
     assert!(s.conns.try_recv().is_err(), "nothing else dialled");
+}
+
+/// A stopped hub whose link drops never dials it again, a turn open over it
+/// or a terminal in its sandbox: the sandbox's server would let that link
+/// replace the one of the hub started since. Dropped only once the new hub's
+/// link is up, so whichever hub is slower, a link more is the stopped one's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_hub_never_dials_its_dropped_links_again() {
+    for turn in [true, false] {
+        let mut s = setup(if turn { "links-stopped-turn" } else { "links-stopped-terminal" }, |_| {}).await;
+        let old = if turn {
+            let thread = s.thread("At work");
+            s.turn_open(&thread, "Start").await.0
+        } else {
+            linked_with_a_terminal(&mut s, "With a terminal").await.1
+        };
+        let mut s = s.restart().await;
+        let conn = s.dialled().await;
+        assert_eq!(conn.sandbox, old.sandbox, "the new hub's");
+        drop(old);
+        let more = tokio::time::timeout(Duration::from_secs(4), s.conns.recv()).await;
+        assert!(more.is_err(), "dialled again by the hub that stopped (a turn open: {turn})");
+    }
 }
 
 /// A thread's sandbox linked, no turn open, a terminal's shell seen open in

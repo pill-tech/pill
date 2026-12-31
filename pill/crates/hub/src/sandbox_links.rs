@@ -915,6 +915,8 @@ pub struct SandboxLinks {
     /// told ([`SandboxLinks::readying`]).
     updating: Mutex<HashMap<ThreadId, usize>>,
     generation: AtomicU64,
+    /// The hub stopped ([`SandboxLinks::let_go`]).
+    let_go: AtomicBool,
     /// Providers removed while sandboxes of theirs were still to destroy:
     /// kept, as they were, until those are gone.
     gone_providers: Mutex<HashMap<SandboxProviderId, SandboxProvider>>,
@@ -2233,6 +2235,7 @@ impl SandboxLinks {
             waking: Mutex::default(),
             updating: Mutex::default(),
             generation: AtomicU64::new(1),
+            let_go: AtomicBool::new(false),
             gone_providers: Mutex::default(),
             clearing: Mutex::default(),
             leaving: Mutex::default(),
@@ -6421,13 +6424,28 @@ impl SandboxLinks {
         Redialled::Over
     }
 
+    /// The hub stops: no dropped link is dialled again from now on
+    /// ([`SandboxLinks::lets_go`]).
+    pub(crate) fn let_go(&self) {
+        self.let_go.store(true, Ordering::Release);
+    }
+
+    /// Whether this hub's links are no longer its to dial again: it stopped,
+    /// or is stopping, restarting or moved to another machine
+    /// ([`crate::nodes::Nodes::closing`]). A sandbox's server lets each link
+    /// it takes replace the one it has, so a dial from here would cut the
+    /// link of the hub that has the sandbox now, only to be refused.
+    fn lets_go(&self) -> bool {
+        self.let_go.load(Ordering::Acquire) || self.nodes.closing()
+    }
+
     /// One redial of a dropped link ([`SandboxLinks::ended`]), looked at
     /// again under the thread's lock: a member's stop (or anything else)
     /// that took the lock while this waited for it is never undone. True
     /// when nothing is left to redial (reached, or no longer wanted).
     async fn redial(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: EnsureOpts) -> bool {
         let _held = self.hold(thread).await;
-        if self.live(thread).is_some() {
+        if self.live(thread).is_some() || self.lets_go() {
             return true;
         }
         let Some(b) = self.binding(thread).filter(|b| b.state == BindingState::Running) else { return true };
@@ -7087,7 +7105,16 @@ impl SandboxLinks {
     /// Whatever starts after it (the sweep of the jobs a stopped hub left,
     /// the reaper: [`SandboxLinks::reaping`]) never has one put to sleep
     /// before it is reached, however long it was idle.
+    /// Nothing is found on a copy the hub left when it moved: the sandboxes
+    /// are the hub's that moved, and reaching one would cut its link there.
     pub async fn prepare_recovering(&self) -> PreparedRecovery {
+        // Unread: taken as not moved, so no turn is left with nothing to
+        // reach it or say it is away.
+        let workspace = self.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.ok().flatten();
+        if workspace.is_some_and(|w| w.moved_to.is_some()) {
+            self.note_start(|order, now| order.marked = Some(now));
+            return PreparedRecovery { found: Vec::new() };
+        }
         let bindings: Vec<Binding> = self.store.all().into_iter().filter(|b| !b.sandbox_id.is_empty() && !matches!(b.state, BindingState::Destroying | BindingState::Expired)).collect();
         // All of them before any is looked at: a thread noted on its own link
         // here may have been taken for a helper over another's until then.
@@ -12023,6 +12050,31 @@ esac
             assert_eq!(w.reaped().await, 1, "idle as any is");
         }
 
+        /// A hub that moved to another machine, its copy here running on,
+        /// never dials the sandbox a terminal is open in again as it closes
+        /// its links: the sandbox is the hub's that moved, whose link a dial
+        /// from here would cut. Nor does a hub that stopped.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_hub_that_moved_or_stopped_never_dials_a_terminals_sandbox_again() {
+            for moved in [true, false] {
+                let mut w = World::start(if moved { "shell-moved" } else { "shell-stopped" }).await;
+                let (thread, link) = made_with_shells(&mut w, "open").await;
+                assert_eq!(w.reaped().await, 0, "a shell is open");
+                let reached = lines(&w.here.join("endpoints")).len();
+                if moved {
+                    w.hub.nodes.hub_moved();
+                } else {
+                    w.links().let_go();
+                    w.hub.nodes.outbox().drop_node(&link, "dropped");
+                }
+                until("the drop seen", || w.links().live(&thread).is_none()).await;
+                assert!(w.links().shell_lately(&w.links().binding(&thread).unwrap()), "the premise: its shell is taken as open");
+                // Dialled again, it would be after 1 and 2 seconds.
+                tokio::time::sleep(Duration::from_millis(3_500)).await;
+                assert_eq!(lines(&w.here.join("endpoints")).len(), reached, "never dialled again (moved: {moved})");
+            }
+        }
+
         /// A link that drops long after its shell was last looked for (the
         /// hub's machine asleep meanwhile, say) is dialled again as one that
         /// drops at once: its time counts from the drop.
@@ -13436,6 +13488,26 @@ esac
             w.moves(false);
             assert_eq!(again.reconcile_sleeping_now().await, 1);
             assert_eq!(asked().2, ["sb-woken"], "stopped, but for the move");
+        }
+
+        /// A copy the hub left when it moved, started again, reaches no
+        /// sandbox again for a turn or a terminal's shell there: the link of
+        /// the hub that moved is never cut for it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_copy_the_hub_left_reaches_no_sandbox_again_as_it_starts() {
+            let mut w = World::start("recovering-moved").await;
+            std::fs::write(w.here.join("shells"), "open").unwrap();
+            let (thread, _) = w.made("Build").await;
+            assert_eq!(w.reaped().await, 0, "a shell is open");
+
+            w.moves(true);
+            let (again, _told) = w.links_again(w.links().config.clone());
+            assert!(again.prepare_recovering().await.found.is_empty());
+            assert!(!again.is_recovering(&thread));
+
+            w.moves(false);
+            let prepared = again.prepare_recovering().await;
+            assert!(matches!(&prepared.found[..], [ToRecover::HeldWork(b, _, Start::Attach)] if b.thread == thread), "reached, but for the move");
         }
 
         /// The hub moves while its sleeping sandboxes are looked at: one
