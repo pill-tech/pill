@@ -1,0 +1,28 @@
+Pill 是開源自託管多代理工作區 pill-hub 的配對用戶端。你在自己的 Mac 或 Linux 電腦與伺服器上執行本機程式代理（例如 Claude Code、Codex 或 OpenCode），透過此 App 在手機或平板上隨時追蹤平行對話串、查看程式碼 Diff 並引導任務。
+
+此 App 本身不含 AI 模型，Pill 也不販售模型額度。你直接使用自己現有的 CLI 引擎、模型帳號或 API Key。
+
+主要功能：
+
+* 查看並引導專案內的平行對話串，開啟多窗格終端機，或隨時新增對話串
+* 在收件匣集中核准、拒絕或回覆「請求」，查看已完成的「通知」
+* 開啟交付成果（文件、試算表、簡報、PDF、圖片與程式碼）及專案知識庫文件
+* 從其他 App 分享文字、連結、照片、PDF 或音訊到指定專案草稿
+* 透過主畫面小工具查看待處理請求與工作中對話串
+* 支援語音輸入，並可使用指紋或臉部辨識鎖定 App
+* 原生支援繁體中文、簡體中文與英文介面，代理會依你的輸入語言自然回覆
+
+使用前須在自己的 Mac 或 Linux 上安裝開源 pill-hub（pill.dev），再透過掃描 QR Code 或貼上配對連結完成配對。支援區域網路、Tailscale/VPN 直連，或開啟開源端對端加密中繼 pill.link（也可自行架設中繼）。
+
+隱私設計：
+
+* 零應用遙測、無分析 SDK、無廣告、不須註冊帳號
+* 專案資料、對話串紀錄、知識庫與加密保險庫全數儲存在你掌控的硬體上
+* 經過 pill.link 的連線全程端對端加密；託管中繼僅計算連線次數，無法讀取任何內容
+
+此 FOSS 版本不含 Google 服務，因此不提供推播通知：新訊息與請求會在開啟 Pill 時即時送達。
+
+Pill（含 pill-hub）採用 MIT 授權開源，與 Anthropic、OpenAI 或 Anomaly Innovations 無關聯，亦未獲其背書。Claude 為 Anthropic 的商標，Codex 為 OpenAI 的產品，OpenCode 為 Anomaly Innovations 的產品。
+
+說明：pill.dev/support
+隱私權政策：pill.dev/privacy
