@@ -732,6 +732,49 @@ struct RelayedPrompt {
     issued_at: i64,
 }
 
+/// Why an agent's message is refused where [`id_taken`].
+const ID_TAKEN: &str =
+    "this chat already has another message under that message id: send it under a new one";
+
+/// Whether the chat has other words than `payload`'s under the message id it
+/// is sent under: in its transcript, its queue, or a command it was sent by.
+/// The same words are the message sent again, and shown. `running`: the
+/// command as its host gets to it, for which those still to run come after;
+/// `None` before it is queued, behind them all.
+fn id_taken(
+    doc: &SessionDoc,
+    running: Option<&str>,
+    payload: &SessionCommandPayload,
+) -> Result<bool, DocError> {
+    let (Some(id), Some(words)) = (payload.message_id(), payload.message_text()) else {
+        return Ok(false);
+    };
+    if doc.has_entry(id)? {
+        let entries = doc.read_entries_shared()?;
+        let shown = entries.iter().rev().find(|entry| entry.id == id).is_some_and(|entry| {
+            entry.role == MessageRole::User
+                && matches!(entry.parts.as_slice(), [MessagePart::Text { text, .. }] if *text == words)
+        });
+        if !shown {
+            return Ok(true);
+        }
+    }
+    if doc.read_queue()?.iter().any(|row| row.id == id && row.text != words) {
+        return Ok(true);
+    }
+    Ok(doc.read_commands()?.iter().any(|other| {
+        let sent = match other.status {
+            SessionCommandStatus::Applied => true,
+            SessionCommandStatus::Pending => running.is_none(),
+            _ => false,
+        };
+        // One sent with no message id lands under its command's.
+        sent && running != Some(other.id.as_str())
+            && other.payload.message_id().unwrap_or(&other.id) == id
+            && other.payload.message_text().is_some_and(|said| said != words)
+    }))
+}
+
 /// What a prompt held in the queue is applied with: it is dispatched from
 /// there ([`DocHost::hold_until_turn_end`]).
 const HELD_FOR_TURN: &str = "held until the turn ends";
@@ -1094,6 +1137,8 @@ pub struct ChatDocHandle {
     drain_lock: tokio::sync::Mutex<()>,
     /// Serialize prompt commands while still allowing interrupt/input controls.
     command_drain_lock: tokio::sync::Mutex<()>,
+    /// One agent's send at a time ([`DocHost::queue_agent_command`]).
+    agent_sends: Mutex<()>,
     /// Queue rows held as explicit steers for a turn-boundary agent. They
     /// lead ordinary queued rows, in the order they were steered.
     steered_rows: Mutex<Vec<String>>,
@@ -2761,6 +2806,7 @@ impl DocHost {
             changes: changed_rx.clone(),
             drain_lock: tokio::sync::Mutex::new(()),
             command_drain_lock: tokio::sync::Mutex::new(()),
+            agent_sends: Mutex::new(()),
             steered_rows: Mutex::new(Vec::new()),
             held_sends: Mutex::new(HashMap::new()),
             stopped_by: Mutex::new(None),
@@ -5405,6 +5451,24 @@ impl DocHost {
         Ok(id)
     }
 
+    /// [`Self::queue_command`] for an agent, which picks its message's id:
+    /// refused where this chat has other words under it ([`id_taken`]), as
+    /// far as its transcript is here. The host looks again as it runs it
+    /// ([`Self::execute`]). One at a time, so that of two sent at once under
+    /// one id the second finds the first.
+    pub fn queue_agent_command(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+    ) -> Result<String, EngineError> {
+        let handle = self.open(chat_id)?;
+        let _one = lock(&handle.agent_sends);
+        if id_taken(&handle.doc, None, &payload)? {
+            return Err(EngineError::Other(ID_TAKEN.into()));
+        }
+        self.queue_command(chat_id, payload)
+    }
+
     /// A send revives an archived chat on every device (best-effort).
     fn unarchive_on_send(&self, chat_id: &str) {
         let Some(workspace) = self.workspace() else {
@@ -7733,6 +7797,22 @@ impl DocHost {
                 Some("cancelled by the Stop sent after it".into()),
             ));
         }
+        // An agent picks its message's id, and one the chat already has other
+        // words under is never written ([`ChatDocHandle::write_user_message`]):
+        // they would be acted on and shown to nobody. Told by the header its
+        // engine puts on what it sends another chat: that engine may not have
+        // had this transcript to look in. Anyone else's send may say its
+        // message anew (the pill node's does, its rules said again).
+        if entry.payload.message_text().is_some_and(|words| {
+            zeron_proto::agent_messages::agent_message_sender(&words).is_some()
+        }) && id_taken(&handle.doc, Some(&entry.id), &entry.payload)?
+        {
+            // Never dispatched: a Stop's mark on it is not for whatever else
+            // has that id, in the queue say.
+            sessions.forget_cancelled_command(chat_id, &entry.id);
+            tracing::info!(chat = %chat_id, command = %entry.id, "an agent's message under an id the chat has other words under: refused");
+            return Ok((SessionCommandStatus::Rejected, Some(ID_TAKEN.into())));
+        }
         match &entry.payload {
             SessionCommandPayload::Run {
                 request,
@@ -7946,6 +8026,7 @@ impl DocHost {
             SessionCommandPayload::RespondInput {
                 request_id,
                 answers,
+                answered_by,
             } => {
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     return Ok((SessionCommandStatus::Applied, None));
@@ -8004,7 +8085,17 @@ impl DocHost {
                         Some("no pending input request and no prior run config".into()),
                     ));
                 };
-                request.prompt = respond_input_prompt(&questions, answers);
+                // A turn another chat's agent begins says so, as a message
+                // of its would: these are not the person's words.
+                let answer = respond_input_prompt(&questions, answers);
+                request.prompt = match answered_by {
+                    Some(by) => zeron_proto::agent_messages::agent_message(
+                        &by.label,
+                        &by.chat_id,
+                        &answer,
+                    ),
+                    None => answer,
+                };
                 request.prompt_prefix = None;
                 request.resume = None; // dispatch re-derives the harness session
                 request.attachments = Vec::new();
@@ -10049,6 +10140,7 @@ mod publication_eviction_tests {
                 SessionCommandPayload::RespondInput {
                     request_id: "q".into(),
                     answers: Vec::new(),
+                    answered_by: None,
                 },
                 Some("m3"),
             ),
@@ -11409,6 +11501,106 @@ mod sent_message_tests {
             self.core.sessions.shutdown().await;
             self.host().shutdown_workers().await;
         }
+    }
+
+    /// What an agent sent from another device, whose engine may not have had
+    /// this transcript: the host refuses other words under an id the chat has
+    /// a message under, by row or by relay, and never says them to the
+    /// harness. The agent's own message sent again goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_words_under_another_messages_id_never_run() {
+        let rig = Rig::new();
+        let said = |words: &str| zeron_proto::agent_messages::agent_message("Asker (asker)", "asker", words);
+        let refused = (SessionCommandStatus::Rejected, Some(ID_TAKEN.to_owned()));
+        rig.send(&Rig::run("c-1", "m-1", "first"));
+        assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+        rig.until("the first runs", || rig.was_told("first") == 1).await;
+        rig.send(&Rig::run("c-2", "m-1", &said("unseen")));
+        assert_eq!(rig.resolved("c-2").await, refused);
+        rig.send(&Rig::steer("c-3", "m-1", &said("unseen")));
+        assert_eq!(rig.resolved("c-3").await, refused);
+        rig.host().ingest_relayed_command(CHAT, Rig::steer("c-4", "m-1", &said("unseen"))).await.unwrap();
+
+        // Its own, again: the words are the ones shown.
+        for id in ["c-5", "c-6"] {
+            rig.send(&Rig::run(id, "m-2", &said("mine")));
+            assert_eq!(rig.resolved(id).await.0, SessionCommandStatus::Applied, "{id}");
+        }
+        rig.until("both run", || rig.was_told("mine") == 2).await;
+
+        // One waiting for the turn's end is in the queue alone.
+        rig.send(&Rig::run("c-7", "m-3", "hold: busy"));
+        rig.until("busy", || rig.was_told("busy") == 1).await;
+        rig.send(&Rig::steer("c-8", "m-4", &said("waits")));
+        assert_eq!(rig.resolved("c-8").await.0, SessionCommandStatus::Applied);
+        assert!(rig.queued("m-4"), "the premise");
+        rig.send(&Rig::steer("c-9", "m-4", &said("unseen")));
+        assert_eq!(rig.resolved("c-9").await, refused);
+        assert!(rig.queued("m-4"), "the one that waits still does");
+
+        assert_eq!(rig.was_told("unseen"), 0);
+        let shown = rig.handle.doc.read_entries().unwrap();
+        assert_eq!(shown.iter().filter(|entry| entry.id == "m-1").count(), 1);
+        rig.close().await;
+    }
+
+    /// An answer to a question whose run is gone begins a turn: another
+    /// chat's agent's says who it is from, as its message would, and the
+    /// person's is as it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_agents_answer_to_a_gone_run_names_its_chat() {
+        use zeron_proto::agent_messages::agent_message_sender;
+        let rig = Rig::new();
+        rig.send(&Rig::run("c-1", "m-1", "first"));
+        assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+        rig.until("the first runs", || rig.was_told("first") == 1).await;
+        let by = zeron_doc::AnsweredBy { chat_id: "asker".into(), label: "Asker (asker)".into() };
+        for (request, from) in [("q-1", Some(by)), ("q-2", None)] {
+            let question = serde_json::json!({
+                "id": "q", "header": "Pick", "question": "Which one?", "options": [], "multiSelect": false,
+            });
+            rig.handle
+                .doc
+                .push_message(&SessionMessageEntry {
+                    id: format!("asked-{request}"),
+                    role: MessageRole::Assistant,
+                    parts: vec![MessagePart::Input {
+                        id: request.into(),
+                        request_id: request.into(),
+                        questions: vec![serde_json::from_value(question).unwrap()],
+                        resolved: false,
+                        answers: None,
+                    }],
+                    created_at: now_ms(),
+                    device_id: "host".into(),
+                    status: Some(MessageStatus::Complete),
+                    continuation_of: None,
+                    duration_ms: None,
+                })
+                .unwrap();
+            let id = format!("c-{request}");
+            rig.send(&SessionCommandEntry {
+                payload: SessionCommandPayload::RespondInput {
+                    request_id: request.into(),
+                    answers: vec![UserInputAnswer { question_id: "q".into(), labels: vec![format!("words of {request}")] }],
+                    answered_by: from.clone(),
+                },
+                ..pending_steer(&id, &id, false)
+            });
+            assert_eq!(rig.resolved(&id).await, (SessionCommandStatus::Applied, Some("answered as new turn".into())));
+            let words = format!("words of {request}");
+            rig.until(request, || rig.was_told(&words) == 1).await;
+            let prompt = lock(&rig.told).iter().find(|prompt| prompt.contains(&words)).cloned().unwrap();
+            let answer = format!("Answering your earlier question:\nWhich one? — {words}");
+            match from {
+                Some(by) => {
+                    let (sender, body) = agent_message_sender(&prompt).unwrap_or_else(|| panic!("{prompt}"));
+                    assert_eq!((sender.chat_id, body), (by.chat_id, answer.as_str()));
+                }
+                None => assert_eq!(prompt, answer),
+            }
+        }
+        rig.close().await;
     }
 
     /// A Stop finds a run still pending that is past its dispatch, and marks

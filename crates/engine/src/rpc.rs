@@ -3687,10 +3687,14 @@ impl RpcService for EngineRpc {
             }
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
-                let command_id = self
-                    .doc_host
-                    .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                // An agent's carries no files (`agent_gate`).
+                let queued = if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+                    self.doc_host.queue_agent_command(&p.chat_id, p.command)
+                } else {
+                    self.doc_host
+                        .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
+                };
+                let command_id = queued.map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
             }
             methods::TAKE_PROJECT_ACTION_SETUP => {

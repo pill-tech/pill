@@ -93,7 +93,22 @@ pub enum SessionCommandPayload {
     RespondInput {
         request_id: String,
         answers: Vec<UserInputAnswer>,
+        /// The chat whose agent answers, as the engine it asked knows it
+        /// (its gate's to say, never the agent's): named in the turn the
+        /// answer begins where the asking run is gone. Absent on the wire
+        /// for the person's own answer, so older readers and writers agree.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered_by: Option<AnsweredBy>,
     },
+}
+
+/// The chat an agent's answer comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredBy {
+    pub chat_id: String,
+    /// `Title (short-id)`, as a message's header names it.
+    pub label: String,
 }
 
 impl SessionCommandPayload {
@@ -106,6 +121,15 @@ impl SessionCommandPayload {
             Self::Steer { prompt, prompt_prefix, .. } => {
                 Some(zeron_proto::combine_prompt(prompt_prefix.as_deref(), prompt))
             }
+            _ => None,
+        }
+    }
+
+    /// The id a run's or a steer's message was sent under, where it names one.
+    pub fn message_id(&self) -> Option<&str> {
+        match self {
+            Self::Run { message_id, .. } => Some(message_id),
+            Self::Steer { message_id, .. } => message_id.as_deref(),
             _ => None,
         }
     }

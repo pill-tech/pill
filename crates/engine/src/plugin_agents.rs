@@ -162,7 +162,7 @@ impl AgentHost for EngineAgentHost {
     }
 
     fn answer(&self, chat: &str, request: &str, answers: Vec<UserInputAnswer>) -> Result<String, String> {
-        let payload = SessionCommandPayload::RespondInput { request_id: request.to_owned(), answers };
+        let payload = SessionCommandPayload::RespondInput { request_id: request.to_owned(), answers, answered_by: None };
         self.doc_host.queue_command_with_transfers(chat, payload, Vec::new()).map_err(|e| e.to_string())
     }
 

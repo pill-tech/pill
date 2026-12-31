@@ -1971,7 +1971,7 @@ async fn a_kept_secret_is_in_no_file_the_engine_writes() {
     let row = serde_json::to_string(&core.sessions.session_status(CHAT).unwrap()).unwrap();
     assert!(row.contains("[sealed]") && !row.contains(KEPT_VALUE), "{row}");
     let answers = questions.iter().map(|asked| zeron_proto::UserInputAnswer { question_id: asked.id.clone(), labels: vec![asked.options[0].clone()] }).collect();
-    queue_as_viewer(handle.doc(), "cmd-answer-keeps", SessionCommandPayload::RespondInput { request_id, answers });
+    queue_as_viewer(handle.doc(), "cmd-answer-keeps", SessionCommandPayload::RespondInput { request_id, answers, answered_by: None });
     wait_for(|| core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Errored), "the turn to end").await;
     assert_eq!(*answered.lock().unwrap(), [KEPT_VALUE.to_owned(), format!("Write {KEPT_VALUE}")], "the harness hears the options it offered");
 
@@ -2044,6 +2044,7 @@ async fn closing_a_question_unanswered_declines_and_records_it() {
         "cmd-close",
         SessionCommandPayload::RespondInput {
             request_id,
+            answered_by: None,
             answers: vec![],
         },
     );
@@ -2118,6 +2119,7 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
         "cmd-close-dead",
         SessionCommandPayload::RespondInput {
             request_id: "req-dead".into(),
+            answered_by: None,
             answers: vec![],
         },
     );
@@ -2199,6 +2201,7 @@ async fn respond_input_resolves_pending_question() {
         "cmd-answer-1",
         SessionCommandPayload::RespondInput {
             request_id,
+            answered_by: None,
             answers: vec![zeron_proto::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["b".into()],
@@ -2346,6 +2349,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
         "cmd-answer-bogus",
         SessionCommandPayload::RespondInput {
             request_id: "bogus-id".into(),
+            answered_by: None,
             answers: vec![zeron_proto::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["a".into()],
@@ -2393,6 +2397,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
         "cmd-answer-right",
         SessionCommandPayload::RespondInput {
             request_id,
+            answered_by: None,
             answers: vec![zeron_proto::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["b".into()],
@@ -2727,6 +2732,7 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
         "cmd-answer-twin",
         SessionCommandPayload::RespondInput {
             request_id,
+            answered_by: None,
             answers: vec![zeron_proto::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["a".into()],
