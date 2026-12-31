@@ -843,7 +843,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (3, "a1534d110e29563e56a31181cb3eb1a99189500fa7344d2b6011d1812a1bcc1d");
+        const MADE_AT: (u32, &str) = (3, "c818f3b32f49404bb953dc5d742e653c8cc1a628eecbf0a935558b8e83d6ee3a");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1167,6 +1167,15 @@ mod tests {
             ("<b>User:</b> root <b>Password</b> is Kestrel77!", "Kestrel77!"),
             ("<h3>Password:</h3> Kestrel77!", "Kestrel77!"),
             ("https://192.0.2.10:8006 <b>User:</b> [**pass=Kestrel77!**] rack4b", "Kestrel77!"),
+            // In a tag of its own, whatever comes after the tag.
+            ("https://192.0.2.10 root / <code>Kestrel77!</code>: works", "Kestrel77!"),
+            ("https://192.0.2.10 root / <b>Kestrel77!</b>: works", "Kestrel77!"),
+            ("https://192.0.2.10 root <code>Kestrel77!</code>: works", "Kestrel77!"),
+            ("https://192.0.2.10 root <b>Kestrel77!</b>: works", "Kestrel77!"),
+            ("Username: root <code>S3cretAbc=</code>", "S3cretAbc="),
+            ("Creds: root / <b>Kestrel77:</b> works", "Kestrel77"),
+            ("<b>User:</b> root\n<b>Kestrel77!</b>", "Kestrel77!"),
+            ("<b>User:</b> root <b>Root password:</b> Kestrel77!", "Kestrel77!"),
             // Brackets that are no link's and no function's.
             ("[Pass=]K3s/trel.77!", "K3s/trel.77!"),
             ("(Pass:)Kestrel77! {note}", "Kestrel77!"),
@@ -1265,6 +1274,13 @@ mod tests {
             "<b>User:</b> root <b>Port:</b> 8006",
             "<b>User:</b> root <b>Env:</b> prod",
             "<strong>User:</strong> root <strong>Port:</strong> 8006",
+            "<b>Creds:</b> root / <b>Port:</b> 8006",
+            "Creds: root / <b>Port: 8006</b>",
+            "<b>User:</b> root <b>timeout= 30</b>",
+            // A word in a tag after a user name is a word all the same.
+            "<b>User:</b> root <b>Proxmox</b> node",
+            "<b>User:</b> root <i>heron</i> node",
+            "<b>User:</b> root <code>ssh</code> node",
             // Below an account, more than the next label after it.
             "192.0.2.10\nroot\nbuild2026x failed, host: down",
             "pwd: /home/ops/work2",
@@ -1309,7 +1325,7 @@ mod tests {
             ("[password]: user:root Kestrel77!", "[password]: [redacted] [redacted]"),
             ("<b>Password</b>: user:ops Kestrel77!", "<b>Password</b>: [redacted] [redacted]"),
             ("<b>Password:</b> login=root / Kestrel77!", "<b>Password:</b> login=root / [redacted]"),
-            ("<b>User:</b> root <b>Kestrel77!</b>", "<b>User:</b> root [redacted]</b>"),
+            ("<b>User:</b> root <b>Kestrel77!</b>", "<b>User:</b> root <b>[redacted]</b>"),
             ("[Password]: admin, host: rack4", "[Password]: [redacted], host: rack4"),
             ("<b>User:</b> root <b>password= Kestrel77!</b>", "<b>User:</b> root <b>password= [redacted]</b>"),
         ] {
@@ -1336,6 +1352,7 @@ mod tests {
             "<b>Creds:</b> root / Kestrel77! <b>Host:</b> rack4",
             "**_Root password:[redacted] Kestrel77 **_Host:_** rack",
             "<b>Password:[redacted] Kestrel77 <b>Host:</b> rack",
+            "<b>User:</b> root (<b>Password:[redacted] Kestrel77!",
             "https://192.0.2.10 [Password]: root@pam Kestrel77!\n(Token): docs/x.md#a",
         ] {
             for at in 0..=text.len() {
@@ -1365,6 +1382,19 @@ mod tests {
             ("**_Password:[redacted] Kestrel77 **_Host:_** rack", "**_Password:[redacted] [redacted] **_Host:_** rack"),
             ("<b>Password:[redacted] Kestrel77 <b>Host:</b> rack", "<b>Password:[redacted] [redacted] <b>Host:</b> rack"),
             ("user/password: [redacted] / Kestrel77!", "user/password: [redacted] / [redacted]"),
+            // A user name before the label does not take it for a password.
+            ("<b>User:</b> root <b>Password:[redacted] Kestrel77!", "<b>User:</b> root <b>Password:[redacted] [redacted]"),
+            ("<b>User:</b> root, <b>Password:[redacted] Kestrel77!", "<b>User:</b> root, <b>Password:[redacted] [redacted]"),
+            ("<b>User:</b> root\n<b>Password:[redacted] Kestrel77!", "<b>User:</b> root\n<b>Password:[redacted] [redacted]"),
+            ("Username: root <b>Password:[redacted] Kestrel77!", "Username: root <b>Password:[redacted] [redacted]"),
+            ("<b>Creds:</b> root / <b>Password:[redacted] Kestrel77!", "<b>Creds:</b> root / <b>Password:[redacted] [redacted]"),
+            ("<b>User:</b> root <b>API_KEY:[redacted] Kestrel77x9Qw2", "<b>User:</b> root <b>API_KEY:[redacted] [redacted]"),
+            ("**User:** root **_Password:[redacted] Kestrel77!", "**User:** root **_Password:[redacted] [redacted]"),
+            // Nor with something joined before it, which may be a password.
+            ("<b>User:</b> root (<b>Password:[redacted] Kestrel77!", "<b>User:</b> root (<b>Password:[redacted] [redacted]"),
+            ("<b>User:</b> root - 🔑<b>Password:[redacted] Kestrel77!", "<b>User:</b> root - 🔑<b>Password:[redacted] [redacted]"),
+            ("<b>Creds:</b> root / rack<td><b>Password:[redacted] Kestrel77!", "<b>Creds:</b> root / rack<td><b>Password:[redacted] [redacted]"),
+            ("<b>User:</b> root Heron88!<b>Password:[redacted] Kestrel77!", "<b>User:</b> root [redacted]<b>Password:[redacted] [redacted]"),
         ] {
             assert_eq!(secrets(stored), kept, "{stored}");
             assert_eq!(secrets(kept), kept, "and once");
@@ -1396,7 +1426,7 @@ mod tests {
             "pw: \\\"a ", "password for a: “x ", "pass:\r", "pass=;a", "user:a|", "| pass ", "| pass |\n", "user: root\n",
             "root K3a,host:", "root K3a,host: ", "user: a;key=",
             "pass:_*", "pass:</b>", "pass</b>*</b>*", "[pass](", "[**pass**]: a ", "(pass:)", "root\nK3a4bc,host: ", "root\nK3a4bc, host: ", "user: a _**pass**_: ",
-            "pass: root / ", "[pass]: pass: ", "<b>pass</b>: <b>pass ", "<b>pass:[redacted] ", "**_pass:[redacted] ", "<b>user:</b> root <b>", "user/pass: [redacted] / ", "pass: a/pass= ",
+            "pass: root / ", "[pass]: pass: ", "<b>pass</b>: <b>pass ", "<b>pass:[redacted] ", "**_pass:[redacted] ", "<b>user:</b> root <b>", "user: root (<b>pass:[redacted] ", "user/pass: [redacted] / ", "pass: a/pass= ",
             // With no space, so that each value goes on past what is looked at.
             "pass:", "pass=", "[pass]:", "user:a/pass=", "pass/",
         ] {

@@ -4478,6 +4478,11 @@ mod tests {
             "Proxmox heron rack <strong>Password:[redacted] Kestrel77",
             "Proxmox heron rack <b>API_KEY:[redacted] Kestrel77",
             "Proxmox heron rack user/password: [redacted] / Kestrel77",
+            // With a user name before the label.
+            "Proxmox heron rack <b>User:</b> root <b>Password:[redacted] Kestrel77",
+            "Proxmox heron rack <b>User:</b> root, <b>Password:[redacted] Kestrel77",
+            "Proxmox heron rack <b>User:</b> root\n<b>Password:[redacted] Kestrel77",
+            "Proxmox heron rack Username: root <b>Password:[redacted] Kestrel77",
             // Left whole by them.
             "Proxmox heron rack [Password]: Kestrel77",
             "Proxmox heron rack ~~Password~~: Kestrel77",

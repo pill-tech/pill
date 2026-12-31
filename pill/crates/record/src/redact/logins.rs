@@ -26,7 +26,11 @@
 //!
 //! Text redacted already is looked at again as it was left
 //! ([`Scan::mark_closed`]), so in a text with an opening mark or tag that
-//! nothing closes, the word after a `[redacted]` may go too.
+//! nothing closes, the word after a `[redacted]` may go too. What cannot be
+//! told again keeps its password: the rules before version 3 could take the
+//! label itself for one (`Username: root [redacted] Kestrel77!`, once
+//! `Username: root <b>Password:</b> …`), or what opened a label of more
+//! words (`root [redacted] password:[redacted] Kestrel77!`).
 //!
 //! Every look ahead is bounded, so a text takes time as it is long.
 
@@ -945,14 +949,39 @@ impl<'a> Scan<'a> {
         if wrapped && self.label_alone(&inside).is_some() {
             return None;
         }
-        if inside.from > value.from && (self.of(&inside).ends_with('=') || (self.marked(value.to) && !self.text[self.wrapping(self.closing(value.to, None))..].starts_with("=>"))) {
+        // A tag is none of the word it is around: with it on, any word would
+        // have a password's marks.
+        let tagged = inside.from > value.from;
+        let value = self.before_left(inside)?;
+        let said = self.of(&value);
+        // `<b>Port:</b> …`, `<b>timeout= 30</b>`: its mark in the tag with it,
+        // a word is the next field's name.
+        let name = said.trim_end_matches('=');
+        let given = if name.len() < said.len() { self.text[value.to..].starts_with(blank) } else { self.byte(value.to) == Some(b':') };
+        if tagged && given && !loose(name) {
             return None;
         }
-        let said = self.of(&value);
         if self.labelled(&value) || said.starts_with("[redacted") || said.chars().count() < 3 || said.contains(char::is_whitespace) || placeholder(said) || code(said) || identifier(said) {
             return None;
         }
         Some(Beside { tight, slashed, below, value })
+    }
+
+    /// The word after a user name without a label it runs into that holds
+    /// `[redacted]` already (`(<b>Password:[redacted] …`): that label is read
+    /// after, for what may be left behind it. None where no password is
+    /// before it.
+    fn before_left(&self, value: Value) -> Option<Value> {
+        let said = self.of(&value);
+        let label = said.rfind(super::VALUE).map(|mark| said[..mark].trim_end_matches([':', '=']).len()).filter(|&len| said[len..].starts_with([':', '=']));
+        let label = label.and_then(|len| self.last_word(&Value { to: value.from + len, ..value })).map(|(from, _)| from);
+        let Some(label) = label.filter(|&from| from >= value.from && self.label(from).is_some()) else { return Some(value) };
+        let mut before = &self.text[value.from..label];
+        while let Some(tag) = before.rfind('<').filter(|&tag| open_tag(&before[tag..]) == Some(before.len() - tag)) {
+            before = &before[..tag];
+        }
+        let before = trimmed(before);
+        strict(before).then_some(Value { to: value.from + before.len(), cut: false, ..value })
     }
 
     /// Whether the word after a user name is the next label, not a password:
