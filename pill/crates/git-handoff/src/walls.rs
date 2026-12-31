@@ -183,8 +183,8 @@ fn quoted(path: &Path) -> Result<String, String> {
 
 /// [`seatbelt`] for a git that reads nothing but `reads`, `programs`, `writes`,
 /// the files `read_files` and what any program needs of the system's. The last
-/// rule that matches holds. What is there, and how large, is still told: git looks at each folder
-/// on the way to its own.
+/// rule that matches holds. What is there, and how large, is still told: git
+/// looks at each folder on the way to its own.
 ///
 /// (Of `/usr/local`, `/opt` and `/Library`, where a repository may be, programs
 /// alone. `xcrun_db` is where Apple's `git` finds the real one, at a cost each

@@ -15,9 +15,10 @@
 //!
 //! A thread names only folders inside its own, and may write in them all the
 //! while: a folder looked at may be a link elsewhere by the time git goes
-//! there. So a git whose answer leaves here (an export, a checkpoint's list, a
-//! base check) reads in the thread's folder and the repository it is of alone
-//! ([`Git::reading_within`]), and a fetch writes in no other ([`Git::within`]).
+//! there. So a git run there reads in the thread's folder and the repository it
+//! is of alone: one whose answer leaves here (an export, a checkpoint's list, a
+//! base check) writes nothing there ([`Git::reading_within`]), and a fetch
+//! writes in no other, and reads its own bundle besides ([`Git::within`]).
 //! What moves between the hub
 //! and here are bundles and packs, never a key: the hub keeps those.
 //! For a cloud sandbox's checkpoint the hub asks which branches and
@@ -629,18 +630,42 @@ impl Drop for Busy {
 /// (`--git-common-dir`), so fetches into two of its subfolders, or into
 /// two linked worktrees of it, which all share its `shallow` (and
 /// `shallow.lock`), wait for each other (its top when git cannot say
-/// that); else its own. Told by a git that reads in `own` alone: another
-/// repository's, where a link put there since leads, is never held.
+/// that); else its own. Told by a git that reads in `own` alone, and only as
+/// it is told: another repository's, where a link put there since leads, is
+/// never held.
 fn busy_path(own: &Path, target: &FetchTarget) -> PathBuf {
+    busy_path_by(git(), own, target)
+}
+
+/// [`busy_path`], told by `git`, kept to what it reads in `own`.
+fn busy_path_by(git: Git, own: &Path, target: &FetchTarget) -> PathBuf {
     match target {
         FetchTarget::NewDir { create_root, .. } => create_root.clone(),
         FetchTarget::ExistingRepo(path) => {
-            let git = git().reading_within(own);
-            let real = |dir: Option<PathBuf>| dir.and_then(|dir| dir.canonicalize().ok());
-            real(git.common_dir(path).ok().flatten()).or_else(|| real(git.toplevel(path).ok().flatten())).unwrap_or_else(|| path.clone())
+            let git = git.reading_within(own);
+            let told = |dir: Result<Option<PathBuf>, String>| dir.ok().flatten().and_then(unmoved);
+            // (A linked worktree's Git folder may well be outside `own`. Its
+            // top is never but a folder `path` is in.)
+            told(git.common_dir(path)).or_else(|| told(git.toplevel(path)).filter(|top| path.starts_with(top))).unwrap_or_else(|| path.clone())
         }
         FetchTarget::EmptyDir(path) => path.clone(),
     }
+}
+
+/// `dir`, a path git told with every link followed, as the system says it;
+/// none where it leads elsewhere by now, or nowhere.
+fn unmoved(dir: PathBuf) -> Option<PathBuf> {
+    let real = dir.canonicalize().ok()?;
+    #[cfg(windows)]
+    let same = {
+        // (Said here with a `\\?\` before it, which git leaves out.)
+        let text = real.to_string_lossy();
+        let plain = text.strip_prefix(r"\\?\UNC\").map(|share| format!(r"\\{share}")).unwrap_or_else(|| text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned());
+        Path::new(&plain) == dir
+    };
+    #[cfg(not(windows))]
+    let same = real == dir;
+    same.then_some(real)
 }
 
 /// What `target` is now, after a wait: another fetch may have made a
@@ -1967,6 +1992,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Nor is it once git has told of the repository that was there, and a link
+    /// to another is put in its place, or its Git folder's, before that is taken.
+    #[cfg(unix)]
+    #[test]
+    fn a_fetch_led_elsewhere_once_git_has_told_holds_no_repository_outside() {
+        for swapped in ["repo", "repo/.git"] {
+            let root = tmp("busy-told");
+            let (own, outside) = (root.join("own"), root.join("outside"));
+            for dir in [&own.join("repo"), &outside] {
+                std::fs::create_dir_all(dir).unwrap();
+                sh(dir, &["init", "-q"]);
+            }
+            let target = within_for_fetch(&own, Some("repo")).unwrap();
+            let told = own.join("repo/.git");
+            let to = if swapped == "repo" { outside.clone() } else { outside.join(".git") };
+            let mut held = None;
+            as_git_reads(&own, "--git-common-dir", || (), || swap(&own.join(swapped), &to), |git| held = Some(busy_path_by(git.clone(), &own, &target)));
+            assert_eq!(told.canonicalize().unwrap(), outside.join(".git"), "{swapped}: what git told leads there by now");
+            assert_eq!(held.unwrap(), own.join("repo"), "{swapped}");
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
     /// #30190 R2: fetches into two linked worktrees of one repository (and
     /// into the repository itself) hold the Git folder they share, as they
     /// share its `shallow` and `shallow.lock`: they wait for each other.
@@ -1986,6 +2034,9 @@ mod tests {
             assert_eq!(target, FetchTarget::ExistingRepo(root.join(asked)), "{asked}");
             assert_eq!(busy_path(&root, &target), common, "{asked}: held by the Git folder its worktrees share");
         }
+        // Outside a thread's own folder too, where that is a worktree alone.
+        let alone = root.join("wt-one");
+        assert_eq!(busy_path(&alone, &within_for_fetch(&alone, None).unwrap()), common);
         // Held so: one worktree's fetch waits while another's holds.
         let held = Busy::hold(busy_path(&root, &FetchTarget::ExistingRepo(root.join("wt-one"))));
         let other = busy_path(&root, &FetchTarget::ExistingRepo(root.join("wt-two")));
@@ -2318,11 +2369,17 @@ mod tests {
     /// on is in `own`, a folder it is kept to.)
     #[cfg(unix)]
     fn as_git_runs(root: &Path, own: &Path, step: &str, then: impl FnOnce() + Send, run: impl FnOnce(&Git)) {
+        as_git_runs_by("exec git \"$@\"", root, own, step, then, run);
+    }
+
+    /// [`as_git_runs`], for a git started by `last`, a shell's words.
+    #[cfg(unix)]
+    fn as_git_runs_by(last: &str, root: &Path, own: &Path, step: &str, then: impl FnOnce() + Send, run: impl FnOnce(&Git)) {
         let (bin, fifo) = (root.join(format!("git-{step}")), own.join(format!("fifo-{step}")));
         let named = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: a NUL-ended path.
         assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
-        let body = format!("#!/bin/sh\ncase \" $* \" in *\" {step} \"*) [ -p '{0}' ] && read _ < '{0}' ;; esac\nexec git \"$@\"\n", fifo.display());
+        let body = format!("#!/bin/sh\ncase \" $* \" in *\" {step} \"*) [ -p '{0}' ] && read _ < '{0}' ;; esac\n{last}\n", fifo.display());
         // Written by a process of its own, so no other test's child holds it.
         assert!(std::process::Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&bin).arg(body).status().unwrap().success());
         std::thread::scope(|scope| {
@@ -3472,10 +3529,49 @@ mod tests {
         }
     }
 
+    /// Nor is what git itself was started with, in a complaint of its own process's
+    /// `/proc` entry: the first variable there may be a key. (Its git is the very
+    /// process the wall was put around, as the entry of another it starts was never
+    /// its to read. Variables are passed on in the shell's order, so that one is
+    /// put first here.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_git_folder_led_to_gits_own_process_tells_nothing_of_what_it_was_started_with() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        let started = r#"set -- git "$@"
+for name in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do eval "set -- \"$name=\$$name\" \"\$@\""; done
+exec env -i AAA_PILL_TEST_SECRET=hush "$@""#;
+        type Kept = fn(Git, &Path) -> Git;
+        let runs: [(&str, bool, Kept); 3] = [("within", true, |git, own| git.within(own)), ("reading within", true, |git, own| git.reading_within(own)), ("kept to nothing", false, |git, _| git)];
+        for (how, kept, by) in runs {
+            let t = Told::new("led-process");
+            pill_git_handoff::private_dir(&t.f.dir).unwrap();
+            let mut said = String::new();
+            as_git_runs_by(
+                started,
+                &t.f.root,
+                &t.f.own,
+                "bundle",
+                || std::os::unix::fs::symlink("/proc/self/environ", t.repo.join(".git/shallow")).unwrap(),
+                |git| {
+                    let git = by(git.clone(), &t.f.own);
+                    let exported = git.export(&ExportRequest { folder: &t.repo, branch: Some("feat/n"), commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &t.f.dir.join("out") });
+                    said = format!("{exported:?}");
+                },
+            );
+            assert_eq!(said.contains("bad shallow line: AAA_PILL_TEST_SECRET=hush"), !kept, "{how}: {said}");
+            assert_eq!(said.contains("AAA_PILL_TEST_SECRET"), !kept, "{how}: {said}");
+        }
+    }
+
     /// The same for the objects a repository of ours borrows to bundle a commit
     /// by itself, which git goes to by their path: led to another's, it is
     /// refused, though that one has the commit too. (Its git reads nothing of
-    /// `own` but those: it is met by what is there, which it may still ask.)
+    /// `own` but those: it is met by what is there, which it may still ask.) So it
+    /// is of a git that may write in `own` as of one that only reads there.
     #[cfg(unix)]
     #[test]
     fn a_commit_is_bundled_of_no_objects_outside() {
@@ -3483,7 +3579,8 @@ mod tests {
             eprintln!("SKIPPED: nothing here holds git to its folders");
             return;
         }
-        for kept in [true, false] {
+        for how in ["reading within", "within", "kept to nothing"] {
+            let kept = how != "kept to nothing";
             let t = Told::new("told-borrowed");
             let (bin, go, back) = (t.f.own.join("met-git"), t.f.own.join("met-go"), t.f.own.join("met-back"));
             let wait = |at: &Path| format!("n=0; while [ ! -e '{}' ] && [ $n -lt 1000 ]; do sleep 0.01; n=$((n+1)); done", at.display());
@@ -3512,11 +3609,13 @@ mod tests {
                     std::fs::write(&back, "").unwrap();
                     met && ended
                 });
-                said = t.said(&Asks::Export(Some(&t.f.c1)), &Git::new(&bin), kept);
+                let git = if how == "within" { Git::new(&bin).within(&t.f.own) } else { Git::new(&bin) };
+                // (As the node asks, it is one that only reads.)
+                said = t.said(&Asks::Export(Some(&t.f.c1)), &git, how == "reading within");
                 assert!(met.join().unwrap(), "it was met: {said}");
             });
-            assert_eq!(said.contains("bundle_sha256"), !kept, "kept {kept}: {said}");
-            assert_eq!(said.contains("refused: git update-ref failed"), kept, "kept {kept}: {said}");
+            assert_eq!(said.contains("bundle_sha256"), !kept, "{how}: {said}");
+            assert_eq!(said.contains("refused: git update-ref failed"), kept, "{how}: {said}");
         }
     }
 

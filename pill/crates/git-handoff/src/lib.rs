@@ -2430,7 +2430,7 @@ impl Git {
         let name = format!("refs/heads/{branch}");
         // git goes to those objects by their path: kept, where it is to be, to
         // the folder they are in now.
-        let ours = Git { borrows: self.reading.then(|| Arc::new(objects)), ..ours.writing(room)? };
+        let ours = Git { borrows: self.within.is_some().then(|| Arc::new(objects)), ..ours.writing(room)? };
         // By no one's config but its own, which is ours: none of the user's
         // hooks (`reference-transaction`) for it. (It borrows objects, which a
         // repository of someone else's may not.)
