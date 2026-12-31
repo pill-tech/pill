@@ -1,0 +1,88 @@
+// "Turn on notifications" in the iOS / Android app: offered once on a device, after it has connected and synced, before the
+// system asks (`mobilePushPromptLogic.ts` says when). A sheet from the foot on the phone, a centred window on a tablet, as
+// the app's own update (`MobileOtaModal.tsx`). Turn on has the system ask; Not now, or putting it away, leaves it to
+// Settings.
+
+import { createEffect, createMemo, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
+import { Btn, Sheet } from "../kit";
+import { guideDecided } from "../onboarding/host";
+import { getPlatform } from "../platform";
+import { place } from "../route";
+import { status, useRow } from "../sync";
+import { syncSettled, useSteady, useSync } from "./hub";
+import { selfDevice } from "./leave";
+import { dismissPushPrompt, pushPrompt, pushPromptReady, stopPushPrompt, turnOnPush } from "./mobilePushPrompt";
+import { pushWanted } from "./pushRegistration";
+import "./MobilePushPrompt.css";
+
+/** An address that changes, or a press beside the sheet, this soon after it came up was meant for what it came up over. */
+const SETTLING_MS = 3_000;
+
+/** Mounted once, in the app's frame. */
+export function MobilePushPromptHost(): JSX.Element {
+  const phoneApp = ["ios", "android"].includes(getPlatform().kind);
+  const sync = useSync();
+  const member = () => status()?.member ?? null;
+  const settled = useSteady(() => phoneApp && syncSettled() && !sync().gate && !!member() && !status()?.signedOut);
+  // Watched, so `pushWanted` is read again as either comes or changes.
+  const me = useRow("member", () => (phoneApp ? member() : null));
+  const device = useRow("device", () => (phoneApp ? selfDevice() : null));
+  const ready = createMemo(() => {
+    me();
+    device();
+    return settled() && guideDecided() && place().screen.kind !== "onboarding" && pushWanted() === true;
+  });
+  createEffect(ready, (on) => pushPromptReady(on));
+  onSettled(() => stopPushPrompt);
+
+  const asking = () => pushPrompt().asking;
+  let openedAt = 0;
+  /** The last press was beside the sheet, on what dims the page. */
+  let beside = false;
+  createEffect(
+    () => pushPrompt().up,
+    (up) => {
+      if (!up) return;
+      openedAt = Date.now();
+      beside = false;
+      const pressed = (e: Event) => void (beside = e.type === "pointerdown" && e.target instanceof Element && e.target.matches(".u-scrim"));
+      for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, pressed, { capture: true, passive: true });
+      return () => {
+        for (const type of ["pointerdown", "keydown"]) document.removeEventListener(type, pressed, { capture: true });
+      };
+    },
+  );
+  const settling = () => Date.now() - openedAt <= SETTLING_MS;
+  return (
+    <Sheet
+      open={pushPrompt().up}
+      title={t("panels.push.title")}
+      class="mpp"
+      describedBy="mpp-why"
+      // Turn on and Not now are the only two. An Enter meant for something else, as this comes up by itself, lands on the
+      // one that asks nothing of the system.
+      canClose={() => false}
+      initialFocus=".mpp-no"
+      canDrag={() => !asking()}
+      onClose={() => !(beside && settling()) && dismissPushPrompt()}
+      onAway={() => !settling() && dismissPushPrompt()}
+      foot={
+        <>
+          <Btn class="mpp-no" aria-disabled={asking() ? "true" : undefined} onClick={dismissPushPrompt}>
+            {t("panels.push.notNow")}
+          </Btn>
+          <Btn kind="pri" class="mpp-go" aria-disabled={asking() ? "true" : undefined} aria-busy={asking() ? "true" : undefined} onClick={() => void turnOnPush()}>
+            {t("panels.push.turnOn")}
+          </Btn>
+        </>
+      }
+    >
+      <p class="u-sheet-d" id="mpp-why">
+        {t("panels.push.why")}
+      </p>
+    </Sheet>
+  );
+}

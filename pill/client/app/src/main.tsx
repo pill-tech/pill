@@ -641,6 +641,8 @@ async function begin(c: Config, mode: "ink" | "paper") {
     const guide = whenIn(() => import("./onboarding/Onboarding"));
     const ota = whenIn(() => import("./shell/mobileOta"));
     const showMobileOta = (...a: Parameters<typeof import("./shell/mobileOta").showMobileOta>) => ota((m) => m.showMobileOta(...a));
+    const pushPrompt = whenIn(() => import("./shell/mobilePushPrompt"));
+    const showMobilePushPrompt = (open: boolean) => pushPrompt((m) => m.showMobilePushPrompt(open));
     const whatsNew = {
       auto: (...a: Parameters<typeof import("./shell/WhatsNew").autoWhatsNew>) => whatsNewMod((m) => m.autoWhatsNew(...a)),
       seen: () => whatsNewMod((m) => m.seenNow()),
@@ -707,7 +709,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
     // for it (test/browser.mjs); a measured launch does not.
     const hooks = { whole: false };
     void screensReady.then(() => (hooks.whole = true));
-    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, tips: { tipFor, isIconControl }, marks, warm, the, openSystem, showUpdate, showMobileOta, showUpdating, showSync, showLowBandwidth, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
+    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, tips: { tipFor, isIconControl }, marks, warm, the, openSystem, showUpdate, showMobileOta, showMobilePushPrompt, showUpdating, showSync, showLowBandwidth, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
   }
 }
 
