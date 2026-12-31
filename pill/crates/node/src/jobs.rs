@@ -191,14 +191,21 @@ fn kill_at(job: &JobId) -> tokio::time::Instant {
 
 /// Whether a job in the table still has `group`: false once that is empty, or
 /// the job is gone or running anew. Asked, and acted on, under the table's
-/// lock, so no group is signalled once it was let go.
+/// lock, so no group is signalled once it was let go ([`group_left`] says
+/// when that is).
 fn holds(t: &Table, job: &JobId, group: i32) -> bool {
     matches!(t.running.get(job), Some(Run::Running { group: Some(held), .. }) if *held == group)
 }
 
-/// Whether any process is still in a job's group. Once none is, the job lets
-/// it go: the group's id may be given to another's then, so it is never
-/// looked at nor signalled for this job again.
+/// Whether any process is still in a job's group. Once none is seen there,
+/// the job lets it go: the group's id may be given to another's then, so it
+/// is never looked at nor signalled for this job again.
+///
+/// It is let go when seen empty, not as it empties. The group of a job no one
+/// stopped, its shell gone, is looked at only every [`GROUP_WATCH`]: were it
+/// to empty and its id be another group's by the next look, the job would
+/// hold on to that one, and a later stop would signal it. For that the pids
+/// must wrap around within that second.
 #[cfg(unix)]
 fn group_left(job: &JobId, group: i32) -> bool {
     let mut t = table();
@@ -1074,7 +1081,8 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     };
     tokio::pin!(pumps);
     // From the moment its shell is gone, its group may empty, and is let go
-    // once it does, though what the job detached holds its output for hours.
+    // at the next look ([`GROUP_WATCH`]) that finds it so, though what the
+    // job detached holds its output for hours.
     let emptied = async {
         while group_left(&job, group) {
             tokio::time::sleep(GROUP_WATCH).await;
@@ -1104,7 +1112,9 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
         end_job(&sink, &job, group, &status, false);
     } else if let (Some(said), Some(scope), Ok(status)) = (said, scope, &status) {
         // It ended by itself. How one that was stopped ended says nothing of
-        // the scope.
+        // the scope, so jobs all stopped before `systemd-run` gives up on a
+        // manager that does not answer leave scopes on (a known limit:
+        // `crate::systemd_scope`).
         scope.ended(status.code(), ran, &said);
     }
 }
@@ -1629,8 +1639,8 @@ impl Drop for Looker {
 /// throughout, its group only until that is seen empty ([`group_left`]).
 /// While any process (running, or a zombie not yet read by its parent) is
 /// in the group, POSIX keeps the group's id from being reused, so the group
-/// signalled is still the job's own; once it is empty, it is never signalled
-/// again.
+/// signalled is still the job's own; once it is seen empty, it is never
+/// signalled again.
 #[cfg(unix)]
 async fn reap_group(job: &JobId, group: i32) {
     while group_left(job, group) && tokio::time::Instant::now() < kill_at(job) {
@@ -2619,7 +2629,7 @@ mod tests {
         }
     }
 
-    /// A job lets its group go once nothing is in it, and it is never
+    /// A job lets its group go once it is seen empty, and it is never
     /// signalled again: its id may be another's by then. Such another stands
     /// in at the end: every path to a signal is given its group for a job that
     /// has let its own go.
@@ -2888,23 +2898,32 @@ mod tests {
 
     /// Jobs that end with 1 for their own reasons have the scope checked
     /// once, however many end so while that goes on or soon after; one that
-    /// was stopped never has it checked, whatever it ends with.
+    /// was stopped never has it checked, whatever it ends with, and whether
+    /// its output closed with it or what it detached still holds that open.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn failing_jobs_share_one_check_and_a_stopped_one_asks_for_none() {
         use crate::systemd_scope::{Manager, Scope, for_jobs, set_test_jobs, tests::linux::script_run};
-        let ground = Ground::new();
-        let checks = || std::fs::read_to_string(ground.at("checks")).unwrap_or_default().lines().count();
+        let mut ground = Ground::new();
+        let dir = ground.dir.clone();
+        let checks = move || std::fs::read_to_string(dir.join("checks")).unwrap_or_default().lines().count();
         let body = format!("case \"$*\" in *' -c '*) ;; *) echo check >> '{}'; sleep 1;; esac\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n", ground.at("checks").display());
         set_test_jobs(Some(Scope { run: script_run(&ground.dir, &body), manager: Manager::System, bus: Vec::new(), literal: false, before: None }));
-        for (n, by_node) in [(27, false), (28, true)] {
-            let _ = std::fs::remove_file(ground.at("up"));
-            let seen = ground.job(id(n), "trap 'exit 1' TERM; echo > up; while :; do sleep 0.02; done".into());
+        for (n, by_node, held) in [(27, false, false), (28, true, false), (17, false, true), (18, true, true)] {
+            for file in ["up", "detached"] {
+                let _ = std::fs::remove_file(ground.at(file));
+            }
+            let holds = if held { format!("({SETSID} sh -c 'echo $$ > detached; exec sleep 120' </dev/null &); ") } else { String::new() };
+            let seen = ground.job(id(n), format!("trap 'exit 1' TERM; {holds}echo > up; while :; do sleep 0.02; done"));
             for _ in 0..400 {
                 if ground.at("up").exists() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let holder = if held { Some(ground.pid("detached").await) } else { None };
+            if let Some(holder) = holder {
+                until_detached(holder).await;
             }
             if by_node {
                 stop_these(|job| *job == id(n), Some(RESTART)).await;
@@ -2914,6 +2933,7 @@ mod tests {
             let got = seen.until_ended().await;
             let end = &got.last().unwrap().out;
             assert!(if by_node { matches!(end, JobOutKind::Failed { .. }) } else { *end == JobOutKind::Ended { exit_code: Some(1), stopped: true } }, "{got:?}");
+            assert!(holder.is_none_or(alive), "what holds the output ended with the job: {got:?}");
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(checks(), 0, "a stopped job had the scope checked");

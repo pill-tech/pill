@@ -62,6 +62,12 @@
 //!   since (a run that does not start for its own reasons, a folder gone
 //!   or the system out of processes or files, leaves the scope as it was).
 //!   The run itself is never started a second time: it may have run.
+//! - A known limit of that: a job that was stopped has nothing checked, as
+//!   how it ended says nothing of its scope. So where the manager does not
+//!   answer and every job is stopped before `systemd-run` gives up (some
+//!   90 s), none has the scope checked: scopes stay on, and each new job
+//!   waits for the manager too, until one is left to fail by itself (or a
+//!   thread's run fails).
 //! - Off with `PILL_THREAD_SCOPES=0` ([`OFF_VAR`]); off for a throwaway node
 //!   (its folder or binary in a temp folder: a test, bench or E2E run under
 //!   a CI runner's service) unless `PILL_THREAD_SCOPES` is `1`, `true` or
@@ -442,14 +448,20 @@ mod linux {
 
     impl Check {
         /// Whether a scope still starts; every later run direct if not.
-        /// Blocks, [`CHECK_WAIT`] at most.
+        /// Blocks, [`CHECK_WAIT`] at most. While the node stops, one that did
+        /// not says little: a scope ordered before the node's own unit
+        /// ([`Scope::before`]) waits for that unit's stop.
         pub(super) fn run(self) {
             let shared = &self.0;
             if scope_starts(&shared.scope) {
                 *shared.checked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
             } else {
                 shared.healthy.store(false, Ordering::Release);
-                tracing::warn!(run = %shared.scope.run.display(), "a scope no longer starts: thread runs and jobs start in the node's own unit from now on");
+                if crate::stop_watchdog::armed() {
+                    tracing::info!(run = %shared.scope.run.display(), "a scope did not start while the node was stopping");
+                } else {
+                    tracing::warn!(run = %shared.scope.run.display(), "a scope no longer starts: thread runs and jobs start in the node's own unit from now on");
+                }
             }
         }
     }
