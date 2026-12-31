@@ -626,40 +626,60 @@ fn bin_names(manifest: &IntegrationManifest) -> BTreeSet<String> {
 /// said names the other ways to run it first: that integration (where the
 /// name is its own program's, not a helper's), or a `system_binary`.
 pub fn bin_collision<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<String> {
-    let (program, other) = bin_taken_by(manifest, others)?;
-    let its_own = install_program(&other.manifest).is_some_and(|theirs| bin_key(&theirs) == bin_key(&program));
-    Some(bin_refused(&program, other.name(), its_own.then(|| other.name())))
+    let (program, other, its_own) = bin_taken_by(manifest, others)?;
+    Some(bin_refused(&program, other.name(), its_own))
 }
 
 /// [`bin_collision`] among the owner's own plugins, where what is said may
 /// reach a thread: that another of them has the name, never which.
 pub fn bin_collision_unnamed<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<String> {
-    let (program, _) = bin_taken_by(manifest, others)?;
-    Some(bin_refused(&program, "another of the owner's plugins", None))
+    let (program, ..) = bin_taken_by(manifest, others)?;
+    Some(bin_refused(&program, "another of the owner's plugins", false))
 }
+
+/// The most characters [`bin_refused`] says: what Settings shows of a
+/// sentence before it cuts the end (`SAID_MOST`, `pluginFault.ts`), which
+/// here is the fix.
+const BIN_REFUSED_MOST: usize = 320;
 
 /// What [`bin_collision`] says: `program` is one `whose` looks for, how to
-/// run it without installing it (with `instead`, an integration that runs
-/// it), and, last, [`BIN_COLLISION_FIX`].
-fn bin_refused(program: &str, whose: &str, instead: Option<&str>) -> String {
-    let instead = instead.map(|name| format!("{name} or ")).unwrap_or_default();
-    format!("{program} is a program {whose} looks for in Pill's installs. To run it, use {instead}a copy the machine already has (install.strategy system_binary). To install another: {BIN_COLLISION_FIX}")
+/// run it without installing it (with `its_own`, by `whose` itself), and,
+/// last, [`BIN_COLLISION_FIX`]. An owner's plugin may have a name of any
+/// length: one too long for [`BIN_REFUSED_MOST`] is cut, never the fix.
+fn bin_refused(program: &str, whose: &str, its_own: bool) -> String {
+    let said = |whose: &str| {
+        let instead = if its_own { format!("{whose} or ") } else { String::new() };
+        format!("{program} is a program {whose} looks for in Pill's installs. To run it, use {instead}a copy the machine already has (install.strategy system_binary). To install another: {BIN_COLLISION_FIX}")
+    };
+    let room = BIN_REFUSED_MOST.saturating_sub(said("").chars().count()) / if its_own { 2 } else { 1 };
+    said(&crate::projection::truncate_utf8_chars(whose, room.saturating_sub("...".len())).0)
 }
 
-/// The program `manifest`'s install links that one of `others` runs, and
-/// that one ([`bin_collision`]).
-fn bin_taken_by<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<(String, &'a Entry)> {
+/// The program `manifest`'s install links that one of `others` runs, that
+/// one, and whether it is that one's own ([`install_program`]) rather than
+/// a helper's or an interpreter's ([`bin_collision`]). One whose own it is
+/// comes before any that only calls it: `trivy` is Trivy's, though Prowler,
+/// whose helper it is, is listed first.
+fn bin_taken_by<'a>(manifest: &IntegrationManifest, others: impl IntoIterator<Item = &'a Entry>) -> Option<(String, &'a Entry, bool)> {
     if !links_into_bin(manifest) {
         return None;
     }
     let program = install_program(manifest)?;
     let mine = bin_key(&program);
     let own = manifest.id.trim().to_ascii_lowercase();
-    others
-        .into_iter()
-        .filter(|other| other.manifest.id.trim().to_ascii_lowercase() != own && other.id.trim().to_ascii_lowercase() != own)
-        .find(|other| bin_names(&other.manifest).contains(&mine))
-        .map(|other| (program, other))
+    let mut calls_it = None;
+    for other in others {
+        if other.manifest.id.trim().to_ascii_lowercase() == own || other.id.trim().to_ascii_lowercase() == own {
+            continue;
+        }
+        if install_program(&other.manifest).is_some_and(|theirs| bin_key(&theirs) == mine) {
+            return Some((program, other, true));
+        }
+        if calls_it.is_none() && bin_names(&other.manifest).contains(&mine) {
+            calls_it = Some(other);
+        }
+    }
+    calls_it.map(|other| (program, other, false))
 }
 
 /// Where `entry`'s pinned install goes on a machine, as

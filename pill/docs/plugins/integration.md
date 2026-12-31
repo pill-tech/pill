@@ -162,10 +162,12 @@ plugin of yours already links there is refused the same way, at
 `integration.plugin_check` already. A `system_binary`, `brew_fallback` or
 `remote_mcp` install links nothing there and may name any program: what
 Homebrew installs goes on the machine's `PATH`, which is searched only after
-that folder. (A built-in that takes its program from the `PATH` itself, a
-`system_binary` or `brew_fallback`, runs the first one there, whoever
-installed it.) So a plugin for a tool a built-in already installs names it as
-a `system_binary`, or leaves it to the built-in.
+that folder. (A built-in `system_binary` or `brew_fallback` takes its program
+from the `PATH` too. Connect checks that a `brew_fallback`'s is in a Homebrew
+keg, as the table below says; the runs after it do not check again, and start
+the first one on the `PATH`, whoever installed it.) So a plugin for a tool a
+built-in already installs names it as a `system_binary`, or leaves it to the
+built-in.
 
 What each strategy checks:
 
