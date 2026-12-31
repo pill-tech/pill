@@ -19,10 +19,11 @@ const { LAUNCH_MS } = await load("shell/ahead");
 
 /**
  * Put in before the page's own scripts: when the frame's first pane is drawn (`first`), what the pane was then, whether
- * an empty one ever stood there, and each script asked for with when it was.
+ * an empty one ever stood there, and when the last key went down (`key`). `ASKED`: each script asked for with when it was.
  */
 const WATCH = `(() => {
-  const w = (window.__launch = { first: 0, pane: '', empty: false });
+  const w = (window.__launch = { first: 0, pane: '', empty: false, key: 0 });
+  addEventListener('keydown', () => (w.key = performance.now()), true);
   const look = () => {
     const pane = document.querySelector('.scr.app > :is(.th.pane, .main)');
     if (pane && !pane.childElementCount) w.empty = true;
@@ -31,6 +32,23 @@ const WATCH = `(() => {
   new MutationObserver(look).observe(document, { childList: true, subtree: true });
 })()`;
 const ASKED = `performance.getEntriesByType('resource').filter((e) => /\\/assets\\/[^/]+\\.(?:js|css)$/.test(e.name)).map((e) => ({ file: 'assets/' + e.name.split('/').pop(), at: e.startTime }))`;
+
+/** The composer's sync (`composerSync.ts`), and both parts of it a hub may offer. */
+const SYNC = /\/composerSync-/;
+const SYNCED = ["synced_drafts", "synced_snippets"];
+const HUB_ENV = process.env.PILL_DEMO_HUB_ENV;
+/** `PILL_HUB_FEATURES`: what this run's own settings name, then `more`. */
+const features = (...more) => [HUB_ENV && JSON.parse(HUB_ENV).PILL_HUB_FEATURES, ...more].filter(Boolean).join(",");
+/** The app on a hub told `more` features by name, whatever its track offers. */
+async function openOffering(more, o) {
+  process.env.PILL_DEMO_HUB_ENV = J({ ...(HUB_ENV ? JSON.parse(HUB_ENV) : {}), PILL_HUB_FEATURES: features(...more) });
+  try {
+    return await openApp(o);
+  } finally {
+    if (HUB_ENV === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = HUB_ENV;
+  }
+}
 
 test("the first screen waits for its own files alone; the rest comes after it, by itself", { timeout: 180_000 }, async (t) => {
   const boot = new Set([...bootGraph(DIST).js, ...bootGraph(DIST).css].map((f) => f.file));
@@ -156,7 +174,7 @@ test("the first screen is whole as it is first drawn, with the rest of the app h
 test("as the member has it (no test hooks): nothing more while the launch is on or while they type; a right click and ⌘P before the rest is in open as they land", { timeout: 240_000 }, async (t) => {
   const graph = bootGraph(DIST);
   const boot = new Set([...graph.js, ...graph.css].map((f) => f.file));
-  const app = await openApp({ signal: t.signal });
+  const app = await openOffering(SYNCED, { signal: t.signal });
   try {
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete globalThis.__PILL_TEST__" });
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: WATCH });
@@ -178,10 +196,13 @@ test("as the member has it (no test hooks): nothing more while the launch is on 
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
       await new Promise((r) => setTimeout(r, 100));
     }
-    assert.deepEqual(await late(), [], "typing asks for nothing, and nothing comes under it");
     await app.until(`${ASKED}.some((r) => /\\/frame-/.test(r.file))`, 20_000);
-    const { first } = await app.run("window.__launch");
-    assert.ok((await late()).every((r) => r.at > first + 1200), "none before the launch is over");
+    // By the page's own clock, so a slow run reads the same: all of it asked for after the last key, the sync first.
+    const { first, key } = await app.run("window.__launch");
+    const came = await late();
+    assert.ok(key > first + LAUNCH_MS, `typed past the launch: the last key at ${Math.round(key)} ms, the first screen drawn at ${Math.round(first)}`);
+    assert.deepEqual(came.filter((r) => r.at <= key), [], `typing asks for nothing, and nothing comes under it: the last key at ${Math.round(key)} ms`);
+    assert.match(came[0].file, SYNC, "the composer's sync waited too, and is the first to come");
 
     await launch();
     await app.until("!!document.querySelector('.col li.trw .row, .home-th li.swr')", 10_000);
@@ -200,18 +221,7 @@ test("as the member has it (no test hooks): nothing more while the launch is on 
 });
 
 test("the composer's sync (no test hooks): never asked for where the hub offers no part of it; where it does, first of all that comes after the launch, with the words typed before it carried", { timeout: 240_000 }, async (t) => {
-  const SYNC = /\/composerSync-/;
-  const was = process.env.PILL_DEMO_HUB_ENV;
-  const env = was ? JSON.parse(was) : {};
-  const features = (...more) => [env.PILL_HUB_FEATURES, ...more].filter(Boolean).join(",");
-  process.env.PILL_DEMO_HUB_ENV = J({ ...env, PILL_HUB_FEATURES: features("-synced_drafts", "-synced_snippets") });
-  let app;
-  try {
-    app = await openApp({ signal: t.signal, restartable: true });
-  } finally {
-    if (was === undefined) delete process.env.PILL_DEMO_HUB_ENV;
-    else process.env.PILL_DEMO_HUB_ENV = was;
-  }
+  const app = await openOffering(SYNCED.map((f) => `-${f}`), { signal: t.signal, restartable: true });
   try {
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete globalThis.__PILL_TEST__" });
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: WATCH });
@@ -228,14 +238,13 @@ test("the composer's sync (no test hooks): never asked for where the hub offers 
 
     // The hub, updated, offers both: this very page has it then, with no reload.
     await app.run("(window.__same = true)");
-    await app.restartHub("", { PILL_HUB_FEATURES: features("synced_drafts", "synced_snippets") });
+    await app.restartHub("", { PILL_HUB_FEATURES: features(...SYNCED) });
     await app.until(`${ASKED}.some((r) => ${SYNC}.test(r.file))`, 60_000);
     assert.equal(await app.run("window.__same === true"), true, "the same page");
 
     await launch();
     await app.run("(document.querySelector('.home-th .cmp [contenteditable]').focus(), true)");
     await app.send("Input.insertText", { text: "Typed before it came" });
-    assert.deepEqual((await asked()).filter((r) => SYNC.test(r.file)), [], "not as the first screen is drawn");
     await app.until(`[${SYNC}, /\\/thread-/, /\\/frame-/].every((name) => ${ASKED}.some((r) => name.test(r.file) && r.file.endsWith('.js')))`, 60_000);
     const all = await asked();
     const at = (name) => Math.round(all.find((r) => name.test(r.file) && r.file.endsWith(".js")).at);
