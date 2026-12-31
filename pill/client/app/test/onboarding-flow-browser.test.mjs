@@ -7,6 +7,8 @@ import { createServer } from "node:http";
 import { openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
 import { LAYER, leasedAntigravity } from "./account-layer.mjs";
+import { contrast, near, pixels, rgb } from "./forced-colors-pixels.mjs";
+import { UNRULED } from "./onboarding-flat-capsule.mjs";
 
 const J = JSON.stringify;
 /** The app on a hub that offers exactly these parts (or one started with this environment), nothing added and no account;
@@ -635,6 +637,41 @@ test("only a harness too old for Pill on the machine: Connect still offers Claud
     const list = `[...document.querySelectorAll('.ofl .ofl-list:not(.ofl-more):not(.ofl-router) .onb-hr[data-harness]')].map((r) => [r.dataset.harness, r.querySelector('.st2').textContent])`;
     await app.until(`${list}.length >= 3`, 10_000);
     assert.deepEqual(await app.run(list), [["claude-code", "Installs on first use"], ["codex", "Installs on first use"], ["opencode", "Updates on first use"]]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("High Contrast: a flat capsule keeps its shape, its body and its cap in their own colours and its name read on it", async (t) => {
+  const app = await open(t, NEW);
+  const one = `[...document.querySelectorAll('.ofl-flat')].find((x) => getComputedStyle(x).opacity !== '0' && x.textContent.trim() === 'Pill-E')`;
+  /** A point on it, so far along it and across it from its middle: it lies at a slant, so by its own transform. */
+  const on = (x, y) => `(() => { const e = ${one}, m = new DOMMatrix(getComputedStyle(e).transform), o = getComputedStyle(e).transformOrigin.split(' ').map(parseFloat), p = e.offsetParent.getBoundingClientRect(), v = new DOMPoint(e.offsetWidth * ${x} - o[0], e.offsetHeight * ${y} - o[1]).matrixTransform(m); return [p.left + o[0] + v.x, p.top + o[1] + v.y]; })()`;
+  const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  /** The guide opened anew on a contrast theme's ground: the capsule's own colours, and what the screen has in their places. */
+  const look = async (ground) => {
+    await app.run(`(__pill.onboarding.close(), true)`);
+    await app.until(`!document.querySelector('.onb')`, 10_000);
+    await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: ground }] });
+    await app.run(`__pill.onboarding.open('assistant')`);
+    await at(app, "assistant");
+    await app.until(`!!${one}`, 20_000);
+    await new Promise((r) => setTimeout(r, 1200));
+    const own = await app.run(`(() => { const s = getComputedStyle(${one}); return { body: s.getPropertyValue('--ofl-body'), cap: s.getPropertyValue('--ofl-cap'), ink: s.getPropertyValue('--ofl-ink') }; })()`);
+    const { at: seen, words } = await pixels(app, { at: { body: on(0.3, 0.15), cap: on(0.75, 0.5) }, words: { name: `${one}.querySelector('span')` } });
+    return { body: [seen.body, hex(own.body)], cap: [seen.cap, hex(own.cap)], ink: [words.name.ink, rgb(own.ink)] };
+  };
+  try {
+    for (const ground of ["dark", "light"]) {
+      const { body, cap, ink } = await look(ground);
+      assert.ok(near(...body, 4), `its body on ${ground}: ${J(body)}`);
+      assert.ok(near(...cap, 4), `its cap on ${ground}: ${J(cap)}`);
+      assert.ok(near(...ink) && contrast(ink[0], body[0]) >= 4.5, `its name on ${ground}: ${J(ink)}`);
+    }
+    // The control: without the rule the same look finds neither half.
+    assert.equal(await app.run(UNRULED), 1, "the one rule taken out");
+    const bare = await look("dark");
+    assert.ok(!near(...bare.body, 4) && !near(...bare.cap, 4), `without the rule both are gone: ${J(bare)}`);
   } finally {
     await app.close();
   }

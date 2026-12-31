@@ -385,6 +385,8 @@ html[data-u-kb] .ofl .ofl-acts{position:static}
   :root[data-kbd] .ofl :is(.ofl-cp,.ofl-name):has(>input:focus-visible){border-color:Highlight}
   .ofl .onb-hr>:is(.pg,.ic.pg){color:CanvasText}
   .ofl :is(.onb-hr,.ofl-kv>div,.ofl-pair,.ofl-prompt,.onb-relay,.ofl-devs>.onb-dev),.ofl-seat{border:1px solid CanvasText}
+  /* (a picture, as the canvas it stands in for is: its own colours, on it and on its words) */
+  .ofl-flat{forced-color-adjust:none}
   .ofl-tick{border:1px solid CanvasText}
   .ofl .ofl-ck li.on>.ofl-tick{forced-color-adjust:none;border-color:Highlight;background:Highlight}
   .ofl .ofl-ck li.on>.ofl-tick .onb-ic{color:HighlightText}
