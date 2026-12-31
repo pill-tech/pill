@@ -5752,15 +5752,17 @@ impl Inner {
     /// of a turn the hub recorded as over
     /// ([`crate::transcripts::ThreadView::told_seq`],
     /// [`crate::transcripts::ThreadView::cut_seq`]): nothing is reported of
-    /// those. Never waits.
-    fn report_failed_lease_early(&self, node: &NodeId, piece: &pill_proto::wire::EntryFrame) {
+    /// those. Called as the end is taken, with its thread as it stands
+    /// (`view`): it never waits, and asks nothing of the transcripts, which
+    /// are held meanwhile.
+    fn report_failed_lease_early(&self, node: &NodeId, piece: &pill_proto::wire::EntryFrame, view: &crate::transcripts::ThreadView) {
         use pill_proto::wire::{TurnEnd, TurnMark, TurnOutcome};
         let Some(TurnMark::Ended { outcome: TurnOutcome::Failed, how, error: Some(error), grant: Some(grant), .. }) = &piece.turn else { return };
         if matches!(how, Some(TurnEnd::Cut | TurnEnd::Stopped)) || !pill_proto::wire::is_leased_account(&grant.account) {
             return;
         }
         let Some(grants) = self.grants.get() else { return };
-        if self.transcripts.view(&piece.thread).is_some_and(|view| piece.seq <= view.told_seq || (view.cut_seq != 0 && piece.seq > view.cut_seq)) {
+        if piece.seq <= view.told_seq || (view.cut_seq != 0 && piece.seq > view.cut_seq) {
             return;
         }
         grants.report_bound_failure_early(piece.thread.as_str(), node, grant, error, self.clock.now());
@@ -5923,7 +5925,11 @@ impl Inner {
                 // A secret an agent kept is taken out of what its call says
                 // before anyone hears the piece or it is written.
                 crate::sealed_args::seal_piece(&mut piece);
+                let piece = Arc::new(piece);
                 let by_link = self.outbox.is_sandbox_link(node);
+                // Waited for before anything is judged of the piece, so it
+                // is handed to the writer as it is taken.
+                let room = self.transcripts.room().await;
                 let may_claim = !by_link && self.may_claim(node, &piece.thread).await;
                 let taken = {
                     // Read on a line a newer one took the place of since (it
@@ -5938,16 +5944,13 @@ impl Inner {
                     if conn.is_some_and(|conn| self.outbox.connection(node).is_some_and(|now| now != conn)) {
                         return None;
                     }
-                    self.transcripts.take_claiming(node, &piece, by_link, may_claim)
+                    self.transcripts.take_claiming(node, &piece, by_link, may_claim, room, self.clock.now(), |view| self.report_failed_lease_early(node, &piece, view))
                 };
                 match taken {
                     Taken::Next => {
-                        // Before it is written, so whoever reads it knows.
-                        self.transcripts.note_ahead(&piece.thread, piece.at, self.clock.now());
                         // Taken once, in order: what it wrote is checked
                         // against the wiki's watched paths, never waited on.
                         self.note_written_files(&piece);
-                        self.report_failed_lease_early(node, &piece);
                         // Its account serves it: nothing left to verify.
                         if matches!(piece.turn, Some(pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Completed, .. })) {
                             if let Some(lines) = self.lines.get() {
@@ -5955,17 +5958,16 @@ impl Inner {
                             }
                         }
                         // A turn that ended lets go of the machines it drove,
-                        // before its write: that may wait for long.
+                        // as its end is taken: the write may take long.
                         if matches!(piece.turn, Some(pill_proto::wire::TurnMark::Ended { .. })) {
                             self.remote_cua_turn_closed(&piece.thread);
                         }
-                        self.transcripts.write(node, piece).await
                     }
                     Taken::Repeat { have } => {
                         // Written already: the node may drop it. One that is
                         // taken and not yet written is acknowledged by its write.
                         if piece.seq <= have {
-                            self.outbox.ack(node, piece.thread, have);
+                            self.outbox.ack(node, piece.thread.clone(), have);
                         }
                     }
                     Taken::Gap { have, times } => {
@@ -5987,19 +5989,19 @@ impl Inner {
                                         );
                                     }
                                     if self.transcripts.record_gap(&piece.thread, at) {
-                                        let _ = self.runner.send(Msg::Gap { node: node.clone(), thread: piece.thread, at });
+                                        let _ = self.runner.send(Msg::Gap { node: node.clone(), thread: piece.thread.clone(), at });
                                     }
                                 }
                             }
                         } else if times == GAP_RETRIES + 1 && self.transcripts.record_gap(&piece.thread, at) {
-                            let _ = self.runner.send(Msg::Gap { node: node.clone(), thread: piece.thread, at });
+                            let _ = self.runner.send(Msg::Gap { node: node.clone(), thread: piece.thread.clone(), at });
                         }
                     }
                     // A thread whose transcript was dropped: the node may
                     // drop the piece too, or it would send it on every
                     // reconnect for good.
                     Taken::Gone => {
-                        self.outbox.ack(node, piece.thread, piece.seq);
+                        self.outbox.ack(node, piece.thread.clone(), piece.seq);
                     }
                     Taken::Foreign => {}
                 }
@@ -12165,6 +12167,51 @@ mod silent_cut_tests {
         assert_eq!(noted(&thread), 240_000, "the most seen");
         comes(&behind, 1, t0).await;
         assert_eq!((noted(&behind), noted(&thread)), (0, 240_000), "each its own");
+        world.end().await;
+    }
+
+    /// A piece waiting for room to be written is not taken yet: read on a
+    /// connection replaced meanwhile, it is let go, and the newer one's,
+    /// the same piece and those after it, are taken and written in order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_piece_waiting_for_room_as_its_connection_is_replaced_is_let_go() {
+        let world = World::start("late-room").await;
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        let says = |seq: u64| {
+            let NodeFrame::Entry(piece) = ahead_of(&thread) else { unreachable!() };
+            NodeFrame::Entry(pill_proto::wire::EntryFrame { seq, ..piece })
+        };
+        let reads = |conn: u64, seqs: std::ops::RangeInclusive<u64>| {
+            let (inner, node) = (inner.clone(), node.clone());
+            let frames: Vec<NodeFrame> = seqs.map(says).collect();
+            tokio::spawn(async move {
+                for frame in frames {
+                    assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn), frame, false).await, None);
+                }
+            })
+        };
+        let (older, _older_rx) = inner.outbox.line();
+        inner.outbox.put(&node, 1, older);
+        reads(1, 1..=1).await.unwrap();
+        inner.transcripts.flush().await;
+
+        let full = inner.transcripts.fill_room();
+        let late = reads(1, 2..=2);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!late.is_finished(), "it waits");
+        assert!(!inner.transcripts.unwritten(&thread), "and is not taken while it does");
+        let (newer, _newer_rx) = inner.outbox.line();
+        inner.outbox.put(&node, 2, newer);
+        let again = reads(2, 2..=6);
+        drop(full);
+        late.await.unwrap();
+        again.await.unwrap();
+        inner.transcripts.flush().await;
+        assert_eq!(inner.transcripts.view(&thread).unwrap().last_seq, 6);
+        let tally = inner.transcripts.tally();
+        assert_eq!((tally.taken, tally.repeats, tally.gaps, tally.failed_writes), (6, 0, 0, 0), "each taken once, off the newer one");
+        assert_eq!(inner.outbox.connection(&node), Some(2));
         world.end().await;
     }
 
