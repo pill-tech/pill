@@ -199,7 +199,7 @@ export const panels = english("panels", {
   "ota.upToDate": "Up to date",
   // The phone app's one offer to turn on notifications.
   "push.title": "Turn on notifications",
-  "push.why": "Get notified about approvals, assistant replies, and finished work.",
+  "push.why": "Approvals, assistant replies, and finished work.",
   "push.notNow": "Not now",
   "push.turnOn": "Turn on",
   // What's New.

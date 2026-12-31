@@ -22,7 +22,7 @@ html[data-u-at="phone"] .mpp > .u-sheet-b {
 }
 .mpp .u-sheet-d {
   margin: 0;
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 /* The pair fills the window on a tablet, one width each. A finger's button is painted 36 in its 44: 4 of the room round
    them is their own. */

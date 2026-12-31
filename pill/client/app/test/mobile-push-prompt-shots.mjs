@@ -26,8 +26,11 @@ const SHEET = `(() => {
   const over = [...s.querySelectorAll('*')].filter((e) => { const b = box(e); return b.width && (b.right > r.right + 0.5 || b.left < r.left - 0.5); }).map((e) => e.className || e.tagName);
   const all = [...s.querySelectorAll('.u-sheet-f button')];
   const btns = all.map((b) => { const x = box(b), k = getComputedStyle(b); return { t: b.textContent.trim(), w: Math.round(x.width), h: Math.round(x.height), painted: Math.round(x.height - (k.backgroundClip === 'padding-box' ? parseFloat(k.borderTopWidth) * 2 : 0)), radius: parseFloat(k.borderTopLeftRadius), shadow: k.boxShadow, cut: b.scrollWidth > b.clientWidth + 1 }; });
+  // The line's own rows as drawn: how wide each is.
+  const words = document.createRange(); words.selectNodeContents(s.querySelector('#mpp-why'));
+  const rows = Object.values([...words.getClientRects()].reduce((at, q) => ({ ...at, [Math.round(q.top)]: (at[Math.round(q.top)] ?? 0) + q.width }), {})).map(Math.round);
   const h = box(s.querySelector('h2')), p = box(s.querySelector('#mpp-why')), body = s.querySelector('.u-sheet-b');
-  return { shadow: c.boxShadow, border: c.borderTopWidth, radius: parseFloat(c.borderTopLeftRadius), foot: Math.round(innerHeight - r.bottom), wide: Math.round(r.width), tall: Math.round(r.height), over, btns,
+  return { shadow: c.boxShadow, border: c.borderTopWidth, radius: parseFloat(c.borderTopLeftRadius), rows, foot: Math.round(innerHeight - r.bottom), wide: Math.round(r.width), tall: Math.round(r.height), over, btns,
     title: Math.round(p.top - h.bottom), gap: Math.round(Math.min(...all.map((b) => box(b).top)) - p.bottom), aligned: Math.abs(h.left - p.left) < 1, scrolls: body.scrollHeight > body.clientHeight + 1,
     seen: all.every((b) => box(b).top >= 0 && box(b).bottom <= innerHeight) && r.top >= 0 };
 })()`;
@@ -66,6 +69,7 @@ for (const [view, width, height] of [["phone", 390, 844], ["tablet", 834, 1194]]
       hold(at, "one rhythm: title, line, buttons, on one edge", s.aligned && s.title >= 4 && s.title <= 12 && s.gap >= 12 && s.gap <= 24 && s.tall <= 240, [s.title, s.gap, s.tall]);
       if (view === "phone") hold(at, "stands on the foot", s.foot === 0 && s.wide === width, [s.foot, s.wide]);
       else hold(at, "compact on a tablet", s.wide === 336, s.wide);
+      hold(at, "its line on one row on a phone; on a tablet no word left alone on the last", view === "phone" ? s.rows.length === 1 : s.rows.length === 1 || (s.rows.length === 2 && s.rows[1] >= s.rows[0] / 2), s.rows);
       await shoot(`push-prompt-${at}`);
       await show(false);
     }

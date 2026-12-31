@@ -198,7 +198,7 @@ export const panels: Translated<typeof en> = {
   "ota.upToDate": "已是最新",
   // The phone app's one offer to turn on notifications.
   "push.title": "開啟通知",
-  "push.why": "有核准要求、助理回覆或工作完成時通知你。",
+  "push.why": "核准要求、助理回覆和完成的工作。",
   "push.notNow": "稍後再說",
   "push.turnOn": "開啟",
   // What's New.
