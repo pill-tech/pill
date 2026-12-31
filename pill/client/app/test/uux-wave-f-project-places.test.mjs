@@ -8,9 +8,11 @@
 // inside its own row; nothing wider than the window. In every view and mode the last machine on is kept on (Layer 4):
 // its switch cannot be pressed, its controls take under half of the row (0.495 at most) and each takes a press at its
 // centre, and its reason opens inside the window (on the phone, clear of the dock). Then, once at the desktop, the
-// places still work: a switch flipped and flipped back, an order changed. Each view leaves three @2x pictures and its
-// numbers in `notes.json` (UUX_QA_SHOTS, else /tmp/uux-qa-shots/wave-f) for the Step 3 visual audit:
-// `project-settings-<view>-<dark|light>.png` (Memory, Integrations, the places and Pause, Stop and Archive),
+// places still work: a switch flipped and flipped back, an order changed. Each view leaves three @2x pictures (the phone
+// four) and its numbers in `notes.json` (UUX_QA_SHOTS, else /tmp/uux-qa-shots/wave-f) for the Step 3 visual audit:
+// `project-settings-<view>-<dark|light>.png` (Memory, Integrations, the places, Folders and Pause, Stop and Archive; on
+// the phone, whose window is too short for them all, the places on, with Memory, Integrations and the places in
+// `project-settings-integrations-phone-<dark|light>.png`),
 // `project-settings-top-<view>-<dark|light>.png` (the page's top) and `project-settings-kept-<view>-<dark|light>.png`
 // (the kept row, its reason open). The rules read with no page are
 // `uux-wave-f-project-places-static.test.mjs`'s.
@@ -87,7 +89,7 @@ const MEASURE = `(() => {
   return {
     uAt: document.documentElement.dataset.uAt, coarse, mode: document.documentElement.dataset.mode,
     secs: document.querySelectorAll('.main .pjp .sec').length,
-    order: sections.map((e) => (e.classList.contains('pji') ? 'Integrations' : e.classList.contains('pjlife') ? 'life' : e.querySelector(':scope > h2')?.textContent.trim() ?? '?')),
+    order: sections.map((e) => (e.classList.contains('pji') ? 'Integrations' : e.classList.contains('pjlife') ? 'life' : e.querySelector(':scope > h2, :scope > .us-sec-h > h2')?.textContent.trim() ?? '?')),
     above: above?.querySelector(':scope > h2')?.textContent.trim() ?? null,
     gapAboveIntegrations: gap(above, pji),
     gapIntegrationsPlaces: gap(pji, ppl),
@@ -104,7 +106,7 @@ const MEASURE = `(() => {
   };
 })()`;
 
-/** The page's scroller brought to `where`: its top, or the end of Pause, Stop and Archive in the window. */
+/** The page's scroller brought to `where`: its top, Integrations midway up the window, or the end of Pause, Stop and Archive in it. */
 const scrollTo = (where) => `(() => {
   const pjc = ${PJC};
   document.activeElement?.blur?.();
@@ -119,6 +121,10 @@ const scrollTo = (where) => `(() => {
     const first = pjc.firstElementChild.getBoundingClientRect();
     return !!t && t.top >= 0 && t.bottom <= innerHeight && first.top >= 0 && first.top < innerHeight;
   }
+  if (${J(where)} === 'integrations') {
+    pjc.querySelector(':scope > .pji').scrollIntoView({ block: 'center' });
+    return true;
+  }
   const life = pjc.querySelector(':scope > .pjlife') ?? pjc.lastElementChild;
   life.scrollIntoView({ block: 'end' });
   // Clear of the phone's dock, when it lies over the end of the scroller.
@@ -127,6 +133,9 @@ const scrollTo = (where) => `(() => {
   if (sc && over > 0) sc.scrollTop += over;
   return true;
 })()`;
+
+/** Which of the page's last sections are in the window now, whole or in part. */
+const IN_VIEW = `(() => { const pjc = ${PJC}; const v = (e) => { const b = e?.getBoundingClientRect(); return !!b && b.bottom > 0 && b.top < innerHeight; }; return { integrations: v(pjc.querySelector(':scope > .pji')), places: v(pjc.querySelector(':scope > .ppl')), life: v(pjc.querySelector(':scope > .pjlife')), above: v(pjc.querySelector(':scope > .pji')?.previousElementSibling) }; })()`;
 
 async function open(app, mode, project) {
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
@@ -280,21 +289,36 @@ for (const view of VIEWS) {
         assert.equal(m.coarse, view.finger, "the pointer took");
         assert.equal(m.uAt, view.width <= 600 ? "phone" : "desk");
         assert.ok(m.rows.length > 0, "places to measure");
-        assert.ok(m.order.indexOf("Integrations") > 0 && m.order.indexOf("Integrations") < m.order.findIndex((h) => /^Places for /.test(h)) && m.order.at(-1) === "life", `the page's order: ${J(m.order)}`);
+        const from = m.order.indexOf("Integrations");
+        assert.ok(from > 0, `the page's order: ${J(m.order)}`);
+        assert.deepEqual(m.order.slice(from).map((h) => h.replace(/^Places for .+/, "Places")), ["Integrations", "Places", "Folders", "life"], `the page's order: ${J(m.order)}`);
         const said = faults(m, view).map((f) => `[${view.name} ${look}] ${f}`);
         bad.push(...said);
         await app.run(scrollTo("end"));
         await new Promise((r) => setTimeout(r, 250));
         const file = `project-settings-${view.name}-${look}.png`;
         await app.shot(join(OUT, file));
-        const inView = await app.run(`(() => { const pjc = ${PJC}; const v = (e) => { const b = e?.getBoundingClientRect(); return !!b && b.bottom > 0 && b.top < innerHeight; }; return { integrations: v(pjc.querySelector(':scope > .pji')), places: v(pjc.querySelector(':scope > .ppl')), life: v(pjc.querySelector(':scope > .pjlife')), above: v(pjc.querySelector(':scope > .pji')?.previousElementSibling) }; })()`);
-        assert.ok(inView.integrations && inView.places && inView.life, `[${view.name} ${look}] Integrations, the places and Pause, Stop and Archive in the picture: ${J(inView)}`);
+        const inView = await app.run(IN_VIEW);
+        assert.ok(inView.places && inView.life, `[${view.name} ${look}] the places and Pause, Stop and Archive in the picture: ${J(inView)}`);
+        // Folders stands between the places and Pause, Stop and Archive: the phone's window no longer reaches from
+        // Integrations to the page's end, so Integrations and the places under it are a picture of their own there.
+        const files = [file];
+        if (view.width > 600) assert.ok(inView.integrations, `[${view.name} ${look}] Integrations in the same picture: ${J(inView)}`);
+        else {
+          await app.run(scrollTo("integrations"));
+          await new Promise((r) => setTimeout(r, 250));
+          const own = `project-settings-integrations-${view.name}-${look}.png`;
+          await app.shot(join(OUT, own));
+          files.push(own);
+          const there = await app.run(IN_VIEW);
+          assert.ok(there.integrations && there.places, `[${view.name} ${look}] Integrations and the places under it in a picture: ${J(there)}`);
+        }
         assert.ok(await app.run(scrollTo("top")), `[${view.name} ${look}] the page's top: its title and first section in the window`);
         await new Promise((r) => setTimeout(r, 250));
         const top = `project-settings-top-${view.name}-${look}.png`;
         await app.shot(join(OUT, top));
         const kept = await keptRow(app, view, look);
-        notes.shots.push({ view: view.name, viewport: `${view.width}x${view.height}`, pointer: view.finger ? "coarse" : "fine", mode, look, files: [file, top, kept.file], inView, faults: said, metrics: m, kept });
+        notes.shots.push({ view: view.name, viewport: `${view.width}x${view.height}`, pointer: view.finger ? "coarse" : "fine", mode, look, files: [...files, top, kept.file], inView, faults: said, metrics: m, kept });
       }
       assert.deepEqual(bad, [], bad.join("\n"));
 

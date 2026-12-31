@@ -128,6 +128,8 @@ test("a reach refused for the threads on it asks first, forced only on its yes; 
     await app.until(`${chosen("Projects")} === 'none' && !${CONFIRM}`);
 
     step("Personal & Home to None would leave out the pinned errand: asked first, Cancel puts it back");
+    // On the choice first, as a member who changes it is: Cancel gives the focus back to where it was.
+    assert.equal(await app.run(`(() => { const s = ${row("Personal & Home")}.querySelector('select'); s.focus(); return document.activeElement === s; })()`), true, "the choice takes the focus");
     await app.run(choose("Personal & Home", "none"));
     await app.until(`!!${CONFIRM}`);
     assert.equal(await app.run(`${CONFIRM}.querySelector('.u-sheet-h').textContent.trim()`), "Spare box is in use");
