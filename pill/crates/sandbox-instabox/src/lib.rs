@@ -102,9 +102,10 @@ pub const MAX_VCPU: u32 = 16;
 pub const MAX_RAM_GB: u32 = 32;
 /// The GPU types instabox.sh's GPU templates offer (paid plans only): the
 /// name pill shows and `describe.resources.gpus` declares, and the name
-/// instabox.sh's `gpu` takes on create. Cheapest first ($/hr: 0.59, 0.64,
-/// 0.99, 2.09, 3.00), the order a member's Max GPU is read in.
-pub const GPUS: &[(&str, &str)] = &[("RTX4090", "rtx4090"), ("L4", "l4"), ("RTX5090", "rtx5090"), ("A100", "a100"), ("H100", "h100")];
+/// instabox.sh's `gpu` takes on create. Cheapest first ($/hr: 0.49, 0.59,
+/// 0.64, 0.99, 2.09, 2.69, 3.00), the order a member's Max GPU is read in.
+pub const GPUS: &[(&str, &str)] =
+    &[("T4", "t4"), ("RTX4090", "rtx4090"), ("L4", "l4"), ("RTX5090", "rtx5090"), ("A100", "a100"), ("PRO6000", "pro6000"), ("H100", "h100")];
 /// The Linux templates `describe.resources.templates` offers, in the order
 /// pill shows them (`GET /v1/templates`). Another of the account's is taken
 /// by name all the same.
@@ -1972,9 +1973,10 @@ mod tests {
         let r = describe_resources();
         assert_eq!((r.default_vcpu, r.default_ram_gb, r.max_vcpu, r.max_ram_gb), (Some(4), Some(pill_sandbox_sdk::RamGb::gib(8)), Some(16), Some(32)));
         assert_eq!(r.size("small").map(|s| (s.vcpu, s.ram_gb)), Some((2, pill_sandbox_sdk::RamGb::gib(4))));
-        assert_eq!(r.gpus, ["RTX4090", "L4", "RTX5090", "A100", "H100"], "cheapest first");
+        assert_eq!(r.gpus, ["T4", "RTX4090", "L4", "RTX5090", "A100", "PRO6000", "H100"], "cheapest first");
         assert!(size("medium").is_err() && size("large").is_ok());
         assert_eq!((gpu("H100").unwrap(), gpu("rtx4090").unwrap()), ("h100", "rtx4090"));
+        assert_eq!((gpu("T4").unwrap(), gpu("pro6000").unwrap(), gpu("PRO6000").unwrap()), ("t4", "pro6000", "pro6000"));
         assert_eq!(gpu("a10g").unwrap_err().code, "invalid_input");
     }
 

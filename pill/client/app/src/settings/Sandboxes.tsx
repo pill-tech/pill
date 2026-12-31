@@ -840,7 +840,7 @@ export function macosParts(mac: MacosSpec): string[] {
 }
 
 /**
- * "Allow macOS"'s line, tokens alone (no sentence), a dot between: Apple Silicon, its size (`12c/16G`) where every
+ * "Allow macOS"'s line, tokens alone (no sentence), a dot between: Apple Silicon, its size (`12c/24G`) where every
  * one is the same, its least lease (`24h min lease`), and `Xcode CLT` or `Xcode + iOS Simulator`.
  */
 export function macosHelp(mac: MacosSpec): string {

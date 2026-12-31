@@ -188,7 +188,7 @@ test("GPUs: a range in the provider's order, only while GPU jobs are on", () => 
 const INSTABOX = {
   id: "instabox.sh",
   name: "instabox.sh",
-  resources: { sizes: four([2, 4], [4, 8], [8, 16], [16, 32]), default_vcpu: 4, default_ram_gb: 8, max_vcpu: 16, max_ram_gb: 32, macos: { min_lease_hours: 24, vcpu: 12, ram_gb: 16 } },
+  resources: { sizes: four([2, 4], [4, 8], [8, 16], [16, 32]), default_vcpu: 4, default_ram_gb: 8, max_vcpu: 16, max_ram_gb: 32, macos: { min_lease_hours: 24, vcpu: 12, ram_gb: 24 } },
 };
 
 test("macOS: had where the provider says Macs, a chip only while macOS jobs are on, its line tokens alone", () => {
@@ -235,7 +235,7 @@ test("macOS: had where the provider says Macs, a chip only while macOS jobs are 
   assert.deepEqual(sb.sizingOf(row("instabox.sh")), { allow_gpu: false });
   assert.deepEqual(sb.sizingOf(row("instabox.sh", { allow_macos: true })), { allow_gpu: false, allow_macos: true });
   // The note: structured tokens, never a sentence.
-  assert.equal(sb.macosHelp(INSTABOX.resources.macos), "Apple Silicon · 12c/16G · 24h min lease · Xcode CLT");
+  assert.equal(sb.macosHelp(INSTABOX.resources.macos), "Apple Silicon · 12c/24G · 24h min lease · Xcode CLT");
   assert.equal(sb.macosHelp({ min_lease_hours: 24, xcode_preinstalled: true }), "Apple Silicon · 24h min lease · Xcode + iOS Simulator");
   assert.equal(sb.macosHelp({}), "Apple Silicon · Xcode CLT");
   for (const said of [sb.macosHelp(INSTABOX.resources.macos), sb.macosHelp({ min_lease_hours: 24, xcode_preinstalled: true })]) {

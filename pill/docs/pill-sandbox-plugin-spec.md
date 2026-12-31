@@ -1098,7 +1098,7 @@ fields, as one JSON object of them.
 | Provider | Plugin | Fields | Threads | Wakes | GPUs | macOS |
 | --- | --- | --- | --- | --- | --- | --- |
 | boat.dev | `pill-sandbox-boat` | `api_key` | yes | yes | — | — |
-| instabox.sh | `pill-sandbox-instabox` | `api_key` | yes | yes | L4, A100, H100, RTX4090, RTX5090 | 12c/24G · 24h min lease · Xcode CLT |
+| instabox.sh | `pill-sandbox-instabox` | `api_key` | yes | yes | T4, RTX4090, L4, RTX5090, A100, PRO6000, H100 | 12c/24G · 24h min lease · Xcode CLT |
 | daytona.io | `pill-sandbox-daytona` | `api_key`, `url`?, `target`?, `api_version`? | yes | yes | — | 24h min lease · Xcode + iOS Simulator (v2 keys) |
 | e2b.dev | `pill-sandbox-e2b` | `api_key`, `domain`? | yes | yes | — | — |
 | boxd.sh | `pill-sandbox-boxd` | `api_key`, `url`? | — | yes | — | — |

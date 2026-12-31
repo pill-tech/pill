@@ -2818,7 +2818,7 @@ pub fn integrated_resources(id: &str) -> SandboxResources {
         "instabox.sh" => SandboxResources {
             max_vcpu: Some(16),
             max_ram_gb: Some(32),
-            gpus: gpus(&["RTX4090", "L4", "RTX5090", "A100", "H100"]),
+            gpus: gpus(&["T4", "RTX4090", "L4", "RTX5090", "A100", "PRO6000", "H100"]),
             macos: Some(SandboxMacosSpec { min_lease_hours: Some(24), vcpu: Some(12), ram_gb: Some(24), xcode_preinstalled: false }),
             windows: Some(SandboxWindowsSpec { sizes: sizes(&[("default", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]), default_vcpu: Some(4), default_ram_gb: Some(8), license_surcharge: true }),
             android: Some(SandboxAndroidSpec { default_vcpu: Some(4), default_ram_gb: Some(8), template: Some("android".into()) }),
@@ -4450,16 +4450,12 @@ mod tests {
         assert!(!heavy_jobs_rule(&[modal]).unwrap().contains("GPU heavy jobs"));
         let mut insta = integrated("instabox.sh", true);
         insta.sizing.allow_gpu = true;
-        insta.sizing.max_gpu = Some("RTX4090".into());
-        for blocked in ["L4", "A100", "H100"] {
-            assert!(insta.check_job_request(&job(None, Some(blocked))).is_err(), "{blocked}");
-        }
-        insta.sizing.max_gpu = Some("L4".into());
-        for ok in ["RTX4090", "L4"] {
-            assert!(insta.check_job_request(&job(None, Some(ok))).is_ok(), "{ok}");
-        }
-        for blocked in ["RTX5090", "A100", "H100"] {
-            assert!(insta.check_job_request(&job(None, Some(blocked))).is_err(), "{blocked}");
+        let cheapest_first = ["T4", "RTX4090", "L4", "RTX5090", "A100", "PRO6000", "H100"];
+        for (most, max_gpu) in cheapest_first.iter().enumerate() {
+            insta.sizing.max_gpu = Some((*max_gpu).into());
+            for (at, gpu) in cheapest_first.iter().enumerate() {
+                assert_eq!(insta.check_job_request(&job(None, Some(gpu))).is_ok(), at <= most, "{gpu} under {max_gpu}");
+            }
         }
     }
 
