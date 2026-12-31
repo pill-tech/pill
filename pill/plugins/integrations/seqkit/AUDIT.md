@@ -27,7 +27,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
 - **Where each sum came from:** upstream publishes an MD5 per archive (`<asset>.md5.txt`); GitHub publishes each asset's `digest: sha256:…`.
 - **Recomputed, not copied:** all five archives and their `.md5.txt` files were downloaded in a clean cloud sandbox. Each archive's MD5 matched its upstream `.md5.txt`, and its SHA-256 was recomputed with `sha256sum` and matched GitHub's asset digest. The SHA-256 is what Pill checks; the MD5 is only the upstream's own cross-check.
 - **Program inside the archive** (listed with `tar tzvf` in the same sandbox): every archive is a gzip tar with one file at its root, `seqkit` on macOS and Linux and `seqkit.exe` on Windows (the Windows asset is itself a `.tar.gz`, which the installer reads).
-- **`asset_pattern`:** left out. The program is `seqkit` on four platforms and `seqkit.exe` on Windows, and the installer's placeholders have no `.exe` suffix. This follows the five-platform precedent (`typst`, `pandoc`, `quarto`, `your-browser`). A scratch check unpacked each real archive with `installer::extract_verified_archive_asset`, naming `seqkit` (or `seqkit.exe` on Windows): all five resolve to a regular file, and a wrong sum is refused.
+- **`asset_pattern`:** left out. The program is `seqkit` on four platforms and `seqkit.exe` on Windows, and the installer's placeholders have no `.exe` suffix, so no single pattern names both; with no pattern pinned, the node takes the shallowest file named `seqkit` (`seqkit.exe` on Windows) in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead. A scratch check unpacked each real archive with `installer::extract_verified_archive_asset`, naming `seqkit` (or `seqkit.exe` on Windows): all five resolve to a regular file, and a wrong sum is refused.
 
 ## Runtime
 
@@ -102,5 +102,5 @@ Run in sandboxes, never on a personal machine:
 
 ## Known gaps and follow-ups
 
-- A per-platform `asset_pattern` (`seqkit` / `seqkit.exe`) awaits installer support for per-platform program names.
+- Per-platform `asset_patterns` (`seqkit` / `seqkit.exe`) could pin the program's path in each archive; until then the node finds it by name (see `asset_pattern` above).
 - If SeqKit moves to an `xopen` with other name forms (`ftp://`, `s3://`, a trimmed `|`), the re-audit for that version must add them to `blocked_arg_prefixes`.

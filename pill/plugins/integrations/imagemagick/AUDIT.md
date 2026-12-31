@@ -112,7 +112,7 @@ Run in a clean cloud sandbox on a `git archive` of the commit that carries this 
 ## Known gaps and follow-ups
 
 - No macOS x86_64 or Windows build is pinned: upstream ships no macOS x86_64 portable build, and its Windows builds are `.7z` archives. Those platforms are not offered.
-- Portable builds bundle their delegate libraries; the program needs the rest of its archive beside it at run time (libraries, data files). The installer's `stage_verified_binary` stages one file today; it has to unpack the whole verified archive for this tool (tracked as a follow-up).
+- Portable builds bundle their delegate libraries; the program needs the rest of its archive beside it at run time (libraries, data files). The node's install unpacks the whole verified archive into the version's own folder and runs the program from there, so they stay beside it.
 - `conjure` (MSL) is documented, not blocked, by design. On a call from another machine the strict policy above denies the MSL coder, which closes `conjure` and `msl:` together; on the member's own machine both still run.
 
 ## Levels (`runtime.capability_tiers`)

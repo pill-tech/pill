@@ -27,7 +27,7 @@ Strategy `github_release`: Pill downloads the platform's file over HTTPS and ref
 - **Where each sum came from:** upstream publishes no checksum file; GitHub publishes each release asset's `digest: sha256:…`.
 - **Recomputed, not copied:** all five zips were downloaded in a clean cloud sandbox and their SHA-256 recomputed with `sha256sum`; each matched GitHub's asset digest. The `darwin-universal` and `linux-arm` (32-bit) packages are not used.
 - **Program inside the archive** (listed with `unzip -l` in the same sandbox): each zip holds two files at its root, `datasets` and `dataformat` on macOS and Linux, and `datasets.exe` and `dataformat.exe` on Windows.
-- **`asset_pattern`:** left out. The program is `datasets` on four platforms and `datasets.exe` on Windows, and the installer's placeholders have no `.exe` suffix, so no single pattern names both. This follows the five-platform precedent (`typst`, `pandoc`, `quarto`, `your-browser`). A scratch check unpacked each real zip with `installer::extract_verified_archive_asset`, naming `datasets` (or `datasets.exe` on Windows): all five resolve to a regular file, and a wrong sum is refused. Because the zip carries two programs, the per-platform pattern must name `datasets`; the executor must not guess "the only file".
+- **`asset_pattern`:** left out. The program is `datasets` on four platforms and `datasets.exe` on Windows, and the installer's placeholders have no `.exe` suffix, so no single pattern names both; with no pattern pinned, the node takes the shallowest file named `datasets` (`datasets.exe` on Windows) in the unpacked archive, and refuses the release if two are equally shallow. Per-platform `asset_patterns` could pin each path instead. A scratch check unpacked each real zip with `installer::extract_verified_archive_asset`, naming `datasets` (or `datasets.exe` on Windows): all five resolve to a regular file, and a wrong sum is refused. The zip carries two programs, so a per-platform pattern would have to name `datasets`; the node looks for that name too, never for "the only file".
 
 ## Runtime
 
@@ -63,5 +63,5 @@ Run in sandboxes, never on a personal machine:
 
 ## Known gaps and follow-ups
 
-- A per-platform `asset_pattern` (`datasets` / `datasets.exe`) awaits installer support for per-platform program names.
+- Per-platform `asset_patterns` (`datasets` / `datasets.exe`) could pin the program's path in each archive; until then the node finds it by name (see `asset_pattern` above).
 - `dataformat` (JSON Lines reports to TSV or Excel) ships in the same zip but is not exposed. Agents can ask `datasets summary … --as-json-lines` and shape the output themselves, or a later manifest can add it once one integration can run two programs.
