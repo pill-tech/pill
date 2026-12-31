@@ -57,7 +57,7 @@ export function cameInAs(said: string, seen: Row): string | null {
   const then = `${about ? ` (${asHubWrites(about)})` : ""}${said.endsWith(SINCE_OUT) ? "" : " is"} signed in`;
   const at = Math.max(said.lastIndexOf(`${then} as `), said.lastIndexOf(`${then}.`));
   if (at <= 0) return null;
-  const name = said.slice(0, at).trimEnd();
+  const name = seenName(said.slice(0, at)) || UNNAMED;
   return name === asHubWrites((seen.name as string) || UNNAMED) ? "" : name;
 }
 

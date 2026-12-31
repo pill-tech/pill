@@ -81,9 +81,11 @@ test("a device renamed since it signed in is still told of by the name it came i
   assert.equal(now(plain(`Sam's Mac (macOS 26, Safari) is signed in as Sam.${known}`), { name: "Sam\u2019s Mac", os: "macOS 26", client: "Safari" }), "");
   assert.equal(now(plain(`'Den' (TV) (Android 17, Chrome (beta)) is signed in as Sam.${known}`), { name: "\u201cDen\u201d [TV]", os: "Android 17", client: "Chrome [beta]" }), "");
   assert.equal(now(plain(`Sam's Mac (macOS 26, Safari) is signed in as Sam.${known}`), { name: "Sam\u2019s", os: "macOS 26", client: "Safari" }), "Sam's Mac");
-  // One that says nothing of itself, one with no member, and one signed out since.
+  // One that says nothing of itself, one with only private-use characters, one with no member, and one signed out since.
   assert.equal(now(`${UNNAMED} is signed in as Sam.${known}`, { name: "\u200b" }), "");
   assert.equal(now(`${UNNAMED} is signed in as Sam.${known}`, { name: "Mac" }), UNNAMED);
+  assert.equal(now(`\uf8ff is signed in as Sam.${known}`, { name: "\uf8ff" }), "");
+  assert.equal(now(`\uf8ff is signed in as Sam.${known}`, { name: "Mac" }), UNNAMED);
   assert.equal(now(`Mac is signed in.${known}`, { name: "Mac" }), "");
   assert.equal(now("Unknown phone (Android 17, Chrome) signed in as Sam. It has since been signed out.", { ...phone, name: "Unknown phone" }), "");
   assert.equal(now("Mac signed in as Sam. It has since been signed out.", { name: "Mini" }), "Mac");
