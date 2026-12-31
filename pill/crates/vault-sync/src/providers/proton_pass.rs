@@ -100,8 +100,6 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(120);
 const HIDDEN_BY_POLICY: &str = "hidden_by_policy";
 /// `--show-secrets` refused to an agent token: each login viewed instead.
 const AGENT_SESSION: &str = "agent_session";
-/// A vault the token cannot open (any more): of its items, nothing is known.
-const SHARE_NOT_FOUND: &str = "share_not_found";
 /// An item id found in more than one vault, with nothing to tell which.
 const AMBIGUOUS_ITEM: &str = "ambiguous_item_id";
 /// `item trash` of one in the trash already.
@@ -141,6 +139,8 @@ impl ProtonPassAdapter {
 
     async fn pull_in(&self, session: &Session<'_>, req: &PullRequest) -> Result<PullBatch, SyncError> {
         let vaults = session.vaults().await?;
+        // Of all it opens, whatever the source leaves out.
+        let open: Vec<OpenVault> = vaults.iter().map(|vault| OpenVault { ids: vault.ids().collect(), name: vault.name.trim().to_owned() }).collect();
         let mut chosen: Vec<&VaultEntry> = match setting(&req.settings, "vault") {
             Some(wanted) => vec![pick_vault(&vaults, wanted).ok_or_else(|| SyncError::Invalid("unknown_vault".into()))?],
             None => vaults.iter().collect(),
@@ -148,18 +148,17 @@ impl ProtonPassAdapter {
         if !req.scope.vaults.is_empty() {
             let named = |name: &str, vault: &VaultEntry| vault.name.trim().eq_ignore_ascii_case(name);
             // One named that is not there: the token opens it no more, or it
-            // was renamed. Nothing is known of its items, so nothing is read.
-            if req.scope.vaults.iter().map(|name| name.trim()).any(|name| !name.is_empty() && !chosen.iter().any(|vault| named(name, vault))) {
-                return Err(SyncError::Provider(SHARE_NOT_FOUND.into()));
+            // was renamed. Nothing is read; what is open tells which it was.
+            let named_lost: Vec<String> = req.scope.vaults.iter().map(|name| name.trim()).filter(|name| !name.is_empty() && !chosen.iter().any(|vault| named(name, vault))).map(str::to_owned).collect();
+            if !named_lost.is_empty() {
+                return Err(SyncError::VaultsLost { named: named_lost, open });
             }
             chosen.retain(|vault| req.scope.vaults.iter().any(|name| named(name.trim(), vault)));
         }
         let mut items = Vec::new();
         let mut complete = true;
         let mut listed = BTreeSet::new();
-        // By its own id, and by its share's (what an id from before begins
-        // with).
-        let mut read_whole = |vault: &VaultEntry| listed.extend([&vault.vault_id, &vault.share_id].map(|id| id.trim().to_owned()).into_iter().filter(|id| !id.is_empty()));
+        let mut read_whole = |vault: &VaultEntry| listed.extend(vault.ids());
         // An agent token may not list values: once refused, every vault is
         // read item by item.
         let mut agent = false;
@@ -219,7 +218,7 @@ impl ProtonPassAdapter {
             }
             complete &= whole;
         }
-        Ok(PullBatch { items, complete, truncated: false, supports_writeback: None, vaults_listed: Some(listed) })
+        Ok(PullBatch { items, complete, truncated: false, supports_writeback: None, vaults_listed: Some(listed), vaults_open: Some(open.into_iter().flat_map(|vault| vault.ids).collect()) })
     }
 
     /// The item an external id names: its share now, its id and what
@@ -744,6 +743,14 @@ struct VaultEntry {
     share_id: String,
     #[serde(default)]
     vault_id: String,
+}
+
+impl VaultEntry {
+    /// What an item of it may be kept under: its own id, and its share's
+    /// (what an id from before begins with).
+    fn ids(&self) -> impl Iterator<Item = String> {
+        [&self.vault_id, &self.share_id].map(|id| id.trim().to_owned()).into_iter().filter(|id| !id.is_empty())
+    }
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -2061,17 +2068,22 @@ mod tests {
         let work_only = json!({"vaults": [{"name": "Work", "vault_id": "vWork", "share_id": WORK}]}).to_string();
         let renamed = json!({"vaults": [{"name": "Work", "vault_id": "vWork", "share_id": WORK}, {"name": "Home", "vault_id": "vPersonal", "share_id": PERSONAL}]}).to_string();
         let none = json!({"vaults": []}).to_string();
-        for (vaults, names, settings) in [
-            (&work_only, &["Personal"][..], &[][..]),
-            (&work_only, &["Work", " personal "][..], &[][..]),
-            (&renamed, &["Work", "Personal"][..], &[][..]),
-            (&none, &["Work"][..], &[][..]),
+        let open = |vaults: &[(&str, &str, &str)]| -> Vec<OpenVault> { vaults.iter().map(|(name, id, share)| OpenVault { ids: [id, share].map(|id| (*id).to_owned()).into(), name: (*name).to_owned() }).collect() };
+        for (vaults, names, settings, lost) in [
+            (&work_only, &["Personal"][..], &[][..], &["Personal"][..]),
+            (&work_only, &["Work", " personal "][..], &[][..], &["personal"][..]),
+            (&renamed, &["Work", "Personal"][..], &[][..], &["Personal"][..]),
+            (&none, &["Work"][..], &[][..], &["Work"][..]),
             // The setting leaves the other out: the scope's is not read.
-            (&renamed, &["Work", "Home"][..], &[("vault", "Work")][..]),
+            (&renamed, &["Work", "Home"][..], &[("vault", "Work")][..], &["Home"][..]),
         ] {
             let mock = session(vaults.clone(), vec![]);
             let err = adapter(&mock).pull(&pull_req(scoped(names), settings)).await.unwrap_err();
-            assert_eq!(err, SyncError::Provider(SHARE_NOT_FOUND.into()), "{names:?}");
+            // With all it does open, the setting's and the scope's or not: the
+            // renamed one is told by its id.
+            let still = if *vaults == renamed { open(&[("Work", "vWork", WORK), ("Home", "vPersonal", PERSONAL)]) } else if *vaults == work_only { open(&[("Work", "vWork", WORK)]) } else { vec![] };
+            assert_eq!(err, SyncError::VaultsLost { named: lost.iter().map(|name| (*name).to_owned()).collect(), open: still }, "{names:?}");
+            assert_eq!((err.code(), err.status_code().as_str(), err.permanent()), ("provider_error", SHARE_NOT_FOUND, false), "told as before");
             assert!(item_runs(&mock).is_empty(), "nothing read: {names:?}");
         }
         assert!(pill_proto::vault::error_halts(&SyncError::Provider(SHARE_NOT_FOUND.into()).status_code()));
@@ -2102,9 +2114,15 @@ mod tests {
             ("one item misread", vaults_json(), vec![failed(AGENT_REFUSED), ok(list_json(WORK, &["itemA", "itemB"])), failed(VIEW_GONE), view("itemB"), ok(list_json(PERSONAL, &[]))], &[][..], personal, false),
             ("a share that is no id, and a vault with none", odd, vec![none()], &[][..], listed(&[WORK]), false),
         ] {
+            let open = match what {
+                "no vault at all" => listed(&[]),
+                "a share that is no id, and a vault with none" => listed(&["vOdd", "--show secrets", WORK]),
+                _ => listed(&["vWork", WORK, "vPersonal", PERSONAL]),
+            };
             let mock = session(vaults, answers);
             let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), settings)).await.unwrap();
             assert_eq!((batch.vaults_listed.clone(), batch.complete), (wanted, complete), "{what}");
+            assert_eq!(batch.vaults_open, open, "{what}: open, though not read");
             item_runs(&mock);
         }
     }

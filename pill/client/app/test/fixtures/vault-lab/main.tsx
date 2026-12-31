@@ -127,6 +127,18 @@ const SOURCES = [
   { id: "vs_kpx01", provider: "keepassxc", label: "Archive.kdbx", direction: pullOnly ? "pull_only" : "two_way", locality: "machine_pool", machine_pool: [LNX, MAC], schedule: { every: "daily" }, has_credential: true, node_settings: { [LNX]: { database_path: "/home/alex/Archive.kdbx" }, [MAC]: { database_path: "/Users/alex/Archive.kdbx" } }, status: { item_count: 17, last_pull_at: NOW - 2 * 24 * 60 * MIN, pull_behind_since: NOW - 2 * 24 * 60 * MIN + 30 * MIN, missed_pulls: 2, due_when_online: true, failed_writebacks: 1, conflict_count: 1, supports_writeback: true } },
   { id: "vs_pp01", provider: "proton_pass", label: "Proton Pass", locality: "hub", mode: "jit_metadata", paused: true, has_credential: true, status: { item_count: 6, last_pull_at: NOW - 5 * 24 * 60 * MIN } },
 ];
+// Proton Pass, a vault or two of it opened no more: found by a pull of them all (`1`), or named by its filter with another (`scope`), with
+// another and one more lost (`two`) or alone (`only`); one with no login here (`empty`), one only renamed (`renamed`), one with no id (`bare`).
+const lost = q.get("lost") ?? "";
+if (lost) {
+  const home = { id: "vHome", name: "Home", items: 2 };
+  const vaults = { scope: ["Work", "home"], only: ["Home"], two: ["Work", "Home", "Club"], empty: ["Work", "Old"], renamed: ["Work", "Home"] }[lost] ?? [];
+  const named = { ...home, in_scope: true };
+  const lost_vaults =
+    { two: [named, { id: "vClub", name: "Club", items: 1, in_scope: true }], empty: [{ id: "", name: "Old", items: 0, in_scope: true }], renamed: [{ ...named, renamed_to: "House" }], bare: [{ id: "", name: "Home", items: 2 }] }[lost] ??
+    (vaults.length ? [named] : [home, { id: "vClub", name: "", items: 1 }]);
+  Object.assign(SOURCES.find((s) => s.id === "vs_pp01")!, { paused: false, mode: "mirror", direction: "two_way", scope: { vaults }, status: { item_count: 6, last_pull_at: NOW - 40 * MIN, halted: true, last_error_code: "share_not_found", last_error_at: NOW - 40 * MIN, lost_vaults } });
+}
 const misplaced = SOURCES.find((s) => s.id === mis);
 if (misplaced) {
   const toMachines = misplaced.provider === "apple_passwords" || misplaced.provider === "keepassxc";
@@ -313,7 +325,7 @@ const left = <E extends { name?: unknown }>(all: E[]): E[] => {
     },
     "vault.source_add": { kind: "vault_source_kept", id: "vs_new01" },
     "vault.settings_unlock": { settings_token: "vsu_lab" },
-    "vault.source_sync": { kind: "vault_synced", pulled: held ? 6 : 12, changed: 0, conflicts: 0, tombstoned: held ? 312 : 0, pushed: 0, failed: 0, ...(q.has("unread") ? { error: "store_failed" } : {}) },
+    "vault.source_sync": { kind: "vault_synced", pulled: held ? 6 : lost === "two" ? 0 : 12, changed: 0, conflicts: 0, tombstoned: held ? 312 : lost ? 2 : 0, pushed: 0, failed: 0, ...(lost === "1" || lost === "two" ? { error: "share_not_found" } : {}), ...(q.has("unread") ? { error: "store_failed" } : {}) },
   },
   reads: { "secrets.list": (args: { ask?: string }) => (args?.ask ? askIn.then(() => ({ secrets: [], ...askSaid() })) : readFails ? Promise.reject(new Error("not the owner")) : { secrets: asRead(left(empty ? [] : noSources ? ENTRIES.filter((e) => !("source_id" in e)) : ENTRIES)) }) },
   refuse: {},

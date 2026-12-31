@@ -1103,6 +1103,7 @@ export const settingsInline: Translated<typeof en> = {
   "sync.conflictCount": "{n}个冲突",
   "sync.notSentCount": "{n}项更改未发送",
   "sync.unreadCount": "{n}个登录项无法读取",
+  "sync.loginCount": "{n}个登录项",
   "sync.pulledCount": "已拉取{n}个",
   "sync.removedCount": "已移除{n}个",
   "sync.pushedCount": "已推送{n}个",

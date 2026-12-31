@@ -1105,6 +1105,7 @@ export const settingsInline = english("settingsInline", {
   "sync.conflictCount": "{n} conflicts",
   "sync.notSentCount": "{n} changes not sent",
   "sync.unreadCount": "{n} logins can't be read",
+  "sync.loginCount": "{n} logins",
   "sync.pulledCount": "{n} pulled",
   "sync.removedCount": "{n} removed",
   "sync.pushedCount": "{n} pushed",

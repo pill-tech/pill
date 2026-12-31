@@ -1668,7 +1668,42 @@ pub struct VaultSourceStatus {
     /// from before says it by that code alone (`store_failed`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// While `last_error_code` is `share_not_found`: the vaults its last pull
+    /// could not open, or not by the name its scope has, where the pull tells
+    /// them. The owner says which are gone for good (`vault.source_sync`'s
+    /// `gone_vaults`). An edit of the source, which lifts its halt, leaves
+    /// them: they stand until its next sync tells them anew, or none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost_vaults: Vec<LostVault>,
 }
+
+/// A manager's vault a source synced, and can open no more, or not by the
+/// name its scope has.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LostVault {
+    /// The manager's own id of it; empty where none is known, and then it is
+    /// none a sync can be told is gone.
+    #[serde(default)]
+    pub id: String,
+    /// Its name as last synced; empty where none is known.
+    #[serde(default)]
+    pub name: String,
+    /// How many of its logins are kept here.
+    #[serde(default)]
+    pub items: u32,
+    /// The source's scope names it: nothing is pulled until it is there
+    /// again, or that name is taken out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_scope: bool,
+    /// It is lost by that name alone: the credential opens it still, as this.
+    /// Its logins are never let go as those of one gone are; its scope is to
+    /// name it as it is called now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_to: Option<String>,
+}
+
+/// The most vaults a status, or a sync's `gone_vaults`, names.
+pub const LOST_VAULTS_MOST: usize = VAULT_SCOPE_MOST;
 
 /// How long a source waits before its next try after `failures` runs that
 /// failed in a row: 5 minutes, 15, an hour, 4 hours, then a day.
@@ -2174,8 +2209,16 @@ pub struct VaultSourceSync {
     /// (`mass_tombstone_guard`), until the owner says it may.
     #[serde(default)]
     pub allow_mass: bool,
+    /// The vaults (each [`LostVault::id`]) the owner says are gone for good:
+    /// what is kept of them is let go, however much it is, and the mass guard
+    /// holds for the rest. None its credential opens still is, nor one its
+    /// scope names while that refuses the pull; an empty id names none. Waits
+    /// for a sync under way, never lost to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone_vaults: Vec<String>,
     /// Settings' unlock: with a Vault password on, what is owed to the
-    /// source is opened and sent with it; without it, that waits.
+    /// source is opened and sent with it; without it, that waits. Needed then
+    /// with `allow_mass` or `gone_vaults`, which let logins go.
     #[serde(default, skip_serializing)]
     #[schemars(skip)]
     pub settings_token: Option<crate::dictation::PastedKey>,
@@ -2486,6 +2529,21 @@ mod tests {
             assert_eq!(written["allow_mass"], allows, "{written}");
             assert_eq!(serde_json::from_value::<VaultSourceSync>(written).unwrap(), sync);
         }
+    }
+
+    /// What names no lost vault is written as it was before there were any,
+    /// and one from before reads as naming none.
+    #[test]
+    fn lost_and_gone_vaults_are_said_only_where_there_are_some() {
+        let status: VaultSourceStatus = serde_json::from_value(serde_json::json!({ "halted": true, "last_error_code": "share_not_found" })).unwrap();
+        assert_eq!(status.lost_vaults, []);
+        assert!(serde_json::to_value(&status).unwrap().get("lost_vaults").is_none());
+        let sync: VaultSourceSync = serde_json::from_value(serde_json::json!({ "id": "vs_a" })).unwrap();
+        assert!(sync.gone_vaults.is_empty() && serde_json::to_value(&sync).unwrap().get("gone_vaults").is_none());
+        let lost = LostVault { id: "vHome".into(), name: "Home".into(), items: 2, ..Default::default() };
+        assert_eq!(serde_json::to_value(&lost).unwrap(), serde_json::json!({ "id": "vHome", "name": "Home", "items": 2 }));
+        let renamed = LostVault { in_scope: true, renamed_to: Some("House".into()), ..lost };
+        assert_eq!(serde_json::to_value(&renamed).unwrap(), serde_json::json!({ "id": "vHome", "name": "Home", "items": 2, "in_scope": true, "renamed_to": "House" }));
     }
 
     /// AVW-1: what a thread stores is never written, printed or said back,

@@ -39,7 +39,7 @@ const STUBS = {
       const { id, credential, ...change } = args;
       const next =
         name === "vault.source_update" && ws
-          ? { ...ws, vault_sources: (ws.vault_sources ?? []).map((s) => (s.id === id ? { ...s, ...change, ...(change.locality ? { status: { ...s.status, halted: false, consecutive_failures: 0 } } : {}) } : s)) }
+          ? { ...ws, vault_sources: (ws.vault_sources ?? []).map((s) => (s.id === id ? { ...s, ...change, ...(change.locality || s.status?.lost_vaults ? { status: { ...s.status, halted: false, consecutive_failures: 0 } } : {}) } : s)) }
           : name === "secret.set_policy" && ws
             ? { ...ws, vault_policies: [...(ws.vault_policies ?? []).filter((p) => p.secret !== args.secret), ...(args.clear ? [] : [{ ...args, projects: sorted(args.projects) }])] }
             : name === "vault.source_add" && ws

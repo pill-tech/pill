@@ -159,6 +159,19 @@ pub struct PullBatch {
     /// item missing from a vault not among them is one the credential may
     /// open no more, never one deleted. None: not told. Never on the wire.
     pub vaults_listed: Option<BTreeSet<String>>,
+    /// Every vault the credential opens, read whole or not and in scope or
+    /// not, by the same ids, where the manager tells: one among them is never
+    /// one lost. None: not told. Never on the wire.
+    pub vaults_open: Option<BTreeSet<String>>,
+}
+
+/// A manager's vault the credential opens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenVault {
+    /// Every id an item of it may be kept under (`<id>:<item>`).
+    pub ids: BTreeSet<String>,
+    /// What it is called now.
+    pub name: String,
 }
 
 /// Write one item back.
@@ -316,6 +329,10 @@ pub const RATE_LIMITED: &str = "rate_limited";
 /// answer.
 pub const SERVER_UNREACHABLE: &str = "server_unreachable";
 
+/// A vault the credential cannot open (any more): of its items, nothing is
+/// known.
+pub const SHARE_NOT_FOUND: &str = "share_not_found";
+
 /// Why a sync call failed: a fixed short code ([`SyncError::code`]) and a
 /// line with no value in it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -341,6 +358,13 @@ pub enum SyncError {
     TimedOut,
     #[error("the password manager failed: {0}")]
     Provider(String),
+    /// Vaults the source's scope names (as it names them) that the credential
+    /// opens none of by that name (`named`), and every vault it does open
+    /// (`open`: one of them may be one named, called something else by now):
+    /// nothing was read. In this process alone; on the wire, a `Provider`
+    /// failure of the same detail.
+    #[error("the password manager opens no vault the source names")]
+    VaultsLost { named: Vec<String>, open: Vec<OpenVault> },
 }
 
 impl SyncError {
@@ -356,7 +380,7 @@ impl SyncError {
             SyncError::ReadOnly => "read_only",
             SyncError::Invalid(_) => "invalid",
             SyncError::TimedOut => "timed_out",
-            SyncError::Provider(_) => "provider_error",
+            SyncError::Provider(_) | SyncError::VaultsLost { .. } => "provider_error",
         }
     }
 
@@ -367,6 +391,7 @@ impl SyncError {
     pub fn detail(&self) -> Option<&str> {
         match self {
             SyncError::Invalid(detail) | SyncError::Provider(detail) | SyncError::Unavailable(detail) => Some(detail.as_str()).filter(|detail| pill_proto::vault::error_code_ok(detail)),
+            SyncError::VaultsLost { .. } => Some(SHARE_NOT_FOUND),
             _ => None,
         }
     }
@@ -395,7 +420,7 @@ impl SyncError {
         match self {
             SyncError::Unavailable(_) | SyncError::Locked | SyncError::TimedOut => true,
             SyncError::Provider(detail) => matches!(detail.as_str(), RATE_LIMITED | SERVER_UNREACHABLE),
-            SyncError::NotYetImplemented | SyncError::NeedsPermission | SyncError::BadCredential | SyncError::NotFound | SyncError::ReadOnly | SyncError::Invalid(_) => false,
+            SyncError::NotYetImplemented | SyncError::NeedsPermission | SyncError::BadCredential | SyncError::NotFound | SyncError::ReadOnly | SyncError::Invalid(_) | SyncError::VaultsLost { .. } => false,
         }
     }
 
@@ -882,10 +907,10 @@ mod tests {
             })
         };
         let items = || vec![listed("login", pill_proto::vault::SecretKind::Password), listed("totp", pill_proto::vault::SecretKind::Totp), listed("note", pill_proto::vault::SecretKind::Generic)];
-        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None }, SyncMode::JitMetadata);
+        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None }, SyncMode::JitMetadata);
         assert_eq!(jit.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(), ["login", "totp"], "no placeholder value needed; a note is still no login");
         assert!(jit.complete);
-        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
+        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None });
         assert!(mirror.items.is_empty(), "a mirror keeps values: none read is nothing to keep");
         // A JIT pull that read a TOTP key still keeps it (its `has_totp`).
         let with_totp = listed("t2", pill_proto::vault::SecretKind::Password).with(|i| i.totp_uri = Some("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".into()));
@@ -1035,20 +1060,20 @@ mod tests {
             i.notes = Some("é".repeat(20_000));
             i.urls = vec!["https://a.example".into(), format!("https://b.example/{}", "x".repeat(3000))];
         });
-        let batch = bounded(PullBatch { items: vec![login("a"), note, long], complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
+        let batch = bounded(PullBatch { items: vec![login("a"), note, long], complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None });
         assert_eq!(batch.items.len(), 2, "a note with no password or TOTP key is left out");
         assert!(batch.complete && !batch.truncated);
         let cut = &batch.items[1];
         assert!(cut.notes.as_ref().unwrap().len() <= NOTES_BYTES_MOST && cut.urls.len() == 1);
         let many: Vec<ExternalItem> = (0..2000).map(|n| login(&n.to_string()).with(|i| i.notes = Some("x".repeat(4000)))).collect();
-        let batch = bounded(PullBatch { items: many, complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
+        let batch = bounded(PullBatch { items: many, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None });
         assert!(batch.truncated && !batch.complete, "past its bytes, the rest left out and never complete");
         assert!(batch.items.iter().map(item_wire_bytes).sum::<usize>() <= PULL_BYTES_MOST);
         // Control characters escape to six bytes each on the wire: counted so.
         let noisy: Vec<ExternalItem> = (0..200).map(|n| login(&n.to_string()).with(|i| i.notes = Some("\u{1}".repeat(NOTES_BYTES_MOST)))).collect();
         let raw: usize = noisy.iter().map(item_bytes).sum();
         assert!(raw < PULL_BYTES_MOST, "the raw bytes alone fit");
-        let batch = bounded(PullBatch { items: noisy, complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
+        let batch = bounded(PullBatch { items: noisy, complete: true, truncated: false, supports_writeback: None, vaults_listed: None, vaults_open: None });
         assert!(batch.truncated && batch.items.iter().map(item_wire_bytes).sum::<usize>() <= PULL_BYTES_MOST, "on the wire they do not");
     }
 
