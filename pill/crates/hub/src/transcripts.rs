@@ -743,7 +743,8 @@ pub const FORGOTTEN_KEPT: usize = 100_000;
 #[derive(Default)]
 struct Mem {
     view: ThreadView,
-    /// The last number taken, written or not.
+    /// The last number taken, written or not: never below the view's
+    /// `last_seq`. A write that fails puts it back there.
     taken: u64,
     gaps: u32,
     /// The furthest ahead of the hub's clock a piece of it was as it came
@@ -6593,6 +6594,9 @@ struct Wrote {
     /// The threads whose transcripts this write dropped.
     forgot: Vec<ThreadId>,
     pieces: u64,
+    /// Pieces left out, handed in behind one a failed write lost
+    /// ([`Writer::past_a_lost_one`]).
+    left_out: u64,
     /// What each part of a fork's copy wrote into its new thread, by that
     /// thread, or why it wrote nothing ([`Write::ForkChunk`]).
     forks: HashMap<ThreadId, Result<ForkCopyStats, String>>,
@@ -7314,6 +7318,19 @@ impl Writer {
         Ok(false)
     }
 
+    /// Whether a piece is past the next its thread waits for, counting what
+    /// this write already holds. Pieces are taken in order, so one before it
+    /// was in a write that failed while this one was taken or waiting. The
+    /// node is dropped for that and sends both again. Written now, this one
+    /// would acknowledge the lost piece with it, for good.
+    fn past_a_lost_one(&self, wrote: &Wrote, piece: &EntryFrame) -> bool {
+        let held = match wrote.derived.get(&piece.thread) {
+            Some(derived) => derived.last_seq,
+            None => self.shared.threads().get(&piece.thread).map_or(0, |mem| mem.view.last_seq),
+        };
+        piece.seq > held.saturating_add(1)
+    }
+
     fn put(&mut self, batch: &[Write]) -> rusqlite::Result<Wrote> {
         let mut wrote = Wrote {
             derived: HashMap::new(),
@@ -7323,6 +7340,7 @@ impl Writer {
             forgot: Vec::new(),
             forgot_atts: Vec::new(),
             pieces: 0,
+            left_out: 0,
             said: said::Flushed::default(),
             fork_said: said::Flushed::default(),
             forgot_t: Vec::new(),
@@ -7345,6 +7363,8 @@ impl Writer {
                         .and_modify(|seq| *seq = (*seq).max(piece.seq))
                         .or_insert(piece.seq);
                 }
+                // Neither kept, told of nor acknowledged.
+                Write::Piece { piece, .. } if self.past_a_lost_one(&wrote, piece) => wrote.left_out += 1,
                 Write::Piece { node, piece, .. } => {
                     let id = self.id_of(&piece.thread)?;
                     let body = serde_json::to_string(&BodyRef { entry: &piece.entry, turn: &piece.turn, retract: &piece.retract })
@@ -8887,6 +8907,9 @@ impl Writer {
                         mem.unwritten.retain(|mark| mark.seq > derived.last_seq);
                         let view = &mut mem.view;
                         view.last_seq = view.last_seq.max(derived.last_seq);
+                        // A write that failed after these were taken put it
+                        // back below them: what is held was taken.
+                        mem.taken = mem.taken.max(view.last_seq);
                         view.last_line = derived.last_line.clone();
                         view.last_at = derived.last_at;
                         view.last_line_at = derived.last_line_at;
@@ -8996,6 +9019,9 @@ impl Writer {
                 for msg in wrote.tell {
                     let _ = self.marks.send(msg);
                 }
+                if wrote.left_out > 0 {
+                    eprintln!("pill-hub: {} pieces handed in behind a failed write were left for their nodes to send again", wrote.left_out);
+                }
                 // The counts are of writes that held pieces.
                 if wrote.pieces > 0 {
                     let took = started.elapsed().as_micros() as u64;
@@ -9009,7 +9035,9 @@ impl Writer {
             Err(err) => {
                 // Nothing of this write is held. Forget that its pieces were
                 // taken and drop the nodes that sent them, so that each
-                // sends again from what the hub does hold.
+                // sends again from what the hub does hold. Those of their
+                // pieces still waiting to be written are left out as their
+                // turn comes ([`Writer::past_a_lost_one`]).
                 counts.failed_writes.fetch_add(1, Ordering::Relaxed);
                 eprintln!("pill-hub: the transcript store could not write: {err}");
                 // Dropped transcripts this write held stay on disk, out of
@@ -17006,6 +17034,119 @@ mod tests {
         append_forgotten(&path, &[&a]).unwrap();
         let text = std::fs::read(&path).unwrap();
         assert!(!text.windows(2).any(|w| w == b"\n\n"), "no empty line where the file ended whole");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The store's database, opened beside it, where a piece dated `at`
+    /// cannot be written: a write that holds one fails whole.
+    fn refusing(dir: &Path, at: Millis) -> Connection {
+        let raw = Connection::open(dir.join("transcripts.db")).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        raw.execute_batch(&format!("CREATE TRIGGER refused BEFORE INSERT ON piece WHEN NEW.at = {at} BEGIN SELECT RAISE(ABORT, 'refused'); END;")).unwrap();
+        raw
+    }
+
+    async fn failed_writes(store: &Transcripts, count: u64) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while store.tally().failed_writes < count {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("a write fails");
+        // Counted before `taken` is put back: a flush is after both.
+        store.flush().await;
+        assert_eq!(store.tally().failed_writes, count);
+    }
+
+    /// Pieces taken before a write of their thread failed, and written after
+    /// it, are left out: written, they would put the thread past the piece
+    /// that was lost, and acknowledge it. The node sends all of them again,
+    /// and each is taken and kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pieces_behind_a_failed_write_are_left_for_the_node_to_send_again() {
+        let dir = scratch("behind-failed");
+        let mut ids = IdGen::new();
+        let (node, thread, other): (NodeId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
+        let (store, mut out, mut marks) = store(&dir, &node);
+        hand(&store, &node, vec![text(&thread, 1, 1, false, "one"), text(&thread, 2, 2, false, "two")]).await;
+        store.flush().await;
+        assert_eq!(acks(&mut out), [(thread.clone(), 2)]);
+
+        let ended = mark(&thread, 5, ended());
+        let lost = [text(&thread, 3, 3, false, "three"), text(&thread, 4, 4, false, "four"), ended];
+        let raw = refusing(&dir, lost[0].at);
+        for piece in &lost {
+            assert_eq!(store.take(&node, piece), Taken::Next);
+        }
+        store.write(&node, lost[0].clone()).await;
+        failed_writes(&store, 1).await;
+        raw.execute_batch("DROP TRIGGER refused").unwrap();
+        // Still on their way to the writer as it failed. Another thread's
+        // piece beside them is written as ever.
+        store.write(&node, lost[1].clone()).await;
+        store.write(&node, lost[2].clone()).await;
+        hand(&store, &node, vec![text(&other, 1, 1, false, "beside")]).await;
+        store.flush().await;
+        let view = store.view(&thread).unwrap();
+        assert_eq!((view.last_seq, view.last_line.as_str(), view.ended_seq), (2, "two", 0), "nothing past the lost piece");
+        assert!(!store.unwritten(&thread), "nor thought on its way");
+        assert!(store.have(&node).contains(&Ack { thread: thread.clone(), seq: 2 }), "the node is told to send from there");
+        assert!(marks.try_recv().is_err(), "no end is told of that is not kept");
+        assert_eq!(store.view(&other).unwrap().last_seq, 1);
+
+        // Sent again.
+        hand(&store, &node, lost.to_vec()).await;
+        store.flush().await;
+        let view = store.view(&thread).unwrap();
+        assert_eq!((view.last_seq, view.ended_seq), (5, 5));
+        assert!(matches!(marks.try_recv(), Ok(Msg::Mark { seq: 5, .. })));
+        assert_eq!(store.read(&thread, 0, 10, false).unwrap().iter().map(|piece| piece.seq).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+        assert_eq!(store.take(&node, &text(&thread, 6, 6, false, "six")), Taken::Next, "it goes on");
+        drop(raw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A piece left out may be in a write that fails too, for another
+    /// thread's piece, with its thread's pieces, sent again by then, waiting
+    /// behind it. Those are written, and count as taken once they are: the
+    /// one after them is next, no gap.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pieces_written_after_a_failed_write_put_taken_back_count_as_taken() {
+        let dir = scratch("taken-behind-held");
+        let mut ids = IdGen::new();
+        let (node, thread, other): (NodeId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
+        // Far enough apart that what is handed in together is one write.
+        let (store, _kept) = slow_store(&dir, &node, &thread).await;
+        store.flush().await;
+        let (two, three) = (text(&thread, 2, 2, false, "two"), text(&thread, 3, 3, false, "three"));
+        let bad = EntryFrame { at: 666, ..text(&other, 1, 1, false, "bad") };
+
+        let raw = refusing(&dir, two.at);
+        assert_eq!(store.take(&node, &two), Taken::Next);
+        assert_eq!(store.take(&node, &three), Taken::Next);
+        store.write(&node, two.clone()).await;
+        failed_writes(&store, 1).await;
+        raw.execute_batch("DROP TRIGGER refused").unwrap();
+        drop(raw);
+        let raw = refusing(&dir, bad.at);
+
+        // Sent again and taken, with the first sending's third piece still
+        // to be written, in one write with a piece that cannot be.
+        assert_eq!(store.take(&node, &two), Taken::Next);
+        assert_eq!(store.take(&node, &three), Taken::Next);
+        assert_eq!(store.take(&node, &bad), Taken::Next);
+        store.write(&node, three.clone()).await;
+        store.write(&node, bad).await;
+        failed_writes(&store, 2).await;
+        assert_eq!(store.view(&thread).unwrap().last_seq, 1);
+
+        store.write(&node, two).await;
+        store.write(&node, three).await;
+        store.flush().await;
+        assert_eq!(store.view(&thread).unwrap().last_seq, 3);
+        assert_eq!(store.take(&node, &text(&thread, 4, 4, false, "four")), Taken::Next, "no gap where nothing is missing");
+        drop(raw);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
