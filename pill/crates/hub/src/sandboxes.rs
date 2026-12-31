@@ -17308,7 +17308,8 @@ esac
         let (v, found) = sandboxes.validate(&path, None, Some("sandbox:lab")).await;
         assert!(!v.ok && found.is_none(), "{v:?}");
         assert_eq!(v.failed().iter().map(|c| (c.name.as_str(), c.detail.as_str())).collect::<Vec<_>>(), [("count", SAID)]);
-        assert_eq!(v.summary, format!("count: {SAID}"));
+        // Its words open with the check's name already: said once.
+        assert_eq!(v.summary, SAID);
         assert!(plain(&v.refusal()), "{}", v.refusal());
         assert_eq!(sandboxes.custom_ready(&path, "Mine", Some("sandbox:lab")).await.unwrap_err(), format!("Mine refused the key: {SAID}"));
         let checks = conformance(&plugin, &[]).await;
