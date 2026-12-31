@@ -395,12 +395,19 @@ fn a_refusal_before_the_body_is_read_reaches_a_caller_still_sending() {
     let open = world.thread(2);
     let body = vec![b'x'; UNREAD];
     run(async {
-        for (token, refused, code) in [("nobodys-token", 401, "unknown_token"), (open.as_str(), 413, "too_large"), (ended.as_str(), 401, "thread_ended")] {
+        for (token, refused, code) in [
+            ("nobodys-token", 401, "unknown_token"),
+            (open.as_str(), 413, "too_large"),
+            (ended.as_str(), 401, "thread_ended"),
+        ] {
             for _ in 0..5 {
                 let mut stream = TcpStream::connect(world.addr).await.unwrap();
                 let head = head_of("/v1/messages", token, &format!("content-length: {UNREAD}"));
                 stream.write_all(head.as_bytes()).await.unwrap();
-                stream.write_all(&body).await.unwrap_or_else(|err| panic!("{code}: the body, sent: {err}"));
+                stream
+                    .write_all(&body)
+                    .await
+                    .unwrap_or_else(|err| panic!("{code}: the body, sent: {err}"));
                 let (status, said) = read_answer(&mut stream, 5_000).await;
                 assert_eq!(status, refused, "{said}");
                 assert!(said.contains(&format!("\"{code}\"")), "{said}");
@@ -414,19 +421,37 @@ fn a_refusal_before_the_body_is_read_reaches_a_caller_still_sending() {
 #[test]
 fn a_refused_caller_that_stalls_or_never_stops_is_closed_on() {
     let world = World::start(vec![], |_| {});
-    let sockets = || world.gateway.snapshot().workers.iter().map(|worker| worker.sockets).sum::<usize>();
+    let sockets = || {
+        world
+            .gateway
+            .snapshot()
+            .workers
+            .iter()
+            .map(|worker| worker.sockets)
+            .sum::<usize>()
+    };
     run(async {
-        let head = head_of("/v1/messages", "nobodys-token", "content-length: 1000000000");
+        let head = head_of(
+            "/v1/messages",
+            "nobodys-token",
+            "content-length: 1000000000",
+        );
         let mut stalled = TcpStream::connect(world.addr).await.unwrap();
         stalled.write_all(head.as_bytes()).await.unwrap();
         stalled.write_all(&[b'x'; 1024]).await.unwrap();
         assert_eq!(read_answer(&mut stalled, 5_000).await.0, 401);
-        assert!(within(3_000, || sockets() == 0).await, "the stalled caller's socket is let go");
+        assert!(
+            within(3_000, || sockets() == 0).await,
+            "the stalled caller's socket is let go"
+        );
 
         let mut endless = TcpStream::connect(world.addr).await.unwrap();
         endless.write_all(head.as_bytes()).await.unwrap();
         let piece = vec![b'x'; 64 * 1024];
-        let cut_off = tokio::time::timeout(Duration::from_secs(5), async { while endless.write_all(&piece).await.is_ok() {} }).await;
+        let cut_off = tokio::time::timeout(Duration::from_secs(5), async {
+            while endless.write_all(&piece).await.is_ok() {}
+        })
+        .await;
         assert!(cut_off.is_ok(), "one that never stops is cut off");
         assert!(within(3_000, || sockets() == 0).await);
     });
