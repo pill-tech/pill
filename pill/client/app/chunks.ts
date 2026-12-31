@@ -287,6 +287,7 @@ export const AFTER: readonly string[] = [
   "shell/DesktopCountdown.css",
   "shell/MobileOtaModal.css",
   "shell/MobilePushPrompt.css",
+  "views/customize.css",
   "views/icon-choice.css",
 ];
 

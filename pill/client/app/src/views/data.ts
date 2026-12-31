@@ -22,10 +22,10 @@ export function useViewsLoaded(): { views: Accessor<ViewRow[]>; loaded: Accessor
   return { views: createMemo(() => viewsOf(rows())), loaded };
 }
 
-/** The place a View or a pin opens at: its own sidebar's scope, by its slug. */
-export const viewPlace = (v: Pick<ViewRow, "project" | "slug">, params?: Record<string, string>): Place => ({
+/** The place a View or a pin opens at: its own sidebar's scope, by its slug; `customize`, its panel open beside it. */
+export const viewPlace = (v: Pick<ViewRow, "project" | "slug">, params?: Record<string, string>, customize = false): Place => ({
   project: v.project ?? null,
-  screen: { kind: "view", slug: v.slug, ...(params && Object.keys(params).length ? { params } : {}) },
+  screen: { kind: "view", slug: v.slug, ...(params && Object.keys(params).length ? { params } : {}), ...(customize ? { customize: true as const } : {}) },
 });
 
 /** A sidebar's `All views`. */

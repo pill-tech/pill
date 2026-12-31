@@ -65,6 +65,7 @@ use crate::keys::Keys;
 use crate::record::Record;
 use crate::sandboxes::{Ledger, Leased, Sandboxes, ThreadSandbox};
 use crate::sidebar_page_actions::{BoxFut, SmokeCheck, SmokeView};
+use crate::sidebar_page_lint::{comment_end, end_tag, tag_end, tag_name_end};
 
 /// How long a bundle has at each width to call `pill.ready()`.
 pub const PER_WIDTH: Duration = Duration::from_secs(5);
@@ -170,13 +171,16 @@ pub fn mint() -> Result<String, String> {
 // ------------------------------------------------------------ the bundle
 
 /// The elements whose text the HTML parser never reads as tags.
-const RAW: [&str; 8] = ["style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"];
+const RAW: [&str; 9] = ["style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext"];
 
 /// The bundle with its inline scripts stamped with `nonce`, as S3's
 /// `stampScripts` does: every `<script>` start tag without a `src` gets it
 /// (any nonce it had is dropped); one with a `src` gets none and is left to
 /// the policy to refuse. Comments, script bodies and raw-text elements are
-/// passed over as the parser passes over them.
+/// passed over as the parser passes over them. Where a tag's name, the tag
+/// itself, a comment and a body end is the lint's own reading, so no page
+/// passes it and is then left with a script that never runs, nor has one
+/// stamped that the lint read as something else.
 pub fn stamp_scripts(html: &str, nonce: &str) -> String {
     // ASCII lowercase keeps every byte where it was.
     let lower = html.to_ascii_lowercase();
@@ -189,31 +193,31 @@ pub fn stamp_scripts(html: &str, nonce: &str) -> String {
         };
         out.push_str(&html[i..lt]);
         if html[lt..].starts_with("<!--") {
-            let stop = html[lt + 4..].find("-->").map_or(html.len(), |end| lt + 4 + end + 3);
+            let stop = comment_end(html, lt + 4);
             out.push_str(&html[lt..stop]);
             i = stop;
             continue;
         }
-        let name_len = tag_name_len(&html[lt + 1..]);
-        if name_len == 0 {
+        if !html.as_bytes().get(lt + 1).is_some_and(u8::is_ascii_alphabetic) {
             out.push('<');
             i = lt + 1;
             continue;
         }
-        let tag = &lower[lt + 1..lt + 1 + name_len];
-        let close = tag_end(html, lt + 1 + name_len);
+        let tag = &lower[lt + 1..tag_name_end(html.as_bytes(), lt)];
+        let close = tag_end(html, lt);
         let open = &html[lt..close];
         if tag == "script" {
             out.push_str(&stamp_tag(open, nonce));
-            let stop = lower[close..].find("</script").map_or(html.len(), |at| close + at);
+            let stop = end_tag(html, "</script", close).unwrap_or(html.len());
             out.push_str(&html[close..stop]);
             i = stop;
             continue;
         }
         out.push_str(open);
         i = close;
-        if RAW.contains(&tag) {
-            let stop = lower[close..].find(&format!("</{tag}")).map_or(html.len(), |at| close + at);
+        // An SVG's `<title/>` holds nothing, and what follows it is markup.
+        if RAW.contains(&tag) && !(matches!(tag, "title" | "textarea") && open.ends_with("/>")) {
+            let stop = end_tag(html, &format!("</{tag}"), close).unwrap_or(html.len());
             out.push_str(&html[close..stop]);
             i = stop;
         }
@@ -221,34 +225,9 @@ pub fn stamp_scripts(html: &str, nonce: &str) -> String {
     out
 }
 
-/// The length of the tag name at the start of `s` (S3: `[a-zA-Z][a-zA-Z0-9-]*`
-/// read from at most 63 characters), or 0 when it is no tag.
-fn tag_name_len(s: &str) -> usize {
-    let b = s.as_bytes();
-    if !b.first().is_some_and(u8::is_ascii_alphabetic) {
-        return 0;
-    }
-    b.iter().take(63).take_while(|c| c.is_ascii_alphanumeric() || **c == b'-').count()
-}
-
-/// Where a start tag ends: after its `>`, minding quoted attribute values.
-fn tag_end(html: &str, from: usize) -> usize {
-    let mut quote: Option<u8> = None;
-    for (at, &c) in html.as_bytes().iter().enumerate().skip(from) {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == b'"' || c == b'\'' => quote = Some(c),
-            None if c == b'>' => return at + 1,
-            None => {}
-        }
-    }
-    html.len()
-}
-
-/// A character no attribute name holds (S3's `[^\s"'>\/=]`).
+/// A character no attribute name holds (S3's `[^ \t\n\r\f"'>\/=]`).
 fn not_in_name(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '"' | '\'' | '>' | '/' | '=')
+    c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '>' | '/' | '=')
 }
 
 /// The attributes of a start tag's inside, each as written (S3's `ATTR`).
@@ -265,16 +244,16 @@ fn attributes(inner: &str) -> Vec<(String, &str)> {
         let name_end = inner[i..].find(not_in_name).map_or(inner.len(), |at| i + at);
         let name = inner[start..name_end].to_ascii_lowercase();
         let mut end = name_end;
-        // `\s*=\s*` and a value, or nothing past the name.
+        // `=` and a value, whitespace round it, or nothing past the name.
         let rest = &inner[name_end..];
-        let eq = rest.trim_start();
+        let eq = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
         if let Some(after_eq) = eq.strip_prefix('=') {
-            let value = after_eq.trim_start();
+            let value = after_eq.trim_start_matches(|c: char| c.is_ascii_whitespace());
             let value_at = inner.len() - value.len();
             let value_len = match value.chars().next() {
                 Some(q @ ('"' | '\'')) => value[1..].find(q).map(|close| close + 2),
-                Some(c) if !(c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')) => {
-                    Some(value.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')).unwrap_or(value.len()))
+                Some(c) if !(c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')) => {
+                    Some(value.find(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')).unwrap_or(value.len()))
                 }
                 _ => None,
             };
@@ -1856,6 +1835,49 @@ mod tests {
         assert_eq!(stamp_scripts("é<script>ü()</script>ß", NONCE), format!("é<script nonce=\"{NONCE}\">ü()</script>ß"));
     }
 
+    /// Whatever stands before a script that the lint reads as a tag, the
+    /// script is stamped, so a page that passes the lint runs. The app's
+    /// `stampScripts` is held to the same pages.
+    #[test]
+    fn a_script_is_stamped_after_any_tag_the_lint_reads_past() {
+        for before in ["<p it's>x</p>", "<p data-of=a=\"b>Rows</p>", "<svg><title/></svg>", "<textarea/>", "<p a=b'c>", "<div title=\"<script>\"></div>", "<script-box></script-box>", "<script:x></script:x>", "<title>it's</title>"] {
+            assert_eq!(stamp_scripts(&format!("{before}<script>go()</script>"), NONCE), format!("{before}<script nonce=\"{NONCE}\">go()</script>"), "{before}");
+        }
+        for text in ["<title><script>t</script>", "<p a=\"<script>t</script>"] {
+            assert_eq!(stamp_scripts(text, NONCE), text, "{text}");
+        }
+        // The pages both linters take as good, each script of theirs stamped.
+        let fixtures: Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/sidebar-pages-lint.json")).unwrap();
+        for case in fixtures["customize_ok"].as_array().unwrap() {
+            let html = case["html"].as_str().unwrap();
+            let out = stamp_scripts(html, NONCE);
+            assert!(out[out.rfind("<script").unwrap()..].starts_with(&format!("<script nonce=\"{NONCE}\">")), "{html}");
+        }
+    }
+
+    /// The `tags` cases the app is held to as well (its lint, its
+    /// `stampScripts`, its `blockOf`): where a name, a comment and a body
+    /// end is one reading, the lint's and the stamp's, so a script stamped
+    /// here is one whose code the lint read.
+    #[test]
+    fn the_lint_and_the_stamp_read_the_same_tags() {
+        const OPEN: &str = "<script type=\"application/json\" id=\"pill-customize\">";
+        let fixtures: Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/sidebar-pages-lint.json")).unwrap();
+        let cases = fixtures["tags"].as_array().unwrap();
+        assert!(cases.len() > 20);
+        for case in cases {
+            let (name, html) = (&case["name"], case["html"].as_str().unwrap());
+            assert_eq!(stamp_scripts(html, NONCE), case["stamped"].as_str().unwrap().replace("{n}", NONCE), "{name}");
+            let evals = crate::sidebar_page_lint::check(html).issues.iter().any(|issue| issue.rule == "eval");
+            assert_eq!(evals, case["eval"].as_bool().unwrap(), "{name}: the lint reads the script");
+            if let Some(there) = case["block"].as_bool() {
+                // The page's last: every one before it is a decoy.
+                let at = crate::sidebar_page_lint::customize_text(html).map(|text| text.as_ptr() as usize - html.as_ptr() as usize);
+                assert_eq!(at, there.then(|| html.rfind(OPEN).unwrap() + OPEN.len()), "{name}: the settings block");
+            }
+        }
+    }
+
     /// Our part of the frame's document: everything before the page.
     fn ours() -> String {
         format!(
@@ -1883,15 +1905,12 @@ mod tests {
         // BOM and leading doctype dropped, its scripts stamped.
         for (page, after) in [
             ("<!doctype html><html><head><title>x</title></head><body><script>pill.ready()</script></body></html>", format!("<html><head><title>x</title></head><body><script nonce=\"{NONCE}\">pill.ready()</script></body></html>")),
-            // Review 1's repros: a stray quote in a name, and `--!>`. The
-            // quote reads (as in S3's `stampScripts`) as opening a value, so
-            // the script after it is left unstamped, and never runs: safe,
-            // and as the app itself would run it. Either way it comes after
-            // our policies and bootstrap.
-            ("<!doctype html><html lang=en\"><head><script>early()</script>", "<html lang=en\"><head><script>early()</script>".to_owned()),
-            // S3 reads only `-->` as a comment's end, so after `--!>` the
-            // script stays unstamped too: it can never run.
-            ("<!doctype html><!-- x --!><script>early()</script>", "<!-- x --!><script>early()</script>".to_owned()),
+            // Review 1's repros: a stray quote in a value, and `--!>`. The
+            // quote opens nothing, as HTML reads it, so the script after it
+            // is one, and stamped: after our policies and bootstrap.
+            ("<!doctype html><html lang=en\"><head><script>early()</script>", format!("<html lang=en\"><head><script nonce=\"{NONCE}\">early()</script>")),
+            // `--!>` ends a comment, as HTML and the lint read it.
+            ("<!doctype html><!-- x --!><script>early()</script>", format!("<!-- x --!><script nonce=\"{NONCE}\">early()</script>")),
             ("\u{feff}  <!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\">\n<p>x</p>", "\n<p>x</p>".to_owned()),
             ("<main class=\"u-page\"></main>", "<main class=\"u-page\"></main>".to_owned()),
             ("\u{feff}<main></main>", "<main></main>".to_owned()),

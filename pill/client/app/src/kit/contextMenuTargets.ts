@@ -2,7 +2,7 @@
 // the app reads before the menu itself has come (`shell/ahead.ts`). No page, no store, and no import.
 
 /** What a menu is opened on, innermost first: a chip inside a message is the chip's, a card inside a turn the card's. */
-export type CtxKind = "entity" | "deliverable" | "thread" | "project" | "message" | "inbox";
+export type CtxKind = "entity" | "deliverable" | "thread" | "project" | "message" | "inbox" | "view";
 
 /** The selectors each kind is found by, in the order they are tried (innermost first). */
 export const CTX_TARGETS: ReadonlyArray<readonly [CtxKind, string]> = [
@@ -13,6 +13,8 @@ export const CTX_TARGETS: ReadonlyArray<readonly [CtxKind, string]> = [
   ["message", "article.ag[data-k], article.me[data-k]"],
   // An Inbox row, an ask's or a notice's: the desktop's and the tablet's, the phone's, and Inbox History's.
   ["inbox", ".akr[data-ask], .mbi-face:is([data-ask], [data-notice]), .akno-face[data-notice], .ih-row:is([data-kind='ask'], [data-kind='notice'])[data-entry]"],
+  // A View's row in the sidebar, where the hub offers what its menu has (views/SidebarSlot.tsx).
+  ["view", "button[data-view][data-view-menu]"],
 ];
 
 /** Where the browser's own menu, and a finger's own selection, always win: a field, a code block. */

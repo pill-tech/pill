@@ -202,6 +202,6 @@ test("the switcher, the data's age, the preview and the shapes each wait for the
   assert.match(screen, /createEffect\(viewsV2, \(on\) => \{\s*if \(!on && untrack\(preview\) !== null\) endPreview\(\);/, "a welcome that takes the word back ends a preview");
   const index = read("views/ViewsIndex.tsx");
   assert.match(index, /const shapes = createMemo\(\(\) => hasFeature\("views_ux_v2"\)\);/);
-  assert.equal((index.match(/hasFeature\(/g) ?? []).length, 1, "groups, the field and the moves are on every hub");
+  assert.deepEqual([...index.matchAll(/hasFeature\("(\w+)"\)/g)].map((m) => m[1]), ["views_ux_v2", "view_customize"], "groups, the field and the moves are on every hub");
   assert.doesNotMatch(read("views/MoveSheet.tsx"), /hasFeature/);
 });

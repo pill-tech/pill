@@ -138,6 +138,9 @@ export interface ViewRow {
    * published before the hub kept it).
    */
   author_since: number | null;
+  /** What is kept for its settings and their revision, as the record has them: `customOf` (views/customize.ts) reads them. */
+  custom: unknown;
+  custom_rev: unknown;
   rev: number;
 }
 
@@ -263,6 +266,8 @@ export function viewOf(row: Loose): ViewRow | null {
         };
       }),
     author_since: sinceOf(row.author),
+    custom: row.custom,
+    custom_rev: row.custom_rev,
     rev: n(row.rev),
   };
 }
@@ -270,6 +275,9 @@ export function viewOf(row: Loose): ViewRow | null {
 /** The kit one of a View's versions is drawn with: its own, else (kept before versions said theirs) the live row's for the live one, and kit 2 for any other. */
 export const kitAt = (v: Pick<ViewRow, "version" | "kit_version" | "versions">, version: number): number =>
   v.versions.find((x) => x.version === version)?.kit ?? (version === v.version && v.kit_version > 0 ? v.kit_version : KIT_LEAST);
+
+/** Whether a row has settings to open: a View (never a pinned Deliverable or Wiki doc) this app has the kit for. */
+export const canCustomize = (v: ViewRow): boolean => !isPin(v) && kitAt(v, v.version) <= KIT_VERSION;
 
 /** A built-in View's newer version, as the hub says it: read at the View's `version`, from one template version to another. */
 export interface StockUpdate {

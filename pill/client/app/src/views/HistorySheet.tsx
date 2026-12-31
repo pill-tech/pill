@@ -11,9 +11,12 @@ import { toast } from "../kit/Toast";
 import { fullTime } from "../times";
 import { now } from "../ui";
 import { revertView } from "./commands";
-import { whenWords, type ViewRow } from "./model";
+import { whenWords, type ViewRow, type ViewVersion } from "./model";
 import "../i18n/catalogs/en/views";
 import { t } from "../i18n/t";
+
+/** What a version is called: its note, else what made it. */
+export const versionName = (v: ViewVersion): string => v.note?.trim() || (v.reverted_from ? t("views.history.backTo", { version: String(v.reverted_from) }) : v.version === 1 ? t("views.history.firstVersion") : t("views.history.newVersion"));
 
 export function HistorySheet(props: {
   open: boolean;
@@ -47,7 +50,7 @@ export function HistorySheet(props: {
               <li class="vw-lrow">
                 <span class="vw-lv num">{`v${v.version}`}</span>
                 <span class="vw-lt">
-                  <span class="vw-ln">{v.note?.trim() || (v.reverted_from ? t("views.history.backTo", { version: String(v.reverted_from) }) : v.version === 1 ? t("views.history.firstVersion") : t("views.history.newVersion"))}</span>
+                  <span class="vw-ln">{versionName(v)}</span>
                   <span class="vw-ls" title={fullTime(v.at)}>
                     {whenWords(v.at, now())}
                   </span>

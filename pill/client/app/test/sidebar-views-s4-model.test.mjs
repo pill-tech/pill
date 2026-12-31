@@ -449,6 +449,8 @@ test("route: All views and a View, at Home and in a project, round trip; a View'
       ["#/view/habits", { project: null, screen: { kind: "view", slug: "habits" } }],
       ["#/p/prj_a/view/release-board", { project: "prj_a", screen: { kind: "view", slug: "release-board" } }],
       ["#/p/prj_a/view/release-board?week=12", { project: "prj_a", screen: { kind: "view", slug: "release-board", params: { week: "12" } } }],
+      ["#/view/habits/customize", { project: null, screen: { kind: "view", slug: "habits", customize: true } }],
+      ["#/p/prj_a/view/release-board/customize?week=12", { project: "prj_a", screen: { kind: "view", slug: "release-board", params: { week: "12" }, customize: true } }],
     ];
     for (const [hash, place] of cases) {
       assert.deepEqual(parseHash(hash), place, hash);
@@ -461,6 +463,8 @@ test("route: All views and a View, at Home and in a project, round trip; a View'
     // A View opened cold (a link, a reload) climbs to All views, and All views to its project (spec #31374): the
     // phone's drawer, its old Back, is gone. Opened from the sidebar, Back returns there first (the session's stack).
     assert.deepEqual(parentOf({ project: "prj_a", screen: { kind: "view", slug: "x" } }), { project: "prj_a", screen: { kind: "views" } });
+    // Its Customize panel closes first, onto the View as it was routed.
+    assert.deepEqual(parentOf({ project: "prj_a", screen: { kind: "view", slug: "x", params: { week: "12" }, customize: true } }), { project: "prj_a", screen: { kind: "view", slug: "x", params: { week: "12" } } });
     assert.deepEqual(parentOf({ project: "prj_a", screen: { kind: "views" } }), { project: "prj_a", screen: { kind: "none" } });
     assert.equal(parentOf({ project: null, screen: { kind: "views" } }), null, "Home's All views is a root");
     // Neighbours as they were.

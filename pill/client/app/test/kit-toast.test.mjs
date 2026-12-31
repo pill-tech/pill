@@ -816,7 +816,11 @@ test("a toast that goes stays top right on every page, an open ask's too: nothin
   // The phone: its top, or under its bar with an action, so Back and the stepper stay pressable.
   assert.match(rules('html[data-u-at="phone"] .u-toast-stack'), /top: max\(12px, var\(--u-safe-t\)\);/);
   assert.match(rules('html[data-u-at="phone"] .u-toast-stack[data-act="1"]'), /top: max\(calc\(max\(12px, var\(--u-safe-t\)\) \+ var\(--u-bar\) \+ 8px\), calc\(var\(--u-sy-off-foot, 0px\) \+ 8px\)\);/);
-  // Every rule that says where the stack's top is: those four places and no other, whatever page is open.
+  // While a View is customized they stand over the View: under its bar, beside the panel, so neither its name and `×` nor
+  // the View's own bar is ever under one (the Customize panel's spec, section 2; measured in view-customize-browser.test.mjs).
+  assert.match(rules('html[data-u-toast-under-bar="1"] .u-toast-stack'), /right: calc\(16px \+ var\(--u-safe-r\) \+ var\(--u-toast-beside, 0px\)\);/);
+  assert.match(read("views/ViewScreen.tsx"), /root\.dataset\.uToastUnderBar = "1";[\s\S]{0,120}return \(\) => \{\s*delete root\.dataset\.uToastUnderBar;/, "and only while it is open");
+  // Every rule that says where the stack's top is: those places and no other, whatever page is open.
   const tops = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .filter(([, sel, body]) => /\.u-toast-stack(?![-\w])[^\s>+~,]*\s*(,|$)/.test(sel.trim()) && /(^|[;\s])(top|inset|inset-block|inset-block-start|transform|translate|margin-top):/.test(body))
     .flatMap(([, sel]) => sel.split(",").map((s) => s.trim()));
@@ -826,6 +830,8 @@ test("a toast that goes stays top right on every page, an open ask's too: nothin
     'html[data-u-at="phone"] .u-toast-stack',
     'html[data-u-at="phone"] .u-toast-stack[data-act="1"]',
     'html[data-u-at="phone"] .u-toast-stack[data-persistent="1"]',
+    'html[data-u-toast-under-bar="1"] .u-toast-stack',
+    'html[data-u-at="phone"][data-u-toast-under-bar="1"] .u-toast-stack',
   ].sort());
   // Nothing in the app measures an ask's head row for the toasts, or says on the root that an ask is open for them.
   const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(new URL(`${e.name}/`, dir)) : /\.(css|tsx?)$/.test(e.name) ? [new URL(e.name, dir)] : []));

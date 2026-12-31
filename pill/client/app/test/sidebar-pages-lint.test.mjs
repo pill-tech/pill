@@ -201,8 +201,9 @@ test("lint: the ways round it are closed", () => {
   assert.ok(rules("<p data-x'>hi</p><h1>A</h1>").has("h1"));
   // An unclosed quoted value is dropped with the rest by the browser: no false findings after it, and no hang.
   assert.ok(!rules('<p title="unclosed><h1>A</h1>').has("h1"));
-  // An svg script that closes itself is not a body that swallows the markup after it.
-  assert.ok(rules('<svg><script href="data:,1"/></svg><h1>A</h1>').has("h1"));
+  // A script or a style that closes itself is open, as the hub's lint and the stamp read it (the fixtures' `tags`): what
+  // follows is its body, and is read as that.
+  assert.ok(rules('<script/>eval("1");</script>').has("eval"));
   // `location` that is not the page's is left alone.
   assert.ok(!rules("<script>const location = 1; obj.location = 2; if (location == 3) {}</script>").has("external-url"));
   assert.ok(rules("<script>self.location.href='/x'</script>").has("external-url"));

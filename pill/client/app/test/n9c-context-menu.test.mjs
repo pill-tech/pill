@@ -52,7 +52,8 @@ test("a press lands on the innermost kind: a chip in a message is the chip's, a 
   for (const row of [".akr[data-ask]", ".akno-face[data-notice]"]) assert.equal(M.findTarget(el([], el([row]))).kind, "inbox", row);
   assert.equal(M.findTarget(el(["div"])), null);
   assert.equal(M.findTarget(null), null);
-  assert.deepEqual(M.CTX_TARGETS.map(([k]) => k), ["entity", "deliverable", "thread", "project", "message", "inbox"]);
+  assert.deepEqual(M.CTX_TARGETS.map(([k]) => k), ["entity", "deliverable", "thread", "project", "message", "inbox", "view"]);
+  assert.equal(M.findTarget(el([], el(["button[data-view][data-view-menu]"]))).kind, "view");
 });
 
 test("the browser's own menu wins with Shift, in a field or code, over selected words, on a link, or once taken", () => {
@@ -66,7 +67,7 @@ test("the browser's own menu wins with Shift, in a field or code, over selected 
 });
 
 test("a held finger opens every kind's menu but a message's: its words are the device's to select, a chip in it still its own", () => {
-  assert.deepEqual(M.CTX_TARGETS.map(([k]) => [k, M.allowTouchHold(k)]), [["entity", true], ["deliverable", true], ["thread", true], ["project", true], ["message", false], ["inbox", false]]);
+  assert.deepEqual(M.CTX_TARGETS.map(([k]) => [k, M.allowTouchHold(k)]), [["entity", true], ["deliverable", true], ["thread", true], ["project", true], ["message", false], ["inbox", false], ["view", true]]);
   for (const mark of ["article.ag[data-k]", "article.me[data-k]"]) {
     const msg = el([mark]);
     const held = (e) => M.allowTouchHold(M.findTarget(e).kind);

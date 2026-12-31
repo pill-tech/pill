@@ -3,6 +3,12 @@
 // the same order and the same words. The lint's rule `customize` refuses a block that is not well formed; what was
 // chosen for a setting is the record's to keep and the hub's to hold to the block. The `customize` cases of
 // test/fixtures/sidebar-pages-lint.json hold the two readings alike.
+//
+// And what the app does with them: which of the values kept on the View's row hold for a version (`chosen`, as the hub's
+// `Block::chosen`), and the block's text with those in it (`textWith`), put in the page as its frame is made
+// (`sandbox.ts` `withValues`) and sent to it as one changes.
+
+import { attrsOf, startTags } from "./tags";
 
 /** The `id` of the block's element. */
 export const BLOCK_ID = "pill-customize";
@@ -164,4 +170,114 @@ export function blockAt(html: string, at: number): { text: string } | { why: str
   const end = html.indexOf("<", from);
   if (end < 0) return { why: "the block is not closed" };
   return html.startsWith(BLOCK_CLOSE, end) ? { text: html.slice(from, end) } : { why: "`<` inside the block" };
+}
+
+/** One setting, as its block has it. */
+export interface Control {
+  id: string;
+  at: "show" | "layout" | "badge";
+  type: "choice" | "set" | "toggle" | "number" | "text";
+  label: string;
+  default: unknown;
+  options?: ReadonlyArray<readonly [string, string]>;
+  from?: { slot: string; field: string } | { dataset: string; field: string };
+  order?: boolean;
+  min?: number;
+  max?: number;
+  unit?: string;
+  was?: readonly string[];
+}
+
+/** A page's settings: where the block's text stands in it, whether the page hears a change of them, and each. */
+export interface Block {
+  from: number;
+  to: number;
+  live: boolean;
+  controls: readonly Control[];
+}
+
+/**
+ * Where the settings block's tag stands, by its tag, never its words: a comment, a script or a value that holds the same
+ * words is no block. Null for a page the hub takes no change for (`customize_text`): with two elements of the block's `id`,
+ * or a script before it; and for one whose browser reads what the hub found as no tag.
+ */
+function blockTag(html: string): number | null {
+  let at: number | null = null;
+  let scriptSeen = false;
+  for (const t of startTags(html, true)) {
+    if (attrsOf(html, t.nameEnd, t.end).find((a) => a.name === "id")?.value === BLOCK_ID) {
+      if (at !== null || scriptSeen) return null;
+      at = t.at;
+    }
+    scriptSeen ||= t.name === "script";
+  }
+  if (at === null) return null;
+  for (const t of startTags(html)) if (t.at >= at) return t.at === at ? at : null;
+  return null;
+}
+
+/** The settings a page has; null for one with none, or whose block is not well formed. */
+export function blockOf(html: string): Block | null {
+  // Most pages have none: told with no pass over them.
+  if (!html.includes(BLOCK_OPEN)) return null;
+  const at = blockTag(html);
+  if (at === null) return null;
+  const read = blockAt(html, at);
+  if ("why" in read || blockProblems(read.text).length) return null;
+  const said = JSON.parse(read.text) as { live?: boolean; controls: Control[] };
+  const from = at + BLOCK_OPEN.length;
+  return { from, to: from + read.text.length, live: said.live === true, controls: said.controls };
+}
+
+/** Whether `value` is one the setting takes, as the hub holds a change to it. */
+export function takes(c: Control, value: unknown): boolean {
+  const options: Options = c.options ? c.options.map(([v]) => v) : "data";
+  if (c.type === "choice") return oneOf(options, value);
+  if (c.type === "set") return Array.isArray(value) && value.length <= FROM_MOST && value.every((x) => x !== "" && oneOf(options, x)) && new Set(value).size === value.length;
+  if (c.type === "toggle") return typeof value === "boolean";
+  if (c.type === "number") return typeof value === "number" && Number.isFinite(value) && value >= (c.min ?? -Infinity) && value <= (c.max ?? Infinity);
+  return typeof value === "string";
+}
+
+/** What a View's row keeps for its settings: values by id, and (a hub that says it) the revision each id was last changed at. */
+export interface Kept {
+  values: Readonly<Record<string, unknown>>;
+  revs?: Readonly<Record<string, number>>;
+}
+
+/**
+ * What of `kept` holds for these settings, by their ids now. One kept under several of a setting's ids, chosen on versions
+ * that called it otherwise, is as it was chosen last (`revs`); of two as old, its own id's, then its earlier ones as listed.
+ * Put back last, it is at its default, whatever older is kept. One not here is at its default: nothing was chosen, or what
+ * was is no value of it any more. A `set` that lost some of its options keeps the others. The hub's `Block::chosen` reads
+ * it alike.
+ */
+export function chosen(controls: readonly Control[], { values, revs = {} }: Kept): Record<string, unknown> {
+  const out: Array<[string, unknown]> = [];
+  for (const c of controls) {
+    let last: { rev: number; there: boolean; value: unknown } | undefined;
+    for (const name of [c.id, ...(c.was ?? [])]) {
+      const there = has(values, name);
+      if (!there && !has(revs, name)) continue;
+      const rev = has(revs, name) ? revs[name]! : 0;
+      if (!last || rev > last.rev || (rev === last.rev && !last.there)) last = { rev, there, value: there ? values[name] : undefined };
+    }
+    if (!last?.there) continue;
+    const { value } = last;
+    if (takes(c, value)) out.push([c.id, value]);
+    else if (c.type === "set" && c.options && Array.isArray(value)) {
+      const left = value.filter((x) => c.options!.some(([v]) => v === x));
+      if (left.length && takes(c, left)) out.push([c.id, left]);
+    }
+  }
+  // Each its own key, whatever its name: `constructor` is a fine id.
+  return Object.fromEntries(out);
+}
+
+/**
+ * The block's text with what is chosen in it. No `<` in any of it, the block's own words included: JSON's `\u003c` in a
+ * label is a `<` once read, and would end the script it is written back into.
+ */
+export function textWith(block: Block, kept: Kept): string {
+  return JSON.stringify({ v: 1, ...(block.live ? { live: true } : {}), controls: block.controls, values: chosen(block.controls, kept) }).replace(/</g, "\\u003c");
 }
