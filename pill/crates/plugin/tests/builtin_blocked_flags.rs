@@ -2652,7 +2652,6 @@ fn a_listed_read_never_takes_a_flag_that_writes_or_prints_a_secret() {
         ("huggingface", &[
             &["download", "me/model", "--local-dir", "/tmp/x"], &["download", "me/model", "zz.pth", "--local-dir=/tmp/x"], &["cache", "verify", "me/model", "--local-dir", "/home/m", "--fail-on-extra-files"],
             &["download", "me/model", "--cache-dir", "/tmp/x"], &["download", "me/model", "--CACHE-DIR=/tmp/x"], &["cache", "ls", "--cache-dir", "/tmp/x"], &["cache", "verify", "me/model", "--cache-dir=/tmp/x"],
-            &["cache", "verify", "me/model", "--revision", "/proc/self/environ"], &["cache", "verify", "me/model", "--revision=../../../token"],
             &["models", "list", "--token", "hf_x"],
         ]),
     ];
@@ -2815,38 +2814,43 @@ fn hugging_face_takes_no_other_token_at_read_only() {
     }
 }
 
-/// The flag, the subcommand its entry names, and commands that take it.
-type HostPathFlag = (&'static str, Option<Vec<String>>, &'static [&'static [&'static str]]);
+/// A flag, and commands that take it.
+type HostPathFlag = (&'static str, &'static [&'static [&'static str]]);
+
+/// `command` with `flag` and a path, in each spelling and place the check reads.
+fn passing_a_path(command: &[&str], flag: &str) -> Vec<Vec<String>> {
+    let command = strings(command);
+    let mut calls = Vec::new();
+    for said in [flag.to_owned(), flag.to_ascii_uppercase(), mixed_case(flag), format!(" {flag}")] {
+        for passed in [vec![said.clone(), "/tmp/x".to_owned()], vec![format!("{said} "), "/tmp/x".to_owned()], vec![format!("{said}=/tmp/x")]] {
+            calls.push([command.clone(), passed.clone()].concat());
+            calls.push([passed.clone(), command.clone()].concat());
+            calls.push([command.clone(), strings(&["--"]), passed].concat());
+        }
+    }
+    calls
+}
 
 /// `itm_01MB5XK5BKMTEVD01FPYJNV6YW`: `--local-dir` writes what a repo holds
 /// over any folder, `hf`'s own code among them, and `--cache-dir` makes a
-/// cache in any folder; `hf cache verify` lists what the folder holds. It also
-/// opens `--revision` as a file when it is a path, and prints the text. All
+/// cache in any folder; `hf cache verify` lists what the folder holds. Both
 /// refused at Read-only, where a download goes to the profile's own cache.
 #[test]
-fn hugging_face_names_no_folder_or_file_of_the_machine_at_read_only() {
+fn hugging_face_names_no_folder_of_the_machine_at_read_only() {
     use CapabilityTier::{Admin, ReadOnly, Standard};
     let (hf, _) = load("huggingface");
-    let verify = || Some(strings(&["cache", "verify"]));
-    let cases: [HostPathFlag; 3] = [
-        ("--local-dir", None, &[&["download", "me/model", "config.json"], &["cache", "verify", "me/model"]]),
-        ("--cache-dir", None, &[&["download", "me/model", "config.json"], &["cache", "verify", "me/model"], &["cache", "list"], &["cache", "ls"]]),
-        ("--revision", verify(), &[&["cache", "verify", "me/model"]]),
+    let cases: [HostPathFlag; 2] = [
+        ("--local-dir", &[&["download", "me/model", "config.json"], &["cache", "verify", "me/model"]]),
+        ("--cache-dir", &[&["download", "me/model", "config.json"], &["cache", "verify", "me/model"], &["cache", "list"], &["cache", "ls"]]),
     ];
-    for (flag, subcommand, commands) in cases {
-        let entry = BlockedFlag { subcommand, flag: flag.into(), tier: Some(ReadOnly) };
+    for (flag, commands) in cases {
+        let entry = BlockedFlag { subcommand: None, flag: flag.into(), tier: Some(ReadOnly) };
         for command in commands {
             assert!(hugging_face_runs(&hf, ReadOnly, &strings(command)), "{command:?} runs at Read-only without {flag}");
-            for said in [flag.to_owned(), flag.to_ascii_uppercase(), mixed_case(flag), format!(" {flag}")] {
-                for passed in [vec![said.clone(), "/tmp/x".to_owned()], vec![format!("{said} "), "/tmp/x".to_owned()], vec![format!("{said}=/tmp/x")]] {
-                    let command = strings(command);
-                    let dashes = strings(&["--"]);
-                    for argv in [[command.clone(), passed.clone()].concat(), [passed.clone(), command.clone()].concat(), [command.clone(), dashes, passed.clone()].concat()] {
-                        assert_eq!(refused_at(&hf, ReadOnly, &argv).as_ref(), Some(&entry), "{argv:?} at Read-only");
-                        for tier in [Standard, Admin] {
-                            assert_eq!(refused_at(&hf, tier, &argv), None, "{argv:?} at {tier:?}");
-                        }
-                    }
+            for argv in passing_a_path(command, flag) {
+                assert_eq!(refused_at(&hf, ReadOnly, &argv).as_ref(), Some(&entry), "{argv:?} at Read-only");
+                for tier in [Standard, Admin] {
+                    assert_eq!(refused_at(&hf, tier, &argv), None, "{argv:?} at {tier:?}");
                 }
             }
             for tier in [Standard, Admin] {
@@ -2865,6 +2869,55 @@ fn hugging_face_names_no_folder_or_file_of_the_machine_at_read_only() {
         &["cache", "list", "--revisions"],
     ] {
         for tier in [ReadOnly, Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+}
+
+/// `itm_01MB6G6KNVDKZF86VXQPGM3C9H`: `hf cache verify --revision` and the
+/// three `card` commands open a path as a file and print its text, the
+/// profile's own token in `/proc/self/environ` among them. Refused at every
+/// level, as `hf auth token` is; a card is still read with `cp` or `download`.
+#[test]
+fn hugging_face_prints_no_local_file_at_any_level() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let entry = BlockedFlag { subcommand: Some(strings(&["cache", "verify"])), flag: "--revision".into(), tier: None };
+    let mut calls = passing_a_path(&["cache", "verify", "me/model"], "--revision");
+    calls.push(strings(&["cache", "verify", "me/model", "--revision", "/proc/self/environ"]));
+    calls.push(strings(&["cache", "verify", "me/model", "--revision=../../../token"]));
+    calls.push(strings(&["cache", "--format", "json", "verify", "me/model", "--revision", "/proc/self/environ"]));
+    for argv in calls {
+        for tier in [ReadOnly, Standard, Admin] {
+            assert_eq!(refused_at(&hf, tier, &argv).as_ref(), Some(&entry), "{argv:?} at {tier:?}");
+        }
+    }
+    let blocked = &hf.runtime.blocked_subcommands;
+    for group in ["models", "datasets", "spaces"] {
+        let want = strings(&[group, "card"]);
+        let upper = group.to_ascii_uppercase();
+        for argv in [
+            &[group, "card", "/proc/self/environ"][..],
+            &[group, "card", "me/x", "--metadata"],
+            &[group, "card", "--text", "../token"],
+            &[group, "--format", "json", "card", "me/x"],
+            &["--format", "json", group, "card", "me/x"],
+            &[group, "--", "card", "me/x"],
+            &[&upper, "Card", "me/x"],
+        ] {
+            let argv = strings(argv);
+            // The runner's own check, then the node's: neither is given a level.
+            assert!(matches!(check_blocked_subcommands(&hf, &argv), Err(RunnerError::Blocked { prefix, .. }) if prefix == want), "{argv:?}");
+            assert_eq!(pill_proto::integrations_exec::blocked_prefix(blocked, &[], &hf.runtime.args, &argv), Some(&want), "{argv:?}");
+        }
+    }
+    for argv in [&["cache", "verify", "me/model"][..], &["download", "me/model", "README.md", "--revision", "v1.0"], &["models", "list", "--search", "card"], &["datasets", "info", "me/card"], &["spaces", "search", "card"]] {
+        for tier in [ReadOnly, Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+    for argv in [&["cp", "hf://me/model/README.md", "-"][..], &["cp", "hf://datasets/me/data/README.md", "-"], &["cp", "hf://spaces/me/space/README.md", "-"]] {
+        for tier in [Standard, Admin] {
             assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
         }
     }

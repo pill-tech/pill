@@ -89,6 +89,18 @@
       [
         "auth",
         "token"
+      ],
+      [
+        "models",
+        "card"
+      ],
+      [
+        "datasets",
+        "card"
+      ],
+      [
+        "spaces",
+        "card"
       ]
     ],
     "blocked_flags": [
@@ -109,8 +121,7 @@
           "cache",
           "verify"
         ],
-        "flag": "--revision",
-        "tier": "read_only"
+        "flag": "--revision"
       }
     ],
     "os_support": [

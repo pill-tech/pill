@@ -34,8 +34,12 @@
   blocked at every level: see
   [below](#blocked-token-commands-runtimeblocked_subcommands-2026-12-29).
 - **Another token, and the machine's folders.** `--token`, `--local-dir` and
-  `--cache-dir` are refused at Read-only, as is `--revision` on `hf cache
-  verify`: see [below](#blocked-flags-runtimeblocked_flags-2026-12-31).
+  `--cache-dir` are refused at Read-only: see
+  [below](#blocked-flags-runtimeblocked_flags-2026-12-31).
+- **Printing a local file.** `hf models card`, `hf datasets card` and `hf
+  spaces card` are blocked at every level, as is `--revision` on `hf cache
+  verify`: see
+  [below](#blocked-card-commands-runtimeblocked_subcommands-2026-12-31).
 - **Paid actions.** `hf jobs`, `hf endpoints` and `hf sandbox` spend money
   on the member's account; they stay available (no artificial fences) and
   the safety notes ask for confirmation of cost.
@@ -69,6 +73,27 @@ has an alias in the pinned 2.7.0 (`cli/auth.py`).
   page.
 - **`hf auth token`** prints the profile's own token. digitalocean, flyctl and
   heroku block theirs too.
+
+## Blocked card commands (`runtime.blocked_subcommands`, 2026-12-31)
+
+`hf models card`, `hf datasets card` and `hf spaces card` print a repo's
+`README.md`, but when their argument is the path of a file they open that file
+instead (`RepoCard.load`, `repocard.py`). Run on 2.7.0, each printed all of
+`/proc/self/environ`, the profile's `HF_TOKEN` in it. Refused at every level,
+as `hf auth token` is. None has an alias in the pinned 2.7.0 (`cli/models.py`,
+`cli/datasets.py`, `cli/spaces.py`).
+
+A card can still be read:
+
+- **Standard and Admin:** `hf cp hf://<repo>/README.md -` prints it, with
+  `datasets/` or `spaces/` ahead of the repo for those. The source of a copy to
+  `-` can only be a file on the Hub (`_run_cp`, `cli/_cp.py`).
+- **Every level:** `hf download <repo> README.md` saves it in the profile's
+  cache and prints the file's path.
+
+This stops reads that print a local file by accident or by a planted argument.
+It doesn't keep the token from a Standard or Admin caller set on having it:
+those levels may upload the machine's files and hand jobs its environment.
 
 ## Extensions run as `hf <name>` (`runtime.tier_subcommands`, 2026-12-31)
 
@@ -173,11 +198,11 @@ Left out on purpose:
   `credentials`, and doesn't say their values are left out. `endpoints list`
   prints chosen fields, neither of these among them.
 - **`models card`, `datasets card` and `spaces card`** print a local file when
-  their argument is the path of one (`RepoCard.load`, `repocard.py`), such as
-  a token kept in `HF_HOME`. `hf download <repo> README.md` saves the card in
-  the profile's cache and prints only the file's path, so a caller on the
-  hosting machine can open it, and one on another machine can't read a card's
-  text at Read-only.
+  their argument is the path of one, and are
+  [blocked at every level](#blocked-card-commands-runtimeblocked_subcommands-2026-12-31).
+  `hf download <repo> README.md` prints only the saved file's path, so a caller
+  on the hosting machine can open it, and one on another machine can't read a
+  card's text at Read-only.
 
 Some reads show what the member put in clear, or part of a secret:
 
@@ -199,7 +224,7 @@ as encrypted, and its API's schema gives names alone.
 - `--token` (global, Read-only)
 - `--local-dir` (global, Read-only)
 - `--cache-dir` (global, Read-only)
-- `cache verify --revision` (Read-only)
+- `cache verify --revision` (every level)
 
 ### `--token`
 
@@ -247,20 +272,25 @@ short form or an alias.
   `utils/_verification.py`): the file's text is taken for a commit and printed
   in the error. Run on 2.7.0, it printed the token kept in `HF_HOME` and all of
   `/proc/self/environ`, and with a file that holds a folder's path it listed
-  that folder. `cache verify` still checks the default revision.
+  that folder. `cache verify` still checks the default revision, and no level
+  can check another.
 
-Refused at Read-only alone: a Standard or Admin run may write files anyway.
+`--local-dir` and `--cache-dir` are refused at Read-only alone: a Standard or
+Admin run may write files anyway. `cache verify --revision` is refused at every
+level, since what it prints can be the profile's own token, as with `hf auth
+token`.
 
-**Still open: `--revision` on `download`,** also written `hf://<repo>@<revision>`.
-When the Hub answers that a repo is missing or gated, `download` looks the
-revision up as a file in the same way (`file_download.py`,
-`_snapshot_download.py`). It prints the text only if that text is itself a path
-out of the cache, such as one that starts with `/`: run on 2.7.0, it did not
-print a kept token. It is left alone because a download at a pinned version is
-an everyday read. `download` would also save the commit's hash at such a path,
-but only for a revision the Hub knows, and the Hub answered 404 to every one
-tried that starts with `/` or holds `..` (2026-12-31). The other commands that
-take `--revision` only send it to the Hub.
+**Still open: `--revision` on `download`,** also written
+`hf://<repo>@<revision>`. When the Hub can't be reached, or answers with an
+error such as a missing or gated repo, `download` looks the revision up as a
+file in the same way (`file_download.py`, `_snapshot_download.py`). It prints
+the text only if that text is itself a path out of the cache, such as one that
+starts with `/`: run on 2.7.0, it did not print a kept token. It is left alone
+because a download at a pinned version is an everyday read. `download` would
+also save the commit's hash at such a path, but only for a revision the Hub
+knows, and the Hub answered 404 to every one tried that starts with `/` or
+holds `..` (2026-12-31). The other commands that take `--revision` only send
+it to the Hub.
 
 ## Re-audit
 
