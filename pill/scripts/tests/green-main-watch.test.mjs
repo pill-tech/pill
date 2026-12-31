@@ -1776,6 +1776,25 @@ test("Minor #2: CI parity: the hub's gateway end-to-end test and pill-node's doc
   assert.deepEqual([...needsOf([{ name: "a" }, { name: "b", needs: ["a"] }, { name: "c", needs: ["b"] }], "c")], ["b", "a"]);
 });
 
+test("CI parity: pill-node's vault_fill tests in a real Chrome", () => {
+  const script = "pill/scripts/ci/vault-fill-chrome.sh";
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const steps = fullSuite(has(["pill/crates/node/Cargo.toml", script]), { suite: ["rust-node"] });
+  assert.deepEqual(steps.map((s) => s.name), ["rust: pill-node workspace nextest", "rust: pill-node workspace doc tests", "rust: pill-node vault fill (Chrome)"]);
+  const step = steps[2];
+  assert.equal(step.suite, "rust-node");
+  assert.equal(step.needs, undefined, "a bisect probe runs it alone");
+  assert.equal(slugOf(step.name), "rust-pill-node-vault-fill-chrome", "built-in: plain slug");
+  // CI's rust-node job runs the same command, from the same folder.
+  const root = resolve(dirname(SCRIPT), "../..");
+  const [, command] = /&& (bash \S+)$/.exec(step.cmd);
+  assert.equal(join(step.cwd, command.slice("bash ".length)), script);
+  assert.ok(existsSync(join(root, script)));
+  const [, job] = /^  rust-node:\n((?:(?: {4}.*)?\n)+)/m.exec(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
+  assert.ok(job.includes(`working-directory: ${step.cwd}\n`));
+  assert.ok(job.includes(`run: ${command}\n`), command);
+});
+
 test("rust-pill: pill-hub runs apart, in boat-hub-tests.sh's pruned batches; a tree without the script runs the workspace whole", (t) => {
   const has = (paths) => ({ exists: (p) => paths.includes(p) });
   const base = ["pill/Cargo.toml", "pill/.config/nextest.toml"];

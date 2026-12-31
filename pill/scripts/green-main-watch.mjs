@@ -104,7 +104,7 @@
 // CHROME names), all three on the build, `e2e` pill-e2e --fast. --suite
 // picks some, --step adds one, --verify-cmd replaces them all. Also as CI:
 // the hub's gateway end-to-end test with the real pill-gateway (rust-pill)
-// and pill-node's doc tests (rust-node). A custom step whose name is not its
+// and pill-node's doc tests and vault_fill tests in Chrome (rust-node). A custom step whose name is not its
 // own label slug gets a short hash in it, so two never share an incident.
 // Loop mode keeps the newest --log-keep verify logs (a week at most). Steps run with
 // the merge train's buildVerifyEnv (toolchain variables only, never the board
@@ -346,6 +346,10 @@ export function fullSuite(fs, { suite = null, extra = [], verifyCmd = null } = {
     steps.push({ name: "rust: pill-node workspace nextest", suite: "rust-node", cwd: "pill/crates/node", cmd: `${nodeSetup} && cargo nextest run --locked --workspace --no-fail-fast` });
     // CI runs `cargo test --locked` there, doc tests included; nextest runs none.
     steps.push({ name: "rust: pill-node workspace doc tests", suite: "rust-node", cwd: "pill/crates/node", cmd: `${nodeSetup} && cargo test --doc --locked` });
+    // CI's rust-node job too: the vault_fill tests nextest leaves ignored, in a real Chrome.
+    if (fs.exists("pill/scripts/ci/vault-fill-chrome.sh")) {
+      steps.push({ name: "rust: pill-node vault fill (Chrome)", suite: "rust-node", cwd: "pill/crates/node", cmd: `${nodeSetup} && bash ../../scripts/ci/vault-fill-chrome.sh` });
+    }
   }
   // CI's windows-msvc.yml, its command and debug settings: the merge trains push to main, where a red run there tells nobody.
   if (want("windows-msvc") && fs.exists("pill/scripts/ci/check-windows-msvc.sh")) {
@@ -628,6 +632,7 @@ export const BUILTIN_STEPS = Object.freeze([
   "rust: hub gateway end-to-end",
   "rust: pill-node workspace nextest",
   "rust: pill-node workspace doc tests",
+  "rust: pill-node vault fill (Chrome)",
   "rust: Windows check and clippy (MSVC)",
   "e2e: build",
   "client/app: boot gate (Chrome)",
