@@ -104,6 +104,13 @@ const KEPT_SUBCOMMANDS: &[(&str, &str)] = &[
     ("agent-browser", "connect"),
     ("agent-browser", "profiles"),
     ("agent-browser", "mcp"),
+    ("blender", "update"),
+    ("blender", "worker"),
+    ("blender", "gpu run"),
+    ("blender", "extension install"),
+    ("blender", "extension fetch"),
+    ("blender", "ext install"),
+    ("blender", "ext fetch"),
 ];
 
 /// Calls a member's agents make every day: none may be refused.
@@ -3663,13 +3670,13 @@ fn read_only_output_fences_hold() {
     // Closed (Review 1 P2-1, `itm_01MABZ0QYBR4G024SWNRX0GKG9`): pandoc runs a writer as Lua when
     // the `-t`/`--to` name ends in `lua`, dot or not (`OutputSettings.hs`). `.lua` cannot see
     // these; `runtime.blocked_flag_value_suffixes` refuses them at every level, in every writer
-    // spelling pandoc 3.14 takes (`-t`, `-w`, `--to`, `--wri`, `--writ`, `--write`).
+    // spelling pandoc 3.15 takes (`-t`, `-w`, `--to`, `--wri`, `--writ`, `--write`).
     for call in [&["in.md", "-t", "./wlua"][..], &["in.md", "-t", "wlua+smart"], &["in.md", "--to=w.mylua"]] {
         let argv = strings(call);
         assert!(check_blocked_arg_substrings(&pandoc, &argv).is_ok(), "pandoc: {call:?} holds no .lua");
         assert_eq!(value_suffix_refused(&pandoc, &argv).map(|(_, suffix)| suffix), Some("lua".to_string()), "pandoc: {call:?} runs a no-dot Lua writer");
     }
-    // `--t`, `--w` and `--wr` are ambiguous in pandoc 3.14 (rc=6); `--writer` is unknown.
+    // `--t`, `--w` and `--wr` are ambiguous in pandoc 3.15 (rc=6); `--writer` is unknown.
     let writer_flags: Vec<&str> = pandoc.runtime.blocked_flag_value_suffixes.iter().map(|rule| rule.flag.as_str()).collect();
     assert_eq!(writer_flags, ["-t", "-w", "--to", "--wri", "--writ", "--write"], "pandoc's writer spellings");
     for rule in &pandoc.runtime.blocked_flag_value_suffixes {

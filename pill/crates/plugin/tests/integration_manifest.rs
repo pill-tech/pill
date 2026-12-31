@@ -5957,9 +5957,41 @@ fn blender_runs_baku_and_your_browser_pairs_its_extension() {
     assert_eq!(blender.license, "GPL-3.0-or-later");
     assert_eq!(blender.profile_spec().config_dir_env.as_deref(), Some("BAKU_RUNTIME_DIR"), "each profile's Baku runtime is its own");
     let install = blender.install.as_ref().unwrap();
-    assert_eq!(install.version.as_deref(), Some("0.6.0"));
+    assert_eq!(install.version.as_deref(), Some("0.7.5"));
     assert_eq!(install.sha256.keys().copied().collect::<Vec<_>>(), vec![PlatformTarget::DarwinArm64, PlatformTarget::LinuxX86_64]);
     assert_eq!(blender.auth.test_args, strings(&["--session", "pill-setup", "session.ping"]));
+    // Baku 0.7 can replace itself, pair this machine with a render farm, run
+    // any program behind its GPU queue and install extensions: none through Pill.
+    for words in [
+        &["update"][..],
+        &["update", "--check"],
+        &["--pretty", "update", "--channel", "dev"],
+        &["--", "update"],
+        &["worker", "join", "-"],
+        &["--session", "shot01", "worker", "host", "ab"],
+        &["gpu", "run", "--", "/bin/sh", "-c", "id"],
+        &["--session", "shot01", "gpu", "run", "--", "sh"],
+        &["extension", "install", "./pkg", "--fetch-assets"],
+        &["ext", "install", "./pkg"],
+        &["extension", "fetch"],
+        &["ext", "fetch", "some.id"],
+    ] {
+        assert!(blocked(blender, words), "{words:?}");
+    }
+    // Its new local work still runs, and so do the calls beside the blocked ones.
+    for words in [
+        &["gpu", "status"][..],
+        &["ext", "list"],
+        &["extension", "describe", "baku.blood-motion"],
+        &["changelog", "--since", "0.6.0"],
+        &["fluid", "solve", "--scene", "blood", "--frames", "24"],
+        &["--session", "shot01", "bake.physics", "--kind", "CLOTH"],
+        &["edit", "export", "--project", "reel", "--out", "take"],
+        &["--session", "shot01", "render.frame", "--path", "/tmp/a.png"],
+        &["--session", "pill-setup", "session.ping"],
+    ] {
+        assert!(!blocked(blender, words), "{words:?}");
+    }
 
     let browser = by["your-browser"];
     assert_eq!(browser.display(), "Your Browser");
@@ -8188,7 +8220,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
         ),
         (
             "pandoc",
-            &["--resource-path=.:/etc", "--resource-path=a:~/x", "https://example.com/a.md", "--metadata=link:/etc/x"],
+            &["--resource-path=.:/etc", "--resource-path=a:~/x", "https://example.com/a.md", "--metadata=link:/etc/x", "file:%2Fetc%2Fhosts", "FILE:%2e%2e/x", "--template=file:%2Fetc%2Fhosts", "--resource-path=.:file:%2Fetc"],
             &["--resource-path=.:images", "geometry:margin=1in", "title=Report", "--citeproc", "--bibliography", "refs.bib", "gfm", "-t", "notes.docx", "date:2026-12-22"],
         ),
     ];

@@ -1186,9 +1186,10 @@ const METERED_REPLICATE: &[&[&str]] = &[
 ];
 
 /// Baku's global flags that take the next word, and those that take none
-/// (`ba-cli/src/args.rs` at v0.6.0).
-const BLENDER_VALUED: &[&str] = &["--session", "--socket", "--token", "--runtime-dir", "--request-key"];
-const BLENDER_SWITCHES: &[&str] = &["--pretty", "-p", "--no-start"];
+/// (`VALUE_GLOBALS` and `BOOL_GLOBALS` in `ba-cli/src/args.rs` at v0.7.5). One
+/// left out lets a render past this gate: read them again at each new version.
+const BLENDER_VALUED: &[&str] = &["--session", "--socket", "--token", "--runtime-dir", "--request-key", "--disable-extension"];
+const BLENDER_SWITCHES: &[&str] = &["--pretty", "-p", "--no-start", "--no-default-extensions"];
 
 /// The catalog's marker that an integration's renders go through the render
 /// tools: its provider and the tools to start with. None for any other.
@@ -2196,6 +2197,10 @@ mod tests {
             ("blender --pretty --session s1 render.contact_sheet", "render"),
             ("blender --request-key k1 -p --no-start render.sequence", "render"),
             ("blender --session s1 -- render.frame", "render"),
+            // Global flags since Baku 0.7.
+            ("blender --session s1 --no-default-extensions render.frame", "render"),
+            ("blender --session s1 --disable-extension baku.blood-motion render.frame", "render"),
+            ("blender --session s1 --disable-extension=baku.blood-motion render.frame", "render"),
         ] {
             assert_eq!(metered(line).as_deref(), Some(command), "{line}");
         }
@@ -2219,6 +2224,8 @@ mod tests {
             "blender --json object.add render.frame",
             "blender --json render.frame",
             "blender --request-key render.frame session.open",
+            "blender --disable-extension render.frame session.ping",
+            "blender --no-default-extensions session.ping",
             "blender -- object.add render.frame",
             "blender --session",
             "blender render.frame --help",

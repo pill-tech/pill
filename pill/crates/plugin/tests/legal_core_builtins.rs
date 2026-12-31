@@ -158,7 +158,7 @@ fn govinfo_reaches_gpo_alone_through_the_egress_proxy_with_its_key_from_the_envi
     assert!(!test_args.is_empty() && !test_args.contains(&"--silent"), "{test_args:?}");
     // A caller can never add a header, plain HTTP or a sign-in of its own.
     let refused = |argv: &[&str]| check_blocked_flags_for_tier(&govinfo, CapabilityTier::ReadOnly, &strings(argv)).is_err();
-    for argv in [&["--header", "X-Other:1"][..], &["--header-command", "sh"], &["--allow-http"], &["--transport", "sse-only"], &["--debug"]] {
+    for argv in [&["--header", "X-Other:1"][..], &["--header-command", "sh"], &["--allow-http"], &["--transport", "sse-only"], &["--negotiate"], &["--negotiate-spn", "HTTP/x"], &["--debug"]] {
         assert!(refused(argv), "{argv:?}");
     }
 }
