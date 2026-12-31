@@ -14,7 +14,10 @@
 //!   forge's `HEAD` is the same, brought forward by what is new alone once
 //!   that moves on ([`fetch_into_mirror`]), and sent from for up to a day
 //!   while the forge fails for a while (never once it refuses, which drops
-//!   it, nor because the hub ran out of time to fetch it). One found broken
+//!   it, nor because the hub ran out of time to fetch it). Sent from for as
+//!   long too where its account's or profile's own machine is away and cannot
+//!   be asked for the key ([`Asked::Away`], [`WhoseClone`]): never for a
+//!   machine revoked, a key refused, or another account. One found broken
 //!   is cloned afresh. All of it is packed only for a sandbox that needs all
 //!   of it ([`Cloned::pack`]), and that kept beside the mirror. None is kept
 //!   past 7 days unused, nor past 4 GiB in all.
@@ -91,6 +94,10 @@ pub struct Seed {
     /// where the project may use it and the address is on its forge, and
     /// cleared once asked.
     pub profile_ask: Option<ProfileAsk>,
+    /// What asking its account's or profile's machine for its key came to
+    /// ([`resolve_cli_tokens`], which alone sets it): whether what was
+    /// cloned with that key before may be sent while the machine is away.
+    pub asked: Asked,
     /// Why no key goes with it, where one might have: said with its clone's
     /// failure. Names no key.
     pub token_note: Option<String>,
@@ -142,6 +149,7 @@ impl std::fmt::Debug for Seed {
             .field("token", &self.token.as_ref().map(|_| "[redacted]"))
             .field("cli_account", &self.cli_account.as_ref().map(|account| account.id.as_str()))
             .field("profile_ask", &self.profile_ask.as_ref().map(|ask| ask.profile.as_str()))
+            .field("asked", &self.asked)
             .field("token_note", &self.token_note)
             .field("no_ai_attribution", &self.no_ai_attribution)
             .field("identity", &self.identity)
@@ -164,6 +172,95 @@ pub struct ProfileAsk {
     /// Its forge's host, as its CLI names it.
     pub host: String,
 }
+
+/// Whose key a repository is reached with, where a machine is asked for it:
+/// a Git account, or a forge profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Principal {
+    Account(GitAccountId),
+    Profile(IntegrationProfileId),
+}
+
+/// What asking a [`Seed`]'s machine for its key came to. Only one the
+/// project may use is ever asked for ([`seeds_of_for`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Asked {
+    /// No machine was asked, or its forge failed it for a while: nothing is
+    /// told of its key.
+    #[default]
+    Unknown,
+    /// It gave the key.
+    Given(Principal),
+    /// It gave none for being away for a while, and was paired, not revoked,
+    /// both before it was asked and after: a clone made with that one's key
+    /// may be sent for up to [`CACHE_STALE_MAX`].
+    Away(Principal),
+    /// It gave none for good: revoked, not paired, signed out, signed in as
+    /// someone else.
+    Refused(Principal),
+}
+
+impl Asked {
+    fn who(&self) -> Option<&Principal> {
+        match self {
+            Asked::Unknown => None,
+            Asked::Given(who) | Asked::Away(who) | Asked::Refused(who) => Some(who),
+        }
+    }
+}
+
+/// Why a machine gave no key, the worst last: of several asked for one
+/// repository, the worst is what is told of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum NotGiven {
+    /// Away, silent, or no time left to ask it.
+    Away,
+    /// It answered, but its forge or network failed it for a while.
+    Failing,
+    /// For good, or not known to be otherwise.
+    Refused,
+}
+
+impl NotGiven {
+    /// Of a CLI's own note ([`crate::git::Forges::cli_token`]), as
+    /// [`crate::git_handoff::is_cli_offline_note`] reads it, whatever its
+    /// machine is named.
+    fn by_cli(why: &str, name: &str) -> NotGiven {
+        let away = |note: &str| crate::git_handoff::is_cli_offline_note(Some(note));
+        if away(why) && away(&why.replace(name, "its machine")) {
+            NotGiven::Away
+        } else {
+            NotGiven::otherwise(why)
+        }
+    }
+
+    /// Of a forge profile's machine ([`crate::git::Forges::profile_token`]):
+    /// only what the hub itself says of a machine it could not reach, never
+    /// a reason the machine gave.
+    fn by_profile(why: &str, node: &NodeId, name: &str) -> NotGiven {
+        let unreached = why == crate::files::MACHINE_WENT_AWAY
+            || why == crate::files::MACHINE_DID_NOT_ANSWER
+            || why.starts_with(NO_TIME_TO_ASK)
+            || why.strip_suffix(" is away").is_some_and(|who| who.trim() == name || who == node.as_str())
+            || pill_proto::integrations_exec::refused_for_restart(why);
+        if unreached {
+            NotGiven::Away
+        } else {
+            NotGiven::otherwise(why)
+        }
+    }
+
+    fn otherwise(why: &str) -> NotGiven {
+        if is_transient_git_error(why) {
+            NotGiven::Failing
+        } else {
+            NotGiven::Refused
+        }
+    }
+}
+
+/// How the note of a machine never asked, for want of time, begins.
+const NO_TIME_TO_ASK: &str = "there was no time left to ask ";
 
 /// How long and how large seeding may be. By default a repository of up to
 /// 1 GiB packed (as a branch handoff may be), with time to clone and send it.
@@ -1125,7 +1222,7 @@ fn plan_seeds(store: &SqliteStore, keys: &Keys, project: &ProjectId, purpose: &S
             Source::Profile(_, Some(from)) => identity_of(from),
             _ => identity_of(&account),
         };
-        let mut seed = Seed { url, dir, user: user_of(&account), token: None, cli_account: None, profile_ask: None, token_note: None, no_ai_attribution: link.no_ai_attribution, identity, required };
+        let mut seed = Seed { url, dir, user: user_of(&account), token: None, cli_account: None, profile_ask: None, asked: Asked::Unknown, token_note: None, no_ai_attribution: link.no_ai_attribution, identity, required };
         match (&source, denied) {
             (_, Some(why)) => {
                 // Its key is never used, nor its machine asked.
@@ -1181,6 +1278,10 @@ fn plan_seeds(store: &SqliteStore, keys: &Keys, project: &ProjectId, purpose: &S
 /// for each). A key is held in `seeds` alone, for this seeding: never
 /// kept, cached or written. One not given leaves its seeds with the key
 /// their sign-in kept on the hub, else none and a note of why.
+///
+/// Each asked for says what came of it ([`Asked`]). It is away only where
+/// every machine asked for it was, and each was paired and not revoked both
+/// before any was asked and after all were: one revoked meanwhile never is.
 pub async fn resolve_cli_tokens(seeds: &mut [Seed], forges: &crate::git::Forges, keys: &Keys, budget: Duration) {
     if seeds.iter().all(|seed| seed.cli_account.is_none() && seed.profile_ask.is_none()) {
         return;
@@ -1188,25 +1289,27 @@ pub async fn resolve_cli_tokens(seeds: &mut [Seed], forges: &crate::git::Forges,
     let until = tokio::time::Instant::now() + budget;
     let paired = keys.nodes();
     let name_of = |node: &NodeId| paired.iter().find(|p| p.id == *node).map(|p| p.name.trim().to_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| node.to_string());
+    // Each machine that gave a seed no key, and why.
+    let mut not_given: Vec<Vec<(NodeId, NotGiven)>> = vec![Vec::new(); seeds.len()];
     let mut profiles_asked: std::collections::HashMap<IntegrationProfileId, Result<String, String>> = std::collections::HashMap::new();
-    for seed in seeds.iter_mut() {
+    for (seed, not_given) in seeds.iter_mut().zip(&mut not_given) {
         let Some(ask) = seed.profile_ask.take() else { continue };
         // A key its Git settings keep on the hub is in hand already: its
         // machine is not asked as well.
         if seed.token.is_some() {
             continue;
         }
+        let name = name_of(&ask.node);
         let got = match profiles_asked.get(&ask.profile) {
             Some(got) => got.clone(),
             None => {
-                let name = name_of(&ask.node);
                 let left = until.saturating_duration_since(tokio::time::Instant::now());
                 // With its CLI still to ask after it, half of what is left at
                 // most: a machine slow to answer never takes the fallback's
                 // time too.
                 let most = if seed.cli_account.is_some() { left / 2 } else { left };
                 let got = if most.is_zero() {
-                    Err(format!("there was no time left to ask {name} for a token for {}", ask.host))
+                    Err(format!("{NO_TIME_TO_ASK}{name} for a token for {}", ask.host))
                 } else {
                     forges.profile_token(&ask.node, &name, &ask.profile, &ask.integration_id, &ask.slug, &ask.host, most.min(crate::git::TOKEN_WAIT)).await
                 };
@@ -1214,6 +1317,10 @@ pub async fn resolve_cli_tokens(seeds: &mut [Seed], forges: &crate::git::Forges,
                 got
             }
         };
+        seed.asked = Asked::Refused(Principal::Profile(ask.profile.clone()));
+        if let Err(why) = &got {
+            not_given.push((ask.node.clone(), NotGiven::by_profile(why, &ask.node, &name)));
+        }
         match got {
             Ok(token) => {
                 (seed.token, seed.token_note) = (Some(token), None);
@@ -1227,16 +1334,16 @@ pub async fn resolve_cli_tokens(seeds: &mut [Seed], forges: &crate::git::Forges,
         }
     }
     let mut asked: std::collections::HashMap<pill_proto::GitAccountId, Result<String, String>> = std::collections::HashMap::new();
-    for seed in seeds.iter_mut() {
+    for (seed, not_given) in seeds.iter_mut().zip(&mut not_given) {
         let Some(account) = seed.cli_account.take() else { continue };
         let GitSignIn::Cli { node, .. } = &account.sign_in else { continue };
+        let name = name_of(node);
         let got = match asked.get(&account.id) {
             Some(got) => got.clone(),
             None => {
-                let name = name_of(node);
                 let left = until.saturating_duration_since(tokio::time::Instant::now());
                 let got = if left.is_zero() {
-                    Err(format!("there was no time left to ask {name} for a token for {}", account.host.trim()))
+                    Err(format!("{NO_TIME_TO_ASK}{name} for a token for {}", account.host.trim()))
                 } else {
                     let wait = left.min(crate::git::TOKEN_WAIT);
                     let asked_at = tokio::time::Instant::now();
@@ -1259,10 +1366,29 @@ pub async fn resolve_cli_tokens(seeds: &mut [Seed], forges: &crate::git::Forges,
                 got
             }
         };
+        // A profile's own CLI: the profile's key all the same.
+        if seed.asked == Asked::Unknown {
+            seed.asked = Asked::Refused(Principal::Account(account.id.clone()));
+        }
+        if let Err(why) = &got {
+            not_given.push((node.clone(), NotGiven::by_cli(why, &name)));
+        }
         match got {
             Ok(token) => (seed.token, seed.token_note) = (Some(token), None),
             Err(why) => (seed.token, seed.token_note) = (None, Some(why)),
         }
+    }
+    let paired_after = keys.nodes();
+    let still_paired = |node: &NodeId| [&paired, &paired_after].iter().all(|all| all.iter().any(|p| p.id == *node && !p.revoked));
+    for (seed, not_given) in seeds.iter_mut().zip(not_given) {
+        let Some(who) = seed.asked.who().cloned() else { continue };
+        let worst = not_given.into_iter().map(|(node, why)| if still_paired(&node) { why } else { NotGiven::Refused }).max();
+        seed.asked = match worst {
+            _ if seed.token.is_some() => Asked::Given(who),
+            Some(NotGiven::Away) => Asked::Away(who),
+            Some(NotGiven::Failing) => Asked::Unknown,
+            Some(NotGiven::Refused) | None => Asked::Refused(who),
+        };
     }
 }
 
@@ -1671,6 +1797,11 @@ enum SlotOutcome {
     Verified { probe_started: tokio::time::Instant },
     /// The forge failed for a while.
     ForgeFailing,
+    /// The forge refused: what was cached with this key was dropped.
+    Refused,
+    /// The forge was not asked: its key's machine is away, so this answers
+    /// those alone that have no key for the same reason.
+    KeyAway,
 }
 
 /// A Git failure as it may be told to another seeding of the same
@@ -1720,8 +1851,9 @@ impl Landed {
     fn answers(&self, came: tokio::time::Instant, retry: Retry) -> bool {
         let read = match self.outcome {
             Some(SlotOutcome::ForgeFailing) => return true,
+            Some(SlotOutcome::KeyAway) => return false,
             Some(SlotOutcome::Verified { probe_started }) => probe_started,
-            None => self.started,
+            Some(SlotOutcome::Refused) | None => self.started,
         };
         came.saturating_duration_since(read) <= retry.verified_window
     }
@@ -2115,6 +2247,86 @@ impl CacheEntry {
     }
 }
 
+/// The cache's note of which clone an account's or profile's key last reached
+/// a repository with ([`Principal`]): the name of its entry, never the key.
+/// What was cloned with a key is found by it alone while that key's own
+/// machine is away and cannot be asked. Written only once the forge answered
+/// to that one's key, gone once either refuses it, and read for
+/// [`CACHE_STALE_MAX`]: another's key, though it be the same, never makes it
+/// last longer.
+struct WhoseClone {
+    dir: PathBuf,
+    name: String,
+}
+
+impl WhoseClone {
+    /// The note for `seed`'s own account or profile, where a machine was
+    /// asked for its key.
+    fn of(limits: &SeedLimits, seed: &Seed) -> Option<WhoseClone> {
+        use sha2::{Digest, Sha256};
+        let who = seed.asked.who()?;
+        let dir = cache_dir_for(limits.work.as_deref()?)?;
+        let (kind, id) = match who {
+            Principal::Account(id) => ("account", id.as_str()),
+            Principal::Profile(id) => ("profile", id.as_str()),
+        };
+        let mut hash = Sha256::new();
+        for field in ["pill-sandbox-seed-whose-v1", &seed.url, kind, id, &seed.user] {
+            hash.update((field.len() as u64).to_be_bytes());
+            hash.update(field.as_bytes());
+        }
+        Some(WhoseClone { dir, name: crate::keys::hex(&hash.finalize()) })
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.join(format!("{}.{WHOSE}", self.name))
+    }
+
+    /// Notes what a refresh with this one's key found: `cache` as the clone
+    /// it reaches, or none any more.
+    fn keep(&self, outcome: Option<SlotOutcome>, cache: &CacheEntry) {
+        match outcome {
+            Some(SlotOutcome::Verified { .. }) => {
+                if let Err(why) = self.point_at(cache) {
+                    self.forget();
+                    eprintln!("pill-hub: whose a cached clone is could not be noted: {why}");
+                }
+            }
+            Some(SlotOutcome::Refused) => self.forget(),
+            Some(SlotOutcome::ForgeFailing | SlotOutcome::KeyAway) | None => {}
+        }
+    }
+
+    fn point_at(&self, cache: &CacheEntry) -> Result<(), String> {
+        let half = self.dir.join(format!("{}.{WHOSE}.tmp-{}", self.name, crate::keys::random_hex(6)?));
+        let named = write_private(&half, &format!("{WHOSE_FIRST}\nkey {}\n", cache.key), 0o600).and_then(|()| std::fs::rename(&half, self.path()).map_err(|e| format!("{}: {e}", self.path().display())));
+        named.inspect_err(|_| drop(std::fs::remove_file(&half)))
+    }
+
+    fn forget(&self) {
+        let _ = std::fs::remove_file(self.path());
+    }
+
+    /// The entry noted, where that was within [`CACHE_STALE_MAX`].
+    fn entry(&self) -> Option<CacheEntry> {
+        let path = self.path();
+        let age = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().ok()?;
+        let text = std::fs::read_to_string(&path).ok()?;
+        let mut lines = text.lines();
+        let key = (lines.next()? == WHOSE_FIRST).then(|| lines.next()?.strip_prefix("key ")).flatten()?;
+        (age <= CACHE_STALE_MAX && is_entry_name(key)).then(|| CacheEntry { dir: self.dir.clone(), key: key.to_owned() })
+    }
+}
+
+/// The ending of a [`WhoseClone`]'s name, and its first line.
+const WHOSE: &str = "whose";
+const WHOSE_FIRST: &str = "pill-seed-whose v1";
+
+/// Whether `name` is one the cache gives its entries ([`cache_key`]).
+fn is_entry_name(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// The `HEAD` the next two lines of a description name.
 fn head_noted<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Option<HeadRef> {
     let oid = lines.next()?.strip_prefix("oid ")?.trim().to_owned();
@@ -2217,7 +2429,8 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
 /// [`CACHE_MAX_AGE`]; never `keep`, nor
 /// one a seeding holds or waits on now ([`live_keys`]). A tarball whose mirror
 /// is gone goes, as does a mirror found broken; one of those kept for now
-/// counts all the same. With `all` (the hub
+/// counts all the same. A note of whose a clone is ([`WhoseClone`]) goes with
+/// that clone, or once it is too old to be read. With `all` (the hub
 /// starting, nothing being written), what is not a whole entry goes too: a
 /// half-written file, a mirror never finished, a tarball without
 /// its description, one an older hub kept, anything else.
@@ -2240,17 +2453,19 @@ fn prune_cache_while(dir: &Path, most: u64, keep: Option<&str>, all: bool, meanw
     let live = live_keys(dir);
     let kept = |key: &str| keep == Some(key) || live.contains(key);
     let mut found: HashMap<String, Kept> = HashMap::new();
+    let mut whose: Vec<WhoseClone> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         let meta = entry.metadata().ok();
         let is_file = meta.as_ref().is_some_and(|m| m.is_file());
-        let ours = name.rsplit_once('.').filter(|(key, ext)| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) && if *ext == "git" { !is_file } else { matches!(*ext, "tar" | "meta") && is_file });
+        let ours = name.rsplit_once('.').filter(|(key, ext)| is_entry_name(key) && if *ext == "git" { !is_file } else { matches!(*ext, "tar" | "meta" | WHOSE) && is_file });
         match ours {
             Some((key, "git")) => {
                 let whole = !path.join(MIRROR_BROKEN).exists();
                 found.entry(key.to_owned()).or_default().mirror = std::fs::metadata(path.join(MIRROR_HEAD)).and_then(|m| m.modified()).ok().filter(|_| whole);
             }
+            Some((name, WHOSE)) => whose.push(WhoseClone { dir: dir.to_path_buf(), name: name.to_owned() }),
             Some((key, "tar")) => found.entry(key.to_owned()).or_default().tar = meta.map(|m| m.len()),
             Some((key, _)) => found.entry(key.to_owned()).or_default().meta = true,
             None if all => {
@@ -2300,6 +2515,11 @@ fn prune_cache_while(dir: &Path, most: u64, keep: Option<&str>, all: bool, meanw
         }
         entry(&key).evict();
         total = total.saturating_sub(bytes);
+    }
+    for note in whose {
+        if note.entry().is_none_or(|of| !of.mirror().exists()) {
+            note.forget();
+        }
     }
 }
 
@@ -2405,9 +2625,12 @@ async fn run_within(mut command: tokio::process::Command, within: Duration, spel
 /// cached beside it ([`cache_dir_for`]), by its address and key: sent again
 /// while the forge's `HEAD` is the same, and while the forge fails for a
 /// while (for [`CACHE_STALE_MAX`]). A refusal is never answered from the
-/// cache, and drops what it held. Seedings of one repository at once share
-/// one refresh of it ([`join_refresh`]): `within` bounds how long this one
-/// waits, never the refresh. Where that is less than a clone may take
+/// cache, and drops what it held. One with no key for its machine being away
+/// ([`Asked::Away`]) is sent what that same account's or profile's key was
+/// last sent, if recent enough, its forge not asked ([`sent_while_away`]);
+/// with none, it is cloned with no key as any other. Seedings of one
+/// repository at once share one refresh of it ([`join_refresh`]): `within`
+/// bounds how long this one waits, never the refresh. Where that is less than a clone may take
 /// ([`SeedLimits::clone`]), running out of it is said as the time this
 /// seeding had left. With no named folder nothing is cached or shared:
 /// `within` bounds the clone itself, and its first try running out of it is
@@ -2481,17 +2704,34 @@ async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, r
         fresh_clone(seed, limits, &cloned, deadline, retry).await.map_err(CloneFail::into_message)?;
         return Ok(std::sync::Arc::new(cloned));
     };
+    let whose = WhoseClone::of(limits, seed);
+    match (&seed.asked, &whose) {
+        (Asked::Away(_), Some(whose)) if seed.token.is_none() => {
+            if let Some(cloned) = sent_while_away(seed, limits, whose, deadline, retry).await {
+                return Ok(cloned);
+            }
+        }
+        (Asked::Refused(_), Some(whose)) => whose.forget(),
+        _ => {}
+    }
     let slot = cache_slot(&cache.dir, &cache.key);
-    // Twice at most: the refresh running as this came may have read the
-    // forge too long before; the one after it was begun since.
+    // Twice at most, but for one that joins those with no key for now: the
+    // refresh running as this came may have read the forge too long before;
+    // the one after it was begun since.
     loop {
         if tokio::time::Instant::now() >= deadline {
             return Err("seeding ran out of time waiting for its clone (timed out)".into());
         }
-        let mut step = join_refresh(&slot, seed, limits, &cache, retry);
+        let mut step = join_refresh(&slot, seed, limits, &cache, retry, Refresh::AskForge);
         let waited = tokio::time::timeout_at(deadline, step.wait_for(|step| matches!(step, Step::Done(_)))).await.map(|done| done.map(|step| step.clone()));
         match waited {
-            Ok(Ok(Step::Done(landed))) if landed.answers(came, retry) => return landed.got.map_err(|fail| said_for(seed, &fail)),
+            Ok(Ok(Step::Done(landed))) if landed.answers(came, retry) => {
+                // Another's refresh, with the same key: this one's too.
+                if let (Asked::Given(_), Some(_), Some(whose)) = (&seed.asked, &seed.token, &whose) {
+                    whose.keep(landed.outcome, &cache);
+                }
+                return landed.got.map_err(|fail| said_for(seed, &fail));
+            }
             Ok(Ok(_)) => {}
             Ok(Err(_)) => return Err("its clone stopped on the hub before it was done".into()),
             Err(_) => {
@@ -2508,12 +2748,47 @@ async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, r
     }
 }
 
+/// What `whose` key last reached, for `seed`, whose machine is away: where
+/// the cache still holds it, recent enough. None: it is to be cloned as with
+/// nothing cached. Never read beside a refresh that writes it: this is one
+/// of its refreshes ([`Refresh::KeyAway`]), or takes what the one running,
+/// with that same key, comes to.
+async fn sent_while_away(seed: &Seed, limits: &SeedLimits, whose: &WhoseClone, deadline: tokio::time::Instant, retry: Retry) -> Option<std::sync::Arc<Cloned>> {
+    let cache = whose.entry()?;
+    cache.load().filter(|cached| cached.stale_ok(limits))?;
+    let slot = cache_slot(&cache.dir, &cache.key);
+    while tokio::time::Instant::now() < deadline {
+        let mut step = join_refresh(&slot, seed, limits, &cache, retry, Refresh::KeyAway);
+        let landed = match tokio::time::timeout_at(deadline, step.wait_for(|step| matches!(step, Step::Done(_)))).await.ok()?.ok()?.clone() {
+            Step::Done(landed) => landed,
+            Step::Doing(_) => continue,
+        };
+        match (landed.got, landed.outcome) {
+            (Ok(cloned), _) => return Some(cloned),
+            (Err(_), Some(SlotOutcome::KeyAway | SlotOutcome::Refused)) => return None,
+            // The one running failed: this one's own turn.
+            (Err(_), _) => {}
+        }
+    }
+    None
+}
+
+/// How a refresh ([`join_refresh`]) goes about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refresh {
+    /// The forge is asked, with the seed's key or none ([`check_or_clone`]).
+    AskForge,
+    /// There is no key to ask with, its machine being away: what is cached
+    /// is sent as it is, and nothing asked or changed ([`send_stale`]).
+    KeyAway,
+}
+
 /// The refresh of `cache` running now, else one begun now: a task of its
 /// own, with a clone's whole time ([`SeedLimits::clone`]) whoever began it
 /// and however little time they had left. It goes on when they stop
 /// waiting, so what it clones is cached for whoever comes next: a clone
 /// longer than some seedings have left never keeps the cache behind for all.
-fn join_refresh(slot: &std::sync::Arc<KeySlot>, seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, retry: Retry) -> tokio::sync::watch::Receiver<Step> {
+fn join_refresh(slot: &std::sync::Arc<KeySlot>, seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, retry: Retry, how: Refresh) -> tokio::sync::watch::Receiver<Step> {
     let mut running = slot.running();
     if let Some(step) = running.as_ref() {
         return step.clone();
@@ -2524,7 +2799,7 @@ fn join_refresh(slot: &std::sync::Arc<KeySlot>, seed: &Seed, limits: &SeedLimits
     let hold = Running(slot.clone());
     let (seed, limits, cache) = (seed.clone(), limits.clone(), cache.clone());
     tokio::spawn(async move {
-        let landed = refresh(&seed, &limits, &cache, retry, &says).await;
+        let landed = refresh(&seed, &limits, &cache, retry, how, &says).await;
         // Let go before it is said: one that finds it too old begins another.
         drop(hold);
         says.send_replace(Step::Done(landed));
@@ -2533,14 +2808,31 @@ fn join_refresh(slot: &std::sync::Arc<KeySlot>, seed: &Seed, limits: &SeedLimits
 }
 
 /// One refresh, by [`join_refresh`]'s task.
-async fn refresh(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, retry: Retry, says: &tokio::sync::watch::Sender<Step>) -> Landed {
+async fn refresh(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, retry: Retry, how: Refresh, says: &tokio::sync::watch::Sender<Step>) -> Landed {
     let started = tokio::time::Instant::now();
     let cloned = match Cloned::new(limits, Some(cache)) {
         Ok(cloned) => cloned,
         Err(why) => return Landed { got: Err(SharedFail::Raw(why)), outcome: None, started },
     };
-    let (got, outcome) = check_or_clone(seed, limits, cache, &cloned, started + limits.clone, retry, says).await;
+    let (got, outcome) = match how {
+        Refresh::AskForge => check_or_clone(seed, limits, cache, &cloned, started + limits.clone, retry, says).await,
+        Refresh::KeyAway => (send_stale(seed, limits, cache, &cloned).await, Some(SlotOutcome::KeyAway)),
+    };
+    // Here too, for a refresh no seeding waits for any more.
+    if let (Asked::Given(_), Some(_), Some(whose)) = (&seed.asked, &seed.token, WhoseClone::of(limits, seed)) {
+        whose.keep(outcome, cache);
+    }
     Landed { got: got.map(|()| std::sync::Arc::new(cloned)), outcome, started }
+}
+
+/// What is cached sent as it is, if recent enough, its forge not asked. An
+/// entry that cannot be read is left for a refresh with a key to drop.
+async fn send_stale(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cloned: &Cloned) -> Result<(), SharedFail> {
+    let none = || SharedFail::Raw("nothing recent enough is cached of it".into());
+    let cached = cache.load().filter(|cached| cached.stale_ok(limits)).ok_or_else(none)?;
+    cache.snapshot(&cached, cloned).await.map_err(|_| none())?;
+    said_stale(seed, &cached, &format!("no key could be asked for ({})", redact_secret(seed.token_note.as_deref().unwrap_or("its machine is away"), &[])));
+    Ok(())
 }
 
 /// What is cached sent where its forge's `HEAD` is the same, else cloned
@@ -2558,10 +2850,11 @@ async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cl
                 (Err(fail.shared), fail.shareable.then_some(SlotOutcome::ForgeFailing))
             }
             Err(CloneFail::Git(fail)) => {
-                if fail.kind == GitFailKind::Refused {
+                let refused = fail.kind == GitFailKind::Refused;
+                if refused {
                     cache.evict();
                 }
-                (Err(fail.shared), None)
+                (Err(fail.shared), refused.then_some(SlotOutcome::Refused))
             }
         };
     };
@@ -2642,7 +2935,7 @@ async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cl
         GitFailKind::Refused => {
             // Refused: what was cached with this key is no longer sent.
             cache.evict();
-            (Err(fail.shared), None)
+            (Err(fail.shared), Some(SlotOutcome::Refused))
         }
         GitFailKind::Transient => {
             // Only the forge's failure answers whoever waited however long,
@@ -4247,6 +4540,7 @@ pub(crate) mod tests {
             token: Some("ghp_secretvalue".into()),
             cli_account: Some(account(Forge::Github, "x.invalid", None, "u")),
             profile_ask: None,
+            asked: Asked::Unknown,
             token_note: None,
             no_ai_attribution: false,
             identity: None,
@@ -4530,6 +4824,8 @@ pub(crate) mod tests {
         let mut seeds = seeds_of(&w.store, &w.keys, &project, &in_sandbox()).unwrap();
         resolve_cli_tokens(&mut seeds, &forges, &w.keys, Duration::from_secs(2)).await;
         assert!(seeds.iter().all(|s| s.token.is_none() && s.token_note.as_deref().is_some_and(|n| n.contains("from before"))), "{seeds:?}");
+        let who = Principal::Profile(personal.parse().unwrap());
+        assert!(seeds.iter().all(|s| s.asked == Asked::Refused(who.clone())), "{seeds:?}");
         assert!(sent.try_recv().is_err(), "nothing sent to a machine from before");
 
         // Its token, asked once for both repositories.
@@ -4538,12 +4834,14 @@ pub(crate) mod tests {
         let ((), asked) = tokio::join!(resolve_cli_tokens(&mut seeds, &forges, &w.keys, Duration::from_secs(5)), answer_once(&files, &node_id, &mut sent, IntegrationResult::GitToken { token: SecretString::new("gho_fromTheMachine5") }));
         assert_eq!(asked + more_asks(&mut sent), 1, "one ask for both repositories");
         assert!(seeds.iter().all(|s| s.token.as_deref() == Some("gho_fromTheMachine5") && s.token_note.is_none()), "{seeds:?}");
+        assert!(seeds.iter().all(|s| s.asked == Asked::Given(who.clone())), "{seeds:?}");
 
         // Refused: the reason is said, its key never guessed.
         let mut seeds = seeds_of(&w.store, &w.keys, &project, &in_sandbox()).unwrap();
         let ((), asked) = tokio::join!(resolve_cli_tokens(&mut seeds, &forges, &w.keys, Duration::from_secs(5)), answer_once(&files, &node_id, &mut sent, IntegrationResult::Refused { reason: "gh in this profile gave no token for github.com".into() }));
         assert_eq!(asked + more_asks(&mut sent), 1);
         assert!(seeds.iter().all(|s| s.token.is_none() && s.token_note.as_deref().is_some_and(|n| n.contains("gave no token"))), "{seeds:?}");
+        assert!(seeds.iter().all(|s| s.asked == Asked::Refused(who.clone())), "{seeds:?}");
 
         // A key its Git settings keep on the hub: the machine is not asked.
         w.keys.put_secret("git:mine", "ghp_keptOnHub6", 1).unwrap();
@@ -4551,7 +4849,7 @@ pub(crate) mod tests {
         let mut seeds = seeds_of(&w.store, &w.keys, &project, &in_sandbox()).unwrap();
         resolve_cli_tokens(&mut seeds, &forges, &w.keys, Duration::from_secs(2)).await;
         assert!(sent.try_recv().is_err(), "nothing asked of the machine");
-        assert!(seeds.iter().all(|s| s.token.as_deref() == Some("ghp_keptOnHub6")), "{seeds:?}");
+        assert!(seeds.iter().all(|s| s.token.as_deref() == Some("ghp_keptOnHub6") && s.asked == Asked::Unknown), "{seeds:?}");
     }
 
     /// A repository reached through a forge profile (GitHub, GitLab,
@@ -4657,7 +4955,7 @@ pub(crate) mod tests {
         }
         let seeds = seeds_of(&w.store, &w.keys, &project_id, &in_sandbox()).unwrap();
         for seed in &seeds[..3] {
-            assert!(seed.token.is_none() && seed.cli_account.is_none(), "{seed:?}");
+            assert!(seed.token.is_none() && seed.cli_account.is_none() && seed.asked == Asked::Unknown, "{seed:?}");
             assert!(seed.token_note.as_deref().is_some_and(|n| n.ends_with("does not reach this project")), "{seed:?}");
         }
         assert_eq!(seeds[0].token_note.as_deref(), Some("Git account octo@github.com does not reach this project"));
@@ -4680,6 +4978,7 @@ pub(crate) mod tests {
         let shapes = crate::forges::load(None).unwrap();
         let setup = std::sync::Arc::new(crate::setup::Setup::with_forges(shapes.clone()));
         let forges = crate::git::Forges::new(files, setup, w.keys.clone(), shapes, Vec::new());
+        let who = Principal::Account(cli.parse().unwrap());
 
         // Away: asked again for a moment, then said to be offline.
         let mut seeds = seeds_of(&w.store, &w.keys, &project, &in_sandbox()).unwrap();
@@ -4687,6 +4986,7 @@ pub(crate) mod tests {
         for seed in &seeds {
             assert!(seed.token.is_none() && seed.cli_account.is_none(), "{seed:?}");
             assert_eq!(seed.token_note.as_deref(), Some("gh on the laptop is offline; connect the laptop or switch this Git account to an app/token sign-in"));
+            assert_eq!(seed.asked, Asked::Away(who.clone()));
         }
 
         // Connected but silent: asked once for both, then timed out.
@@ -4702,6 +5002,7 @@ pub(crate) mod tests {
         assert_eq!(asked, 1, "one ask for both repositories");
         for seed in &seeds {
             assert_eq!(seed.token_note.as_deref(), Some("gh on the laptop timed out while retrieving a token"), "{seed:?}");
+            assert_eq!(seed.asked, Asked::Away(who.clone()));
         }
 
         // No time left: never asked, and said.
@@ -4711,6 +5012,7 @@ pub(crate) mod tests {
         for seed in &seeds {
             assert!(seed.token.is_none() && seed.cli_account.is_none(), "{seed:?}");
             assert_eq!(seed.token_note.as_deref(), Some("there was no time left to ask the laptop for a token for github.com"));
+            assert_eq!(seed.asked, Asked::Away(who.clone()));
         }
 
         // Revoked: never asked.
@@ -4721,11 +5023,13 @@ pub(crate) mod tests {
         resolve_cli_tokens(&mut seeds, &forges, &w.keys, Duration::from_secs(5)).await;
         assert!(sent.try_recv().is_err(), "nothing sent to a revoked node");
         assert!(seeds.iter().all(|s| s.token_note.as_deref().is_some_and(|n| n.starts_with("the laptop is revoked"))), "{seeds:?}");
+        assert!(seeds.iter().all(|s| s.asked == Asked::Refused(who.clone())), "{seeds:?}");
 
         // Where no CLI can be asked: said, too.
         let mut seeds = seeds_of(&w.store, &w.keys, &project, &in_sandbox()).unwrap();
         cli_unasked(&mut seeds, "no CLI can be asked here");
         assert!(seeds.iter().all(|s| s.cli_account.is_none() && s.token_note.as_deref() == Some("no CLI can be asked here")));
+        assert!(seeds.iter().all(|s| s.asked == Asked::Unknown), "its machine's pairing not looked at: never away");
     }
 
     /// A clone that fails with no key says why there was none, its key
@@ -4737,7 +5041,7 @@ pub(crate) mod tests {
         exec_ready_script(&git, "#!/bin/sh\necho \"fatal: could not read Username for 'https://github.com': terminal prompts disabled\" >&2\nexit 128\n");
         let limits = SeedLimits { git: git.display().to_string(), work: Some(root.join("work")), ..SeedLimits::default() };
         let note = "gh on the laptop is offline; see https://x.invalid/?_token=leaky1";
-        let seed = Seed { url: "https://github.com/acme/private.git".into(), dir: ".".into(), user: "octo".into(), token: None, cli_account: None, profile_ask: None, token_note: Some(note.into()), no_ai_attribution: false, identity: None, required: false };
+        let seed = Seed { url: "https://github.com/acme/private.git".into(), dir: ".".into(), user: "octo".into(), token: None, cli_account: None, profile_ask: None, asked: Asked::Unknown, token_note: Some(note.into()), no_ai_attribution: false, identity: None, required: false };
         let why = clone_on_hub(&seed, &limits, Duration::from_secs(10)).await.err().unwrap();
         assert!(why.starts_with("its clone failed (gh on the laptop is offline; see https://x.invalid/?_token=[redacted]): fatal: could not read Username"), "{why}");
         assert!(!why.contains("leaky1"));
@@ -4765,7 +5069,7 @@ pub(crate) mod tests {
     fn a_helper_planted_where_the_hub_runs_is_never_run() {
         pill_git_confine::testing::with_planted_helpers(module_path!(), "a_helper_planted_where_the_hub_runs_is_never_run", |planted| {
             let limits = SeedLimits { work: Some(planted.dir.join("work")), ..SeedLimits::default() };
-            let seed = Seed { url: "ssh://127.0.0.1/x".into(), dir: ".".into(), user: "octo".into(), token: None, cli_account: None, profile_ask: None, token_note: None, no_ai_attribution: false, identity: None, required: false };
+            let seed = Seed { url: "ssh://127.0.0.1/x".into(), dir: ".".into(), user: "octo".into(), token: None, cli_account: None, profile_ask: None, asked: Asked::Unknown, token_note: None, no_ai_attribution: false, identity: None, required: false };
             let why = tokio::runtime::Runtime::new().unwrap().block_on(clone_on_hub(&seed, &limits, Duration::from_secs(20))).err().unwrap();
             assert!(why.contains("ssh"), "{why}");
         });
@@ -5233,7 +5537,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_cached_clone_is_named_for_its_address_and_key_never_by_it() {
-        let seed = |url: &str, user: &str, token: Option<&str>| Seed { url: url.into(), dir: ".".into(), user: user.into(), token: token.map(str::to_owned), cli_account: None, profile_ask: None, token_note: None, no_ai_attribution: false, identity: None, required: false };
+        let seed = |url: &str, user: &str, token: Option<&str>| Seed { url: url.into(), dir: ".".into(), user: user.into(), token: token.map(str::to_owned), cli_account: None, profile_ask: None, asked: Asked::Unknown, token_note: None, no_ai_attribution: false, identity: None, required: false };
         let url = "https://github.com/acme/site.git";
         let keys = [
             cache_key(&seed(url, "octo", None)),
@@ -5420,7 +5724,7 @@ exit $rc
     }
 
     fn seed_of(token: Option<&str>) -> Seed {
-        Seed { url: URL.into(), dir: ".".into(), user: "octo".into(), token: token.map(str::to_owned), cli_account: None, profile_ask: None, token_note: None, no_ai_attribution: false, identity: None, required: false }
+        Seed { url: URL.into(), dir: ".".into(), user: "octo".into(), token: token.map(str::to_owned), cli_account: None, profile_ask: None, asked: Asked::Unknown, token_note: None, no_ai_attribution: false, identity: None, required: false }
     }
 
     fn files_in(dir: &Path) -> Vec<PathBuf> {
@@ -5994,6 +6298,332 @@ exit $rc
         f.fail("fetch", "503", None);
         assert!(f.fetch(&seed).await.is_err());
         assert!(!f.entry(&seed).mirror().exists());
+    }
+
+    /// Two repositories (`acme/site`, `acme/api`), each reached through a
+    /// machine asked for its key: a CLI account, or (`profile`) a GitHub
+    /// profile. The machine is not connected until its line is put in
+    /// `outbox`.
+    struct Asking {
+        w: World,
+        project: ProjectId,
+        node: NodeId,
+        who: Principal,
+        outbox: crate::outbox::Outbox,
+        forges: std::sync::Arc<crate::git::Forges>,
+    }
+
+    impl Asking {
+        fn new(name: &str, profile: bool) -> Asking {
+            use pill_proto::integrations_exec::{INTEGRATION_EXEC_FEATURE, INTEGRATION_GIT_TOKEN_FEATURE};
+            let mut w = World::new(name);
+            let node = w.run("node.pair", serde_json::json!({ "name": "the laptop", "public_key": format!("sha256:{}", "7c".repeat(32)) }));
+            w.mirror();
+            let project = w.run("project.create", serde_json::json!({ "name": "Site" }));
+            let (who, by) = if profile {
+                w.run("integration.connect", serde_json::json!({ "integration_id": "github", "default_node": node }));
+                let id = w.run("integration.profile_add", serde_json::json!({ "integration_id": "github", "name": "Personal", "account_label": "octo", "capability_tier": "standard" }));
+                w.run("integration.set_access", serde_json::json!({ "place": { "kind": "project", "project": project }, "integration_id": "github", "profiles": [{ "profile": id, "max_capability_tier": "standard" }] }));
+                (Principal::Profile(id.parse().unwrap()), serde_json::json!({ "profile": id }))
+            } else {
+                let id = w.run("git_account.add", serde_json::json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "cli", "node": node, "program": "gh" } }));
+                (Principal::Account(id.parse().unwrap()), serde_json::json!({ "git_account": id }))
+            };
+            let repos: Vec<serde_json::Value> = ["acme/site", "acme/api"]
+                .iter()
+                .map(|repo| {
+                    let mut link = by.clone();
+                    link["repo"] = serde_json::json!(repo);
+                    link
+                })
+                .collect();
+            w.run("project.set_repos", serde_json::json!({ "project": project, "repos": repos }));
+            let node: NodeId = node.parse().unwrap();
+            let outbox = crate::outbox::Outbox::default();
+            let files = crate::files::Files::new(outbox.clone(), w.keys.clone());
+            files.note_features(&node, &[INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_GIT_TOKEN_FEATURE.to_owned()], false);
+            let shapes = crate::forges::load(None).unwrap();
+            let setup = std::sync::Arc::new(crate::setup::Setup::with_forges(shapes.clone()));
+            let forges = crate::git::Forges::new(files, setup, w.keys.clone(), shapes, Vec::new());
+            Asking { project: project.parse().unwrap(), node, who, outbox, forges, w }
+        }
+
+        /// Its seeds, as planned and then asked for within `budget`.
+        async fn asked(&self, budget: Duration) -> Vec<Seed> {
+            let mut seeds = seeds_of(&self.w.store, &self.w.keys, &self.project, &in_sandbox()).unwrap();
+            resolve_cli_tokens(&mut seeds, &self.forges, &self.w.keys, budget).await;
+            assert_eq!(seeds.len(), 2);
+            seeds
+        }
+
+        fn revoke(&self) {
+            let mut nodes = self.w.store.all::<pill_proto::Node>().unwrap();
+            nodes.iter_mut().for_each(|n| n.revoked = true);
+            self.w.keys.mirror(&nodes, &[]);
+        }
+
+        /// `seed`, with the key its machine gave while it was there.
+        fn given(&self, seed: &Seed, token: &str) -> Seed {
+            Seed { token: Some(token.into()), token_note: None, asked: Asked::Given(self.who.clone()), ..seed.clone() }
+        }
+    }
+
+    /// A CLI account's or a forge profile's machine away: what was cloned
+    /// with its key is sent for a day, the forge not asked; no key is ever
+    /// in what is kept. Older, or never cloned: cloned with no key as
+    /// before, and its failure says why there was none.
+    #[tokio::test]
+    async fn what_a_key_cloned_is_sent_while_its_machine_is_away() {
+        for profile in [false, true] {
+            let a = Asking::new(if profile { "away-profile" } else { "away-cli" }, profile);
+            let f = Remote::new(if profile { "away-profile-git" } else { "away-cli-git" });
+            let away = a.asked(Duration::from_secs(5)).await;
+            assert!(away.iter().all(|s| s.asked == Asked::Away(a.who.clone()) && s.token.is_none() && s.token_note.is_some()), "{away:?}");
+            drop(f.fetch(&a.given(&away[0], "gho_tokenAlpha123")).await.unwrap());
+            assert_eq!(f.calls(), ["clone"]);
+
+            // The forge would refuse one with no key: it is never asked.
+            f.commit("moved on\n");
+            for op in ["ls-remote", "clone", "fetch"] {
+                f.fail(op, "user", None);
+            }
+            let cloned = f.fetch(&away[0]).await.unwrap();
+            assert!(f.calls().is_empty(), "nothing asked of the forge");
+            assert_eq!(f.unpack(&cloned).await.0, "hello\n");
+            drop(cloned);
+            let kept = files_in(&f.cache());
+            assert_eq!(kept.iter().filter(|path| path.extension().is_some_and(|e| e == WHOSE)).count(), 1, "{kept:?}");
+            for path in &kept {
+                assert!(!path.display().to_string().contains("tokenAlpha") && !String::from_utf8_lossy(&std::fs::read(path).unwrap()).contains("tokenAlpha"), "{}", path.display());
+            }
+            // Kept as the hub starts again.
+            sweep(&f.work());
+            assert!(f.fetch(&away[0]).await.is_ok());
+            assert!(f.calls().is_empty());
+
+            // Its other repository, never cloned with that key.
+            let why = f.fetch(&away[1]).await.err().unwrap();
+            assert!(why.starts_with("its clone failed (") && why.contains("the laptop") && why.contains("could not read Username"), "{why}");
+            assert_eq!(f.calls(), ["clone"]);
+
+            // Older than a day, whichever of the two is: never.
+            let given = a.given(&away[0], "gho_tokenAlpha123");
+            let (entry, whose) = (f.entry(&given), WhoseClone::of(&f.limits, &away[0]).unwrap());
+            for file in [entry.mark(), whose.path()] {
+                assert!(f.fetch(&away[0]).await.is_ok());
+                set_age(&file, CACHE_STALE_MAX + Duration::from_secs(60));
+                assert!(f.fetch(&away[0]).await.is_err(), "{}", file.display());
+                assert!(entry.load().is_some(), "kept, for its key once it is back");
+                set_age(&file, Duration::from_secs(60));
+            }
+            // Nor one larger than may be sent.
+            let small = SeedLimits { most_bytes: 1, ..f.limits.clone() };
+            assert!(clone_on_hub_with(&away[0], &small, PLENTY, FAST).await.is_err());
+            assert!(f.fetch(&away[0]).await.is_ok());
+        }
+    }
+
+    /// Its machine revoked, before it is asked or while it is: never away,
+    /// so nothing cached is sent, nor found again.
+    #[tokio::test]
+    async fn a_machine_revoked_is_never_away_and_nothing_cached_is_sent() {
+        for profile in [false, true] {
+            for meanwhile in [false, true] {
+                let name = format!("revoked-{profile}-{meanwhile}");
+                let a = Asking::new(&name, profile);
+                let f = Remote::new(&format!("{name}-git"));
+                // Connected, and never answering.
+                let (line, mut sent) = a.outbox.line();
+                a.outbox.put(&a.node, 1, line);
+                let away = a.asked(Duration::from_millis(300)).await;
+                assert!(away.iter().all(|s| s.asked == Asked::Away(a.who.clone())), "{away:?}");
+                drop(f.fetch(&a.given(&away[0], "gho_tokenAlpha123")).await.unwrap());
+                assert!(f.fetch(&away[0]).await.is_ok());
+                while sent.try_recv().is_ok() {}
+
+                let revoked = if meanwhile {
+                    let revoke = async {
+                        while !matches!(sent.recv().await, Some(crate::outbox::Out::Frame(_))) {}
+                        a.revoke();
+                    };
+                    tokio::join!(a.asked(Duration::from_millis(500)), revoke).0
+                } else {
+                    a.revoke();
+                    a.asked(Duration::from_millis(500)).await
+                };
+                assert!(revoked.iter().all(|s| s.token.is_none() && s.asked == Asked::Refused(a.who.clone())), "{revoked:?}");
+                f.fail("clone", "user", None);
+                f.calls();
+                assert!(f.fetch(&revoked[0]).await.is_err());
+                assert_eq!(f.calls(), ["clone"], "asked with no key, as with nothing cached");
+                assert!(f.fetch(&away[0]).await.is_err(), "nor is it found again");
+            }
+        }
+    }
+
+    /// What one account's or profile's key cloned is never sent for
+    /// another's, for the same login elsewhere, for one no machine was asked
+    /// of (out of reach, not given to the project) or for none.
+    #[tokio::test]
+    async fn what_a_key_cloned_is_never_sent_for_another_whose_machine_is_away() {
+        let f = Remote::new("whose");
+        let account = |n: char| Principal::Account(format!("gac_01ARZ3NDEKTSV4RRFFQ69G5FA{n}").parse().unwrap());
+        let profile = |n: char| Principal::Profile(format!("ipf_01ARZ3NDEKTSV4RRFFQ69G5FA{n}").parse().unwrap());
+        let given = |who: Principal, token: &str| Seed { asked: Asked::Given(who), ..seed_of(Some(token)) };
+        let away = |who: Principal| Seed { asked: Asked::Away(who), token_note: Some("gh on the laptop is offline".into()), ..seed_of(None) };
+        drop(f.fetch(&given(account('V'), "ghp_tokenAlpha123")).await.unwrap());
+        f.fail("clone", "user", None);
+        f.calls();
+        for other in [
+            away(account('W')),
+            // The same id, of another kind.
+            away(profile('V')),
+            Seed { user: "mallory".into(), ..away(account('V')) },
+            Seed { url: "https://forge.invalid/acme/api.git".into(), ..away(account('V')) },
+            Seed { asked: Asked::Unknown, ..away(account('V')) },
+            Seed { asked: Asked::Given(account('V')), ..away(account('V')) },
+            seed_of(None),
+        ] {
+            assert!(f.fetch(&other).await.is_err(), "{other:?}");
+            assert_eq!(f.calls(), ["clone"], "{other:?}");
+        }
+        assert!(f.fetch(&away(account('V'))).await.is_ok(), "its own, untouched by them");
+        assert!(f.calls().is_empty());
+
+        // Another given the same key: found for it too, each for as long as
+        // its own key was last taken.
+        f.heal();
+        drop(f.fetch(&given(profile('V'), "ghp_tokenAlpha123")).await.unwrap());
+        assert!(f.fetch(&away(profile('V'))).await.is_ok());
+        let whose = WhoseClone::of(&f.limits, &away(account('V'))).unwrap();
+        set_age(&whose.path(), CACHE_STALE_MAX + Duration::from_secs(60));
+        drop(f.fetch(&given(profile('V'), "ghp_tokenAlpha123")).await.unwrap());
+        f.fail("clone", "user", None);
+        assert!(f.fetch(&away(account('V'))).await.is_err(), "the other's key never makes it last longer");
+        assert!(f.fetch(&away(profile('V'))).await.is_ok());
+
+        // A note that is not one, or whose clone is gone: nothing sent, and
+        // let go with it.
+        let whose = WhoseClone::of(&f.limits, &away(profile('V'))).unwrap();
+        for text in ["", "pill-seed-whose v1\n", "pill-seed-whose v1\nkey ../../elsewhere\n", "pill-seed-whose v0\nkey 0\n"] {
+            std::fs::write(whose.path(), text).unwrap();
+            assert!(whose.entry().is_none() && f.fetch(&away(profile('V'))).await.is_err(), "{text:?}");
+        }
+        prune_cache(&f.cache(), CACHE_MAX_BYTES, None, false);
+        assert!(!whose.path().exists());
+        f.heal();
+        let keyed = given(profile('V'), "ghp_tokenAlpha123");
+        drop(f.fetch(&keyed).await.unwrap());
+        assert!(whose.entry().is_some());
+        f.entry(&keyed).evict();
+        prune_cache(&f.cache(), CACHE_MAX_BYTES, None, false);
+        assert!(!whose.path().exists());
+    }
+
+    /// The forge refusing a key drops what was cloned with it, and what its
+    /// machine being away would find: a newer key's refusal too, an older
+    /// one's clone being there still.
+    #[tokio::test]
+    async fn a_key_refused_leaves_nothing_to_send_while_its_machine_is_away() {
+        let who = Principal::Account("gac_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap());
+        let given = |token: &str| Seed { asked: Asked::Given(who.clone()), ..seed_of(Some(token)) };
+        let away = Seed { asked: Asked::Away(who.clone()), token_note: Some("gh on the laptop is offline".into()), ..seed_of(None) };
+        for (n, (op, mode)) in [("ls-remote", "401"), ("ls-remote", "403"), ("clone", "401"), ("clone", "403")].into_iter().enumerate() {
+            let f = Remote::new(&format!("refused-{n}"));
+            drop(f.fetch(&given("ghp_tokenAlpha123")).await.unwrap());
+            assert!(f.fetch(&away).await.is_ok());
+            // Refused, the same key or a newer one.
+            f.fail(op, mode, None);
+            let newer = given(if op == "clone" { "ghp_tokenBravo456" } else { "ghp_tokenAlpha123" });
+            let why = f.fetch(&newer).await.err().unwrap();
+            assert!(why.starts_with("its clone failed: "), "{op} {mode}: {why}");
+            assert!(f.entry(&newer).load().is_none());
+            assert_eq!(f.entry(&given("ghp_tokenAlpha123")).load().is_some(), op == "clone");
+            f.fail("clone", mode, None);
+            f.calls();
+            let why = f.fetch(&away).await.err().unwrap();
+            assert!(why.starts_with("its clone failed (gh on the laptop is offline): "), "{op} {mode}: {why}");
+            assert_eq!(f.calls(), ["clone"]);
+        }
+
+        // Its forge failing for a while is no refusal.
+        let f = Remote::new("refused-not");
+        drop(f.fetch(&given("ghp_tokenAlpha123")).await.unwrap());
+        f.fail("ls-remote", "503", None);
+        assert!(f.fetch(&given("ghp_tokenAlpha123")).await.is_ok());
+        assert!(f.fetch(&away).await.is_ok());
+    }
+
+    /// One with its key never takes what was sent for want of one: it asks
+    /// the forge itself. One with none, waiting on a refresh with that same
+    /// key, takes what that comes to.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_with_its_key_never_takes_what_was_sent_with_none() {
+        let f = Remote::new("away-joined");
+        let who = Principal::Account("gac_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap());
+        let given = Seed { asked: Asked::Given(who.clone()), ..seed_of(Some("ghp_tokenAlpha123")) };
+        let away = Seed { asked: Asked::Away(who), token_note: Some("gh on the laptop is offline".into()), ..seed_of(None) };
+        drop(f.fetch(&given).await.unwrap());
+        let now = tokio::time::Instant::now();
+        let landed = Landed { got: Err(SharedFail::Raw("none".into())), outcome: Some(SlotOutcome::KeyAway), started: now };
+        assert!(!landed.answers(now, FAST));
+
+        f.commit("again\n");
+        for _ in 0..5 {
+            let (stale, current) = tokio::join!(f.fetch(&away), f.fetch(&given));
+            assert!(stale.is_ok());
+            assert_eq!(current.unwrap().head.get().unwrap().oid, f.head());
+        }
+        f.commit("and again\n");
+        f.hold("fetch");
+        f.calls();
+        let (a, b, ()) = tokio::join!(f.fetch(&given), async {
+            while !f.ctl.join("fetch.held").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            f.fetch(&away).await
+        }, async {
+            while !f.ctl.join("fetch.held").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            f.let_go("fetch");
+        });
+        assert_eq!(a.unwrap().head.get().unwrap().oid, f.head());
+        assert_eq!(b.unwrap().head.get().unwrap().oid, f.head());
+        assert_eq!(f.calls(), ["ls-remote", "fetch"]);
+    }
+
+    /// Why a machine gave no key, told by what the hub itself says of it:
+    /// never by its name, nor by a reason a profile's machine gave.
+    #[test]
+    fn a_machine_is_away_by_the_hubs_own_word_alone() {
+        use NotGiven::*;
+        let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        for (why, name, is) in [
+            ("gh on the laptop is offline; connect the laptop or switch this Git account to an app/token sign-in", "the laptop", Away),
+            ("gh on the laptop timed out while retrieving a token", "the laptop", Away),
+            ("the laptop is revoked, so gh there cannot give a token for github.com; pair it again", "the laptop", Refused),
+            ("gh on the laptop is not signed in to github.com", "the laptop", Refused),
+            ("gh on it is offline gave no usable token for github.com", "it is offline", Refused),
+            ("gh on the laptop could not give a token for github.com: The requested URL returned error: 503", "the laptop", Failing),
+        ] {
+            assert_eq!(NotGiven::by_cli(why, name), is, "{why}");
+        }
+        for (why, is) in [
+            ("the laptop is away", Away),
+            ("nod_01ARZ3NDEKTSV4RRFFQ69G5FAV is away", Away),
+            (crate::files::MACHINE_WENT_AWAY, Away),
+            (crate::files::MACHINE_DID_NOT_ANSWER, Away),
+            ("there was no time left to ask the laptop for a token for github.com", Away),
+            ("the laptop gave no token for github profile personal: gh is away", Refused),
+            ("the laptop gave no token for github profile personal: gh is offline", Refused),
+            ("the laptop runs a pill.dev from before forge profiles' Git tokens", Refused),
+            ("something else", Refused),
+        ] {
+            assert_eq!(NotGiven::by_profile(why, &node, "the laptop"), is, "{why}");
+        }
+        assert!(Away < Failing && Failing < Refused, "the worst of several is told");
     }
 
     /// What an older hub cached (a tarball alone, gzipped or not) is never

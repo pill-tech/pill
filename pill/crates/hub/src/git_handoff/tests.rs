@@ -6300,6 +6300,7 @@ async fn a_machine_revoked_while_its_cli_is_asked_never_counts_as_its_cli_away()
             token: None,
             cli_account: Some(gh),
             profile_ask: None,
+            asked: Default::default(),
             token_note: None,
             no_ai_attribution: false,
             identity: None,
