@@ -885,9 +885,10 @@ impl NeverSearched {
 /// Each place a hub's Agent-Managed folder ([`HUB_AGENT_DIR`]), or a folder or
 /// file in it, is found by a path that does not name that folder: where it is
 /// mounted, where what is mounted in it is from, and where a link at its name
-/// leads. A hub's here is one of [`names_hub_agent_keys`]'s, in Pill's data or
-/// beside a record a mount leads to, and that says of each file there whether it
-/// is one of its keys.
+/// leads; and each of those again in a mount of the whole machine. A hub's here
+/// is one of [`names_hub_agent_keys`]'s, in Pill's data or beside a record a
+/// mount leads to, and that says of each file there whether it is one of its
+/// keys.
 fn agent_folders_elsewhere(data: &std::path::Path, at: &pill_files::Whereabouts) -> Vec<std::path::PathBuf> {
     use std::path::{Path, PathBuf};
     let names = |path: &Path| -> Vec<PathBuf> { at.beside(path).all_names().map(Path::to_path_buf).collect() };
@@ -904,8 +905,12 @@ fn agent_folders_elsewhere(data: &std::path::Path, at: &pill_files::Whereabouts)
     for folder in &folders {
         let there = at.beside(folder);
         found.extend(there.mounts_of());
-        found.extend(there.mounts_inside().iter().chain([folder]).flat_map(|path| names(path)));
+        found.extend(there.mounts_inside());
     }
+    // Each by its other names too: `mounts_of` leaves out what is mounted there
+    // only with the whole machine, or a folder it is in (`mount --rbind / /host`).
+    let others: Vec<PathBuf> = found.iter().flat_map(|path| names(path)).collect();
+    found.extend(others);
     found.into_iter().filter(|path| !path.iter().any(is_agent_dir)).collect()
 }
 
@@ -2399,7 +2404,11 @@ mod never_read_by_mounts_tests {
 
     fn bind(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
-        assert!(std::process::Command::new("mount").arg("--bind").args([from, to]).status().unwrap().success());
+        mount("--bind", from, to);
+    }
+
+    fn mount(how: &str, from: &Path, to: &Path) {
+        assert!(std::process::Command::new("mount").arg(how).args([from, to]).status().unwrap().success(), "{how} {} {}", from.display(), to.display());
     }
 
     fn named(path: &Path) -> String {
@@ -2492,8 +2501,10 @@ mod never_read_by_mounts_tests {
     /// Nor does a search find the hub's keys, however deep they lie in their
     /// folder and wherever the hub is, by a path that does not name that folder:
     /// where it, a folder or a file in it is mounted, where a disk mounted in it
-    /// is from, in an overlay made of it, and where a link at its name leads. A
-    /// folder of that name that is no hub's is searched, by any path.
+    /// is from, in an overlay made of it, and where a link at its name leads; and
+    /// by each of those in a mount of a folder they are in, or of the whole
+    /// machine, with all that is mounted there (`mount --rbind`). A folder of that
+    /// name that is no hub's is searched, by any path.
     #[test]
     fn no_search_finds_the_hubs_keys_by_a_path_that_does_not_name_their_folder() {
         const NAME: &str = "files::never_read_by_mounts_tests::no_search_finds_the_hubs_keys_by_a_path_that_does_not_name_their_folder";
@@ -2520,13 +2531,17 @@ mod never_read_by_mounts_tests {
             bind(&keys.join(project), &on("project"));
             bind(&keys.join(project).join("a"), &on("inside"));
             put(&on("file").join("deep-key"));
-            assert!(std::process::Command::new("mount").arg("--bind").args([&keys.join(project).join("a/b/deep-key"), &on("file").join("deep-key")]).status().unwrap().success());
+            mount("--bind", &keys.join(project).join("a/b/deep-key"), &on("file").join("deep-key"));
             // A disk mounted in it, found by its own path, and by a folder of it.
             let from = disk.join(format!("lent-{n}"));
             put(&from.join("x/y/deep-key"));
             bind(&from, &keys.join("prj_01JD0000000000000000000002"));
             bind(&from.join("x"), &on("lent"));
-            folders.extend(["whole", "project", "inside", "file", "lent"].map(on).into_iter().chain([from]));
+            // An overlay made of it.
+            let made = |of: &str| disk.join(format!("made-{n}")).join(of);
+            let script = format!("{OVERLAY}ovl \"$@\"");
+            assert!(std::process::Command::new("sh").args(["-ec", &script, "sh"]).args([&keys.join(project), &made("upper"), &made("work"), &on("over")]).status().unwrap().success());
+            folders.extend(["whole", "project", "inside", "file", "lent", "over"].map(on).into_iter().chain([from]));
         }
         // The hub's folder a link to elsewhere.
         let linked = machine.join("var/linked");
@@ -2538,6 +2553,17 @@ mod never_read_by_mounts_tests {
         put(&fine.join(project).join("a/b/deep-key"));
         bind(&fine, &at.join("fine"));
         put(&machine.join("work/deep-key"));
+        // All of it again, with what is mounted there: in a mount of the folder
+        // the mounts are in, on a place in it, and in one of the whole machine.
+        let (again, host) = (at.join("again"), dir.join("host"));
+        for (from, to) in [(at.as_path(), &again), (Path::new("/"), &host)] {
+            std::fs::create_dir_all(to).unwrap();
+            mount("--rbind", from, to);
+        }
+        let in_again: Vec<PathBuf> = folders.iter().filter_map(|folder| Some(again.join(folder.strip_prefix(&at).ok()?))).collect();
+        folders.extend(in_again);
+        let in_host = |path: &Path| host.join(path.strip_prefix("/").unwrap());
+        folders.extend(folders.iter().map(|folder| in_host(folder)).collect::<Vec<_>>());
 
         let never = NeverSearched::of(&data, "").unwrap();
         for folder in &folders {
@@ -2550,7 +2576,7 @@ mod never_read_by_mounts_tests {
                 assert!(found.is_empty(), "{query} in {}: {found:?}", folder.display());
             }
         }
-        for folder in [&fine, &at.join("fine")] {
+        for folder in [&fine, &at.join("fine"), &again.join("fine"), &in_host(&fine), &in_host(&at.join("fine"))] {
             assert_eq!(searched(&never, folder, SAID, SearchWhat::Contents), [format!("{project}/a/b/deep-key")], "{}", folder.display());
         }
         assert_eq!(searched(&never, &machine.join("work"), "deep-key", SearchWhat::Names).len(), 2);
