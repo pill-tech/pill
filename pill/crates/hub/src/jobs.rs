@@ -23447,7 +23447,6 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         }
     }
 
-    #[cfg(unix)]
     /// Its machine is stopping as it is handed what the job brought back,
     /// and refuses every order on a connection it holds far longer than the
     /// quick tries take: one try alone is spent on it, the next made once

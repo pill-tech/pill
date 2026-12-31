@@ -672,14 +672,14 @@ fn failed(job: JobId, reason: &str) -> JobOut {
 /// in words the hub knows to send it again by once the node is back
 /// ([`pill_proto::wire::is_node_shutdown_job_failure`]): any job while the
 /// node is stopping (`closing`, for `stop_why`), as it never ran; and while
-/// it drains for an update, a remote command (`remote`: a job started with an
-/// explicit `node`, whichever machine its thread is on), which would hold the
-/// drain up or be cut by the restart, saying how the drain stands (`drain`,
+/// it drains for an update, a remote command (`remote`: a job on another
+/// machine than its thread's own), which would hold the drain up or be cut
+/// by the restart, saying how the drain stands (`drain`,
 /// [`crate::update::draining_detail`]; empty: nothing more to say). Any other
 /// job still runs while it drains: the hub's own (bringing back or packing a
 /// sandbox's files, a clean-up), a member's (Play, a terminal's) and a
-/// thread's `job_start` that names no `node`. The drain waits for those that
-/// come before it ends ([`running_count`]); one that comes after, as the
+/// thread's `job_start` on its own machine, named or not. The drain waits for
+/// those that come before it ends ([`running_count`]); one that comes after, as the
 /// binary is swapped, is taken and cut by the restart.
 pub fn arrival_refusal(closing: bool, draining: bool, remote: bool, stop_why: impl FnOnce() -> String, drain: impl FnOnce() -> String) -> Option<String> {
     if closing {
@@ -3154,7 +3154,8 @@ mod tests {
 
     /// [#44028] A stopping node refuses every job, saying it never ran and
     /// why; a draining one refuses a remote command alone, and runs every
-    /// other job: the hub's own, a member's, a thread's that names no node.
+    /// other job: the hub's own, a member's, a thread's on its own machine,
+    /// named or not.
     #[test]
     fn a_job_is_refused_on_arrival_only_while_the_node_stops_or_for_a_remote_command_while_it_drains() {
         for remote in [false, true] {
