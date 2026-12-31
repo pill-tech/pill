@@ -467,14 +467,14 @@ for (const kind of ["ask", "notice"]) test(`${kind === "ask" ? "an ask" : "a not
       await app.run(`${FACE(id)}.click()`);
       await app.until(`!!${VIEW(id)}?.querySelector('.akv-x')`, 15_000);
     };
-    // An ask opened has the keyboard on its title. A notice clicked takes it nowhere, so the member's own press does: its
-    // comment's field.
+    // An ask opened has the keyboard on its title. A notice clicked takes it nowhere, so the member's own press does: the
+    // reply line at its foot.
     const has = kind === "ask" ? `document.activeElement === ${VIEW(id)}?.querySelector('h1')` : `!!${VIEW(id)}?.contains(document.activeElement) && document.activeElement.matches('textarea, [contenteditable="true"]')`;
     const take = async () => {
       if (kind === "notice") {
-        const comment = `[...(${VIEW(id)}?.querySelectorAll('.akn-actions button') ?? [])].find((b) => b.textContent.trim() === 'Comment')`;
-        await app.until(`!!${comment}`, 10_000);
-        await app.run(`${comment}.click()`);
+        const line = `${VIEW(id)}?.querySelector('.akn-foot .nc-line textarea')`;
+        await app.until(`!!${line}`, 10_000);
+        await app.run(`${line}.focus()`);
       }
       await app.until(has, 15_000);
     };
