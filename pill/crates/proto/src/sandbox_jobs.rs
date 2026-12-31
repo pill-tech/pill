@@ -1184,8 +1184,9 @@ const PACK_NO_METADATA: &str =
 /// targets and Git submodules. The files left out for their names, tracked
 /// by Git or not, are said on stderr once the folder is packed: how many,
 /// and the first few by their names in it ([`PACK_NAMES_AWK`]), before
-/// anything `tar` warned of, as the hub keeps only the first 4 KiB; a pack
-/// that fails says nothing of them, so what `tar` said is read alone. The
+/// anything `find` or Git said as they listed it (a folder they may not
+/// read) or `tar` warned of, as the hub keeps only the first 4 KiB; a pack
+/// that fails says nothing of them, only what those said, in turn. The
 /// archive is capped as it is written: one
 /// past [`SANDBOX_ARCHIVE_MOST`] stops the pack there and then, refused
 /// and removed, never left to grow. The gzipped tar is written to the
@@ -1705,6 +1706,12 @@ const PACK_NAMES_WITHIN: &str = r#"ql=.; qb=0; qi() { case "$1/" in */../*|*/.[g
 /// each name (`--null`), and ends one nowhere else. It is packed and hashed
 /// after the machine's other work ([`PACK_LOW_PRIORITY`]).
 ///
+/// What `find` and Git say as they list the folder is held in `$t.lerr`,
+/// apart from what `tar` says (`$t.err`, which alone tells a pack whose files
+/// changed), and said by `le`: once packed, after the files left out; where
+/// it fails, before why. That file is made first, as a listing whose errors
+/// had nowhere to go would never run, and an empty folder be sent.
+///
 /// With `sync` ([`pack_line_with_sync`]) it is told what the hub has, and says
 /// so in its own lines; with none, not a byte of it differs from what it was.
 fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64, sync: Option<&PackSyncHint<'_>>) -> String {
@@ -1713,7 +1720,7 @@ fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64
     format!(
         "{dir}; {guard}\
 (umask 077 && mkdir -p \"$o\") || exit 1; a=\"$o\"/{archive}; t=\"$a.list\"; \
-k=0; gp=; trap 'rm -f \"$t\" \"$t.nul\" \"$t.err\" \"$t.bad\" \"$t.drop\"{sync_files}; [ -z \"$gp\" ] || rm -rf \"$gp\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; {signals}\
+k=0; gp=; trap 'rm -f \"$t\" \"$t.nul\" \"$t.err\" \"$t.bad\" \"$t.drop\" \"$t.lerr\"{sync_files}; [ -z \"$gp\" ] || rm -rf \"$gp\"; [ \"$k\" = 1 ] || rm -f \"$a\"' EXIT; {signals}\
 find \"$o\" -maxdepth 1 -name 'sandbox-job_*.tgz*' -mmin +{stale} -exec rm -rf {{}} + 2>/dev/null; {sync_sweep}\
 {confine}{config}{confined}\
 ir=0; ig=0; gi; case $? in 0) ir=1; ig=1;; 1) ;; 3) ir=1;; *) exit {PACK_REFUSED};; esac; \
@@ -1722,21 +1729,22 @@ gh=-; gt=-; gd=0; gs=; if [ \"$ig\" = 1 ]; then \
 gh=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh=; [ -n \"$gh\" ] || gh=-; \
 gt=$(git rev-parse --verify -q 'HEAD^{{tree}}' 2>/dev/null) || gt=; [ -n \"$gt\" ] || gt=-; \
 {dirty} fi; \
-pw() {{ find . \\( -name .git -o -name target -o -name node_modules \\) -prune -o \\( -type f -o -type l \\) -print0 | LC_ALL=C tr '\\n\\000' '\\001\\n'; }}; \
+pw() {{ find . \\( -name .git -o -name target -o -name node_modules \\) -prune -o \\( -type f -o -type l \\) -print0 2>> \"$t.lerr\" | LC_ALL=C tr '\\n\\000' '\\001\\n'; }}; \
+le() {{ if [ -s \"$t.lerr\" ]; then cat \"$t.lerr\" >&2; fi; }}; : > \"$t.lerr\" || exit 1; \
 pl=$(printf '%s/' \"$p\" | LC_ALL=C tr '\\n' '?'); \
 {within}pn() {{ rm -f \"$t.drop\"; while IFS= read -r f; do qi \"$f\" || continue; if [ -f \"$f\" ] || [ -L \"$f\" ]; then printf '%s%s\\n' \"$pl\" \"${{f#./}}\"; fi; done \
 | LC_ALL=C P=\"$pl\" RE={re} QRE={quiet} DROP=\"$t.drop\" awk {names} > \"$t\"; }}; \
-if [ \"$ig\" = 1 ]; then git ls-files -z -co --exclude-standard | LC_ALL=C tr '\\n\\000' '\\001\\n' | LC_ALL=C sed 's|^|./|' | pn; elif [ \"$ir\" = 1 ]; then : > \"$t\"; else pw | pn; fi; \
+if [ \"$ig\" = 1 ]; then git ls-files -z -co --exclude-standard 2>> \"$t.lerr\" | LC_ALL=C tr '\\n\\000' '\\001\\n' | LC_ALL=C sed 's|^|./|' | pn; elif [ \"$ir\" = 1 ]; then : > \"$t\"; else pw | pn; fi; \
 {ignored}{sync_clean}{low}if [ -n \"${SANDBOX_PACKER_VAR}\" ]; then tp() {{ {sync_env}$lp \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}; else \
 if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; \
-elif tar --null --version > /dev/null 2>&1; then u=--null; LC_ALL=C tr '\\n' '\\000' < \"$t\" > \"$t.nul\" && mv -f \"$t.nul\" \"$t\" || exit 1; else u=; fi; \
+elif tar --null --version > /dev/null 2>&1; then u=--null; LC_ALL=C tr '\\n' '\\000' < \"$t\" > \"$t.nul\" && mv -f \"$t.nul\" \"$t\" || {{ le; exit 1; }}; else u=; fi; \
 {meta} \
 tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES=C LANGUAGE= COPYFILE_DISABLE=1 $lp tar $u $x -czf - -T \"$t\"; }}; fi; \
-{{ tp 2> \"$t.err\" || printf '%s\\n' \"$?\" > \"$t.bad\"; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; \
-s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; {big}; fi; \
-if [ -e \"$t.bad\" ]; then cat \"$t.err\" >&2; rm -f \"$a\"; \
+{{ tp 2> \"$t.err\" || printf '%s\\n' \"$?\" > \"$t.bad\"; }} | head -c {past} > \"$a\" || {{ le; rm -f \"$a\"; exit 1; }}; \
+s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; le; {big}; fi; \
+if [ -e \"$t.bad\" ]; then le; cat \"$t.err\" >&2; rm -f \"$a\"; \
 if [ \"$(cat \"$t.bad\")\" = 1 ] && LC_ALL=C grep -qE '{TAR_FILE_CHANGED}' \"$t.err\" && ! LC_ALL=C grep -qvE '^$|{TAR_FILE_CHANGED}' \"$t.err\"; then exit {PACK_FILE_CHANGED}; fi; exit 1; fi; \
-if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; cat \"$t.err\" >&2; \
+if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; le; cat \"$t.err\" >&2; \
 d=$( ($lp sha256sum \"$a\" 2>/dev/null || $lp shasum -a 256 \"$a\") | cut -d' ' -f1); \
 if [ \"$ig\" = 1 ]; then gh2=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh2=; [ -n \"$gh2\" ] || gh2=-; [ \"$gh2\" = \"$gh\" ] || gd=1; \
 if [ \"$gd\" = 0 ]; then {dirty} fi; \
@@ -1798,7 +1806,7 @@ impl SyncedPack {
         let clean = format!(
             "{PACK_CLEAN_TREE}cl || cs=; if [ -n \"$cs\" ]; then case ' {trees} ' in *\" $cs \"*) \
 gh2=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh2=; if [ \"$gh2\" = \"$gh\" ]; then {PACK_GIT_DIRTY} if [ \"$gd\" = 0 ]; then \
-if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; \
+if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; le; \
 printf '{PACK_GIT_SAID} %s %s 0\\n{PACK_CLEAN_HIT_SAID} %s %s\\n' \"$gh\" \"$gt\" \"$gt\" \"$cs\"; exit 0; fi; fi; cs=;; esac; fi; "
         );
         let env = next.map(|next| {
@@ -1990,7 +1998,7 @@ pub fn pull_clean_line(archive: &str) -> String {
 /// as a job of the hub's own, in the thread's folder, however the pack
 /// went.
 pub fn pack_clean_line(archive: &str) -> String {
-    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.list \"$o\"/{a}.list.nul \"$o\"/{a}.list.err \"$o\"/{a}.list.bad \"$o\"/{a}.list.drop \"$o\"/{a}.list.look \"$o\"/{a}.list.tree \"$o\"/{a}.list.sum \"$o\"/{a}.mode", pack_dir("exit 0"), a = sh_quote(archive))
+    format!("{}; rm -f -- \"$o\"/{a} \"$o\"/{a}.list \"$o\"/{a}.list.nul \"$o\"/{a}.list.err \"$o\"/{a}.list.bad \"$o\"/{a}.list.drop \"$o\"/{a}.list.lerr \"$o\"/{a}.list.look \"$o\"/{a}.list.tree \"$o\"/{a}.list.sum \"$o\"/{a}.mode", pack_dir("exit 0"), a = sh_quote(archive))
 }
 
 /// What a pack said once it packed: the archive's size, its SHA-256 (in
@@ -5908,7 +5916,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         assert!(err.contains("packs past 65536 bytes, the most a sandbox is sent"), "{err}");
         assert!(names_in(&packs).is_empty(), "nothing is left behind: {:?}", names_in(&packs));
         // A pack stopped before its own clean-up: the hub's removes all it wrote.
-        for name in ["sandbox-job_CAP.tgz", "sandbox-job_CAP.tgz.list", "sandbox-job_CAP.tgz.list.nul", "sandbox-job_CAP.tgz.list.err", "sandbox-job_CAP.tgz.list.bad", "sandbox-job_CAP.tgz.list.drop"] {
+        for name in ["sandbox-job_CAP.tgz", "sandbox-job_CAP.tgz.list", "sandbox-job_CAP.tgz.list.nul", "sandbox-job_CAP.tgz.list.err", "sandbox-job_CAP.tgz.list.bad", "sandbox-job_CAP.tgz.list.drop", "sandbox-job_CAP.tgz.list.lerr"] {
             std::fs::write(packs.join(name), "x").unwrap();
         }
         let (code, _, err) = run_pack(&pack_clean_line("sandbox-job_CAP.tgz"), &thread, &home, &node);
@@ -5935,6 +5943,23 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         let wrote = std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" > \"$2\"", "sh", script]).arg(&tar).status().unwrap();
         assert!(wrote.success());
         std::fs::set_permissions(&tar, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Puts a `find` and a `git` in the folder `bin` that say, as they list a
+    /// folder to pack, that 130 folders in it may not be read, past the 4 KiB
+    /// the hub keeps, and then do as the machine's own: what each says. (Folders
+    /// that may not be read would say it too, but never to root.)
+    #[cfg(unix)]
+    fn stand_in_listers(bin: &std::path::Path) -> (String, String) {
+        std::fs::create_dir_all(bin).unwrap();
+        let path = sh_quote(&std::env::var("PATH").unwrap());
+        let said = |start: &str| (0..130).map(|n| format!("{start}{n}/': Permission denied\n")).collect::<String>();
+        let (find, git) = (said("find: './unreadable-folder-"), said("warning: could not open directory 'unreadable-folder-"));
+        for (name, lists, says) in [("find", "*' -print0 '*", &find), ("git", "*' ls-files -z -co '*", &git)] {
+            assert!(says.len() > 4 * 1024, "{name}: {}", says.len());
+            stand_in(&bin.join(name), &format!("#!/bin/sh\nPATH={path}\ncase \" $* \" in {lists}) printf '%s' {} >&2;; esac\nexec {name} \"$@\"\n", sh_quote(says)));
+        }
+        (find, git)
     }
 
     /// Runs a pack of `folder` capped at `most` under `shell`, `fake` the
@@ -6032,6 +6057,91 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
             assert_eq!(got, Some(0), "{shell}: {err}");
             assert!(err.len() > 4 * 1024 && err[..4 * 1024].starts_with(notice), "{shell}: {err}");
             assert!(err.ends_with("tar: ./file-199.txt: a warning\n"), "{shell}: {err}");
+        }
+    }
+
+    /// However much `find` or Git says as it lists the folder, what was left
+    /// out is said first, within the 4 KiB the hub keeps: of a folder outside
+    /// Git, one in it, and one it ignores, which both list. A pack that fails
+    /// says what they said, then why, and is told apart by `tar`'s words alone.
+    #[cfg(unix)]
+    #[test]
+    fn what_listing_a_folder_says_never_hides_what_was_left_out() {
+        let dir = Scratch::new("listing-says");
+        for at in ["plain", "repo", "repo/ignored"] {
+            dir.write(&format!("{at}/a.txt"), b"x");
+            dir.write(&format!("{at}/.npmrc"), b"x");
+        }
+        let (find, git) = stand_in_listers(&dir.0.join("bin"));
+        let mut cases = vec![("plain", find.clone())];
+        if has_git() {
+            let repo = dir.0.join("repo");
+            dir.write("repo/.gitignore", b"ignored/\n");
+            git_in(&repo, &["init", "-q"]);
+            git_in(&repo, &["add", "-A"]);
+            git_in(&repo, &["add", "-f", ".npmrc"]);
+            git_in(&repo, &["commit", "-q", "-m", "a"]);
+            cases.extend([("repo", git.clone()), ("repo/ignored", format!("{git}{find}"))]);
+        }
+        let notice = "1 file named as a secret or startup item was not sent: .npmrc\n";
+        let changed = "tar: ./a.txt: file changed as we read it\n";
+        for shell in shells() {
+            for (folder, listing) in &cases {
+                let (got, out, err, left) = packed_by(shell, &dir, folder, SANDBOX_ARCHIVE_MOST, "printf x; echo 'tar: a warning' >&2", &[]);
+                assert!(got == Some(0) && pack_said(&out).is_some(), "{shell}: {folder}: {got:?} {err}");
+                assert_eq!(err, format!("{notice}{listing}tar: a warning\n"), "{shell}: {folder}");
+                assert_eq!(left, ["sandbox-job_T.tgz"], "{shell}: {folder}");
+                std::fs::remove_file(pack_said(&out).unwrap().2).unwrap();
+
+                for (exits, code) in [(1, PACK_FILE_CHANGED), (2, 1)] {
+                    let fake = format!("printf 'half an archive'; printf '%s' {} >&2; exit {exits}", sh_quote(changed));
+                    let (got, out, err, left) = packed_by(shell, &dir, folder, SANDBOX_ARCHIVE_MOST, &fake, &[]);
+                    assert_eq!((got, pack_said(&out)), (Some(code), None), "{shell}: {folder}: {err}");
+                    assert_eq!(err, format!("{listing}{changed}"), "{shell}: {folder}");
+                    assert!(left.is_empty(), "{shell}: {folder}: left {left:?}");
+                }
+                let (got, _, err, left) = packed_by(shell, &dir, folder, 4, "printf 'past the most'", &[]);
+                assert_eq!(got, Some(PACK_REFUSED), "{shell}: {folder}: {err}");
+                assert!(err.strip_prefix(listing.as_str()).is_some_and(|why| why.contains("packs past 4 bytes") && !why.contains("not sent")), "{shell}: {folder}: {err}");
+                assert!(left.is_empty(), "{shell}: {folder}: left {left:?}");
+            }
+        }
+    }
+
+    /// ... and so where the hub has the clean tree and nothing is packed; and
+    /// what listing it said leaves a clean tree signed, as it did.
+    #[cfg(unix)]
+    #[test]
+    fn what_listing_a_clean_tree_the_hub_has_says_never_hides_what_was_left_out() {
+        if !has_git() {
+            return;
+        }
+        let dir = Scratch::new("listing-says-clean");
+        let (repo, home, bin) = (dir.0.join("repo"), dir.0.join("home"), dir.0.join("bin"));
+        std::fs::create_dir_all(&home).unwrap();
+        dir.write("repo/a.txt", b"x");
+        dir.write("repo/.npmrc", b"x");
+        for args in [&["init", "-q"][..], &["config", "core.trustctime", "true"], &["config", "core.checkStat", "default"], &["add", "-A", "-f"], &["commit", "-q", "-m", "a"]] {
+            git_in(&repo, args);
+        }
+        let (_, git) = stand_in_listers(&bin);
+        let said = format!("1 file named as a secret or startup item was not sent: .npmrc\n{git}");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let (state, packs) = node_folders(&dir.0.join("node"));
+        let packed = |shell: &str, sync: &PackSyncHint<'_>| {
+            let line = pack_line_with_sync(Some(&repo.to_string_lossy()), SELF, "sandbox-job_C.tgz", Some(sync));
+            let out = pack_command(shell, &line, &dir.0, &home, Some(&state), Some(&packs)).env("PATH", &path).output().unwrap();
+            assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(0), said.as_str()), "{shell}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        for shell in shells() {
+            let out = packed(shell, &PackSyncHint::default());
+            let (tree, signature) = pack_clean_said(&out).unwrap_or_else(|| panic!("{shell}: a clean tree is signed: {out}"));
+            std::fs::remove_file(pack_said(&out).unwrap().2).unwrap();
+            let had = [signature.clone()];
+            let out = packed(shell, &PackSyncHint { clean_trees: &had, ..PackSyncHint::default() });
+            assert_eq!(pack_clean_hit_said(&out), Some((tree, signature)), "{shell}: {out}");
+            assert!(names_in(&packs).is_empty(), "{shell}: left {:?}", names_in(&packs));
         }
     }
 
