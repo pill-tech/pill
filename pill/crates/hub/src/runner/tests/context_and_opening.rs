@@ -4111,6 +4111,50 @@ fn a_reply_to_a_routines_or_another_threads_message_names_it_and_where_it_came_f
     assert!(told.contains(&format!("2. [id: m-3] [replying to t-1 (sent from thread \"A thread\", {task}): \"The launch build is green\"] ship it")), "{told}");
 }
 
+/// A reply's note names the routine a message was sent from only to a
+/// thread that sees that routine: a project's thread that sees the run of
+/// a routine held from it (one of the owner's assistant's) is told the
+/// run's thread alone, never the routine's name or id, in a message of its
+/// own or one of several joined. A routine it sees is still named, and the
+/// assistant is told both.
+#[test]
+fn a_reply_note_names_a_routine_only_to_a_thread_that_sees_it() {
+    let mut w = HiveWorld::new();
+    line_offering(&mut w, sendblue_like());
+    let (row, message) = owner_texts(&mut w, "m-1");
+    let (held, _) = owner_routine_run(&mut w, "Weekly summary");
+    let project = w.project.clone();
+    let run = plain_thread(&mut w, Some(project), "Three items", Some(pill_proto::ThreadOrigin::Routine { routine: held.clone(), listed: false }));
+    went_out(&mut w, &run, "send-h", OWNER_PHONE, "h-1", "Three items need a look");
+    let (_, digest) = project_routine_run(&mut w, "Daily digest");
+    sends_owner(&mut w, &digest, "r-1", "The deploy finished");
+    let (task, mine) = (w.row(&w.task), w.row(&row.id));
+    let sight = crate::reads::sight_of(&w.store, task.clone()).unwrap();
+    let routine = w.store.find::<pill_proto::Routine>(held.as_str()).unwrap().unwrap();
+    assert!(sight.sees_thread_id(&run) && !sight.sees_routine(&routine), "the premise: it sees the run, not its routine");
+
+    let replying = |to: &Thread, reply_to: &str| {
+        let reply = QueuedMessage { via_reply_to: Some(reply_to.into()), ..message.clone() };
+        turn_channel(&w.store, to, &reply, true, true).unwrap().replying.unwrap()
+    };
+    let alone = format!("[replying to h-1 (sent from thread \"Three items\", {run}): \"Three items need a look\"]");
+    let named = format!("[replying to r-1 (sent from routine \"Daily digest\", thread {digest}): \"The deploy finished\"]");
+    assert_eq!(replying(&task, "h-1"), alone);
+    assert_eq!(replying(&task, "r-1"), named);
+    // Nor is its id handed back beside the words.
+    let found = Elsewhere::new(&w.store, &task).find("iMessage", &phone(OWNER_PHONE), "h-1").unwrap();
+    assert_eq!((found.thread, found.routine), (run.clone(), None));
+    // Several joined, looked up with the one sight: each told the same.
+    let part = |text: &str, id: &str, reply_to: &str| pill_proto::ChannelMessagePart { text: text.into(), id: Some(id.into()), reply_to: Some(reply_to.into()), ..pill_proto::ChannelMessagePart::default() };
+    let burst = QueuedMessage { via_parts: vec![part("on it", "m-2", "h-1"), part("good", "m-3", "r-1")], ..message.clone() };
+    let told = turn_channel(&w.store, &task, &burst, true, true).unwrap().burst.unwrap();
+    assert!(told.contains(&alone) && told.contains(&named), "{told}");
+    assert!(!told.contains("Weekly summary") && !told.contains(held.as_str()), "{told}");
+    // The assistant sees its own routine, so it is told it by name.
+    assert_eq!(replying(&mine, "h-1"), format!("[replying to h-1 (sent from routine \"Weekly summary\", thread {run}): \"Three items need a look\"]"));
+    assert_eq!(replying(&mine, "r-1"), named);
+}
+
 /// Latency Wave A3: `turn_channel_bounded`, what a turn's start reads on
 /// the short readers, says what `turn_channel` says for the owner's own
 /// message on his line (his address, read before any contact) and for a

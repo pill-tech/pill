@@ -2212,13 +2212,16 @@ pub(super) fn replying_note(row: &Thread, via: &str, to: Option<&pill_proto::Cha
 /// or group), of the threads the reply's thread may see ([`Sight`]: never
 /// a sealed compartment's it is outside of, nor the assistant's
 /// conversations held from it, so a contact's conversation never finds
-/// the owner's or another contact's). Its sight is worked out once, and
-/// only once some other thread is found to have sent a message of that id
+/// the owner's or another contact's). A routine's run is named by its
+/// routine only where that thread sees the routine, else by its thread
+/// alone ([`sent_source_seen`]). Its sight is worked out once, and only
+/// once some other thread is found to have sent a message of that id
 /// there. Best-effort: a lookup the store could not answer finds nothing,
 /// so the reply reads `[replying to <id>]` and the rest of what the turn is
 /// told stays as it is.
 ///
 /// [`Sight`]: crate::reads::Sight
+/// [`sent_source_seen`]: crate::reads::sent_source_seen
 pub(super) struct Elsewhere<'a> {
     pub(super) store: &'a SqliteStore,
     pub(super) row: &'a Thread,
@@ -2265,7 +2268,10 @@ impl<'a> Elsewhere<'a> {
             Some(sight) => sight,
             None => crate::reads::sight_of(self.store, self.row.clone())?,
         };
-        let seen = found.into_iter().find(|found| sight.sees_thread_id(&found.thread));
+        let mut seen = found.into_iter().find(|found| sight.sees_thread_id(&found.thread));
+        if let Some(found) = &mut seen {
+            (found.source, found.routine) = crate::reads::sent_source_seen(self.store, &sight, found)?;
+        }
         self.sight = Some(sight);
         Ok(seen)
     }
