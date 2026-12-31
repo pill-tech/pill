@@ -8,7 +8,7 @@ import type { Row } from "@pill/sync";
 import { openThread, phone, place } from "../route";
 import type { Above } from "../shell/breadcrumbs";
 import { ScreenTrail } from "../shell/ScreenTrail";
-import { useListLoaded, useRow, useRowsOf } from "../sync";
+import { useListLoaded, useRow, useRowsSettled } from "../sync";
 import { Ic, iso, str } from "../ui";
 import { Btn, IconBtn } from "../kit/Button";
 import { Page } from "../kit/Page";
@@ -48,9 +48,10 @@ export function useThreadOf(r: () => Row): ThreadOf {
 
 /**
  * A routine's runs, newest first, `n` of them and one more to know there are more. While a larger list is read, the
- * runs already read stay (`loading`), so the ledger never empties under the focus.
+ * runs already read stay (`loading`), so the ledger never empties under the focus. `known`: the list is in and so is each
+ * of its runs, so one with none to show has none.
  */
-function useRunsOf(routine: () => string, n: () => number): { rows: () => Row[]; count: () => number; loading: () => boolean } {
+function useRunsOf(routine: () => string, n: () => number): { rows: () => Row[]; count: () => number; loading: () => boolean; known: () => boolean } {
   const keys = useListLoaded(() => ({ kind: "run", where: { routine: routine() }, order: [{ field: "started", desc: true }], limit: n() }));
   let held: string[] = [];
   const shown = () => {
@@ -58,7 +59,8 @@ function useRunsOf(routine: () => string, n: () => number): { rows: () => Row[];
     if (k !== undefined) held = k;
     return held;
   };
-  return { rows: useRowsOf("run", shown), count: () => shown().length, loading: () => keys() === undefined };
+  const { rows, settled } = useRowsSettled("run", shown);
+  return { rows, count: () => shown().length, loading: () => keys() === undefined, known: () => keys() !== undefined && settled() };
 }
 
 export interface LedgerProps {
@@ -124,7 +126,7 @@ export function Ledger(props: LedgerProps): JSX.Element {
   const line = (run: () => Row, within = false) => <RunLine {...props} run={run()} open={open() === str(run().id)} toggle={toggle} within={within} />;
   return (
     <>
-      <Show when={listed().length} fallback={<Show when={!read.loading()} fallback={<Skeleton lines={3} />}><p class="rt-none">{t("jobs.screen.notRunYet")}</p></Show>}>
+      <Show when={listed().length} fallback={<Show when={read.known()} fallback={<Skeleton lines={3} />}><p class="rt-none">{t("jobs.screen.notRunYet")}</p></Show>}>
         <div class={listed().some((x) => props.threadOf(x)) ? "rt-days-l rt-linked" : "rt-days-l"} ref={(el: HTMLDivElement) => (list = el)}>
           <For each={days()} keyed={(d) => d.key}>
             {(d) => (

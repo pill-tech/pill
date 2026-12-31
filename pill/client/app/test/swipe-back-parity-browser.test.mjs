@@ -208,7 +208,15 @@ test("the mark a held swipe draws is the app's own Back: a line in the pill's in
     await app.run(`(location.hash = "#/settings/models/prices", true)`);
     await app.until(title("Model prices"), 20_000);
     await go({ project: null, screen: { kind: "settings-page", area: "vault" } }, title("Vault"));
+    // How many listeners on the page may refuse a scroll, as the browser itself has them: none at rest, so a scroll waits
+    // for nobody, and the swipe's own only from its finger to its end (`touchMoves.ts`; Android is a Chromium too).
+    const refusing = async () => {
+      const { result } = await app.send("Runtime.evaluate", { expression: "document" });
+      return (await app.send("DOMDebugger.getEventListeners", { objectId: result.objectId })).listeners.filter((l) => l.type === "touchmove" && !l.passive).length;
+    };
+    assert.equal(await refusing(), 0, "at rest");
     await touch("touchStart", 6, 420);
+    assert.equal(await refusing(), 1, "a finger at the edge");
     for (let i = 1; i <= 10; i++) {
       await touch("touchMove", 6 + 17 * i, 420);
       await sleep(16);
@@ -219,6 +227,8 @@ test("the mark a held swipe draws is the app's own Back: a line in the pill's in
     const mark = await app.run(`(() => { const m = document.querySelector('.u-swb'), v = m.querySelector('svg'), c = getComputedStyle(v), r = v.getBoundingClientRect(); return { fill: c.fill, stroke: c.stroke, ink: getComputedStyle(m).color, line: parseFloat(c.strokeWidth), size: [Math.round(r.width), Math.round(r.height)], use: v.querySelector('use').getAttribute('href') }; })()`);
     assert.deepEqual({ fill: mark.fill, stroke: mark.stroke, line: mark.line, size: mark.size, use: mark.use }, { fill: "none", stroke: mark.ink, line: 2, size: [20, 20], use: "#i-back" }, J(mark));
     await touch("touchEnd");
+    await app.until(`!document.querySelector('.u-swb[data-armed]')`, 5_000);
+    assert.equal(await refusing(), 0, "let go");
   } finally {
     await app.close();
   }

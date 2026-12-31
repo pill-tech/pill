@@ -44,6 +44,8 @@ export interface RoutineListProps {
   rows: Row[];
   runsOf: (id: string) => Row[];
   names: Names;
+  /** Their runs are in, or known to be none: before, no row says how it stands. */
+  ran: boolean;
   loaded: boolean;
   failed: boolean;
   retry: () => void;
@@ -56,7 +58,7 @@ export interface RoutineListProps {
 }
 
 export function RoutineList(props: RoutineListProps): JSX.Element {
-  const all = createMemo(() => props.rows.map((r) => ({ r, s: standing(r, props.runsOf(str(r.id)), props.names), name: put(r.name, t("jobs.screen.untitled")) })));
+  const all = createMemo(() => (props.ran ? props.rows : []).map((r) => ({ r, s: standing(r, props.runsOf(str(r.id)), props.names), name: put(r.name, t("jobs.screen.untitled")) })));
   // What sets them off, where there is more than one way to choose between.
   const [kind, setKind] = createSignal<Kind | "all">("all");
   const kinds = createMemo(() => (["schedule", "event", "watch", "hand"] as Kind[]).filter((k) => props.rows.some((r) => kindOf(r) === k)));
@@ -115,7 +117,7 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
             </Show>
           </div>
         </Show>
-        <Show when={props.loaded || props.rows.length > 0} fallback={<Skeleton lines={6} />}>
+        <Show when={props.loaded || (props.ran && props.rows.length > 0)} fallback={<Skeleton lines={6} />}>
           <Show
             when={props.rows.length > 0}
             fallback={

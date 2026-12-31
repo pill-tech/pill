@@ -7,8 +7,8 @@
 // (https://bugs.webkit.org/show_bug.cgi?id=185656), so on iOS a swipe could begin to scroll the page under it; Gecko has
 // not been tried. There, as ever, it is listened for from the start.
 
-/** Whether a `touchmove` listener added in a finger's `touchstart` can refuse all of that finger's moves. */
-export const refusesLate = (ua: string | undefined): boolean => /\bChrom(e|ium)\//.test(ua ?? "");
+/** Whether a `touchmove` listener added in a finger's `touchstart` can refuse all of that finger's moves (`HeadlessChrome/` too). */
+export const refusesLate = (ua: string | undefined): boolean => /Chrom(e|ium)\//.test(ua ?? "");
 
 export interface TouchMoves {
   /** The gesture may begin, or is over: listened for, or not. Said twice, it is once. */

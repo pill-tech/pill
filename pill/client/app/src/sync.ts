@@ -947,6 +947,19 @@ export function useRowsLoaded(kind: string, spec: () => ListSpec | null): { rows
 }
 
 /**
+ * Every row a list holds like `useRows`, and whether the worker has first given them: the list, and how each member
+ * stands. For what would read as untrue without them (a routine whose runs are on their way is not one that never ran).
+ * True from then on, a row added since waited for or not; and unlike `useRowsLoaded`, true with no network over a copy
+ * kept from before.
+ */
+export function useRowsAnswered(kind: string, spec: () => ListSpec | null): { rows: Accessor<Row[]>; answered: Accessor<boolean> } {
+  const keys = useListLoaded(spec);
+  const { rows, settled } = useRowsSettled(kind, () => keys() ?? []);
+  const answered = createMemo<boolean>((was) => was === true || (keys() !== undefined && settled()));
+  return { rows, answered };
+}
+
+/**
  * Whether the copy holds every row of the kinds every screen reads (the accounts, the models, the harnesses, the
  * workspace: the hub's core rows), so a list of them can be read as all there is: as the engine says (`Status.core`), be
  * the tasks and the threads still on their way or not. A status that does not say (a test's stand-in) is read by the

@@ -20,6 +20,8 @@ const solidUrl = pathToFileURL(join(dirname(require.resolve("solid-js/package.js
 const { createRoot, createSignal, flush } = await import(solidUrl);
 
 const CHROME = "Mozilla/5.0 (Linux; Android 16; Pixel 9 Build/X; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/151.0.0.0 Mobile Safari/537.36";
+// Word for word what a headless Chromium sends: no `Chrome/` of its own, and no `Chromium/`.
+const HEADLESS = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36";
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
 
 // ------------------------------------------------------------------ 1. one snapshot, never a row each
@@ -137,6 +139,47 @@ test("a doc named away from its Wiki (a chip, a Back label) is read off the snap
   assert.match(src("shell/backLabel.ts"), /heldWikiPages\(scope\?\.project\)\.find\(\(r\) => r\.slug === slug\)/);
 });
 
+test("Routines' runs: not known until the list and every run of it is in, known from then on, and with no network too", async () => {
+  const run = (id, over = {}) => ({ id, routine: "rtn_1", started: 1, ended: 2, result: "failed", ...over });
+  const p = await started({ run: { r1: run("r1"), r2: run("r2") } });
+  // Offline: the copy is as it was kept, never caught up. And one run answered later than the rest.
+  p.status = { line: "closed", caughtUp: false };
+  p.onStatus = () => {};
+  const row = p.watchRow;
+  let late;
+  p.watchRow = (kind, key, fn) => (key === "r2" ? ((late = () => fn(run("r2"), false)), () => {}) : row(kind, key, fn));
+  const read = createRoot((dispose) => ({ dispose, ...sync.useRowsAnswered("run", () => ({ kind: "run" })) }));
+  flush();
+  assert.equal(read.answered(), false, "nothing is in");
+  await settle();
+  assert.deepEqual([read.rows().length, read.answered()], [1, false], "a part of them is not them");
+  late();
+  await settle();
+  assert.deepEqual([read.rows().length, read.answered()], [2, true]);
+  read.dispose();
+
+  // None at all is an answer; so is a run the copy no longer has. One that comes later takes nothing back.
+  const none = await started({ run: {} });
+  let said;
+  none.watchList = (_, fn) => ((said = fn), queueMicrotask(() => fn([])), () => {});
+  const empty = createRoot((dispose) => ({ dispose, ...sync.useRowsAnswered("run", () => ({ kind: "run" })) }));
+  flush();
+  assert.equal(empty.answered(), false);
+  await settle();
+  assert.deepEqual([empty.rows().length, empty.answered()], [0, true]);
+  none.watchRow = () => () => {};
+  said(["r9"]);
+  await settle();
+  assert.equal(empty.answered(), true, "a new run on its way leaves the screen as it is");
+  empty.dispose();
+  const gone = await started({ run: {} });
+  gone.watchList = (_, fn) => (queueMicrotask(() => fn(["r_gone"])), () => {});
+  const lost = createRoot((dispose) => ({ dispose, ...sync.useRowsAnswered("run", () => ({ kind: "run" })) }));
+  await settle();
+  assert.deepEqual([lost.rows().length, lost.answered()], [0, true], "one deleted as the list comes holds nothing up");
+  lost.dispose();
+});
+
 /** `row`, every field read of it noted in `read`. */
 const noted = (row, read) => new Proxy(row, { get: (o, k) => (typeof k === "string" && read.add(k), o[k]) });
 
@@ -203,7 +246,7 @@ const SB = await load("shell/swipeBack");
 
 test("which engines take a listener added as the finger comes down: Chromium alone, never a browser on iOS", () => {
   assert.equal(T.refusesLate(CHROME), true);
-  assert.equal(T.refusesLate("Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/151.0.0.0 Chromium/151.0"), true);
+  assert.equal(T.refusesLate(HEADLESS), true, "the browser the browser tests run, so they draw what Android does");
   assert.equal(T.refusesLate(IPHONE), false);
   assert.equal(T.refusesLate(`${IPHONE} CriOS/151.0.0.0 Safari/604.1`), false, "Chrome on iOS is WebKit");
   assert.equal(T.refusesLate("Mozilla/5.0 (Android 16; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0"), false);

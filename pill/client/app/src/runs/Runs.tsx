@@ -27,7 +27,7 @@ import { ScreenTrail } from "../shell/ScreenTrail";
 import { uid, useAct } from "../settings/Form";
 import { useWorkspaceZone } from "../settings/workspaceZone";
 import { formatZone } from "../settings/zoneList";
-import { link, status, useListLoaded, usePage, useRow, useRows, useRowsLoaded, useRowsOf } from "../sync";
+import { link, status, useListLoaded, usePage, useRow, useRows, useRowsAnswered, useRowsLoaded, useRowsOf } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
 import { hubExhaustion } from "../paging";
 import { Ic, iso, str } from "../ui";
@@ -381,7 +381,9 @@ export function Runs(props: { project?: string | null } = {}): JSX.Element {
     attempt();
     return { kind: "routine", where: project() ? { "scope.project": project() } : ({} as Record<string, Json>) };
   });
-  const runs = useRows("run", () => ({ kind: "run" }));
+  // Nothing else keeps the runs whole, so they come after the routines: until they have, a failing routine would read as
+  // one that never ran, and stand under On (`ran`; with no network the device's copy answers just the same).
+  const { rows: runs, answered: ran } = useRowsAnswered("run", () => ({ kind: "run" }));
   const byRoutine = createMemo(() => {
     const out = new Map<string, Row[]>();
     for (const x of runs()) {
@@ -408,7 +410,7 @@ export function Runs(props: { project?: string | null } = {}): JSX.Element {
   };
   // The form closes when the address moves on (a routine opened, the list again).
   createEffect(opened, () => void setForming(null));
-  const loaded = () => status()?.caughtUp === true && routines.loaded();
+  const loaded = () => status()?.caughtUp === true && routines.loaded() && ran();
   const [late, setLate] = createSignal(false);
   createEffect(
     () => [attempt(), loaded()] as const,
@@ -419,7 +421,7 @@ export function Runs(props: { project?: string | null } = {}): JSX.Element {
       return () => clearTimeout(t);
     },
   );
-  const failed = () => late() && !loaded() && listed().length === 0;
+  const failed = () => late() && !loaded() && (listed().length === 0 || !ran());
   const retry = () => void setAttempt(attempt() + 1);
   return (
     <div class="main rt-host">
@@ -436,6 +438,7 @@ export function Runs(props: { project?: string | null } = {}): JSX.Element {
                 rows={listed()}
                 runsOf={(id) => byRoutine().get(id) ?? []}
                 names={names()}
+                ran={ran()}
                 loaded={loaded()}
                 failed={failed()}
                 retry={retry}
@@ -452,6 +455,7 @@ export function Runs(props: { project?: string | null } = {}): JSX.Element {
                 id={id}
                 routines={routines.rows()}
                 runs={byRoutine().get(id) ?? []}
+                ran={ran()}
                 loaded={loaded()}
                 failed={failed()}
                 retry={retry}
@@ -487,8 +491,8 @@ function useGoesTo(r: () => Row | undefined): { words: (x: Row) => string; tag: 
   };
 }
 
-function RoutinePage(props: { id: string; routines: Row[]; runs: Row[]; loaded: boolean; failed: boolean; retry: () => void; names: PageNames; edit: (r: Row, at?: string) => void; duplicate: (r: Row) => void }): JSX.Element {
-  const r = () => props.routines.find((x) => str(x.id) === props.id);
+function RoutinePage(props: { id: string; routines: Row[]; runs: Row[]; ran: boolean; loaded: boolean; failed: boolean; retry: () => void; names: PageNames; edit: (r: Row, at?: string) => void; duplicate: (r: Row) => void }): JSX.Element {
+  const r = () => (props.ran ? props.routines.find((x) => str(x.id) === props.id) : undefined);
   const [runOpen, setRunOpen] = createSignal<string | null>(null);
   const [ledgerShown, setLedgerShown] = createSignal(LEDGER_PAGE);
   return (
