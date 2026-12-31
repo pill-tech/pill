@@ -1565,8 +1565,11 @@ fn a_hive_turn_that_joins_an_open_item_and_leaves_it_wakes_hive_once() {
     assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "{:?}", ended.events);
 }
 
-/// `hive`'s blocking ask about `item`, for the owner to answer.
-fn blocking_ask_on(w: &mut World, hive: &ThreadId, item: &ItemId) -> AskId {
+/// A gate of the project that the member decides.
+const PRINT: &str = "print_run";
+
+/// `by`'s ask about `item`, for the owner to answer.
+fn ask_on(w: &mut World, by: &ThreadId, item: &ItemId, blocking: bool, gate: Option<&str>) -> AskId {
     let mut part = PartKind::Approve.example();
     part["id"] = "p1".into();
     let raise = AskRaise {
@@ -1576,63 +1579,498 @@ fn blocking_ask_on(w: &mut World, hive: &ThreadId, item: &ItemId) -> AskId {
         project: None,
         id: None,
         item: Some(item.clone()),
-        thread: Some(hive.clone()),
+        thread: Some(by.clone()),
         to: Some(w.owner.clone()),
         title: "Draft them now?".into(),
         attachments: Vec::new(),
-        blocking: true,
-        gate: None,
+        blocking,
+        gate: gate.map(str::to_owned),
         gates: Vec::new(),
         parts: vec![serde_json::from_value(part).unwrap()],
         together: false,
         brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
         blocks: Vec::new(),
     };
-    made(&w.ok(World::agent(hive), Command::AskRaise(raise)))
+    made(&w.ok(World::agent(by), Command::AskRaise(raise)))
 }
+
+fn withdraw(ask: &AskId, note: &str) -> Command {
+    Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: note.into() })
+}
+
+/// A project with an outcome, its workhorse and a Hive discussion.
+struct Kit {
+    w: World,
+    launch: ProjectId,
+    outcome: OutcomeId,
+    workhorse: RoleId,
+    hive: ThreadId,
+}
+
+impl Kit {
+    fn new() -> Kit {
+        let mut w = World::new();
+        let launch = w.project("Spring launch");
+        let mut gates = default_gates();
+        gates.push(Gate { name: PRINT.into(), decides: Decides::Ask { member: None } });
+        w.ok(w.member(), Command::ProjectSetGates(ProjectSetGates { project: launch.clone(), gates }));
+        let outcome = w.outcome(&launch, "The press kit");
+        let workhorse = w.project_role(&launch, ProjectRole::Workhorse);
+        let hive = w.hive(&launch);
+        Kit { w, launch, outcome, workhorse, hive }
+    }
+
+    /// An item for the workhorse that Hive places, not yet filed.
+    fn work(&self, title: &str) -> ItemFile {
+        held_for(&self.outcome, title, &self.workhorse)
+    }
+
+    /// Hive's own turn, started.
+    fn turn(&mut self) {
+        run(&mut self.w, &self.hive.clone());
+    }
+
+    fn files(&mut self, file: ItemFile) -> ItemId {
+        filed(&mut self.w, World::agent(&self.hive), file).0
+    }
+
+    /// Filed by Hive in a turn of its own, with a blocking ask about it.
+    fn asked_about(&mut self, title: &str) -> (ItemId, AskId) {
+        self.turn();
+        let item = self.files(self.work(title));
+        let ask = ask_on(&mut self.w, &self.hive.clone(), &item, true, None);
+        assert!(self.turn_ends().is_empty(), "the premise: it waits on the ask");
+        assert_eq!(self.placing(&item), None, "the premise: nobody's");
+        self.w.pass(EVENT_COALESCE_MS);
+        (item, ask)
+    }
+
+    /// Hive's own turn, completed: what Hive was told as it ended.
+    fn turn_ends(&mut self) -> Vec<String> {
+        let ended = end(&mut self.w, &self.hive.clone(), HowEnded::Completed);
+        events_of(&ended.events, EventKind::HiveTold).into_iter().map(|e| e.detail["why"].as_str().unwrap().to_owned()).collect()
+    }
+
+    fn placing(&self, item: &ItemId) -> Option<ThreadId> {
+        self.w.item(item).placing
+    }
+
+    /// Whether the item is Hive's own thread's to place.
+    fn hives(&self, item: &ItemId) -> bool {
+        self.placing(item).as_ref() == Some(&self.hive)
+    }
+
+    /// A workhorse at work, whose turn's end frees a slot.
+    fn worker(&mut self) -> ThreadId {
+        let worker = self.w.thread_in(&self.launch, &self.workhorse, "Worker");
+        run(&mut self.w, &worker);
+        worker
+    }
+
+    /// Holds the item for the workhorse again, as `by`.
+    fn hold(&mut self, by: &ThreadId, item: &ItemId, auto_dispatch: bool) -> Result<Applied, Rejected> {
+        let holder = Holder::Agent { role: Some(self.workhorse.clone()) };
+        self.w.send(World::agent(by), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder, note: None, epoch: None, auto_dispatch: Some(auto_dispatch), target: None, clear_target: false, handoff: None, handoff_post: None }))
+    }
+}
+
+const LEFT_ONE: &str = "A Hive turn ended leaving 1 item it filed unplaced";
+const LEFT_TWO: &str = "A Hive turn ended leaving 2 items it filed unplaced";
 
 /// An item a Hive turn filed and asked about is not ready as that turn ends,
 /// so nobody is told. Once the ask is settled (answered, or withdrawn with a
-/// turn of its asker coming) it is that thread's to place: left by its next
+/// note its asker is told) it is that thread's to place: left by its next
 /// turn, Hive is woken as that turn ends, once.
 #[test]
 fn an_item_a_hive_thread_asked_about_and_left_once_it_was_settled_wakes_hive_once() {
     for withdrawn in [false, true] {
-        let mut w = World::new();
-        let launch = w.project("Spring launch");
-        let outcome = w.outcome(&launch, "The press kit");
-        let workhorse = w.project_role(&launch, ProjectRole::Workhorse);
-        let hive = w.hive(&launch);
-        run(&mut w, &hive);
-        let (item, _) = filed(&mut w, World::agent(&hive), held_for(&outcome, "Draft the release notes", &workhorse));
-        let ask = blocking_ask_on(&mut w, &hive, &item);
-        let ended = end(&mut w, &hive, HowEnded::Completed);
-        assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "it waits on the ask: {:?}", ended.events);
-        assert_eq!(w.item(&item).placing, None, "withdrawn {withdrawn}");
+        let mut k = Kit::new();
+        let (item, ask) = k.asked_about("Draft the release notes");
+        let settle = if withdrawn { withdraw(&ask, "Not needed: go on.") } else { yes(&ask) };
+        let settled = k.w.ok(k.w.member(), settle);
+        assert!(events_of(&settled.events, EventKind::HiveTold).is_empty(), "its asker hears it: {:?}", settled.events);
+        k.turn();
+        assert!(k.hives(&item), "withdrawn {withdrawn}: its asker's to place");
+        assert_eq!(k.turn_ends(), [LEFT_ONE], "withdrawn {withdrawn}");
 
-        w.pass(EVENT_COALESCE_MS);
-        if withdrawn {
-            // The ask blocks its turns: the member's message waits for it to go.
-            w.ok(w.member(), Command::ThreadSend(ThreadText { thread: hive.clone(), text: "Never mind the ask: go on.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
-            let back = AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() };
-            w.ok(w.member(), Command::AskWithdraw(back));
-        } else {
-            let answered = w.ok(w.member(), yes(&ask));
-            assert!(events_of(&answered.events, EventKind::HiveTold).is_empty(), "its asker hears it: {:?}", answered.events);
-        }
-        run(&mut w, &hive);
-        assert_eq!(w.item(&item).placing.as_ref(), Some(&hive), "withdrawn {withdrawn}: its asker's to place");
-        let ended = end(&mut w, &hive, HowEnded::Completed);
-        let told = events_of(&ended.events, EventKind::HiveTold);
-        assert_eq!(told.len(), 1, "withdrawn {withdrawn}: {:?}", ended.events);
-        assert_eq!(told[0].detail["why"], "A Hive turn ended leaving 1 item it filed unplaced");
-
-        drain(&mut w, &launch);
-        w.pass(EVENT_COALESCE_MS);
-        run(&mut w, &hive);
-        let ended = end(&mut w, &hive, HowEnded::Completed);
-        assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "withdrawn {withdrawn}: {:?}", ended.events);
+        drain(&mut k.w, &k.launch);
+        k.w.pass(EVENT_COALESCE_MS);
+        k.turn();
+        assert!(k.turn_ends().is_empty(), "withdrawn {withdrawn}: told once");
     }
+}
+
+/// Between the ask settled and the turn that hears it, the item is its
+/// asker's: a slot freed meanwhile wakes no check-in to race it.
+#[test]
+fn a_settled_asks_item_stays_its_askers_until_its_turn_starts() {
+    for withdrawn in [false, true] {
+        let mut k = Kit::new();
+        let worker = k.worker();
+        let (item, ask) = k.asked_about("Draft the release notes");
+        k.w.ok(k.w.member(), if withdrawn { withdraw(&ask, "Not needed: go on.") } else { yes(&ask) });
+        assert!(k.hives(&item) && thread_row(&k.w, &k.hive).state != ThreadState::Running, "the premise: between turns");
+        let ended = end(&mut k.w, &worker, HowEnded::Completed);
+        assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "withdrawn {withdrawn}: {:?}", ended.events);
+        assert!(k.hives(&item), "withdrawn {withdrawn}: still its asker's");
+        k.turn();
+        assert_eq!(k.turn_ends(), [LEFT_ONE], "withdrawn {withdrawn}");
+    }
+}
+
+/// An ask for the item's gate, answered while its asker is on another turn:
+/// steered in, that turn answers for the item. Where the steer missed it, the
+/// turn that never heard ends silently, and the next, which reads the answer,
+/// answers for the item.
+#[test]
+fn a_gate_lifted_while_its_asker_is_on_another_turn_is_for_the_turn_that_hears_it() {
+    for missed in [false, true] {
+        let mut k = Kit::new();
+        let worker = k.worker();
+        k.turn();
+        let mut file = k.work("Print the kit");
+        file.gate = vec![PRINT.into()];
+        let item = k.files(file);
+        let ask = ask_on(&mut k.w, &k.hive.clone(), &item, false, Some(PRINT));
+        assert!(k.turn_ends().is_empty(), "gated: nobody is told");
+        k.w.pass(EVENT_COALESCE_MS);
+
+        k.turn();
+        let answered = k.w.ok(k.w.member(), yes(&ask));
+        assert!(k.w.item(&item).gate.is_empty() && k.hives(&item), "the premise: lifted, and its asker's");
+        let steered = events_of(&answered.events, EventKind::ThreadSteered);
+        assert_eq!(steered.len(), 1, "the premise: steered into the turn it runs: {:?}", answered.events);
+        if !missed {
+            assert_eq!(k.turn_ends(), [LEFT_ONE], "that turn heard the answer");
+            continue;
+        }
+        let text = steered[0].detail["text"].as_str().unwrap().to_owned();
+        k.w.hub(Command::HubSteerFolded(SteerFolded::plain(k.hive.clone(), text, Actor::Hub, Vec::new(), None))).unwrap();
+        assert!(k.turn_ends().is_empty(), "that turn never heard the answer");
+        assert!(k.hives(&item), "kept for the turn that reads it");
+        let ended = end(&mut k.w, &worker, HowEnded::Completed);
+        assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "{:?}", ended.events);
+
+        k.turn();
+        assert_eq!(k.turn_ends(), [LEFT_ONE]);
+    }
+}
+
+/// A standing approval that lifts the item's gate withdraws the ask for it:
+/// blocking or not, its asker is told, and the item is its to place.
+#[test]
+fn an_item_whose_gate_a_standing_approval_lifts_is_its_askers_to_place() {
+    let mut k = Kit::new();
+    k.turn();
+    let mut file = k.work("Print the kit");
+    file.gate = vec![PRINT.into()];
+    let item = k.files(file);
+    let ask = ask_on(&mut k.w, &k.hive.clone(), &item, false, Some(PRINT));
+    assert!(k.turn_ends().is_empty(), "gated: nobody is told");
+    k.w.pass(EVENT_COALESCE_MS);
+    let rule = RuleAdd {
+        id: None,
+        scope: Scope::Project { project: k.launch.clone() },
+        role: None,
+        text: "Print runs need no ask".into(),
+        origin: Some(Origin { member: k.w.owner.clone(), words: "Print runs need no ask.".into(), at: k.w.now, said_in: None, thread: None }),
+        kind: RuleKind::Standing { standing: Standing { gate: PRINT.into(), limits: Limits::default(), per_thing: false, never: Vec::new(), notice_after_use: false } },
+        private: false,
+        answers: Vec::new(),
+        replaces: Vec::new(),
+    };
+    k.w.ok(k.w.member(), Command::RuleAdd(rule));
+    assert_eq!(k.w.ask(&ask).state, AskState::Withdrawn, "the premise: the rule answers it");
+    assert!(k.w.item(&item).gate.is_empty(), "the premise: lifted");
+    assert!(k.hives(&item), "its asker's to place");
+    k.turn();
+    assert_eq!(k.turn_ends(), [LEFT_ONE]);
+}
+
+/// Two items filed in one Hive turn, a blocking ask on each: whichever is
+/// answered first, both are the next turn's to answer for, though the other
+/// ask kept that turn from coming.
+#[test]
+fn both_items_of_a_hive_thread_with_two_blocking_asks_are_its_next_turns() {
+    for order in [[0, 1], [1, 0]] {
+        for places_last in [false, true] {
+            let case = format!("answered {order:?}, the last one placed: {places_last}");
+            let mut k = Kit::new();
+            k.turn();
+            let items = [k.files(k.work("Draft the release notes")), k.files(k.work("Shoot the photos"))];
+            let asks = items.each_ref().map(|item| ask_on(&mut k.w, &k.hive.clone(), item, true, None));
+            assert!(k.turn_ends().is_empty(), "{case}: both wait");
+            k.w.pass(EVENT_COALESCE_MS);
+            for n in order {
+                k.w.ok(k.w.member(), yes(&asks[n]));
+            }
+            k.turn();
+            assert!(items.iter().all(|item| k.hives(item)), "{case}: both are its to place");
+            if places_last {
+                k.hold(&k.hive.clone(), &items[order[1]], true).unwrap();
+            }
+            assert_eq!(k.turn_ends(), [if places_last { LEFT_ONE } else { LEFT_TWO }], "{case}");
+            assert_eq!(k.w.item(&items[order[1]]).claim.is_some(), places_last, "{case}");
+        }
+    }
+}
+
+/// An item that waited once on any answer (the bare `ask.answered`) heard
+/// the one that came then: a later ask about it, answered, leaves it to its
+/// asker as any other does.
+#[test]
+fn an_item_that_waited_on_any_answer_is_its_askers_for_a_later_ask() {
+    let mut k = Kit::new();
+    k.turn();
+    let mut file = k.work("Draft the release notes");
+    file.waits_on = vec![NewWait { on: WaitOn::Event { pattern: "ask.answered".into() }, stuck_after: None, when: None, on_skip: Default::default() }];
+    let item = k.files(file);
+    let first = ask_on(&mut k.w, &k.hive.clone(), &item, true, None);
+    k.turn_ends();
+    k.w.pass(EVENT_COALESCE_MS);
+    k.w.ok(k.w.member(), yes(&first));
+    assert_eq!(k.w.item(&item).open_waits().count(), 0, "the premise: the first answer came");
+
+    k.turn();
+    let later = ask_on(&mut k.w, &k.hive.clone(), &item, true, None);
+    assert!(k.turn_ends().is_empty(), "it waits on the later ask");
+    drain(&mut k.w, &k.launch);
+    k.w.pass(EVENT_COALESCE_MS);
+    k.w.ok(k.w.member(), yes(&later));
+    assert!(k.hives(&item), "the later ask's asker's to place");
+    k.turn();
+    assert_eq!(k.turn_ends(), [LEFT_ONE]);
+}
+
+/// Withdrawn with no word to its asker, an ask leaves its item to nobody: no
+/// turn of that thread is on it, neither the one it runs nor one to come,
+/// and none is blamed for leaving it.
+#[test]
+fn an_ask_withdrawn_quietly_by_another_leaves_its_item_to_no_unrelated_turn() {
+    // A turn of its to come, on what the member said meanwhile.
+    let mut k = Kit::new();
+    let (item, ask) = k.asked_about("Draft the release notes");
+    member_says(&mut k.w, &k.hive.clone(), "And the photos?");
+    k.w.ok(k.w.member(), withdraw(&ask, ""));
+    assert_eq!(k.placing(&item), None, "nobody's");
+    k.turn();
+    assert!(k.turn_ends().is_empty(), "its turn was on something else");
+
+    // One running, that raised the ask on what an earlier one left.
+    let mut k = Kit::new();
+    k.turn();
+    let item = k.files(k.work("Draft the release notes"));
+    assert_eq!(k.turn_ends(), [LEFT_ONE], "the premise: told of already");
+    drain(&mut k.w, &k.launch);
+    k.w.pass(EVENT_COALESCE_MS);
+    k.turn();
+    let ask = ask_on(&mut k.w, &k.hive.clone(), &item, true, None);
+    k.w.ok(k.w.member(), withdraw(&ask, ""));
+    assert!(!k.hives(&item), "not the running turn's");
+    assert!(k.turn_ends().is_empty(), "it never heard");
+}
+
+/// The message that told an asker of its answer, taken off its queue: no
+/// turn of its reads it, so the item is let go of at once and Hive is woken
+/// for it, never kept for a later turn on something else.
+#[test]
+fn an_answer_taken_off_its_askers_queue_lets_go_of_the_item() {
+    let mut k = Kit::new();
+    let (item, ask) = k.asked_about("Draft the release notes");
+    k.w.ok(k.w.member(), yes(&ask));
+    assert!(k.hives(&item), "the premise");
+    let [answer] = &thread_row(&k.w, &k.hive).queued[..] else { panic!("the premise: the answer alone waits") };
+    let gone = k.w.ok(k.w.member(), Command::ThreadQueuedCancel(QueuedOne { thread: k.hive.clone(), message: answer.id.clone() }));
+    assert!(!k.hives(&item), "let go of");
+    let told = events_of(&gone.events, EventKind::HiveTold);
+    assert_eq!(told.len(), 1, "{:?}", gone.events);
+    assert_eq!(told[0].row.id, item.to_string());
+
+    k.w.pass(EVENT_COALESCE_MS);
+    member_says(&mut k.w, &k.hive.clone(), "And the photos?");
+    k.turn();
+    assert!(k.turn_ends().is_empty(), "a turn on something else is not blamed for it");
+}
+
+/// Something else still waiting on the queue, its asker's turn comes all the
+/// same: the item stays its own till then.
+#[test]
+fn an_answer_taken_off_a_queue_that_still_wakes_its_asker_keeps_the_item() {
+    let mut k = Kit::new();
+    let (item, ask) = k.asked_about("Draft the release notes");
+    k.w.ok(k.w.member(), yes(&ask));
+    let answer = thread_row(&k.w, &k.hive).queued[0].id.clone();
+    member_says(&mut k.w, &k.hive.clone(), "And the photos?");
+    k.w.ok(k.w.member(), Command::ThreadQueuedCancel(QueuedOne { thread: k.hive.clone(), message: answer }));
+    assert!(k.hives(&item));
+    k.turn();
+    assert_eq!(k.turn_ends(), [LEFT_ONE]);
+}
+
+/// Where an item an ask's answer readied is left to no asker, neither is one
+/// the ask alone held back: its asker's last turn failed, the project tells
+/// a check-in rather than the owner, or another open ask still holds it.
+#[test]
+fn a_settled_asks_item_is_left_to_no_asker_that_an_answers_would_not_be() {
+    // Its asker's last turn failed.
+    let mut k = Kit::new();
+    k.turn();
+    let item = k.files(k.work("Draft the release notes"));
+    let ask = ask_on(&mut k.w, &k.hive.clone(), &item, true, None);
+    end(&mut k.w, &k.hive.clone(), HowEnded::Failed);
+    k.w.ok(k.w.member(), yes(&ask));
+    assert_eq!(k.placing(&item), None, "its last turn failed");
+
+    // The project's events go to a check-in, not to the owner.
+    let mut k = Kit::new();
+    let (item, ask) = k.asked_about("Draft the release notes");
+    let policy = serde_json::from_value(serde_json::json!({ "name": "project.set_check_in_policy", "args": { "project": k.launch, "route_item_events_to_owner": false } })).unwrap();
+    k.w.ok(k.w.member(), policy);
+    k.w.ok(k.w.member(), yes(&ask));
+    assert_eq!(k.placing(&item), None, "not routed to its owner");
+
+    // Another open ask holds it.
+    let mut k = Kit::new();
+    let (item, ask) = k.asked_about("Draft the release notes");
+    let worker = k.worker();
+    ask_on(&mut k.w, &worker, &item, true, None);
+    k.w.ok(k.w.member(), yes(&ask));
+    assert_eq!(k.placing(&item), None, "the worker's ask holds it still");
+}
+
+/// An item Hive holds back in its ledger is news again once the ask about it
+/// is answered: left by the turn that hears it, Hive is woken for it.
+#[test]
+fn an_item_the_ledger_holds_is_news_again_once_its_ask_is_answered() {
+    let mut k = Kit::new();
+    let (item, ask) = k.asked_about("Draft the release notes");
+    let hold = CheckInHoldInput { item: item.clone(), reason: "waits on the owner".into(), recheck_condition: "once the owner answers".into(), release_item: None, remaining_check_ins: (), updated_at: () };
+    k.w.ok(k.w.member(), Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { project: Some(k.launch.clone()), upsert_holds: Some(vec![hold]), ..Default::default() }));
+    k.w.ok(k.w.member(), yes(&ask));
+    assert!(k.hives(&item), "the premise");
+    k.turn();
+    assert_eq!(k.turn_ends(), [LEFT_ONE]);
+}
+
+/// A Hive turn that takes an item's last wait off, or adds one that is over
+/// already to an item said to be stuck, has readied it: left, Hive is woken
+/// as that turn ends.
+#[test]
+fn a_hive_turn_that_readies_an_item_by_its_waits_and_leaves_it_wakes_hive() {
+    for removed in [true, false] {
+        let mut k = Kit::new();
+        let place = k.w.place("Studio Mac", 4);
+        let mut venue = item_under(&k.outcome, "Call the venue");
+        venue.holder = Some(Holder::Member { member: k.w.owner.clone() });
+        let (venue, _) = member_files(&mut k.w, venue);
+        k.turn();
+        let mut file = k.work("Draft the release notes");
+        if removed {
+            file.waits_on = vec![waits_on_item(&venue)];
+        }
+        let item = k.files(file);
+        if !removed {
+            k.w.ok(World::agent(&k.hive), Command::ItemStuck(ItemStuck { retention_sources: Default::default(), item: item.clone(), reason: "No machine for it".into(), epoch: None }));
+        }
+        assert!(k.turn_ends().is_empty(), "removed {removed}: not ready");
+        k.w.pass(EVENT_COALESCE_MS);
+
+        k.turn();
+        let waiter = Waiter::Item { item: item.clone() };
+        let command = match removed {
+            true => Command::WaitRemove(WaitRemove { waiter, on: WaitOn::Item { item: venue.clone() } }),
+            false => Command::WaitAdd(WaitAdd { retention_sources: Default::default(), waiter, on: WaitOn::Needs { of: Needs::Place { place: place.clone() } }, why: "it runs there".into(), stuck_after: None }),
+        };
+        k.w.ok(World::agent(&k.hive), command);
+        let row = k.w.item(&item);
+        assert!(row.stuck.is_none() && row.open_waits().next().is_none(), "removed {removed}: the premise: ready");
+        assert!(k.hives(&item), "removed {removed}: that turn's to place");
+        assert_eq!(k.turn_ends(), [LEFT_ONE], "removed {removed}");
+    }
+}
+
+/// A filing of Hive's that joins an item takes it from no worker told of it
+/// and about to start: that worker hands it on while the filer's turn runs.
+#[test]
+fn a_filing_that_joins_an_item_leaves_it_to_the_worker_told_of_it() {
+    let mut k = Kit::new();
+    let mut file = k.work("Draft the release notes");
+    file.things = vec![about("press-kit")];
+    let (item, _) = member_files(&mut k.w, file.clone());
+    let worker = check_in_thread(&k.w, &k.launch).unwrap();
+    assert_eq!(worker.origin.hub_scope(), Some(&ReactionScope::Item { item: item.clone() }), "the premise: its own worker, told");
+    assert_eq!(k.placing(&item), Some(worker.id.clone()), "the premise");
+
+    k.turn();
+    assert_eq!(k.files(file), item, "the premise: joined");
+    assert_eq!(k.placing(&item), Some(worker.id.clone()), "its worker's still");
+    run(&mut k.w, &worker.id);
+    k.hold(&worker.id, &item, false).unwrap();
+    assert!(k.turn_ends().is_empty(), "never the filer's to answer for");
+}
+
+/// Nor from a check-in, or its outcome's worker, that is mid-turn or about to
+/// start: it reserves nothing on the row, and may hold the item, or have it
+/// wait on a hold, while the filer's turn runs.
+#[test]
+fn a_filing_that_joins_an_item_leaves_it_to_a_hidden_worker_at_work_over_it() {
+    for (outcomes, started) in [(false, true), (true, true), (true, false)] {
+        for waits in [false, true] {
+            let case = format!("the outcome's worker: {outcomes}, mid-turn: {started}, set on a hold: {waits}");
+            let mut k = Kit::new();
+            let mut file = k.work("Draft the release notes");
+            file.things = vec![about("press-kit")];
+            let (item, _) = member_files(&mut k.w, file.clone());
+            drain(&mut k.w, &k.launch);
+            if outcomes {
+                k.w.ok(k.w.member(), Command::OutcomePark(OutcomePark { outcome: k.outcome.clone(), wake: None }));
+                k.w.pass(EVENT_COALESCE_MS);
+                k.w.ok(k.w.member(), Command::OutcomeResume(OnOutcome { outcome: k.outcome.clone() }));
+            } else {
+                k.w.pass(10 * MINUTE);
+                k.w.tick();
+            }
+            let scope = if outcomes { ReactionScope::Outcome { outcome: k.outcome.clone() } } else { ReactionScope::Project { project: k.launch.clone() } };
+            let worker = check_ins(&k.w, &k.launch).into_iter().find(|t| t.state != ThreadState::Archived && t.origin.hub_scope() == Some(&scope)).unwrap_or_else(|| panic!("{case}: no worker")).id;
+            if started {
+                run(&mut k.w, &worker);
+            }
+
+            k.turn();
+            assert_eq!(k.files(file), item, "{case}: the premise: joined");
+            assert!(!k.hives(&item), "{case}: not the filer's");
+            if !started {
+                run(&mut k.w, &worker);
+            }
+            if waits {
+                let hold = HoldSet { retention_sources: Default::default(), id: None, reason: "Until the vendor replies".into(), releases: Releases::Go { member: None }, items: vec![item.clone()] };
+                k.w.ok(World::agent(&worker), Command::HoldSet(hold));
+            } else {
+                k.hold(&worker, &item, false).unwrap();
+            }
+            assert!(k.turn_ends().is_empty(), "{case}: never the filer's to answer for");
+        }
+    }
+}
+
+/// Nor from the hub: an item it starts itself once a slot frees starts then,
+/// though a Hive turn that filed the same runs still.
+#[test]
+fn a_filing_that_joins_an_item_never_keeps_the_hub_from_starting_it() {
+    let mut k = Kit::new();
+    k.w.ok(k.w.member(), set_at_once(&k.workhorse, Some(1)));
+    let worker = k.worker();
+    let mut file = k.work("Draft the release notes");
+    file.things = vec![about("press-kit")];
+    file.auto_dispatch = Some(true);
+    let (item, _) = member_files(&mut k.w, file.clone());
+    assert!(k.w.item(&item).claim.is_none(), "the premise: no slot for it");
+
+    k.turn();
+    assert_eq!(k.files(file), item, "the premise: joined");
+    end(&mut k.w, &worker, HowEnded::Completed);
+    assert!(k.w.item(&item).claim.is_some(), "started as the slot freed");
+    assert_eq!(thread_row(&k.w, &k.hive).state, ThreadState::Running, "the filer's turn runs still");
 }
 
 /// What a Hive turn files for a role with no room is no news as that turn

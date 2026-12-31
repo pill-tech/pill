@@ -562,7 +562,16 @@ fn a_declined_blocking_ask_leaves_the_item_to_hive() {
     answer_no(&mut lab.w, &ask);
     assert_eq!(lab.claimer(&release), None, "started on a no");
     assert!(!lab.w.item(&release).auto_dispatch, "still the hub's to start after a no");
-    assert_eq!(lab.ready(&release), (true, 1), "ready for Hive once the ask is settled");
+    // The Hive thread that asked hears the no first; what its turn leaves is
+    // ready for any other.
+    let hive = lab.hive.clone();
+    assert_eq!(lab.w.item(&release).placing.as_ref(), Some(&hive), "its asker's to place first");
+    assert_eq!(lab.ready(&release), (false, 0), "offered to a check-in beside its asker's turn");
+    assert_eq!(want_turn(&mut lab.w, &hive), Output::Started);
+    let message = thread_row(&lab.w, &hive).queued[0].id.clone();
+    lab.w.hub(Command::HubQueuedSent(QueuedOne { thread: hive.clone(), message })).unwrap();
+    end(&mut lab.w, &hive);
+    assert_eq!(lab.ready(&release), (true, 1), "ready for Hive once its asker's turn left it");
     set_at_once(&mut lab.w, &workhorse, 4);
     assert_eq!(lab.claimer(&release), None, "started on the hub's next pass after a no");
 }
