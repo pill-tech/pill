@@ -268,15 +268,17 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   relay of your own, links are on that relay's address, or on the origin
   `PILL_LINK_DOWNLOADS_ORIGIN` on the hub names (an `https://` origin that reaches your relay).
 - **Public card links (`cards.pill.link`).** Only while you keep the relay on, only where the hub is
-  told that cards are served (`PILL_LINK_CARDS_ORIGIN` names the address), and only for a card shared
-  as a public link on your word, your approval or a standing permission you gave; any other card
-  shows in Pill alone. The hub never connects to `cards.pill.link` itself: it answers each request
+  told that cards are served (`PILL_LINK_CARDS_ORIGIN`, set on the hub and the same on the relay,
+  names the address), and only for a card shared as a public link on your word, your approval or a
+  standing permission you gave; any other card shows in Pill alone. The hosted relay does not serve
+  cards yet. The hub never connects to `cards.pill.link` itself: it answers each request
   for `/c/<hub>/<token>` over its relay connection. **A public card is not end to end encrypted**: it
   is HTTPS to the relay, which passes on the page, its files, a password typed to open it and
   anything sent from it, and could read them. The relay stores none of its content. Anyone who has
   the link can open it, with its password if it has one, until you turn it off or it runs out: after
   7 days unless it was given another end (365 days at most) or none. With a relay of your own, links
-  can be on that relay's address instead (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1` on both).
+  can be on that relay's address instead (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1` on the hub and the
+  relay).
 - **Agent CLIs.** Agents run the CLIs you pick (Claude Code, Codex and others), and those talk to
   their own providers. A node installs those CLIs when you ask, or when a thread needs one that is
   not there yet, from the npm registry (`registry.npmjs.org`), Meta (`lookaside.facebook.com`, for
