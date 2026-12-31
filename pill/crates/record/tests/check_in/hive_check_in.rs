@@ -1565,6 +1565,76 @@ fn a_hive_turn_that_joins_an_open_item_and_leaves_it_wakes_hive_once() {
     assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "{:?}", ended.events);
 }
 
+/// `hive`'s blocking ask about `item`, for the owner to answer.
+fn blocking_ask_on(w: &mut World, hive: &ThreadId, item: &ItemId) -> AskId {
+    let mut part = PartKind::Approve.example();
+    part["id"] = "p1".into();
+    let raise = AskRaise {
+        deliverables: Vec::new(),
+        retention_sources: Default::default(),
+        kept_media: Vec::new(),
+        project: None,
+        id: None,
+        item: Some(item.clone()),
+        thread: Some(hive.clone()),
+        to: Some(w.owner.clone()),
+        title: "Draft them now?".into(),
+        attachments: Vec::new(),
+        blocking: true,
+        gate: None,
+        gates: Vec::new(),
+        parts: vec![serde_json::from_value(part).unwrap()],
+        together: false,
+        brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
+        blocks: Vec::new(),
+    };
+    made(&w.ok(World::agent(hive), Command::AskRaise(raise)))
+}
+
+/// An item a Hive turn filed and asked about is not ready as that turn ends,
+/// so nobody is told. Once the ask is settled (answered, or taken back by its
+/// asker) it is that thread's to place: left by the turn that heard it, Hive
+/// is woken as that turn ends, once.
+#[test]
+fn an_item_a_hive_thread_asked_about_and_left_once_it_was_settled_wakes_hive_once() {
+    for withdrawn in [false, true] {
+        let mut w = World::new();
+        let launch = w.project("Spring launch");
+        let outcome = w.outcome(&launch, "The press kit");
+        let workhorse = w.project_role(&launch, ProjectRole::Workhorse);
+        let hive = w.hive(&launch);
+        run(&mut w, &hive);
+        let (item, _) = filed(&mut w, World::agent(&hive), held_for(&outcome, "Draft the release notes", &workhorse));
+        let ask = blocking_ask_on(&mut w, &hive, &item);
+        let ended = end(&mut w, &hive, HowEnded::Completed);
+        assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "it waits on the ask: {:?}", ended.events);
+        assert_eq!(w.item(&item).placing, None, "withdrawn {withdrawn}");
+
+        w.pass(EVENT_COALESCE_MS);
+        if withdrawn {
+            // Its ask blocks it, so its own next turn is a person's doing.
+            run(&mut w, &hive);
+            let back = AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() };
+            w.ok(World::agent(&hive), Command::AskWithdraw(back));
+        } else {
+            let answered = w.ok(w.member(), yes(&ask));
+            assert!(events_of(&answered.events, EventKind::HiveTold).is_empty(), "its asker hears it: {:?}", answered.events);
+            run(&mut w, &hive);
+        }
+        assert_eq!(w.item(&item).placing.as_ref(), Some(&hive), "withdrawn {withdrawn}: its asker's to place");
+        let ended = end(&mut w, &hive, HowEnded::Completed);
+        let told = events_of(&ended.events, EventKind::HiveTold);
+        assert_eq!(told.len(), 1, "withdrawn {withdrawn}: {:?}", ended.events);
+        assert_eq!(told[0].detail["why"], "A Hive turn ended leaving 1 item it filed unplaced");
+
+        drain(&mut w, &launch);
+        w.pass(EVENT_COALESCE_MS);
+        run(&mut w, &hive);
+        let ended = end(&mut w, &hive, HowEnded::Completed);
+        assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "withdrawn {withdrawn}: {:?}", ended.events);
+    }
+}
+
 /// What a Hive turn files for a role with no room is no news as that turn
 /// ends, as it is none when anyone else files it: nobody could start it. The
 /// slot that frees in the role wakes Hive for it.

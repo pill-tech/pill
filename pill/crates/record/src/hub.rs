@@ -2989,12 +2989,52 @@ fn answered(ctx: &mut Ctx, id: &str) -> R<()> {
     // Ungated, it is ready for the hub to start (`auto_dispatch`), unless a
     // Hive thread is placing work mid-turn: what it leaves is started as
     // its turn ends (`slot_freed`).
+    let lifted = ungated.is_some();
     if let Some(project) = ungated {
         if !hive_acting(ctx, &project)? {
             auto_dispatch(ctx, &project, "ask_answered")?;
         }
     }
-    Ok(())
+    reserve_for_asker(ctx, &ask, lifted)
+}
+
+/// The item an ask held back (a blocking one, or the one that `lifted` its
+/// last gate) is its asker's to place now that the ask is answered or
+/// withdrawn, when that is a Hive thread of its project with a turn running
+/// or coming ([`turn_comes`]): the turn it was filed in ended with the item
+/// not ready, so nobody was told of it, and what the turn that hears the
+/// answer leaves is told as that turn ends ([`hive_turn_left_unplaced`]).
+/// Never a hidden worker's (its end wakes no other), nor one the hub starts
+/// itself, one another thread places now, or one that waited on the answer
+/// too: whoever that wait tells has it ([`defer_to_asker`]).
+fn reserve_for_asker(ctx: &mut Ctx, ask: &Ask, lifted: bool) -> R<()> {
+    let (Some(about), Some(asker)) = (ask.item.as_ref().filter(|_| ask.blocking || lifted), &ask.thread) else {
+        return Ok(());
+    };
+    let (Some(mut item), Some(row)) = (ctx.get::<Item>(about.as_str())?, ctx.get::<Thread>(asker.as_str())?) else {
+        return Ok(());
+    };
+    let Some(project) = item.project.clone() else {
+        return Ok(());
+    };
+    let Some(hive) = may::project_role(ctx, &project, ProjectRole::Hive)? else {
+        return Ok(());
+    };
+    if !placeable(&item, true)
+        || item.placing.as_ref() == Some(asker)
+        || is_check_in(&row)
+        || !is_hive_thread_of(ctx, asker, &project, &hive.id)?
+        || !turn_comes(ctx, &row)?
+        || placing_active(ctx, &item)?
+        || hub_may_start(ctx, &project, &item)?
+        || answers_heard(ctx, &item)?.iter().any(|heard| heard.id == ask.id)
+        || !Viewer::thread(ctx, &row)?.sees_item(ctx, &item)?
+    {
+        return Ok(());
+    }
+    item.placing = Some(asker.clone());
+    item.cut_hold = false;
+    ctx.put_item(&mut item)
 }
 
 // ------------------------------------------------- a gate, approved
@@ -8082,6 +8122,9 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
             // that turn raises it again or places the item itself.
             if event.detail["cut"] != true {
                 declined_or_withdrawn(ctx, &event.row.id, true)?;
+                if let Some(ask) = ctx.get::<Ask>(&event.row.id)? {
+                    reserve_for_asker(ctx, &ask, false)?;
+                }
             }
             crate::reduce::ask::for_hive_settled(ctx, &event.row.id)?;
             top_up_unblocked_claims(ctx, &event.row.id)?;
@@ -15189,8 +15232,9 @@ fn is_hive_thread_of(ctx: &Ctx, thread: &ThreadId, project: &ProjectId, hive: &R
 /// joined by filing it again), handed on, let go of, sent back, re-waited,
 /// readied or woke mid-turn is that thread's to place ([`Item::placing`]):
 /// no pass started by anyone else starts it while that thread runs
-/// ([`placing_active`]), and only what it reserved so is it told to have
-/// left as its turn ends ([`hive_turn_left_unplaced`]). One exception:
+/// ([`placing_active`]), and only what it reserved so, or was left once its
+/// ask about it was settled ([`reserve_for_asker`]), is it told to have left
+/// as its turn ends ([`hive_turn_left_unplaced`]). One exception:
 /// an item a wait readied that the hub may not start itself wakes a
 /// check-in once the change's events rest ([`flush_unblock_wakes`]), and
 /// the reservation is handed to that check-in when it is told of the item,
