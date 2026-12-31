@@ -139,6 +139,9 @@ class El {
   hasAttribute(a) {
     return a in this.attrs;
   }
+  getAttribute(a) {
+    return this.attrs[a] ?? null;
+  }
   matches(sel) {
     return sel.split(",").some((one) => {
       const s = one.trim();
