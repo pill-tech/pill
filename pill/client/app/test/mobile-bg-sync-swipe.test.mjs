@@ -198,10 +198,10 @@ test("swipe back: where it begins, how it is read, and how far it goes", () => {
   assert.equal(SB.goesBack(102, 0, 390), true, "past a quarter of a phone's width");
 });
 
+const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1";
+const ipadDesktop = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15";
+const android = "Mozilla/5.0 (Linux; Android 16; Nothing Phone) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Mobile Safari/537.36";
 test("swipe back: the apps and a touch screen's browser, never an iOS Safari tab (its own swipe goes back already)", () => {
-  const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1";
-  const ipadDesktop = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15";
-  const android = "Mozilla/5.0 (Linux; Android 16; Nothing Phone) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Mobile Safari/537.36";
   assert.equal(SB.swipeBackWanted("ios", { userAgent: iphone }, true), true);
   assert.equal(SB.swipeBackWanted("android", { userAgent: android }, true), true);
   assert.equal(SB.swipeBackWanted("desktop", { userAgent: ipadDesktop }, false), false);
@@ -377,6 +377,125 @@ test("swipe back: where Back goes nowhere (a phone's root) the swipe is held fro
   can = true;
   swipe(pushed.doc, 10, [60, 120, 180]);
   assert.equal(pushed.said.back, 1);
+});
+
+test("swipe back: in a right-to-left page the swipe held where Back goes nowhere comes in from the right edge, leftward", () => {
+  const rtl = (over) => {
+    const page = installed(over);
+    page.doc.documentElement = { dir: "rtl" };
+    return page;
+  };
+  const root = rtl({ can: () => false });
+  const moves = swipe(root.doc, 380, [376, 350, 290, 210]);
+  assert.deepEqual(moves.map((e) => e.defaultPrevented), [false, true, true, true], "held from the move that reads as a swipe");
+  assert.deepEqual(root.said, { back: 0, haptics: 0 });
+  assert.equal(root.doc.body.children.length, 0, "no mark drawn");
+  assert.equal(root.doc.handlers.click?.length ?? 0, 0, "no click taken");
+  const none = (page, x, path, opts) => assert.ok(swipe(page.doc, x, path, opts).every((e) => !e.defaultPrevented));
+  none(rtl({ can: () => false }), 380, [385, 388, 390]);
+  none(rtl({ can: () => false }), 380, [376, 372, 368, 364], { dy: 20 });
+  none(rtl({ can: () => false }), 10, [60, 120, 180]);
+  // The same swipe is Back where there is one; left to right, the right edge is no edge of its.
+  const goes = rtl();
+  swipe(goes.doc, 380, [330, 270, 210]);
+  assert.equal(goes.said.back, 1);
+  none(installed({ can: () => false }), 380, [330, 270, 210]);
+});
+
+test("a browser with a Back of its own: a web page's off iOS, never an app's web view", () => {
+  assert.equal(SB.browserSwipesBack("web", { userAgent: android }), true);
+  assert.equal(SB.browserSwipesBack("web", { userAgent: iphone }), false);
+  assert.equal(SB.browserSwipesBack("web", { userAgent: ipadDesktop, maxTouchPoints: 5 }), false);
+  for (const kind of ["ios", "android", "desktop"]) assert.equal(SB.browserSwipesBack(kind, { userAgent: android }), false, kind);
+});
+
+/** An element a touch lands in: `is` the selectors' words it answers to, `box` its scroll. */
+const inPage = (is = "", { left = 0, wide = 300, box = 300, overflowX = "visible", ...rest } = {}) => ({
+  closest: () => null,
+  matches: (sel) => !!is && sel.split(", ").includes(is),
+  parentElement: null,
+  scrollLeft: left,
+  scrollWidth: wide,
+  clientWidth: box,
+  overflowX,
+  ...rest,
+});
+/** A phone's root in a browser with a Back of its own. */
+function browserRoot({ can = false, rtl = false } = {}) {
+  const page = installed({ can: () => can, browserBack: true });
+  page.doc.defaultView.getComputedStyle = (el) => ({ overflowX: el.overflowX ?? "visible" });
+  if (rtl) page.doc.documentElement = { dir: "rtl" };
+  return page;
+}
+const heldFrom = (page, x, path, opts) => swipe(page.doc, x, path, opts).map((e) => e.defaultPrevented);
+
+test("swipe back: where Back goes nowhere, a browser's own Back is held anywhere on the screen, over a sheet and a field too, and nothing else happens", () => {
+  const far = browserRoot();
+  assert.deepEqual(heldFrom(far, 150, [154, 180, 260, 350]), [false, true, true, true], "past the edge");
+  const sheet = browserRoot();
+  sheet.doc.overlays = [{ getClientRects: rects(true) }];
+  assert.deepEqual(heldFrom(sheet, 10, [60, 120, 200]), [true, true, true], "a sheet over the root, from the edge");
+  assert.deepEqual(heldFrom(sheet, 150, [200, 260, 340]), [true, true, true], "and from further in");
+  const field = browserRoot();
+  assert.deepEqual(heldFrom(field, 10, [60, 120, 200], { target: inPage("input", { closest: () => ({}), value: "words", contains: () => false }) }), [true, true, true], "a field not typed in");
+  for (const page of [far, sheet, field]) {
+    assert.deepEqual(page.said, { back: 0, haptics: 0 });
+    assert.equal(page.doc.body.children.length, 0, "no mark drawn");
+    assert.equal(page.doc.handlers.click?.length ?? 0, 0, "no click taken");
+  }
+  const rtl = browserRoot({ rtl: true });
+  assert.deepEqual(heldFrom(rtl, 200, [150, 90, 40]), [true, true, true], "right to left: leftward");
+  assert.deepEqual(heldFrom(rtl, 10, [60, 120, 200]), [true, true, true], "and rightward, a left-to-right browser's Back");
+});
+
+test("swipe back: held from the browser only where Back goes nowhere, and never what the finger moves", () => {
+  const free = (page, x, path, opts, why) => assert.ok(heldFrom(page, x, path, opts).every((held) => !held), why);
+  free(browserRoot({ can: true }), 150, [200, 260, 340], {}, "Back goes somewhere: the browser's is left to it");
+  free(browserRoot(), 300, [250, 180, 100], {}, "leftward");
+  free(browserRoot(), 150, [154, 158, 162, 166], { dy: 20 }, "a scroll");
+  free(browserRoot(), 150, [200, 260, 340], { fingers: 2 }, "two fingers");
+  const strip = (left) => ({ target: inPage("", { left, wide: 900, overflowX: "auto" }) });
+  free(browserRoot(), 150, [200, 260, 340], strip(60), "a strip with more to scroll that way");
+  assert.deepEqual(heldFrom(browserRoot(), 150, [200, 260, 340], strip(0)), [true, true, true], "one at its start");
+  const words = (left, on = false) => {
+    const el = inPage("input", { left, wide: 900, overflowX: "clip", value: "words", contains: (x) => x === el });
+    const page = browserRoot();
+    if (on) page.doc.activeElement = el;
+    return [page, el];
+  };
+  for (const left of [0, 60]) {
+    const [page, target] = words(left, true);
+    free(page, 150, [200, 260, 340], { target }, "the caret of a field typed in");
+    const [idle, field] = words(left);
+    assert.deepEqual(heldFrom(idle, 150, [200, 260, 340], { target: field }), [true, true, true], "a field not typed in: no finger scrolls its words");
+  }
+  for (const is of ['input[type="range"]', '[role="slider"]', "video"]) free(browserRoot(), 150, [200, 260, 340], { target: inPage(is) }, is);
+  // A held press that picked words picks more of them; words picked before a quick swipe, or a rest that picked none, do not count.
+  for (const [ms, isCollapsed, held] of [[SB.HELD_PRESS_MS + 1, false, false], [SB.HELD_PRESS_MS + 1, true, true], [16, false, true]]) {
+    const press = browserRoot();
+    press.doc.getSelection = () => ({ isCollapsed });
+    press.doc.fire("touchstart", touch("touchstart", 150, 400, 0));
+    const e = touch("touchmove", 200, 400, ms);
+    press.doc.fire("touchmove", e);
+    assert.equal(e.defaultPrevented, held, `${ms}ms, ${isCollapsed ? "nothing" : "words"} picked`);
+  }
+  // A drag aslant scrolls the page, more across than down as it is.
+  const slant = browserRoot();
+  slant.doc.fire("touchstart", touch("touchstart", 150, 400, 0));
+  for (let i = 1; i <= 5; i++) {
+    const e = touch("touchmove", 150 + 20 * i, 400 + 15 * i, 16 * i);
+    slant.doc.fire("touchmove", e);
+    assert.equal(e.defaultPrevented, false, "a scroll aslant");
+  }
+  // Begun askew, then down: let go of, so the page scrolls, and not taken again by the same finger.
+  const askew = browserRoot();
+  askew.doc.fire("touchstart", touch("touchstart", 150, 400, 0));
+  const at = [[170, 410], [180, 440], [260, 450]].map(([x, y], i) => {
+    const e = touch("touchmove", x, y, 16 * (i + 1));
+    askew.doc.fire("touchmove", e);
+    return e.defaultPrevented;
+  });
+  assert.deepEqual(at, [true, false, false]);
 });
 
 test("swipe back: a strip scrolled sideways keeps a rightward move as its own scroll back", () => {
@@ -812,7 +931,7 @@ test("wiring: the runtime wakes the sync client on resume; Back is mounted from 
   // One signal for every screen, from before the first is drawn.
   assert.match(source("main.tsx"), /\nconst stopForeground = startForeground\(started\);\n/);
   assert.match(shell, /const offLock = followAppLock\(lock, \{ doc: document, win: window, platform \}\);/, "the App lock hears every return, a glance too, and every word of being put away");
-  assert.match(shell, /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek, leftRow: swipeLeftRow \}\)/);
+  assert.match(shell, /installSwipeBack\(\{ back, can: \(\) => !lock\.state\(\)\.locked && canGoBack\(\), browserBack: browserSwipesBack\(platform\.kind, navigator\), haptic: \(\) => void platform\.haptics\.impact\("light"\), peekSide: \(\) => peeksSide\(props\.side\), label: swipeLabel, onPeek: props\.onPeek, leftRow: swipeLeftRow \}\)/);
   assert.match(shell, /installSystemBack\(window, \(\) => !lock\.state\(\)\.locked && systemBack\(document, back\)\)/);
   assert.match(shell, /offSwipe\(\);\n\s+offSystemBack\(\);/, "both undone with the app");
   assert.match(shell, /import "\.\/swipe-back\.css";/);

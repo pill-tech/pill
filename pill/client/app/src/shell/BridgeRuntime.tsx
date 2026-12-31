@@ -40,7 +40,7 @@ import { blocks } from "../asks/focusQueue";
 import { sourceThread } from "../asks/lead";
 import { pageAttribution, viaWords, viewsOf } from "../views/model";
 import { humanError } from "../assistant/humanError";
-import { installSwipeBack, installSystemBack, swipeBackWanted, systemBack } from "./swipeBack";
+import { browserSwipesBack, installSwipeBack, installSystemBack, swipeBackWanted, systemBack } from "./swipeBack";
 import { useWidgetSync } from "./widgetSync";
 import { linkRoute } from "./widgetLaunch";
 import { lockState, setLockState } from "./appLockState";
@@ -623,7 +623,7 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     // Back: never from behind the lock (Android's system Back then puts the app in the back, as it does).
     const coarse = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
     const offSwipe = swipeBackWanted(platform.kind, navigator as Navigator & { standalone?: boolean }, coarse)
-      ? installSwipeBack({ back, can: () => !lock.state().locked && canGoBack(), haptic: () => void platform.haptics.impact("light"), peekSide: () => peeksSide(props.side), label: swipeLabel, onPeek: props.onPeek, leftRow: swipeLeftRow })
+      ? installSwipeBack({ back, can: () => !lock.state().locked && canGoBack(), browserBack: browserSwipesBack(platform.kind, navigator), haptic: () => void platform.haptics.impact("light"), peekSide: () => peeksSide(props.side), label: swipeLabel, onPeek: props.onPeek, leftRow: swipeLeftRow })
       : () => {};
     const offSystemBack = installSystemBack(window, () => !lock.state().locked && systemBack(document, back));
     return () => {

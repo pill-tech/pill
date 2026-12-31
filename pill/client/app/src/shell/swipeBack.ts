@@ -24,7 +24,10 @@
 // moves: the mark alone, and Back at once. In a right-to-left page the swipe comes in from the right edge, leftward.
 //
 // Where Back goes nowhere (a phone's root, `can`), the same swipe is still taken from the browser, and does nothing: left
-// alone, Chrome reads it as its own Back and loads the page before this one, whatever `overscroll-behavior` says.
+// alone, Chrome reads it as its own Back and loads the page before this one, whatever `overscroll-behavior` says. Chrome
+// takes that Back anywhere on the screen, not the edge alone, and over a sheet or a field too. So where Back goes nowhere
+// in such a browser (`browserBack`), any other sideways move toward Back is held from it as well, unless something under
+// the finger moves by it (`takesSideways`); one that turns out aslant is let go of, and scrolls.
 
 import type { PlatformKind } from "../platform/types";
 import { turns } from "../turns";
@@ -54,6 +57,10 @@ const KEEPS_TOUCH = `${FIELDS}, [role="slider"], [data-sw="open"], [data-no-swip
 export const CLOSE_CHECK_MS = 300;
 /** How long an overlay Escape did not close is gone past by Back: one hidden and shown again later takes Escape again. */
 export const UNCLOSED_TTL_MS = 3000;
+/** What a finger moves along by itself, with no scroll of its own to read: a slider, a player's own controls. */
+const SLIDES = 'input[type="range"], [role="slider"], video, audio';
+/** A finger down this long (ms) before it moves is a held press: with words picked by it, its move picks more of them. */
+export const HELD_PRESS_MS = 400;
 /** A strip that scrolls sideways by its own say: a swipe begun on it is the strip's. */
 const SCROLLS_X = "[data-scroll-x]";
 /** The pane in front, which follows the finger. */
@@ -103,8 +110,20 @@ export function goesBack(dx: number, speed: number, width: number): boolean {
 export function swipeBackWanted(kind: PlatformKind, nav: { userAgent: string; maxTouchPoints?: number; standalone?: boolean }, coarse: boolean): boolean {
   if (kind === "ios" || kind === "android") return true;
   if (kind !== "web" || !coarse) return false;
-  const ios = /iPhone|iPad|iPod/.test(nav.userAgent) || (/Macintosh/.test(nav.userAgent) && (nav.maxTouchPoints ?? 0) > 1);
-  return !ios || nav.standalone === true;
+  return !onIos(nav) || nav.standalone === true;
+}
+
+/** Whether a browser is iOS's or iPadOS's (an iPad's says it is a Mac, one with a touch screen). */
+function onIos(nav: { userAgent: string; maxTouchPoints?: number }): boolean {
+  return /iPhone|iPad|iPod/.test(nav.userAgent) || (/Macintosh/.test(nav.userAgent) && (nav.maxTouchPoints ?? 0) > 1);
+}
+
+/**
+ * Whether the browser may have a Back of its own on a sideways swipe begun anywhere, as Chrome does: a web page's, never
+ * an app's web view, nor iOS (whose own is at the edge alone, and a home-screen app there has none).
+ */
+export function browserSwipesBack(kind: PlatformKind, nav: { userAgent: string; maxTouchPoints?: number }): boolean {
+  return kind === "web" && !onIos(nav);
 }
 
 /** The sheets, dialogs and menus drawn on screen now, bottom first (document order: a menu in a sheet, or one put at
@@ -209,6 +228,35 @@ export function mayStart(x: number, target: Element | null, doc: Pick<Document, 
     if (!seen && (!path?.length || sealedHost(chain[0]))) return false;
   }
   return true;
+}
+
+/** Whether a strip has anything left to scroll for a finger moving right (`way` 1) or left (-1), past a rounded pixel. */
+function roomFor(el: Element, way: 1 | -1, rtl: boolean): boolean {
+  const left = Number(el.scrollLeft) || 0;
+  const most = el.scrollWidth - el.clientWidth;
+  // From 0 up to `most`; right to left, from `-most` up to 0.
+  const [from, to] = rtl ? [-most, 0] : [0, most];
+  return way > 0 ? left > from + 1 : left < to - 1;
+}
+
+/**
+ * Whether something the touch landed in (`chain`, innermost first) moves by a finger going right (`way` 1) or left (-1):
+ * a slider, a field being typed in with words in it (the finger moves its caret), or a strip with more to scroll that way.
+ * Then the move is its own. A field's words past its box are no strip: no finger scrolls them.
+ */
+export function takesSideways(chain: readonly Element[], way: 1 | -1, rtl: boolean, doc: Pick<Document, "activeElement">, view: Pick<Window, "getComputedStyle"> | null): boolean {
+  return chain.some((el) => {
+    if (el.matches?.(SLIDES)) return true;
+    if (el.matches?.(FIELDS) && el.contains?.(doc.activeElement) && ((el as HTMLInputElement).value ?? el.textContent)) return true;
+    if (!widerThanBox(el)) return false;
+    const style = styleOf(el, view);
+    return overflowScrolls(style) && roomFor(el, way, style.direction ? style.direction === "rtl" : rtl);
+  });
+}
+
+/** Whether a sideways move is too far down or up to be a browser's Back, which wants about two across for each one down. */
+function aslant(across: number, down: number): boolean {
+  return down >= SLOP_PX && across < down * 2;
 }
 
 /** What `read` says, or false should it throw: a swipe never breaks on a question it asks. */
@@ -501,6 +549,8 @@ export interface SwipeBackOptions {
   back(): boolean;
   /** Whether Back goes anywhere now: a swipe shows itself only then. False: the swipe is held from the browser's own Back. */
   can(): boolean;
+  /** Whether the browser has a Back of its own on a sideways swipe anywhere (`browserSwipesBack`), held where `can` is false. */
+  browserBack?: boolean;
   /** A light tap as the swipe crosses the mark (either way). */
   haptic?(): void;
   doc?: Document;
@@ -530,6 +580,11 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
   let mode: "maybe" | "swipe" | "stay" | null = null;
   /** Whether Back went anywhere as the finger came down (`can`). */
   let goes = false;
+  /**
+   * A touch that is no swipe back, where Back goes nowhere: its sideways move is held from the browser's own Back.
+   * `on`: it is being held.
+   */
+  let guard: { id: number; x: number; y: number; t: number; rtl: boolean; chain: Element[]; on: boolean } | null = null;
   let x0 = 0;
   let y0 = 0;
   let dx = 0;
@@ -722,7 +777,30 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     doc.addEventListener("click", stop, { capture: true });
   };
 
+  /** Holds a sideways move from the browser's own Back, while it is one and nothing under the finger moves by it. */
+  const hold = (e: TouchEvent) => {
+    const g = guard;
+    const t = g && Array.from(e.changedTouches).find((c) => c.identifier === g.id);
+    if (!g || !t) return;
+    const across = Math.abs(t.clientX - g.x);
+    const down = Math.abs(t.clientY - g.y);
+    if (!g.on) {
+      const read = readMove(across, down);
+      if (read === "wait") return;
+      const way = t.clientX > g.x ? 1 : -1;
+      // Rightward is a browser's Back; in a page that reads right to left leftward is held too, as the app's own is there.
+      const back = way > 0 || g.rtl;
+      const picking = () => e.timeStamp - g.t > HELD_PRESS_MS && doc.getSelection?.()?.isCollapsed === false;
+      if (!back || read === "scroll" || picking() || takesSideways(g.chain, way, g.rtl, doc, view)) return void (guard = null);
+      g.on = true;
+    }
+    // A scroll begun askew: the page's again.
+    if (aslant(across, down)) return void (guard = null);
+    if (e.cancelable) e.preventDefault();
+  };
+
   const start = (e: TouchEvent) => {
+    guard = null;
     // A swipe whose finger is gone with no end heard (its target taken out of the page under it): let go now, or no
     // touch would ever begin another.
     // Android's web view numbers each first finger 0 again, so a new touch with the swipe's own id is that one gone too.
@@ -734,12 +812,17 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     finishSpring?.();
     // A Back gone out and not landed: the screen it leaves is no swipe's.
     if (held) return;
+    const guarded = () => {
+      if (!opts.browserBack || opts.can()) return;
+      const chain = touchedChain(e.target as Element | null, typeof e.composedPath === "function" ? e.composedPath() : null);
+      guard = { id: t.identifier, x: t.clientX, y: t.clientY, t: e.timeStamp, rtl: isRtl(doc), chain, on: false };
+    };
     // Near neither edge: never a swipe back, and no style read for which way the page reads.
-    if (t.clientX > EDGE_PX && width() - t.clientX > EDGE_PX) return;
+    if (t.clientX > EDGE_PX && width() - t.clientX > EDGE_PX) return guarded();
     rtl = isRtl(doc);
     const fromEdge = rtl ? width() - t.clientX : t.clientX;
     const path = typeof e.composedPath === "function" ? e.composedPath() : null;
-    if (!mayStart(fromEdge, e.target as Element | null, doc, view, rtl, path)) return;
+    if (!mayStart(fromEdge, e.target as Element | null, doc, view, rtl, path)) return guarded();
     goes = opts.can();
     // A screen still sliding in, or a file still growing (Wave N9b), is put where it lands: the finger takes the screen
     // as it stands.
@@ -760,6 +843,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     if (t) spring(t, false, ms);
   };
   const move = (e: TouchEvent) => {
+    if (guard) return hold(e);
     if (id === null || !mode) return;
     const t = touchOf(e);
     if (!t) return;
