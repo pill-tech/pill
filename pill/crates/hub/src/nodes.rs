@@ -8955,18 +8955,19 @@ mod silent_cut_tests {
 
         let world = World::start("missing-address").await;
         let mcp = with_mcp(&world);
-        let at = {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            free.local_addr().unwrap()
-        };
+        // Any free port, known once it is held: one picked before could be
+        // taken by another test meanwhile. Where every 127.* address is this
+        // machine's, one the other tests' ports are not on.
+        let free = if cfg!(target_os = "linux") { "127.0.0.2:0" } else { "127.0.0.1:0" };
+        let at: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
         let there = Arc::new(AtomicBool::new(false));
         let waits: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
         let listening = tokio::spawn({
-            let (nodes, there, waits) = (world.nodes.clone(), there.clone(), waits.clone());
+            let (nodes, at, there, waits) = (world.nodes.clone(), at.clone(), there.clone(), waits.clone());
             async move {
-                let hold = || {
-                    let address = if there.load(Ordering::Acquire) { at.to_string() } else { "192.0.2.1:7421".to_owned() };
-                    async move { HeldPort::hold(&address).await }
+                let hold = || async {
+                    let address = if there.load(Ordering::Acquire) { free } else { "192.0.2.1:7421" };
+                    HeldPort::hold(address).await.inspect(|held| *at.lock().unwrap() = Some(held.socket.local_addr().unwrap()))
                 };
                 nodes.listen_once_there(Duration::from_millis(20), hold, |why| waits.lock().unwrap().push(why)).await;
             }
@@ -8974,15 +8975,17 @@ mod silent_cut_tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let said = waits.lock().unwrap().clone();
         assert!(matches!(&said[..], [Some(why)] if why.starts_with("192.0.2.1:7421: ")), "said once, however often it is tried: {said:?}");
-        assert!(tokio::net::TcpStream::connect(at).await.is_err());
+        assert_eq!(*at.lock().unwrap(), None, "nothing is held yet");
         assert!(!mcp.listening(), "no host can dial back in yet");
         there.store(true, Ordering::Release);
         let within = tokio::time::Instant::now() + Duration::from_secs(10);
-        while tokio::net::TcpStream::connect(at).await.is_err() {
-            assert!(tokio::time::Instant::now() < within, "nodes are never taken");
+        // Told only once it listens, a moment after a dial could get in.
+        while waits.lock().unwrap().last() != Some(&None) {
+            assert!(tokio::time::Instant::now() < within, "it waits still: {:?}", waits.lock().unwrap());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(waits.lock().unwrap().last(), Some(&None), "it waits no more");
+        let at = at.lock().unwrap().expect("held");
+        tokio::net::TcpStream::connect(at).await.expect("nodes are taken");
         assert!(mcp.listening(), "MCP hosts are awaited from now");
         listening.abort();
         let _ = listening.await;
