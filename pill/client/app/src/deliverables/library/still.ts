@@ -1030,6 +1030,27 @@ function spreadOf(root: Element): number {
 
 const written = (el: Element): string => new XMLSerializer().serializeToString(el).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "");
 
+/** Letters that may stand in a name, in HTML and XML alike, and that next to no file has: one it has not is what its styles are put by with. */
+const MARKS = ["\u01c2", "\u01c1", "\u01c0", "\u0298"];
+/**
+ * A file's words with its styles put by under a name that is none, for `makeInert` to put back once they are harmless. A
+ * browser reads a sheet, and an element's `style`, as it reads the file, for a page nobody sees too: a few thousand
+ * brackets in each other, forty kilobytes of them, hold one up for seconds and end another, before a thing here is asked.
+ * Null for a file that has every such letter, or that says in its own grammar what `style` is where there is none.
+ */
+function putBy(text: string, xml: boolean): { text: string; by: string } | null {
+  const by = MARKS.find((c) => !text.includes(c));
+  if (!by || (xml && /<!ATTLIST/i.test(text) && /[\t\n\r ]style[\t\n\r ]+[A-Z(]/.test(text))) return null;
+  const named = text.replace(/([\t\n\f\r "'/]style)(?=[\t\n\f\r ]*=)/gi, `$1${by}`);
+  if (xml) return { by, text: named.replace(/(<\/?(?:[^\s<>/:="']*:)?style)(?=[\t\n\r />])/g, `$1${by}`) };
+  // Of another name, what is in it would be read as markup: it is of a type no browser knows instead, and its own is put
+  // by. With no quotes to it, as what looks like a sheet may be words in some other element's.
+  const typed = (_: string, tag: string, own: string) => `${tag} type=${by} ${own.replace(/([\t\n\f\r "'/]type)(?=[\t\n\f\r ]*=)/gi, `$1${by}`)}`;
+  return { by, text: named.replace(/(<style)(?=[\t\n\f\r />])([^>]*)/gi, typed) };
+}
+/** Words as they were before `putBy`, wherever in a file they stand. */
+const asWas = (said: string, by: string): string => (by && said.includes(by) ? said.replaceAll(` type=${by} `, "").replaceAll(by, "") : said);
+
 /** Words of XML as a drawing, read with no page: null for what is none. */
 function drawingRoot(text: string): Element | null {
   const root = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
@@ -1053,12 +1074,13 @@ export interface Drawing {
 export function drawingStill(text: string, where: Where = "here", until = performance.now() + COUNTED_MOST_MS): Drawing | null {
   // Each element opens with one `<` and most close with another: past this it is too many before it is read.
   if (declares(text) || text.split("<", DRAWN_MOST * 3).length >= DRAWN_MOST * 3) return null;
-  const root = drawingRoot(text);
+  const its = where === "here" ? putBy(text, true) : { text, by: "" };
+  const root = its && drawingRoot(its.text);
   if (!root || root.getElementsByTagName("*").length >= DRAWN_MOST) return null;
   const doc = root.ownerDocument;
   // A drawing in a drawing is left out of it: one in another, each time at one more remove, has no end.
   const held = new Held((id) => !!doc.getElementById(id));
-  if (!makeInert(doc, held, where)) return null;
+  if (!makeInert(doc, held, where, its.by)) return null;
   const { drawn, asIs } = where === "apart" ? { drawn: spreadOf(root), asIs: false } : drawnCount(root, until);
   return drawn > MOST[where] ? null : { svg: written(root), drawn, points: held.points, short: held.short, asIs };
 }
@@ -1104,12 +1126,13 @@ function groundOf(doc: Document): string {
 
 /**
  * Takes out of a parsed page (never one on screen) all that could run, ask or send, and what is past what `held` may take;
- * and for one drawn `here`, what a little of can take for ever (`cssInert`, `spare`). False for one of more styles than
- * are read there, which is then not to be drawn.
+ * and for one drawn `here`, what a little of can take for ever (`cssInert`, `spare`), its styles put back where they were
+ * put `by`. False for one of more styles than are read there, which is then not to be drawn.
  */
-export function makeInert(doc: Document, held: Held, where: Where = "here"): boolean {
+export function makeInert(doc: Document, held: Held, where: Where = "here", by = ""): boolean {
   let styled = 0;
-  const css = (said: string): string => {
+  const css = (raw: string): string => {
+    const said = asWas(raw, by);
     if (where === "here" && (styled += said.length > LONG ? said.replace(/data:[^"'(){}]*/gi, "").length : said.length) > STYLED_MOST) return "";
     return cssInert(said, (u) => ownAddress(u, held, true), where === "here");
   };
@@ -1121,9 +1144,27 @@ export function makeInert(doc: Document, held: Held, where: Where = "here"): boo
       drop.push(n as ChildNode);
       continue;
     }
-    const el = n;
+    let el = n;
+    // Harmless before it has its name in the page, or its type, again: from then on a browser reads it.
+    if (by && n.localName === `style${by}`) {
+      el = doc.createElementNS(n.namespaceURI, "style");
+      for (const a of [...n.attributes]) el.setAttributeNode(n.removeAttributeNode(a));
+      el.textContent = css(n.textContent ?? "");
+      n.replaceWith(el);
+      walk.currentNode = el;
+    } else if (n.localName === "style") n.textContent = css(n.textContent ?? "");
     const html = el.namespaceURI === XHTML;
     for (const a of [...el.attributes]) {
+      if (by && (a.name.endsWith(by) || a.value.includes(by))) {
+        const [name, value] = [asWas(a.name, by), a.value === by ? "" : asWas(a.value, by)];
+        if (name === a.name && value) a.value = value;
+        else {
+          el.removeAttributeNode(a);
+          if (name === "style") el.setAttribute(name, css(value));
+          else if (name === "type" && value) el.setAttribute(name, value);
+          continue;
+        }
+      }
       const plain = NAME.test(a.name) || a.name === "xlink:href" || a.name === "xml:space";
       // A box of nothing is none, in every browser.
       if (!plain || ASKS.test(a.name) || (a.name === "viewBox" && !a.value.trim())) el.removeAttributeNode(a);
@@ -1136,24 +1177,24 @@ export function makeInert(doc: Document, held: Held, where: Where = "here"): boo
         // A `style`, and in SVG any attribute, is CSS: `fill="url(…)"`.
       } else if (a.name === "style" || (!html && (!OWN.test(a.name) || /[(\\]/.test(a.value)))) a.value = css(a.value);
     }
-    if (el.localName === "style") el.textContent = css(el.textContent ?? "");
     if (el.localName === "img" && !el.getAttribute("src")) el.removeAttribute("alt");
     // A name XML does not take (a framework's `x:slot`): its children stand in its place.
     if (!NAME.test(el.localName)) drop.push(el);
   }
   for (const n of drop) n instanceof Element ? n.replaceWith(...n.childNodes) : n.remove();
-  if (where === "here") fewer(doc);
+  if (where === "here") fewer(doc, by);
   return styled <= STYLED_MOST;
 }
 
 /** Leaves of a page's words what a tile can show some of. */
-function fewer(doc: Document): void {
+function fewer(doc: Document, by: string): void {
   let left = LETTERS_MOST;
   const words = doc.createTreeWalker(doc.documentElement, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION);
   for (let n = words.nextNode() as CharacterData | null; n; n = words.nextNode() as CharacterData | null) {
     if (n.parentElement?.localName === "style") continue;
     // A place a word may be broken at, seen only where it is: a line for every letter.
-    const said = n.data.includes("\u00ad") ? n.data.replaceAll("\u00ad", "") : n.data;
+    const was = asWas(n.data, by);
+    const said = was.includes("\u00ad") ? was.replaceAll("\u00ad", "") : was;
     if (said.length > left || said !== n.data) n.data = said.slice(0, left);
     left -= Math.min(left, said.length);
   }
@@ -1167,11 +1208,12 @@ function fewer(doc: Document): void {
 /** A page as an SVG to be drawn as an image, `where` it says. Null for one with nothing in it until its script runs, or too much. */
 export function siteStill(html: string, where: Where = "here"): { svg: string | null; title: string; blurb: string; drawn: number } {
   const until = performance.now() + COUNTED_MOST_MS;
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const said = (sel: string, attr?: string) => clip(((attr ? doc.querySelector(sel)?.getAttribute(attr) : doc.querySelector(sel)?.textContent) ?? "").slice(0, 4_000).replace(/\s+/g, " ").trim(), 220);
+  const its = where === "here" ? putBy(html, false) : { text: html, by: "" };
+  const doc = new DOMParser().parseFromString(its?.text ?? "", "text/html");
+  const said = (sel: string, attr?: string) => clip(asWas((attr ? doc.querySelector(sel)?.getAttribute(attr) : doc.querySelector(sel)?.textContent) ?? "", its?.by ?? "").slice(0, 4_000).replace(/\s+/g, " ").trim(), 220);
   const title = said("title") || said("h1");
   const blurb = said('meta[name="description" i]', "content") || said("main p, body p");
-  if (doc.getElementsByTagName("*").length > ELEMENTS_MOST) return { svg: null, title, blurb, drawn: 0 };
+  if (!its || doc.getElementsByTagName("*").length > ELEMENTS_MOST) return { svg: null, title, blurb, drawn: 0 };
   const made = new Map<string, Drawing | null>();
   /** What the drawings written in it come to, by the address each is given. */
   const inside = new Map<string, number>();
@@ -1189,7 +1231,7 @@ export function siteStill(html: string, where: Where = "here"): { svg: string | 
       return address;
     },
   );
-  if (!makeInert(doc, held, where)) return { svg: null, title, blurb, drawn: 0 };
+  if (!makeInert(doc, held, where, its.by)) return { svg: null, title, blurb, drawn: 0 };
   // A page of frames alone has no body once they are gone.
   if (!doc.body) return { svg: null, title, blurb, drawn: 0 };
   if ((doc.body.textContent ?? "").trim().length <= 12 && !doc.body.querySelector("svg,img[src]")) return { svg: null, title, blurb, drawn: 0 };

@@ -107,6 +107,16 @@ const nestMin = (n) => {
 const drawing = (inside, own = 'viewBox="0 0 760 500"') => `<svg xmlns="http://www.w3.org/2000/svg" ${own}><rect width="300" height="200" fill="#38c"/>${inside}</svg>`;
 const nestBoxless = (deep, more) => drawing(`<style>g{display:contents;grid-row:2}</style>${"<g>".repeat(deep)}${"<g/>".repeat(more)}${"</g>".repeat(deep)}`);
 const COUNTED = {
+  // Read by a browser as it reads the file, before anything here has seen them: each once ended one, or held it up for seconds.
+  "rules in rules, twenty thousand deep": ["html", htmlOf(`<style>${"a{".repeat(20_000)}</style>`)],
+  "rules in rules, twenty thousand deep, in a drawing": ["svg", drawing(`<style>${"a{".repeat(20_000)}</style>`)],
+  "brackets sixty thousand deep, in a sheet": ["html", htmlOf(`<style>u{--x:${"[(".repeat(30_000)}${")]".repeat(30_000)}}</style>`)],
+  "brackets sixty thousand deep, in a style": ["html", htmlOf(`<p style="--x:${"[(".repeat(30_000)}${")]".repeat(30_000)}">Words</p>`)],
+  "brackets sixty thousand deep, in a style by its number": ["html", htmlOf(`<p x='1'STYLE\n=\n"--x:${"&#40;".repeat(60_000)}">Words</p>`)],
+  "brackets sixty thousand deep, in a drawing's sheet": ["svg", drawing(`<a:style xmlns:a="http://www.w3.org/2000/svg">u{--x:${"[(".repeat(30_000)}${")]".repeat(30_000)}}</a:style>`)],
+  "brackets sixty thousand deep, in a drawing's style": ["svg", drawing(`<g style="--x:${"[(".repeat(30_000)}${")]".repeat(30_000)}"/>`)],
+  "brackets sixty thousand deep, in what a drawing says a style is": ["svg", `<!DOCTYPE svg [<!ATTLIST g style CDATA "--x:${"[(".repeat(30_000)}${")]".repeat(30_000)}">]>${drawing("<g/>")}`],
+  "nineteen thousand in each other": ["svg", drawing(`${"<g>".repeat(19_000)}${"</g>".repeat(19_000)}`)],
   "sums in sums, in twenty rules for nothing": ["html", htmlOf(nestMin(20))],
   "sums in sums, in two hundred rules for nothing": ["html", htmlOf(nestMin(200))],
   "sums in sums, in as many rules for nothing as are read": ["html", htmlOf(nestMin(120))],

@@ -125,6 +125,26 @@ test("nothing is left in a page that could run or ask: even opened as a document
   asked.length = 0;
 });
 
+test("a file's styles are put by as it is read and put back as they were, and so is every other word of it", async () => {
+  const page = await app.page("about:blank", { script: stillScript() });
+  try {
+    await page.until("!!window.__still && !!document.body");
+    const body = `<p class="a" STYLE = 'color:red' title='<style type="x">, style="y"' lang="<style>">Say style = "bold", or &lt;style type="z"> of ours</p><textarea><style media="all">b</style></textarea><b x="1"style="top:1px">B</b><i/style=left:2px>I</i><svg><style>rect{fill:red}</style><rect style="fill:blue" font-style="italic"/></svg>`;
+    for (const mark of ["", "\u01c2", "\u01c2\u01c1"]) {
+      const { svg, title } = await page.run(`__still.siteStill(${J(`<!doctype html><title>The style = ours ${mark}</title><style media="screen" type="text/css">p[ style=x]{color:blue}b{color:red}</style><STYLE type=text/less>.a{.b}</STYLE>${body}`)})`);
+      assert.equal(title, `The style = ours${mark && ` ${mark}`}`);
+      const kept = [`<style media="screen" type="text/css">p[ style=x]{color:blue}b{color:red}</style>`, `<style type="text/less">.a{.b}</style>`, `class="a" title="&lt;style type=&quot;x&quot;&gt;, style=&quot;y&quot;" lang="&lt;style&gt;" style="color:red"`, `Say style = "bold", or &lt;style type="z"&gt; of ours`, `<textarea>&lt;style media="all"&gt;b&lt;/style&gt;</textarea>`, `x="1" style="top:1px"`, `<i style="left:2px">`, `<style>rect{fill:red}</style>`, `font-style="italic"`, `style="fill:blue"`];
+      for (const said of kept) assert.ok(svg.includes(said), `${JSON.stringify(mark)}: ${said} in ${svg}`);
+      assert.equal(/[\u0298\u01c0-\u01c2]/.test(svg.replaceAll(mark || "none", "")), false, "nothing of how they were put by is left");
+    }
+    const { svg } = await page.run(`__still.drawingStill(${J(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><s:style type="text/css"><![CDATA[rect{fill:red}]]></s:style><style/><g style='opacity:1'><text font-style="italic">my style = that</text><rect width="9" height="9"/></g></svg>`)})`);
+    for (const said of [`<style type="text/css">rect{fill:red}</style>`, "<style/>", `<g style="opacity:1">`, `<text font-style="italic">my style = that</text>`]) assert.ok(svg.includes(said), `${said} in ${svg}`);
+    assert.equal(await page.run(`__still.drawingStill(${J(`<!DOCTYPE svg [<!ATTLIST g style CDATA "top:0">]><svg xmlns="http://www.w3.org/2000/svg"><g/></svg>`)})`), null, "one that says what a style is where there is none");
+  } finally {
+    await page.close();
+  }
+});
+
 test("a page keeps what makes it itself: its words, its styles, its own pictures and drawings", async () => {
   const page = await app.page("about:blank", { script: stillScript() });
   try {
